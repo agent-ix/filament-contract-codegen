@@ -9,7 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "81e87e3d0b861959102a50d4925d252ac24b352d" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", branch = "track/bounded-exec" }
 filament-codegen-core.workspace = true
 filament-codegen-rule-function.workspace = true
 filament-contract-model.workspace = true

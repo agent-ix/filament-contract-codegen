@@ -92,6 +92,15 @@ const READER_LIMITS: ValueLimits = ValueLimits {
 };
 const READER_STORAGE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// The generation-time reader bounds and storage owner, for callers that hold them across a
+/// whole item rather than one read.
+pub fn reader_context() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(READER_LIMITS, Cancel::new()),
+        StorageBudget::new(StorageClass::Workspace, READER_STORAGE_BYTES),
+    )
+}
+
 /// Run `read` under the generation-time reader bounds. No cancellation is observable here.
 pub fn with_reader_bounds<R>(read: impl FnOnce(&Bounds, &StorageBudget) -> R) -> R {
     let bounds = Bounds::new(READER_LIMITS, Cancel::new());
@@ -130,6 +139,23 @@ pub struct Spelled<'a>(pub &'a Integer);
 impl std::fmt::Display for Spelled<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = integer_spelling(self.0).ok_or(std::fmt::Error)?;
+        formatter.write_str(&text)
+    }
+}
+
+/// Display adapter for a kernel node key's canonical spelling, rendered under the reader
+/// bounds; a stop surfaces as a formatting error.
+pub struct KeySpelled<'a>(pub &'a filament_exact::NodeKey);
+
+impl std::fmt::Display for KeySpelled<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = with_reader_bounds(|bounds, storage| {
+            self.0
+                .to_identity_text(bounds, storage)
+                .ok()
+                .map(|text| text.as_str().to_owned())
+        })
+        .ok_or(std::fmt::Error)?;
         formatter.write_str(&text)
     }
 }

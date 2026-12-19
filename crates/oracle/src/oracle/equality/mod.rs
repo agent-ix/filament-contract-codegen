@@ -78,7 +78,9 @@ use crate::core::composite_authority::{
 use crate::core::contract_package::{
     ContractRequestPosition, PackageItem, PackageItems, PackageRequestError,
 };
-use crate::core::ir::checked_term::{aggregate_members, bound_members, literal_count, Spelled};
+use crate::core::ir::checked_term::{
+    aggregate_members, bound_members, literal_count, reader_context, KeySpelled, Spelled,
+};
 use crate::core::ir::node_key::render_checked_node_id;
 use crate::core::ir::scalar_bounds::{
     read_decimal_range, read_integer_range, read_rational_range, read_text_bounds,
@@ -359,7 +361,7 @@ impl TryFrom<sv::DeclarationCause> for DeclarationRefusalCause {
             sv::DeclarationCause::DuplicateKey => Self::DuplicateKey,
             sv::DeclarationCause::DuplicateMember(name) => Self::DuplicateMember { name },
             sv::DeclarationCause::UnknownDeclaration(key) => Self::UnknownDeclaration {
-                key: key.to_string(),
+                key: KeySpelled(&key).to_string(),
             },
             sv::DeclarationCause::Type(cause) => Self::Type {
                 cause: cause.try_into()?,
@@ -1053,7 +1055,7 @@ pub fn generate_composite_equality_oracles(
                             .map(|id| {
                                 runtime_by_node
                                     .get(id)
-                                    .map(ToString::to_string)
+                                    .map(|key| KeySpelled(key).to_string())
                                     .ok_or(OracleGenerationError::InvalidPlanState)
                             })
                             .collect::<Result<Vec<_>, _>>()?;
@@ -1408,30 +1410,51 @@ fn check_item<Body: GraphBody>(
 
     let mut declaration_keys = closure.node_ids.clone();
     declaration_keys.sort();
-    let composites: Vec<CompositeDeclaration> = closure.composites.values().cloned().collect();
-    let environment = admit_environment(admitted, composites.clone(), &closure.composite_bindings)?;
+    let (bounds, storage) = reader_context();
+    let exceeded = |_: exact::Stop| OracleGenerationError::ReaderBoundsExceeded;
+    let copy_type = |value: &ValueType| value.checked_copy(&bounds, &storage).map_err(exceeded);
+    let copy_composites = || {
+        closure
+            .composites
+            .values()
+            .map(|declaration| declaration.checked_copy(&bounds, &storage))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(exceeded)
+    };
+    let composites: Vec<CompositeDeclaration> = copy_composites()?;
+    let environment = admit_environment(
+        admitted,
+        copy_composites()?,
+        &closure.composite_bindings,
+        &bounds,
+        &storage,
+    )?;
 
-    let left_operand = match left_target.clone() {
-        Some(target) => EqualityOperand::converted(left_source.clone(), target),
-        None => EqualityOperand::typed(left_source.clone()),
+    let operand = |source: &ValueType, target: &Option<ValueType>| {
+        let source = copy_type(source)?;
+        Ok::<_, OracleGenerationError>(match target {
+            Some(target) => EqualityOperand::converted(source, copy_type(target)?),
+            None => EqualityOperand::typed(source),
+        })
     };
-    let right_operand = match right_target.clone() {
-        Some(target) => EqualityOperand::converted(right_source.clone(), target),
-        None => EqualityOperand::typed(right_source.clone()),
-    };
+    let left_operand = operand(&left_source, &left_target)?;
+    let right_operand = operand(&right_source, &right_target)?;
     let checked = match environment.check_equality(
         item.operator.to_runtime(),
         left_operand,
         right_operand,
         &closure.enum_members,
+        &bounds,
+        &storage,
     ) {
         Ok(checked) => checked,
-        Err(ill_typed) => {
+        Err(sv::EqualityCheckError::IllTyped(ill_typed)) => {
             return Err(CompositeEqualityRefusal::IllTyped {
                 cause: ill_typed.cause.try_into()?,
             }
             .into());
         }
+        Err(sv::EqualityCheckError::Stopped(stop)) => return Err(exceeded(stop).into()),
     };
 
     Ok(CheckedItem {
@@ -1451,9 +1474,18 @@ fn admit_environment(
     admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     composites: Vec<CompositeDeclaration>,
     bindings: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> Result<TypeEnvironment, ItemCheckError> {
     let mut environment = units::attach_owner_units(
-        TypeEnvironment::new(composites, std::iter::empty()).map_err(environment_failure)?,
+        TypeEnvironment::bounded(
+            composites,
+            std::iter::empty(),
+            sv::TypeEnvironmentLimits::default(),
+            bounds,
+            storage,
+        )
+        .map_err(environment_error)?,
         admitted,
     );
     for (key, binding) in bindings {
@@ -1466,14 +1498,22 @@ fn admit_environment(
                         .iter()
                         .map(|member| member.member().clone())
                         .collect(),
+                    bounds,
+                    storage,
                 )
-                .map_err(environment_failure)?;
+                .map_err(environment_error)?;
         }
     }
     Ok(environment)
 }
 
-fn environment_failure(failure: sv::EnvironmentFailure) -> ItemCheckError {
+fn environment_error(error: sv::EnvironmentError) -> ItemCheckError {
+    let failure = match error {
+        sv::EnvironmentError::Failure(failure) => failure,
+        sv::EnvironmentError::Stopped(_) => {
+            return OracleGenerationError::ReaderBoundsExceeded.into()
+        }
+    };
     match failure {
         sv::EnvironmentFailure::Refused(invalid) => match invalid.cause.try_into() {
             Ok(cause) => CompositeEqualityRefusal::Declaration {

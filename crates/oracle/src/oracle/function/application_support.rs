@@ -10,8 +10,8 @@ use filament_contract_model::{
     CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
     ContractSourceKeyV1, ProtocolCorrelationProvenance,
 };
-use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation};
-use filament_exact::{Meter, NodeKey, Value};
+use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation, Exec};
+use filament_exact::{NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_foundation::SourceIdentity;
 use fsl_replay::acquire_checked_closure;
@@ -27,13 +27,15 @@ use fsl_replay_spine::{
     spine::{compile::CompileUnit, DependencyInput},
 };
 
-/// Caller-owned limits and cancellation for the generated body's FSV work.
-#[derive(Clone, Default)]
+/// Caller-owned limits, cancellation and live storage for the generated body's FSV work.
+#[derive(Clone)]
 pub struct CheckedFunctionResources {
     /// Limits for assembling the selected owner's nominal environment.
     pub environment_limits: filament_semantic_value::declaration::TypeEnvironmentLimits,
-    /// The original cancellation handle, retained for typed work-stop attribution.
-    pub cancel: filament_exact::Cancel,
+    /// The caller's value bounds and cancellation handle.
+    pub bounds: filament_exact::Bounds,
+    /// The caller's owner of live allocated bytes.
+    pub storage: filament_exact::StorageBudget,
 }
 
 /// The caller-owned inputs to one checked-closure acquisition.
@@ -583,7 +585,7 @@ pub fn apply_checked_function<Factory, Build>(
     function: &CheckedNodeId,
     arguments: Vec<Value>,
     objects: ObjectClosure,
-    meter: &mut Meter,
+    exec: &mut Exec<'_>,
     build_factory: Build,
 ) -> Result<Result<Evaluation, CallFailure>, CheckedFunctionError>
 where
@@ -607,7 +609,7 @@ where
     }
     let environment = ApplicationEnvironment::new(objects);
     let session = registry
-        .begin_call_default(&selection, arguments, &environment, meter)
+        .begin_call_default(&selection, arguments, &environment, exec)
         .map_err(CheckedFunctionError::ApplicationBeginRefused)?;
     Ok(session.run())
 }

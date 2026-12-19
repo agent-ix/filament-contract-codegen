@@ -2844,7 +2844,7 @@ pub(super) fn plan_contract_scalar_oracles(
                                 })
                                 .map_err(|_| {
                                     super::ContractScalarError::Oracle(
-                                        OracleGenerationError::OperationCopyBounds,
+                                        OracleGenerationError::ReaderBoundsExceeded,
                                     )
                                 })?,
                                 node_implication_count(&graph, closure.root),
@@ -3001,7 +3001,7 @@ pub(super) fn plan_exact_scalar_oracles(
                                 operation: with_reader_bounds(|bounds, storage| {
                                     operation.checked_copy(bounds, storage)
                                 })
-                                .map_err(|_| OracleGenerationError::OperationCopyBounds)?,
+                                .map_err(|_| OracleGenerationError::ReaderBoundsExceeded)?,
                                 expected_consequents: node_implication_count(&graph, &node.node),
                             });
                             (

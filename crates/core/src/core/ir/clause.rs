@@ -7,15 +7,16 @@ use std::{
     sync::Arc,
 };
 
-use super::checked_term::{application, reference};
+use super::checked_term::{application, reference, with_reader_bounds};
 use filament_contract_model::{
     ApplicationOperator, BoundedDomainForm, CheckedBindingNameKind, CheckedMemberType,
     CheckedMemberTypeView, CheckedModelFieldReadError, CheckedModelTupleReadError,
     CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind, CheckedOperationMember,
     CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalCharge, CheckedTraversalFootprint, CompositeTypeForm, FunctionForm,
-    LiteralKind, ModelForm, NativeJoinLocus, NativeJoinLocusSource, ScalarTypeForm,
+    CompositeTypeForm, FunctionForm, LiteralKind, ModelForm, NativeJoinLocus,
+    NativeJoinLocusSource, ScalarTypeForm,
 };
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 
 pub const MAX_CONDITION_TERMS: usize = 256;
@@ -253,17 +254,18 @@ pub fn option_shape_in(
                 return Some(shape.clone());
             }
             if nodes.direct {
-                return match nodes.read_option_tuple(
-                    payload,
-                    &mut DirectRead,
-                    NativeJoinLocus {
-                        source: NativeJoinLocusSource::Package,
-                        form: "clause_option_tuple",
-                    },
-                ) {
-                    Ok(shape) => Some(shape),
-                    Err(never) => match never {},
-                };
+                return with_reader_bounds(|bounds, storage| {
+                    nodes
+                        .read_option_tuple(
+                            payload,
+                            &mut DirectRead { bounds, storage },
+                            NativeJoinLocus {
+                                source: NativeJoinLocusSource::Package,
+                                form: "clause_option_tuple",
+                            },
+                        )
+                        .ok()
+                });
             }
         }
         return Some(OptionShape::NotScalar("tuple_value_type".to_owned()));
@@ -275,17 +277,18 @@ pub fn option_shape_in(
             }
         }
         if nodes.direct && std::ptr::eq(package, nodes.package()) {
-            return match nodes.read_option_record(
-                payload,
-                &mut DirectRead,
-                NativeJoinLocus {
-                    source: NativeJoinLocusSource::Package,
-                    form: "clause_option_record",
-                },
-            ) {
-                Ok(shape) => Some(shape),
-                Err(never) => match never {},
-            };
+            return with_reader_bounds(|bounds, storage| {
+                nodes
+                    .read_option_record(
+                        payload,
+                        &mut DirectRead { bounds, storage },
+                        NativeJoinLocus {
+                            source: NativeJoinLocusSource::Package,
+                            form: "clause_option_record",
+                        },
+                    )
+                    .ok()
+            });
         }
         return Some(OptionShape::NotScalar("record_value_type".to_owned()));
     }
@@ -502,13 +505,21 @@ pub struct ClauseGraphView<'a> {
     direct: bool,
 }
 
-struct DirectRead;
+/// Traversal budget of a read that has no caller context, under the generation-time reader bounds.
+struct DirectRead<'a> {
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
+}
 
-impl CheckedTraversalBudget for DirectRead {
-    type Error = std::convert::Infallible;
+impl CheckedTraversalBudget for DirectRead<'_> {
+    type Error = Stop;
 
-    fn charge(&mut self, _: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        Ok(())
+    fn bounds(&self) -> &Bounds {
+        self.bounds
+    }
+
+    fn storage(&self) -> &StorageBudget {
+        self.storage
     }
 }
 
@@ -525,25 +536,15 @@ impl<'a> ClauseGraphView<'a> {
     pub fn prepared_tuple_shapes_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,
         budget: &mut B,
-        locus: NativeJoinLocus,
     ) -> Result<Option<Vec<(CheckedNodeId, TupleShape)>>, B::Error> {
         let shapes = self.tuple_shapes.borrow();
         let count = shapes.len();
         let bytes = count
             .checked_mul(size_of::<(CheckedNodeId, TupleShape)>())
             .unwrap_or(usize::MAX);
-        budget.charge(CheckedTraversalCharge::Work {
-            units: count as u128,
-            locus,
-        })?;
-        budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })?;
-        budget.charge(CheckedTraversalCharge::Storage {
-            footprint: CheckedTraversalFootprint {
-                logical_units: count as u128,
-                owned_bytes: bytes as u128,
-            },
-            locus,
-        })?;
+        super::traversal::poll(&budget)?;
+        super::traversal::admit_bytes(&budget, (bytes) as u128)?;
+        super::traversal::admit_bytes(&budget, (bytes as u128) as u128)?;
         let mut retained = Vec::new();
         if retained.try_reserve_exact(count).is_err() {
             return Ok(None);
@@ -660,7 +661,7 @@ impl<'a> ClauseGraphView<'a> {
         };
         prepare_tuple_projection_shapes(self, self.package, condition, 0, budget, locus)?;
         for term in members {
-            budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+            super::traversal::poll(&budget)?;
             let Some(parameter_id) = reference(term) else {
                 continue;
             };
@@ -685,7 +686,7 @@ impl<'a> ClauseGraphView<'a> {
                         budget,
                         locus,
                     )?;
-                    copies.charge(name_bytes, budget, locus)?;
+                    copies.admit(name_bytes, budget)?;
                 }
             }
             let Some(payload) = self
@@ -697,13 +698,7 @@ impl<'a> ClauseGraphView<'a> {
             if self.kind(payload) == Some(CheckedNodeKind::Model(ModelForm::TupleValueType)) {
                 if !self.option_tuples.borrow().contains_key(payload) {
                     let shape = self.read_option_tuple(payload, budget, locus)?;
-                    budget.charge(CheckedTraversalCharge::Storage {
-                        footprint: CheckedTraversalFootprint {
-                            logical_units: 1,
-                            owned_bytes: 0,
-                        },
-                        locus,
-                    })?;
+                    super::traversal::admit_bytes(&budget, (0) as u128)?;
                     self.option_tuples
                         .borrow_mut()
                         .insert(payload.clone(), shape);
@@ -723,7 +718,7 @@ impl<'a> ClauseGraphView<'a> {
                     budget,
                     locus,
                 )?;
-                copies.charge(name_bytes, budget, locus)?;
+                copies.admit(name_bytes, budget)?;
                 continue;
             }
             if self.kind(payload) != Some(CheckedNodeKind::Model(ModelForm::RecordValueType))
@@ -732,13 +727,7 @@ impl<'a> ClauseGraphView<'a> {
                 continue;
             }
             let shape = self.read_option_record(payload, budget, locus)?;
-            budget.charge(CheckedTraversalCharge::Storage {
-                footprint: CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: 0,
-                },
-                locus,
-            })?;
+            super::traversal::admit_bytes(&budget, (0) as u128)?;
             self.option_records
                 .borrow_mut()
                 .insert(payload.clone(), shape);
@@ -793,13 +782,7 @@ impl<'a> ClauseGraphView<'a> {
                     ));
                 }
             };
-            budget.charge(CheckedTraversalCharge::Storage {
-                footprint: CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: field.name().len() as u128,
-                },
-                locus,
-            })?;
+            super::traversal::admit_bytes(&budget, (field.name().len() as u128) as u128)?;
             leaves.push(OptionLeaf {
                 path: field.name().to_owned(),
                 boolean,
@@ -842,10 +825,7 @@ impl<'a> ClauseGraphView<'a> {
                 upper,
             });
         }
-        budget.charge(CheckedTraversalCharge::AllocationReservation {
-            bytes: size_of::<usize>() * 2,
-            locus,
-        })?;
+        super::traversal::admit_bytes(&budget, (size_of::<usize>() * 2) as u128)?;
         Ok(OptionShape::Leaves(leaves.into()))
     }
 
@@ -880,7 +860,7 @@ impl<'a> ClauseGraphView<'a> {
                 positions: Arc::new([]),
             });
         };
-        budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })?;
+        super::traversal::admit_bytes(&budget, (bytes) as u128)?;
         let mut slots = Vec::new();
         if slots
             .try_reserve_exact(positions.positions().len())
@@ -891,7 +871,7 @@ impl<'a> ClauseGraphView<'a> {
             });
         }
         for position in positions.positions() {
-            budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+            super::traversal::poll(&budget)?;
             let slot = match position.member_type() {
                 Some(CheckedMemberType::Boolean) => TuplePosition::Boolean,
                 Some(CheckedMemberType::IntRange { lower, upper }) if lower <= upper => {
@@ -913,16 +893,13 @@ impl<'a> ClauseGraphView<'a> {
                 }
                 None => TuplePosition::Unsupported("tuple_position_unmapped".to_owned()),
             };
-            budget.charge(CheckedTraversalCharge::Storage {
-                footprint: CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: match &slot {
-                        TuplePosition::Unsupported(family) => family.len() as u128,
-                        _ => 0,
-                    },
-                },
-                locus,
-            })?;
+            super::traversal::admit_bytes(
+                &budget,
+                (match &slot {
+                    TuplePosition::Unsupported(family) => family.len() as u128,
+                    _ => 0,
+                }) as u128,
+            )?;
             slots.push(slot);
         }
         Ok(TupleShape {
@@ -950,13 +927,7 @@ impl<'a> ClauseGraphView<'a> {
             .saturating_mul(size_of::<TuplePosition>() as u128)
             .saturating_add(size_of::<TupleShape>() as u128)
             .saturating_add(member_bytes);
-        budget.charge(CheckedTraversalCharge::Storage {
-            footprint: CheckedTraversalFootprint {
-                logical_units: (shape.positions.len() as u128).saturating_add(1),
-                owned_bytes,
-            },
-            locus,
-        })?;
+        super::traversal::admit_bytes(&budget, owned_bytes)?;
         self.tuple_shapes
             .borrow_mut()
             .insert(declaration.clone(), shape.clone());
@@ -1064,19 +1035,15 @@ struct TupleProjectionCopies {
 }
 
 impl TupleProjectionCopies {
-    fn charge<B: CheckedTraversalBudget + ?Sized>(
+    fn admit<B: CheckedTraversalBudget + ?Sized>(
         &self,
         parameter_name_bytes: usize,
         budget: &mut B,
-        locus: NativeJoinLocus,
     ) -> Result<(), B::Error> {
         if self.count == 0 {
             return Ok(());
         }
-        budget.charge(CheckedTraversalCharge::Work {
-            units: self.count,
-            locus,
-        })?;
+        super::traversal::poll(&budget)?;
         // Before reading the clause body, reserve the two retained ClauseInputs and their
         // temporary copies for each selected tuple projection. The bound covers the parameter
         // name and selected decimal path in those inputs; the shared Arc layout itself is not
@@ -1092,13 +1059,7 @@ impl TupleProjectionCopies {
                     .and_then(|paths| bytes.checked_add(paths))
             })
             .unwrap_or(u128::MAX);
-        budget.charge(CheckedTraversalCharge::Storage {
-            footprint: CheckedTraversalFootprint {
-                logical_units: self.count.saturating_mul(8),
-                owned_bytes,
-            },
-            locus,
-        })
+        super::traversal::admit_bytes(&budget, owned_bytes)
     }
 }
 
@@ -1114,7 +1075,7 @@ fn count_tuple_option_projection_copies<B: CheckedTraversalBudget + ?Sized>(
     if depth > MAX_CONDITION_TERMS {
         return Ok(());
     }
-    budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+    super::traversal::poll(&budget)?;
     match term {
         CheckedTerm::Reference { target } => {
             if let Some(body) = package.term(target) {
@@ -1196,7 +1157,7 @@ fn prepare_tuple_projection_shapes<B: CheckedTraversalBudget + ?Sized>(
     if depth > MAX_CONDITION_TERMS {
         return Ok(());
     }
-    budget.charge(CheckedTraversalCharge::Work { units: 1, locus })?;
+    super::traversal::poll(&budget)?;
     match term {
         CheckedTerm::Reference { target } => {
             if let Some(body) = package.term(target) {

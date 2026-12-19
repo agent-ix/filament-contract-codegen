@@ -7,7 +7,7 @@ use filament_contract_model::{
     CheckedPackageEvidenceInsertionError, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult,
 };
-use filament_exact::{Cancel, CancelCause};
+use filament_exact::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
 use filament_semantic_value::declaration::TypeEnvironmentLimits;
 use fsl_foundation::source::SourceIdentity;
 use fsl_replay_base::bounds::ReplayLimits;
@@ -115,10 +115,10 @@ impl KaniReaderEvidence {
                         },
                     );
                 }
-                CheckedPackageV2ReadResult::HostAllocationFailed(cause) => {
-                    return Err(KaniHarnessInputRefusal::DependencyPackageAllocationFailed {
+                CheckedPackageV2ReadResult::Stopped(cause) => {
+                    return Err(KaniHarnessInputRefusal::DependencyPackageStopped {
                         identity: dependency.identity.clone(),
-                        cause: Box::new(cause),
+                        cause,
                     });
                 }
             };
@@ -290,6 +290,21 @@ impl KaniFunctionSource {
     }
 }
 
+/// The value limits a rebuilt generated function body runs under.
+pub const BODY_VALUE_LIMITS: ValueLimits = ValueLimits {
+    integer_bits: 65_536,
+    decimal_digits: 16_384,
+    scale_expansion: 4_096,
+    text_input_bytes: 1_048_576,
+    text_scalars: 1_048_576,
+    normalized_scalars: 4_194_304,
+    unit_edges: 1_024,
+    value_occurrences: 1_048_576,
+};
+
+/// Live storage bound of a rebuilt generated function body.
+pub const BODY_STORAGE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The two supported cancellation states and the caller's environment ceilings.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -323,7 +338,8 @@ impl KaniBodyResources {
             environment_limits: TypeEnvironmentLimits {
                 ancestor_steps: self.ancestor_steps,
             },
-            cancel,
+            bounds: Bounds::new(BODY_VALUE_LIMITS, cancel),
+            storage: StorageBudget::new(StorageClass::Workspace, BODY_STORAGE_BYTES),
         }
     }
 }
@@ -381,12 +397,12 @@ pub enum KaniHarnessInputRefusal {
         /// The strict reader's catalog error.
         cause: Box<filament_contract_model::CatalogReadError>,
     },
-    /// The host refused allocation during the dependency read.
-    DependencyPackageAllocationFailed {
+    /// The dependency read stopped without a verdict.
+    DependencyPackageStopped {
         /// Identity supplied by the caller for this dependency.
         identity: String,
-        /// The strict reader's host allocation failure.
-        cause: Box<filament_contract_model::CheckedPackageHostAllocationFailed>,
+        /// The strict reader's stop.
+        cause: filament_exact::Stop,
     },
     /// The source library inputs were refused by FSL.
     DependencyInput(Box<DependencyInputRefusal>),

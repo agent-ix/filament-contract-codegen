@@ -9,7 +9,7 @@
 use filament_contract_model::{
     ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
 };
-use filament_exact::Presence;
+use filament_exact::{Presence, ValueLimits};
 use fsl_replay_engine::application::NominalDeclaration;
 use ix_trace_rs::implements;
 
@@ -17,7 +17,7 @@ mod inputs;
 pub use inputs::{
     KaniBodyResources, KaniFunctionRequest, KaniFunctionSource, KaniHarnessInputRefusal,
     KaniLibraryDivision, KaniLibraryInput, KaniReaderDependency, KaniReaderEvidence,
-    KaniSourceUnit,
+    KaniSourceUnit, BODY_STORAGE_BYTES, BODY_VALUE_LIMITS,
 };
 
 use super::kani_descriptor::{node_key, value_type};
@@ -247,6 +247,23 @@ fn body_index(
         .ok_or(unsupported(KaniUnsupportedReason::SourceIndex))
 }
 
+/// The value limits of a rebuilt body as the field initializers of a `ValueLimits` literal.
+fn body_limit_fields() -> String {
+    let ValueLimits {
+        integer_bits,
+        decimal_digits,
+        scale_expansion,
+        text_input_bytes,
+        text_scalars,
+        normalized_scalars,
+        unit_edges,
+        value_occurrences,
+    } = BODY_VALUE_LIMITS;
+    format!(
+        "integer_bits: {integer_bits}, decimal_digits: {decimal_digits}, scale_expansion: {scale_expansion}, text_input_bytes: {text_input_bytes}, text_scalars: {text_scalars}, normalized_scalars: {normalized_scalars}, unit_edges: {unit_edges}, value_occurrences: {value_occurrences}"
+    )
+}
+
 /// Render the generation-time `Cancel` as a fresh `Cancel::new()`, cancelled with the same cause
 /// when it already is. A `Cancel::observing` link to a caller's cancel cannot be recovered from
 /// the value and is not rendered: the emitted source is then an uncancelled `Cancel::new()`, so
@@ -279,9 +296,9 @@ fn admitted_package(
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => Err(
             OracleGenerationError::KaniReaderCatalogUnavailable(Box::new(error)),
         ),
-        CheckedPackageV2ReadResult::HostAllocationFailed(error) => Err(
-            OracleGenerationError::KaniReaderHostAllocationFailed(Box::new(error)),
-        ),
+        CheckedPackageV2ReadResult::Stopped(stop) => {
+            Err(OracleGenerationError::KaniReaderStopped(stop))
+        }
     }
 }
 
@@ -387,7 +404,8 @@ pub fn generate_kani_function_harness(
 fn descriptor_resources() -> CheckedFunctionResources {{
     CheckedFunctionResources {{
         environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps} }},
-        cancel: {cancel},
+        bounds: exact::Bounds::new(exact::ValueLimits {{ {limits} }}, {cancel}),
+        storage: exact::StorageBudget::new(exact::StorageClass::Workspace, {storage_bytes}),
     }}
 }}
 
@@ -399,7 +417,8 @@ fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction
         {result},
         sv::location::ExpressionLocation::root({origin}),
         resources.environment_limits,
-        resources.cancel.clone(),
+        &resources.bounds,
+        &resources.storage,
     )
 }}
 
@@ -413,6 +432,8 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
         result = value_type(selection.signature().result())?,
         ancestor_steps = resources.ancestor_steps,
         cancel = cancel_source(resources.cancelled),
+        limits = body_limit_fields(),
+        storage_bytes = BODY_STORAGE_BYTES,
     );
 
     let subject = crate::core::provenance::node_subject(&request.function);
