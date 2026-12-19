@@ -37,10 +37,11 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, TuplePosition, TupleShape, option_payload,
-            option_payload_in, option_shape, read_clause, union_members, union_payload_scalar,
+            option_payload, option_payload_in, option_shape, read_clause, union_members,
+            union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
+            ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, TuplePosition, TupleShape,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS, OPTION_PRESENT,
+            OPTION_VALUE,
         },
     },
     kani::{
@@ -2556,12 +2557,10 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [
-                                CheckedTerm::Literal {
-                                    value_kind: LiteralKind::Integer,
-                                    ..
-                                },
-                            ] => true,
+                            [CheckedTerm::Literal {
+                                value_kind: LiteralKind::Integer,
+                                ..
+                            }] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -2673,13 +2672,16 @@ fn unsupported_condition_operator<'a>(
                         // the exact active declaration identities so `wrapper -> countdown`
                         // remains admissible while `countdown -> helper -> countdown` and
                         // nested or mutual recursion remain typed refusals.
-                        let active_recursive = current.functions.iter().rev().find(|(package, id)| {
-                            package == view.package().name()
-                                && matches!(
-                                    view.kind_in_exact(view.package(), id),
-                                    Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
-                                )
-                        });
+                        let active_recursive =
+                            current.functions.iter().rev().find(|(package, id)| {
+                                package == view.package().name()
+                                    && matches!(
+                                        view.kind_in_exact(view.package(), id),
+                                        Some(CheckedNodeKind::Function(
+                                            FunctionForm::RecursiveFunction
+                                        ))
+                                    )
+                            });
                         if active_recursive.is_some_and(|active| {
                             active != &function_identity
                                 || current.functions.last() != Some(&function_identity)
@@ -2887,11 +2889,11 @@ fn function_call_refusal(
         view.package().name(),
         arguments,
     )
-        .err()
-        .map(|refusal| ClauseRefusal::Function {
-            function_name: refusal.0,
-            reason: refusal.1,
-        })
+    .err()
+    .map(|refusal| ClauseRefusal::Function {
+        function_name: refusal.0,
+        reason: refusal.1,
+    })
 }
 
 fn require_evaluable_function(
@@ -3072,7 +3074,8 @@ fn recursive_argument_strictly_decreases(
             } if matches!(
                 operation.identity(),
                 Some("filament.op.numeric.convert" | "filament.op.numeric.narrow")
-            ) => {
+            ) =>
+            {
                 let [inner] = arguments.as_slice() else {
                     return false;
                 };
@@ -3121,11 +3124,9 @@ mod function_call_refusal_tests {
         visited: &mut BTreeSet<CheckedNodeId>,
     ) -> Option<&'a [CheckedTerm]> {
         match term {
-            CheckedTerm::Reference { target } if visited.insert(target.clone()) => {
-                package
-                    .term(target)
-                    .and_then(|term| recursive_call_arguments(package, term, function_id, visited))
-            }
+            CheckedTerm::Reference { target } if visited.insert(target.clone()) => package
+                .term(target)
+                .and_then(|term| recursive_call_arguments(package, term, function_id, visited)),
             CheckedTerm::Application {
                 operation,
                 arguments,
@@ -3140,9 +3141,9 @@ mod function_call_refusal_tests {
                     recursive_call_arguments(package, argument, function_id, visited)
                 })
             }
-            CheckedTerm::Aggregate { members, .. } => members.iter().find_map(|member| {
-                recursive_call_arguments(package, member, function_id, visited)
-            }),
+            CheckedTerm::Aggregate { members, .. } => members
+                .iter()
+                .find_map(|member| recursive_call_arguments(package, member, function_id, visited)),
             CheckedTerm::Binding { value, .. } => {
                 recursive_call_arguments(package, value, function_id, visited)
             }
@@ -3226,13 +3227,9 @@ mod function_call_refusal_tests {
         let body = package
             .term(&callable.body)
             .expect("the checked function body");
-        let arguments = recursive_call_arguments(
-            &package,
-            body,
-            &function.node_id,
-            &mut BTreeSet::new(),
-        )
-        .expect("the checked self-call with ordered arguments");
+        let arguments =
+            recursive_call_arguments(&package, body, &function.node_id, &mut BTreeSet::new())
+                .expect("the checked self-call with ordered arguments");
         assert!(recursive_argument_strictly_decreases(
             &package,
             &callable.parameters,
@@ -4731,7 +4728,11 @@ fn render_state_postcondition(
                 if !direct {
                     let bounds = format!("requires_{index}_bounds");
                     let storage = format!("requires_{index}_storage");
-                    body.push(binding(&bounds, Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS), false));
+                    body.push(binding(
+                        &bounds,
+                        Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+                        false,
+                    ));
                     body.push(binding(&storage, Init::ScalarStorage, false));
                     call_arguments.push(format!("&{bounds}"));
                     call_arguments.push(format!("&{storage}"));
@@ -6009,8 +6010,10 @@ mod machine_integer_exact_agreement_tests {
                         }
                         _ => filament_exact::BooleanConnective::Implies(left, right),
                     };
-                    let mut meter =
-                        filament_exact::Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, filament_exact::Cancel::new());
+                    let mut meter = filament_exact::Bounds::new(
+                        crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                        filament_exact::Cancel::new(),
+                    );
                     let exact = filament_exact::evaluate_boolean(connective, &meter);
                     assert_eq!(
                         exact,
@@ -6043,7 +6046,10 @@ mod machine_integer_exact_agreement_tests {
             "a wrong Boolean-not translation fails this generated-expression control"
         );
         for value in [false, true] {
-            let mut meter = filament_exact::Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, filament_exact::Cancel::new());
+            let mut meter = filament_exact::Bounds::new(
+                crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            );
             let exact = filament_exact::evaluate_boolean(
                 filament_exact::BooleanConnective::Not(value),
                 &meter,

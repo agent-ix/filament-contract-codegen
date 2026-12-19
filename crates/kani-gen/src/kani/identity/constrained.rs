@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Method identities sit below both generation and execution.
 use super::{ProofCeilings, SymbolicBounds};
-use crate::kani::abi::KaniUnwind;
 use crate::core::artifact::Artifact;
+use crate::kani::abi::KaniUnwind;
 use filament_contract_model::{CheckedNodeId, ContractSourceV1};
 use fsl_semantics::model::observation::SnapshotValue;
 use serde::{Serialize, Serializer};

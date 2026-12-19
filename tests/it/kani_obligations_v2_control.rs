@@ -9,9 +9,8 @@
 
 use filament_contract_codegen::{
     negotiate_kani_native_obligations, KaniInconclusiveReason, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
-    ObligationDisposition, ObligationItem, ProofCeilings, UnsupportedObligation,
-    V2ClauseControlReason,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition,
+    ObligationItem, ProofCeilings, UnsupportedObligation, V2ClauseControlReason,
 };
 use ix_trace_rs::trace;
 
@@ -1754,14 +1753,17 @@ fn tc_1456_function_call_checks_arguments_before_a_refusing_body() {
         .with_model_profile_declaration(REFUSING_DECLARATIONS);
     let (package, clause) = twin.emitted_package("OtherBelowLimit");
     let refusal = negotiate_package(&package, &clause);
-    assert!(matches!(
-        &refusal,
-        Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
-            function_name,
-            reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
-            ..
-        }) if function_name == "under"
-    ), "{refusal:?}");
+    assert!(
+        matches!(
+            &refusal,
+            Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
+                function_name,
+                reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
+                ..
+            }) if function_name == "under"
+        ),
+        "{refusal:?}"
+    );
 }
 
 #[test]
@@ -2050,14 +2052,17 @@ fn tc_1456_recursive_function_call_is_a_typed_name_refusal() {
         .with_model_profile_declaration(MUTUALLY_RECURSIVE_PREDICATES);
     let (package, clause) = twin.emitted_package("OtherBelowLimit");
     let refusal = negotiate_package(&package, &clause);
-    assert!(matches!(
-        &refusal,
-        Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
-            function_name,
-            reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
-            ..
-        }) if function_name == "under"
-    ), "{refusal:?}");
+    assert!(
+        matches!(
+            &refusal,
+            Err(UnsupportedObligation::V2ClauseFunctionNotSupported {
+                function_name,
+                reason: filament_contract_codegen::V2ClauseFunctionRefusalReason::Recursive,
+                ..
+            }) if function_name == "under"
+        ),
+        "{refusal:?}"
+    );
 }
 
 #[test]
@@ -2077,7 +2082,10 @@ fn tc_1456_nonrecursive_wrapper_can_call_bounded_recursive_function() {
         filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
     );
     assert!(harness.rust.contents.contains("fn __fsl_function_wrapper_"));
-    assert!(harness.rust.contents.contains("fn __fsl_function_countdown_"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("fn __fsl_function_countdown_"));
 }
 
 #[test]
@@ -2113,8 +2121,14 @@ fn tc_1456_bounded_recursive_function_derives_unwind_and_emits_descent_check() {
         harness.identity.unwind,
         filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
     );
-    assert!(harness.rust.contents.contains("decreases on every recursive edge"));
-    assert!(harness.rust.contents.contains("__fsl_recursive_arg_0 < __fsl_arg_0"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("decreases on every recursive edge"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("__fsl_recursive_arg_0 < __fsl_arg_0"));
 }
 
 #[test]

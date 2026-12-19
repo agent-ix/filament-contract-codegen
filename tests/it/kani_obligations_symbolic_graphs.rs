@@ -1204,7 +1204,10 @@ fn verified(label: &str, condition: &str, maximum: u64, path: &[usize]) {
     let evidence = run_graph_kani(&installation, &harness, label);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{label}");
     assert_eq!(evidence.exit_code, Some(0));
-    assert_eq!(evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+    assert_eq!(
+        evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+    );
 }
 
 /// Smoke run over a unique `{0,3}` end: the claim is a tautology, so `Verified` shows only that

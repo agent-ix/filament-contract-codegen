@@ -100,28 +100,30 @@ mod tests {
     #[test]
     fn runtime_boolean_outcome_uses_runtime_kernel_identity() {
         // Runtime and the native oracle use the same Exact provider revision in this cohort.
-        use filament_exact::{Meter, Outcome, ScalarLimits};
+        use filament_exact::{Bounds, Cancel, Outcome, StorageBudget, StorageClass, ValueLimits};
 
         fn accepts_kernel_outcome(_: Outcome<bool>) {}
 
-        let mut meter = Meter::new(ScalarLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
-        });
+        let bounds = Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            Cancel::new(),
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 16 * 1024 * 1024);
         let produced = filament_contract_runtime::scalar::evaluate_boolean_short_circuit(
             filament_contract_runtime::scalar::ShortCircuitConnective::And,
             true,
             || Outcome::Completed(true),
-            &mut meter,
+            &bounds,
+            &storage,
         );
         accepts_kernel_outcome(produced);
     }
@@ -212,9 +214,7 @@ mod tests {
         assert!(dev.contains(&format!(
             "filament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE}, features = [\"exact\"] }}"
         )));
-        assert!(dev.contains(&format!(
-            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
-        )));
+        assert!(dev.contains(&format!("filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}")));
         let production = oracle_crate_manifest("probe-crate");
         assert!(!production.contains("test-support"));
         assert!(!production.contains("[dev-dependencies]"));

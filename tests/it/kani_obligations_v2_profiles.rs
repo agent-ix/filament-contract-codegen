@@ -288,23 +288,35 @@ fn an_unadmitted_modulo_sibling_refuses_before_oracle_rendering() {
     .with_model_profile_declaration(UNDER_ONE_PREDICATE);
     let (outcome, post) = negotiate_postcondition(&twin);
     let records = outcome.records();
-    assert!(matches!(
-        &records[0].disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
-                operation_identity,
-                ..
-            }
-        } if operation_identity == "filament.op.integer.mod"
-    ), "{:?}", records[0].disposition);
+    assert!(
+        matches!(
+            &records[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
+                    operation_identity,
+                    ..
+                }
+            } if operation_identity == "filament.op.integer.mod"
+        ),
+        "{:?}",
+        records[0].disposition
+    );
     assert_eq!(records[1].kind, Some(ObligationKind::Postcondition));
-    assert!(matches!(
-        &records[1].disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseSiblingRequiresNotRendered { .. }
-        }
-    ), "{:?}", records[1].disposition);
-    let KaniObligationOutcome::Emitted { v2_clause_harnesses, .. } = outcome else {
+    assert!(
+        matches!(
+            &records[1].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::V2ClauseSiblingRequiresNotRendered { .. }
+            }
+        ),
+        "{:?}",
+        records[1].disposition
+    );
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
         panic!("the request is emitted");
     };
     assert!(v2_clause_harnesses

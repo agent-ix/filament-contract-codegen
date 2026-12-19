@@ -452,9 +452,9 @@ fn recognized_rust_toolchain(value: &str) -> bool {
             !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
         })
         && !target.is_empty()
-        && target.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-        })
+        && target
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 fn version_component<'a>(versions: &'a ToolVersionSet, component: &str) -> Option<&'a str> {
@@ -1387,7 +1387,9 @@ abstraction A using v {
             Instant::now,
         );
         assert!(result.record.is_none());
-        assert!(matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("final version probe")));
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("final version probe"))
+        );
         assert_eq!(version_probes, 2);
         let _ = fs::remove_file(path);
     }
@@ -2114,10 +2116,8 @@ abstraction A using v {
                     };
                     Ok((
                         Some(0),
-                        format!(
-                            "Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {toolchain}"
-                        )
-                        .into_bytes(),
+                        format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {toolchain}")
+                            .into_bytes(),
                         vec![],
                     ))
                 } else {
@@ -2611,13 +2611,11 @@ fn execute(
         },
         cancel,
     };
-    let run = run_bounded_process_with_env_removed(
-        request,
-        &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")],
-    )
-    .map_err(|error| VerusRunOutcome::Refused {
-        reason: format!("bounded process failed: {error}"),
-    })?;
+    let run =
+        run_bounded_process_with_env_removed(request, &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")])
+            .map_err(|error| VerusRunOutcome::Refused {
+                reason: format!("bounded process failed: {error}"),
+            })?;
     match run.outcome {
         ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),

@@ -476,13 +476,11 @@ fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> Unsupported
         ClauseRefusal::Operator {
             operation_identity,
             node: operator_node_id,
-        } => {
-            UnsupportedObligation::V2ClauseOperatorNotSupported {
-                node_id: root.clone(),
-                operator_node_id,
-                operation_identity,
-            }
-        }
+        } => UnsupportedObligation::V2ClauseOperatorNotSupported {
+            node_id: root.clone(),
+            operator_node_id,
+            operation_identity,
+        },
         ClauseRefusal::Control {
             reason,
             operation_identity,

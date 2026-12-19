@@ -32,7 +32,9 @@ fn outcome_mapping(
             };
             format!("rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &reference_bounds, &reference_storage)")
         }
-        ScalarOperation::Modulo => "rt::modulo(&a, &b, &domain, &reference_bounds, &reference_storage)".to_owned(),
+        ScalarOperation::Modulo => {
+            "rt::modulo(&a, &b, &domain, &reference_bounds, &reference_storage)".to_owned()
+        }
         _ => return Err(UnsupportedObligation::RenderFailed),
     };
     let (carrier, equal) = if native {

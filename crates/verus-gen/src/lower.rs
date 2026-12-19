@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_checked::{
-    CheckedNode,
     key::DeclarationKey,
     model::{observation::Observation, state_clause::CheckedStateClause},
     node::{Arithmetic, Connective, ConnectiveOrigin, NodeKind, OrderedKind},
+    CheckedNode,
 };
 use filament_exact::OrderingOperator;
 use filament_exact::{Identifier, Integer, Value, ValueType};

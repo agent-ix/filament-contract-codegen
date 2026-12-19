@@ -10,7 +10,7 @@
 
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
-    compare_native_enum, ComparisonOperator, EnumMember, EnumShape, IllTypedCause, Bounds, Cancel,
+    compare_native_enum, Bounds, Cancel, ComparisonOperator, EnumMember, EnumShape, IllTypedCause,
     NativeEnum, NativeEnumRefusal, Outcome,
 };
 use fsl_replay_spine::admitted::AdmittedContext;

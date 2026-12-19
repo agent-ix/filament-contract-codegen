@@ -396,10 +396,11 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         limits,
         &mut crate::test_output_owner(),
     );
-    assert!(matches!(
-        report.result(),
-        OperatorParityResult::Agrees { .. }
-    ), "unexpected operator parity result: {:?}", report.result());
+    assert!(
+        matches!(report.result(), OperatorParityResult::Agrees { .. }),
+        "unexpected operator parity result: {:?}",
+        report.result()
+    );
     let sent = ScalarSentRequest {
         wire: wire.clone(),
         claim: claim.clone(),

@@ -1390,7 +1390,10 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
             harness.identity.solver,
             filament_contract_codegen::KaniSolver::Cadical
         );
-        assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+        assert_eq!(
+            harness.identity.unwind,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+        );
         assert_eq!(harness.identity.field_name, "items");
         assert_eq!(harness.identity.minimum_length, 0);
         assert_eq!(harness.identity.maximum_length, 3);
@@ -3944,7 +3947,10 @@ fn tc_025_real_kani_collection_claim_verifies_and_mutated_claim_falsifies() {
     let healthy_evidence = run_collection_kani(&installation, &healthy_harness, "healthy");
     assert_eq!(healthy_evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(healthy_evidence.exit_code, Some(0));
-    assert_eq!(healthy_evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+    assert_eq!(
+        healthy_evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+    );
     assert_eq!(healthy_evidence.solver, healthy_harness.identity.solver);
     assert_native_collection_result(&healthy, &[1, 2], CollectionKind::Sequence, true);
 

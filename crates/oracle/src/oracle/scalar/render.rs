@@ -285,15 +285,15 @@ impl SourceBuilder {
                     BooleanOperator::Implies => (binary("bool"), "Implies(left, right)"),
                 };
                 let (parameters, call) = if *right_may_stop {
-                    let (decided, result) = match operator {
-                        BooleanOperator::And => ("!left", false),
-                        BooleanOperator::Or => ("left", true),
-                        BooleanOperator::Implies => ("!left", true),
+                    let connective = match operator {
+                        BooleanOperator::And => "And",
+                        BooleanOperator::Or => "Or",
+                        BooleanOperator::Implies => "Implies",
                         BooleanOperator::Not => return Err(OracleGenerationError::unknown_variant("BooleanOperator")),
                     };
                     (
                         vec![("left", "bool"), ("right", "impl FnOnce(&rt::Bounds, &rt::StorageBudget) -> rt::Outcome<bool>")],
-                        format!("if let Err(stop) = bounds.poll() {{\n        return Ok(rt::Outcome::Stopped(stop));\n    }}\n    if {decided} {{\n        return Ok(rt::evaluate_boolean(rt::BooleanConnective::Or({result}, false), bounds));\n    }}\n    let right = right(bounds, storage);\n    Ok(match right {{\n        rt::Outcome::Completed(value) => rt::evaluate_boolean(rt::BooleanConnective::Or(value, false), bounds),\n        rt::Outcome::Stopped(stop) => rt::Outcome::Stopped(stop),\n    }})"),
+                        format!("Ok(filament_contract_runtime::scalar::evaluate_boolean_short_circuit(filament_contract_runtime::scalar::ShortCircuitConnective::{connective}, left, || right(bounds, storage), bounds, storage))"),
                     )
                 } else {
                     (parameters, format!("Ok(rt::evaluate_boolean(rt::BooleanConnective::{connective}, bounds))"))
@@ -915,7 +915,7 @@ pub(super) fn scalar_coverage_regions<'a>(
                 .take_while(|(_, line)| !line.starts_with('}'))
                 .find(|(_, line)| {
                     if *right_may_stop {
-                        line.trim() == "let right = right(bounds, storage);"
+                        line.contains("|| right(bounds, storage)")
                     } else {
                         line.contains("rt::evaluate_boolean")
                             && line.contains("Implies")

@@ -1210,7 +1210,10 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
     let [harness] = v2_clause_harnesses.as_slice() else {
         panic!("one original native clause harness");
     };
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+    );
     assert_eq!(
         harness.identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1423,7 +1426,10 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
     assert_eq!(harness.identity.kind, ObligationKind::Postcondition);
     assert_eq!(harness.identity.arguments[0].minimum, 0);
     assert_eq!(harness.identity.arguments[0].maximum, 1000);
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+    );
     assert_eq!(
         harness.identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -6310,16 +6316,19 @@ fn tc_035_the_frame_identity_names_none_of_the_harness_members() {
             "subject path",
             Box::new(|h| h.subject_path = "crate::other::operate".to_owned()),
         ),
-        ("unwind", Box::new(|h| {
-            h.unwind = match h.unwind {
-                filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound) => {
-                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound + 3)
-                }
-                filament_contract_codegen::kani::abi::KaniUnwind::ToolchainDefault => {
-                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
-                }
-            };
-        })),
+        (
+            "unwind",
+            Box::new(|h| {
+                h.unwind = match h.unwind {
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound) => {
+                        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound + 3)
+                    }
+                    filament_contract_codegen::kani::abi::KaniUnwind::ToolchainDefault => {
+                        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+                    }
+                };
+            }),
+        ),
         (
             "options",
             Box::new(|h| h.options.push("--extra".to_owned())),
@@ -7959,7 +7968,10 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     assert!(expected.contains(&harness.rust.contents));
     assert!(expected.contains(capture_recipe::subject_source()));
     assert_eq!(harness.identity.ceilings, SMALL_FRAME_CEILINGS);
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
     assert!(
         matches!(forbidden.replay().unwrap().result(), ReplayResult::Witness(arm)
         if arm.settlement() == WitnessSettlement::ReproducedWithEvaluatedWitness)
@@ -8332,10 +8344,7 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     let repeated = generate(3);
     assert_eq!(first.rust.contents, repeated.rust.contents);
     assert_eq!(first.record.contents, repeated.record.contents);
-    assert_ne!(
-        first.record.contents,
-        generate(4).record.contents
-    );
+    assert_ne!(first.record.contents, generate(4).record.contents);
     assert!(first.rust.contents.contains(&oracle.source));
     assert_eq!(
         first.identity.native_integer_selection,

@@ -631,8 +631,10 @@ impl KaniHarnessReport {
     /// Whether a loop or recursive-call unwinding assertion failed.
     pub fn failed_unwinding(&self) -> bool {
         self.count(|check| {
-            matches!(check.class, KaniCheckClass::Unwind | KaniCheckClass::RecursionUnwind)
-                && check.status == KaniCheckStatus::Failure
+            matches!(
+                check.class,
+                KaniCheckClass::Unwind | KaniCheckClass::RecursionUnwind
+            ) && check.status == KaniCheckStatus::Failure
         }) > 0
     }
 

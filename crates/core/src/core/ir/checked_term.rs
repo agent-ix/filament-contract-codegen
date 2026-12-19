@@ -4,7 +4,7 @@
 //! Shared typed walkers over admitted checked terms.
 
 use filament_contract_model::{ApplicationOperator, CheckedNodeId, CheckedTerm, LiteralKind};
-use filament_exact::Integer;
+use filament_exact::{Bounds, Cancel, Integer, StorageBudget, StorageClass, ValueLimits};
 
 /// The node named by a checked reference term.
 pub fn reference(term: &CheckedTerm) -> Option<&CheckedNodeId> {
@@ -78,11 +78,41 @@ pub fn literal(term: &CheckedTerm, kind: LiteralKind) -> Option<&str> {
     }
 }
 
+/// Limits for reading admitted literal spellings at generation time. The generator has no
+/// caller-supplied execution context; a spelling beyond these limits is unreadable.
+const READER_LIMITS: ValueLimits = ValueLimits {
+    integer_bits: 1 << 20,
+    decimal_digits: 1 << 20,
+    scale_expansion: 1 << 20,
+    text_input_bytes: 1 << 20,
+    text_scalars: 1 << 20,
+    normalized_scalars: 1 << 20,
+    unit_edges: 1 << 10,
+    value_occurrences: 1 << 20,
+};
+const READER_STORAGE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Run `read` under the generation-time reader bounds. No cancellation is observable here.
+pub fn with_reader_bounds<R>(read: impl FnOnce(&Bounds, &StorageBudget) -> R) -> R {
+    let bounds = Bounds::new(READER_LIMITS, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, READER_STORAGE_BYTES);
+    read(&bounds, &storage)
+}
+
 /// The same canonical arbitrary-precision integer accepted by the scalar bound reader.
 pub fn literal_integer(term: &CheckedTerm) -> Option<Integer> {
     let spelling = literal(term, LiteralKind::Integer)?;
-    let value: Integer = spelling.parse().ok()?;
-    (value.to_string() == spelling).then_some(value)
+    with_reader_bounds(|bounds, storage| Integer::parse_canonical(spelling, bounds, storage).ok())
+}
+
+/// The canonical spelling of an integer under the reader bounds.
+pub fn integer_spelling(value: &Integer) -> Option<String> {
+    with_reader_bounds(|bounds, storage| {
+        value
+            .to_decimal_text(bounds, storage)
+            .ok()
+            .map(|text| text.as_str().to_owned())
+    })
 }
 
 /// A canonical integer literal whose value fits the cardinality counter.

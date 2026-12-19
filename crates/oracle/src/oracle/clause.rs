@@ -1683,7 +1683,9 @@ fn child_call(
             }
         })
         .collect::<String>();
-    Ok(format!("value_{child}({arguments}{binders}bounds, storage)"))
+    Ok(format!(
+        "value_{child}({arguments}{binders}bounds, storage)"
+    ))
 }
 
 #[implements("FR-015-AC-182")]
@@ -2225,7 +2227,10 @@ mod tests {
         };
         let rendered_let = render(root);
         assert_eq!(rendered_let.matches("let bound_0 = value_").count(), 1);
-        assert!(rendered_let.contains("&bound_0, bounds, storage)"), "{rendered_let}");
+        assert!(
+            rendered_let.contains("&bound_0, bounds, storage)"),
+            "{rendered_let}"
+        );
         let rendered_if = render(root - 1);
         assert_eq!(
             rendered_if.matches("value_").count(),

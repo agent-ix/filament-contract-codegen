@@ -338,7 +338,9 @@ pub(super) fn render(
         .operation_identities
         .is_empty()
     {
-        source.push_str("assert!(evaluate_safety(&state, &bounds, &storage), \"safety violation\");\n");
+        source.push_str(
+            "assert!(evaluate_safety(&state, &bounds, &storage), \"safety violation\");\n",
+        );
     } else {
         let completed = if prepared.safety.oracle.native_integer_selection.is_some() {
             "Ok(value) => assert!(value, \"safety violation\"),"
@@ -354,7 +356,9 @@ pub(super) fn render(
     }
     if let Some(constraint) = &prepared.constraint {
         if constraint.oracle.descriptor.operation_identities.is_empty() {
-            source.push_str("if !evaluate_constraint(&state, &bounds, &storage) { boundary = true; break; }\n");
+            source.push_str(
+                "if !evaluate_constraint(&state, &bounds, &storage) { boundary = true; break; }\n",
+            );
         } else {
             writeln!(
                 source,

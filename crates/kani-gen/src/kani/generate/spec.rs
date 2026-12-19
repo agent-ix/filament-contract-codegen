@@ -1583,9 +1583,7 @@ impl HarnessSpec {
             }
             KaniUnwind::ToolchainDefault => true,
         };
-        if !unwind_valid
-            || conditions.preconditions.len() != identity.operations.len()
-        {
+        if !unwind_valid || conditions.preconditions.len() != identity.operations.len() {
             return Err(HarnessSpecError::InvalidDomain);
         }
         let path = HarnessPath {

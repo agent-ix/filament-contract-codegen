@@ -399,8 +399,8 @@ pub fn serialize_traversal_budget<S: Serializer>(
     error: &CheckedTraversalBudgetError,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
     use serde::ser::SerializeStruct;
+    use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
 
     let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
     match error {

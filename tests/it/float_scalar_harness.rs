@@ -1960,7 +1960,10 @@ fn the_identity_records_the_operation_bindings_options_and_dependency_cohort() {
             "regular".to_owned(),
         ]
     );
-    assert_eq!(id.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2));
+    assert_eq!(
+        id.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2)
+    );
     assert_eq!(id.oracle_symbol, "filament_exact::compare_native_float");
     assert!(
         manifest.contents.contains("filament-exact"),
@@ -2249,7 +2252,10 @@ fn kani_the_run_evidence_records_every_option_and_no_tool_version() {
         ["-Z", "unstable-options", "--export-json"]
     );
     assert_eq!(evidence.arguments.len(), options + 5);
-    assert_eq!(evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2));
+    assert_eq!(
+        evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2)
+    );
     assert_eq!(evidence.solver, harness.identity.solver);
     assert_eq!(evidence.ceilings, harness.identity.ceilings);
     assert_eq!(

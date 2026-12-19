@@ -74,18 +74,18 @@ mod guard;
 
 use super::clause::value;
 use crate::kani::generate::graph::{
-    GraphRefusal, LoweredGraph, graph_kind, lower_graph, refusal as graph_refusal,
-    render_graph_with_context,
+    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
+    LoweredGraph,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError, CheckedTraversalFootprint,
-    ContractPackageV1, ContractSourceV1, StateClauseKind, compare_checked_node_ids,
+    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
+    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
+    CheckedTraversalFootprint, ContractPackageV1, ContractSourceV1, StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -105,30 +105,30 @@ use crate::{
     core::naming::unique_names,
     core::requirement::{RequirementGuard, RequirementOccurrence},
     kani::census::{
-        ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-        normalize_dependencies,
+        normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
+        ProofDependencyState,
     },
     kani::generate::clause::{
-        ClauseLoweringError, LoweredV2Clause, lower as lower_v2_clause,
-        render_clause_with_context as render_v2_clause_with_context,
+        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
+        ClauseLoweringError, LoweredV2Clause,
     },
     kani::generate::collection::{
-        CollectionDomainRefusal, CollectionGraph, LoweredCollectionClaim,
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
         preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context,
+        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
+        LoweredCollectionClaim,
     },
-    kani::generate::frame::{StateFrameRequest, generate_state_frame_role_with_context},
+    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
-        CollectionUnsupportedReason, InvalidObligationItem, InvariantConstraintSelectionReason,
-        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
-        KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ObligationDisposition,
-        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, state_frame_disposition,
+        state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
+        InvariantConstraintSelectionReason, InvariantOperationLinkReason, KaniObligationError,
+        KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
+        ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
+        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::scalar::{
-        LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
-        render_scalar, scalar_stem, unsatisfiable,
+        derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
+        LoweredScalarClaim, ScalarLoweringRefusal,
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
@@ -137,7 +137,7 @@ use crate::{
     oracle::checked_graph::CheckedGraph,
     oracle::claim::{ClaimDisposition, ClaimMap, UpstreamBlocker},
     oracle::scalar::{
-        ExactScalarClaim, ExactScalarRefusal, OperationProvenance, lower::operand_ranges,
+        lower::operand_ranges, ExactScalarClaim, ExactScalarRefusal, OperationProvenance,
     },
 };
 
@@ -2353,10 +2353,10 @@ fn classify_v2_clause<'a>(
                             match lower_collection_operation(
                                 {
                                     if collection.is_none() {
-                                        *collection = Some(CollectionGraph::try_new(
-                                            package,
-                                            |form| index_entry(context, index, form, 1),
-                                        )?);
+                                        *collection =
+                                            Some(CollectionGraph::try_new(package, |form| {
+                                                index_entry(context, index, form, 1)
+                                            })?);
                                     }
                                     collection.as_ref().expect("collection view initialized")
                                 },
@@ -2398,16 +2398,12 @@ fn classify_v2_clause<'a>(
         outcome = match selection {
             Err(reason) => Outcome::Unsupported(reason),
             Ok(selection) => {
-                let occurrence_selected = sources
-                    .get(clause)
-                    .into_iter()
-                    .flatten()
-                    .any(|entry| {
-                        let entry = *entry;
-                        entry.node_id == claim.record.occurrence.node_id
-                            && entry.role == claim.record.occurrence.role
-                            && entry.ordinal == claim.record.occurrence.ordinal
-                    });
+                let occurrence_selected = sources.get(clause).into_iter().flatten().any(|entry| {
+                    let entry = *entry;
+                    entry.node_id == claim.record.occurrence.node_id
+                        && entry.role == claim.record.occurrence.role
+                        && entry.ordinal == claim.record.occurrence.ordinal
+                });
                 let mismatch = if !occurrence_selected {
                     Some(V2ClauseClaimField::Occurrence)
                 } else {
@@ -3292,12 +3288,10 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("::filament_user_crate::Ledger { cents:")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("::filament_user_crate::Ledger { cents:"));
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
@@ -3306,12 +3300,10 @@ abstraction Bindings using link {
             "{}",
             harness.rust.contents
         );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("i128::from(linked_state.cents)")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("i128::from(linked_state.cents)"));
         let missing = generate(None);
         assert!(matches!(
             &missing.records()[1].disposition,

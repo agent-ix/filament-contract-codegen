@@ -530,9 +530,7 @@ pub(super) mod tests {
             .and_then(|literal| literal.strip_suffix("}, rt::Cancel::new());\n"))
             .expect("bounds declaration");
         let expected: Vec<_> = scalar_limit_fields(&limits)
-            .map(|(name, value)| {
-                format!("{name}: {value},")
-            })
+            .map(|(name, value)| format!("{name}: {value},"))
             .collect();
         assert_eq!(fields.lines().collect::<Vec<_>>(), expected);
     }

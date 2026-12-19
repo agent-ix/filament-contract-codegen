@@ -352,7 +352,10 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
         }
     );
     assert_eq!(harness.identity.clause, clause);
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+    );
     assert_eq!(harness.identity.solver, KaniSolver::Cadical);
     assert_eq!(
         harness.identity.ceilings.memory_bytes.get(),

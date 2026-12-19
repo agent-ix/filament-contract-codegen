@@ -588,12 +588,10 @@ impl<'a> ClauseGraphView<'a> {
                     .node_in_exact(package, target)
                     .is_some_and(|operand| integer(&operand.semantic_type)),
                 [CheckedTerm::Application { result_type, .. }] => integer(result_type),
-                [
-                    CheckedTerm::Literal {
-                        value_kind: LiteralKind::Integer,
-                        ..
-                    },
-                ] => true,
+                [CheckedTerm::Literal {
+                    value_kind: LiteralKind::Integer,
+                    ..
+                }] => true,
                 _ => false,
             }
     }

@@ -401,8 +401,8 @@ fn boolean_implies_scalar_with_unwind(
     filament_contract_codegen::Artifact,
 ) {
     let package = package::derivation_package().admit();
-    let node = package::fixture_ids_for(&package)
-        .resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
+    let node =
+        package::fixture_ids_for(&package).resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
     let (mut harnesses, manifest, _) =
         boolean_implies_scalars_with_unwind_from(package, std::slice::from_ref(&node), unwind);
     (harnesses.remove(0), manifest)
@@ -548,9 +548,11 @@ fn default_unwind_verifies_loop_free_rule() {
 
     let (harness, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
     assert_eq!(harness.identity.unwind, KaniUnwind::ToolchainDefault);
-    assert!(!harness.identity.options.iter().any(|argument| {
-        argument == "--unwind" || argument == "--default-unwind"
-    }));
+    assert!(!harness
+        .identity
+        .options
+        .iter()
+        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
     assert!(!harness.rust.contents.contains("kani::unwind"));
     let verified = run_scalar_under_real_kani("toolchain-default-loop-free", &harness, &manifest);
     assert_eq!(verified.outcome, KaniRunOutcome::Verified, "{verified:?}");
@@ -570,10 +572,14 @@ fn default_unwind_user_loop_times_out_inconclusive() {
     assert!(looping.rust.contents.contains(source_call));
     looping.rust.contents = format!(
         "pub fn unbounded_user_function() -> bool {{ loop {{}} }}\n{}",
-        looping.rust.contents.replace(source_call, "let subject = crate::unbounded_user_function();")
+        looping.rust.contents.replace(
+            source_call,
+            "let subject = crate::unbounded_user_function();"
+        )
     );
     looping.identity.ceilings.wall_clock = Duration::from_secs(2);
-    let timed_out = run_scalar_under_real_kani("toolchain-default-unbounded-loop", &looping, &manifest);
+    let timed_out =
+        run_scalar_under_real_kani("toolchain-default-unbounded-loop", &looping, &manifest);
     assert_eq!(
         timed_out.outcome,
         KaniRunOutcome::Inconclusive {
@@ -581,12 +587,16 @@ fn default_unwind_user_loop_times_out_inconclusive() {
         },
         "the configured wall-clock limit must stop the unbounded user loop: {timed_out:?}"
     );
-    assert!(timed_out.exit_code.is_none(), "timed process has no exit code");
+    assert!(
+        timed_out.exit_code.is_none(),
+        "timed process has no exit code"
+    );
     assert_eq!(timed_out.ceilings.wall_clock, Duration::from_secs(2));
     assert_eq!(timed_out.unwind, KaniUnwind::ToolchainDefault);
-    assert!(!timed_out.arguments.iter().any(|argument| {
-        argument == "--unwind" || argument == "--default-unwind"
-    }));
+    assert!(!timed_out
+        .arguments
+        .iter()
+        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
     assert_ne!(timed_out.outcome, KaniRunOutcome::Verified);
 }
 
@@ -742,7 +752,10 @@ fn tc_025_symbolic_bounds_equal_ir_domains_and_every_option_is_identity() {
     let identity = &scalar_harnesses[0].identity;
     assert_eq!(identity.operation_identity, "filament.op.integer.add");
     assert_eq!(identity.solver, KaniSolver::Cadical);
-    assert_eq!(identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4));
+    assert_eq!(
+        identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
     assert_eq!(
         identity.ceilings,
         request(&items, "crate::subject").ceilings
@@ -1950,9 +1963,7 @@ fn tc_025_every_item_is_accounted_before_any_harness_is_exposed() {
         (
             &items[..],
             "crate::withdraw",
-            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(
-                MAX_OBLIGATION_UNWIND + 1,
-            ),
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(MAX_OBLIGATION_UNWIND + 1),
             KaniObligationError::InvalidUnwind {
                 unwind: MAX_OBLIGATION_UNWIND + 1,
             },
@@ -2525,7 +2536,10 @@ fn native_scalar_false_bound_control_keeps_original_draws() {
     assert_eq!(healthy.identity.arguments[0].maximum, 9);
     assert_eq!(healthy.identity.arguments[1].minimum, 1);
     assert_eq!(healthy.identity.arguments[1].maximum, 1);
-    assert_eq!(healthy.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
+    assert_eq!(
+        healthy.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+    );
     assert_eq!(healthy.identity.solver, KaniSolver::Cadical);
     assert_eq!(
         healthy.identity.ceilings.memory_bytes.get(),

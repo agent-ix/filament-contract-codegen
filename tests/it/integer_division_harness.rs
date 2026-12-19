@@ -1115,7 +1115,10 @@ fn the_harness_identity_records_node_operation_profile_route_ranges_and_backend_
     let identity = &harness.identity;
     assert_eq!(identity.node_id, node);
     assert_eq!(identity.operation_identity, "filament.op.integer.div");
-    assert_eq!(identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12));
+    assert_eq!(
+        identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12)
+    );
     assert_eq!(
         identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1284,7 +1287,10 @@ fn an_unsatisfied_cover_an_exhausted_unwind_a_timeout_and_no_verdict_never_verif
             }
         );
         // The evidence of a run records the full ordered backend arguments and the target.
-        assert_eq!(timed.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12));
+        assert_eq!(
+            timed.unwind,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12)
+        );
         assert!(timed
             .arguments
             .iter()

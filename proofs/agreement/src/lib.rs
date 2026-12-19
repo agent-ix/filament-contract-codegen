@@ -32,7 +32,9 @@ fn check(exact: Outcome<NativeInteger>, plain: i128, lo: i128, hi: i128) {
     let admitted = lo <= plain && plain <= hi;
     let agrees = match &*exact {
         Outcome::Completed(n) => admitted && n.value() == plain,
-        Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain { .. }))) => !admitted,
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain {
+            ..
+        }))) => !admitted,
         _ => false,
     };
     assert!(agrees, "machine agrees with Exact");

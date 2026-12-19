@@ -11,9 +11,9 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
     };
     use fsl_package::wire_id::WireGraph;
     use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, RunBinding};
-    use fsl_replay_clause::spine::clause::ClauseRunReport;
     use fsl_replay::SettlementBasis;
     use fsl_replay::{OccurrenceKey, Origin, Role};
+    use fsl_replay_clause::spine::clause::ClauseRunReport;
 
     let make_wire = |package_id, claim| {
         write_clause_run_result(&ClauseRunReport {

@@ -251,7 +251,11 @@ pub fn adapter_options(
     if uses_stubbing {
         options.extend(["-Z".to_owned(), "stubbing".to_owned()]);
     }
-    options.extend(["--harness".to_owned(), harness.to_owned(), "--exact".to_owned()]);
+    options.extend([
+        "--harness".to_owned(),
+        harness.to_owned(),
+        "--exact".to_owned(),
+    ]);
     if let KaniUnwind::Explicit(bound) = unwind {
         options.extend(["--unwind".to_owned(), bound.to_string()]);
     }
@@ -305,7 +309,9 @@ mod tests {
             false,
         );
         assert!(!default.iter().any(|argument| argument == "--unwind"));
-        assert!(!default.iter().any(|argument| argument == "--default-unwind"));
+        assert!(!default
+            .iter()
+            .any(|argument| argument == "--default-unwind"));
     }
 
     #[trace("FR-022-AC-31", "FR-833-AC-29")]
