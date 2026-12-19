@@ -3,6 +3,7 @@
 //! [`CompositeDeclaration`]s the item's environment constructor is emitted from.
 
 use super::admitted::CompositeBinding;
+use crate::core::ir::checked_term::Spelled;
 use filament_contract_model::CheckedNodeId;
 use filament_exact::{CollectionKind, NodeKey, Presence, ValueType};
 use filament_semantic_value::declaration::{CompositeDeclaration, CompositeShape};
@@ -106,8 +107,8 @@ pub(super) fn recorded_type(value: &ValueType) -> RecordedType {
         ValueType::Boolean => RecordedType::Boolean,
         ValueType::Integer => RecordedType::Integer,
         ValueType::Int(interval) => RecordedType::Int {
-            lower: interval.lower().to_string(),
-            upper: interval.upper().to_string(),
+            lower: Spelled(interval.lower()).to_string(),
+            upper: Spelled(interval.upper()).to_string(),
         },
         ValueType::Option(payload) => RecordedType::Option {
             payload: Box::new(recorded_type(payload)),

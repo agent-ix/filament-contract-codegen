@@ -40,7 +40,7 @@ use crate::core::contract_package::{
     ContractDriverResultSelection, ContractRequestPosition, PackageItem, PackageItems,
     PackageRequestError,
 };
-use crate::core::ir::checked_term::{aggregate_members, literal_integer};
+use crate::core::ir::checked_term::{aggregate_members, literal_integer, Spelled};
 use crate::core::ir::scalar as scalar_ir;
 use crate::core::ir::scalar_bounds::{
     read_decimal_range, read_float_rounding, read_integer_range, read_rational_range,
@@ -825,11 +825,12 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                     expected: ScalarForm::Integer,
                     found: graph.term(&node.node_id).and_then(literal_form),
                 })?;
-            let value = literal.to_string().parse::<BigInt>().map_err(|_| {
-                ExactScalarRefusal::InvalidBody {
+            let value = Spelled(&literal)
+                .to_string()
+                .parse::<BigInt>()
+                .map_err(|_| ExactScalarRefusal::InvalidBody {
                     body_node_id: node_id.clone(),
-                }
-            })?;
+                })?;
             (value.clone(), value)
         } else if let Some(typing) = graph.node(&node.semantic_type) {
             if is_bounded_domain(typing) {
@@ -843,12 +844,12 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                         body_node_id: typing.node_id.clone(),
                     })?;
                 (
-                    range.lower().to_string().parse().map_err(|_| {
+                    Spelled(range.lower()).to_string().parse().map_err(|_| {
                         ExactScalarRefusal::InvalidBody {
                             body_node_id: typing.node_id.clone(),
                         }
                     })?,
-                    range.upper().to_string().parse().map_err(|_| {
+                    Spelled(range.upper()).to_string().parse().map_err(|_| {
                         ExactScalarRefusal::InvalidBody {
                             body_node_id: typing.node_id.clone(),
                         }
@@ -906,11 +907,13 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                                 found: literal_form(arg),
                             }
                         })?;
-                        let value = literal.to_string().parse::<BigInt>().map_err(|_| {
-                            ExactScalarRefusal::InvalidBody {
-                                body_node_id: node_id.clone(),
-                            }
-                        })?;
+                        let value =
+                            Spelled(&literal)
+                                .to_string()
+                                .parse::<BigInt>()
+                                .map_err(|_| ExactScalarRefusal::InvalidBody {
+                                    body_node_id: node_id.clone(),
+                                })?;
                         check_operand_endpoint_bits(node_id, &value, &value)?;
                         ranges.push((value.clone(), value));
                         continue;
@@ -2313,8 +2316,8 @@ pub(super) fn operation_identity(
             };
             format!(
                 "decimal.{name} target=[{},{}] scale=[{},{}] rounding={}",
-                target.lower(),
-                target.upper(),
+                Spelled(target.lower()),
+                Spelled(target.upper()),
                 target.min_scale(),
                 target.max_scale(),
                 target.rounding().as_str()
@@ -2411,7 +2414,11 @@ fn integer_domain_identity(domain: &IntegerDomain) -> Result<String, OracleGener
 }
 
 fn interval_identity(interval: &IntegerInterval) -> String {
-    format!("[{},{}]", interval.lower(), interval.upper())
+    format!(
+        "[{},{}]",
+        Spelled(interval.lower()),
+        Spelled(interval.upper())
+    )
 }
 
 // ---------------------------------------------------------------------------

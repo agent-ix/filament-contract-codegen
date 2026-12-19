@@ -664,10 +664,9 @@ fn limits_and_cancel_sources_are_emitted_literally() {
         fixture.source.as_bytes(),
     );
     request.source.body_resources.ancestor_steps = 7;
-    request.source.body_resources.work_units = 11;
     let uncancelled = generate_kani_function_harness(&request).expect("generates");
     let kani = kani_items(library(&uncancelled));
-    assert!(kani.contains("TypeEnvironmentLimits{ancestor_steps:7,work_units:11}"));
+    assert!(kani.contains("TypeEnvironmentLimits{ancestor_steps:7}"));
     assert!(kani.contains("exact::Cancel::new()"));
     assert!(!kani.contains("exact::CancelCause"));
     request.source.body_resources.cancelled = Some(filament_exact::CancelCause::Deadline);

@@ -386,7 +386,7 @@ pub fn generate_kani_function_harness(
 #[cfg(any(kani, test))]
 fn descriptor_resources() -> CheckedFunctionResources {{
     CheckedFunctionResources {{
-        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
+        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps} }},
         cancel: {cancel},
     }}
 }}
@@ -412,7 +412,6 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
         parameters = types(selection.signature().parameters())?,
         result = value_type(selection.signature().result())?,
         ancestor_steps = resources.ancestor_steps,
-        work_units = resources.work_units,
         cancel = cancel_source(resources.cancelled),
     );
 

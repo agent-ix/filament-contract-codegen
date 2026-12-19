@@ -78,7 +78,7 @@ use crate::core::composite_authority::{
 use crate::core::contract_package::{
     ContractRequestPosition, PackageItem, PackageItems, PackageRequestError,
 };
-use crate::core::ir::checked_term::{aggregate_members, bound_members, literal_count};
+use crate::core::ir::checked_term::{aggregate_members, bound_members, literal_count, Spelled};
 use crate::core::ir::node_key::render_checked_node_id;
 use crate::core::ir::scalar_bounds::{
     read_decimal_range, read_integer_range, read_rational_range, read_text_bounds,
@@ -2570,16 +2570,16 @@ fn render_value_type(
 fn render_interval(interval: &IntegerInterval) -> String {
     format!(
         "rebuild_interval(\"{}\", \"{}\", bounds, storage)?",
-        interval.lower(),
-        interval.upper()
+        Spelled(interval.lower()),
+        Spelled(interval.upper())
     )
 }
 
 fn render_decimal_type(decimal: &DecimalType) -> Result<String, OracleGenerationError> {
     Ok(format!(
         "rebuild_decimal(\"{}\", \"{}\", {}, {}, {}, bounds, storage)?",
-        decimal.lower(),
-        decimal.upper(),
+        Spelled(decimal.lower()),
+        Spelled(decimal.upper()),
         decimal.min_scale(),
         decimal.max_scale(),
         rounding_path(decimal.rounding())?

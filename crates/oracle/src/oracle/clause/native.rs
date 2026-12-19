@@ -398,8 +398,8 @@ fn completed_interval(
 mod tests {
     use super::*;
     use filament_exact::{
-        evaluate_native_integer_arithmetic, Meter, NativeInteger, NativeIntegerOperands, Outcome,
-        Refusal, ScalarLimits,
+        evaluate_native_integer_arithmetic, Bounds, Cancel, NativeInteger, NativeIntegerOperands,
+        Outcome, Refusal, SemanticStop, Stop, StorageBudget, StorageClass, ValueLimits,
     };
     use ix_trace_rs::trace;
 
@@ -407,8 +407,8 @@ mod tests {
         NativeIntegerInterval::new(lower, upper).unwrap()
     }
 
-    fn limits() -> ScalarLimits {
-        ScalarLimits {
+    fn limits() -> ValueLimits {
+        ValueLimits {
             integer_bits: 10000,
             decimal_digits: 10000,
             scale_expansion: 10000,
@@ -417,9 +417,6 @@ mod tests {
             normalized_scalars: 10000,
             unit_edges: 10000,
             value_occurrences: 10000,
-            work_units: 10000,
-            result_units: 10000,
-            projection_bytes: u64::MAX,
         }
     }
 
@@ -450,27 +447,33 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut meter = Meter::new(limits());
+        let bounds = Bounds::new(limits(), Cancel::new());
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let stopped = evaluate_native_integer_arithmetic(
             add.admit(NativeIntegerOperands::Binary {
                 left: NativeInteger::new(maximum),
                 right: NativeInteger::new(1),
             })
             .unwrap(),
-            &mut meter,
+            &bounds,
+            &storage,
         );
         assert!(matches!(
             stopped,
-            Outcome::Refused(Refusal::IntegerOutOfDomain { .. })
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
+                Refusal::IntegerOutOfDomain { .. }
+            )))
         ));
-        let mut meter = Meter::new(limits());
+        let bounds = Bounds::new(limits(), Cancel::new());
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let Outcome::Completed(value) = evaluate_native_integer_arithmetic(
             add.admit(NativeIntegerOperands::Binary {
                 left: NativeInteger::new(maximum - 1),
                 right: NativeInteger::new(1),
             })
             .unwrap(),
-            &mut meter,
+            &bounds,
+            &storage,
         ) else {
             panic!("the original in-domain prefix completes");
         };
@@ -481,7 +484,8 @@ mod tests {
                     right: NativeInteger::new(0),
                 })
                 .unwrap(),
-            &mut meter,
+            &bounds,
+            &storage,
         );
         assert_eq!(outcome, Outcome::Completed(NativeInteger::new(0)));
     }

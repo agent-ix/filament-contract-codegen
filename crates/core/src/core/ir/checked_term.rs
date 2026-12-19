@@ -121,3 +121,15 @@ pub fn literal_count(term: &CheckedTerm) -> Option<u64> {
     let value: u64 = spelling.parse().ok()?;
     (value.to_string() == spelling).then_some(value)
 }
+
+/// Display adapter for an integer's canonical spelling, rendered under the reader bounds.
+/// Every integer reaching generation was admitted under the same bounds, so rendering
+/// does not stop; a stop surfaces as a formatting error rather than a wrong spelling.
+pub struct Spelled<'a>(pub &'a Integer);
+
+impl std::fmt::Display for Spelled<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = integer_spelling(self.0).ok_or(std::fmt::Error)?;
+        formatter.write_str(&text)
+    }
+}

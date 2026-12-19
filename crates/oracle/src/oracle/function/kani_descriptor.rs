@@ -6,6 +6,7 @@
 //! expression that rebuilds it through its genuine public constructors inside the
 //! proof. Rendering is iterative, so type and key depth do not use the call stack.
 
+use crate::core::ir::checked_term::Spelled;
 use filament_exact::{
     CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, DecimalType,
     EffectiveId, EnumShape, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, NodeKey,
@@ -87,7 +88,10 @@ pub(super) fn node_key(key: &NodeKey) -> Rendered {
 }
 
 fn integer(value: &Integer) -> String {
-    format!("rebuilt({:?}.parse::<exact::Integer>())", value.to_string())
+    format!(
+        "rebuilt({:?}.parse::<exact::Integer>())",
+        Spelled(value).to_string()
+    )
 }
 
 fn interval(value: &IntegerInterval) -> String {

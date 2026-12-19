@@ -1400,9 +1400,16 @@ fn lower_in(
             }
             let domain = match result_bound {
                 Some((lower, upper)) => {
-                    filament_exact::IntegerInterval::new((*lower).into(), (*upper).into())
-                        .map(IntegerDomain::Bounded)
-                        .map_err(|_| V2ClauseRefusal::UnsupportedCondition)?
+                    crate::core::ir::checked_term::with_reader_bounds(|bounds, storage| {
+                        filament_exact::IntegerInterval::construct(
+                            (*lower).into(),
+                            (*upper).into(),
+                            bounds,
+                            storage,
+                        )
+                    })
+                    .map(IntegerDomain::Bounded)
+                    .map_err(|_| V2ClauseRefusal::UnsupportedCondition)?
                 }
                 None => IntegerDomain::Mathematical,
             };

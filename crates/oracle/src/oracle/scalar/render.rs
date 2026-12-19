@@ -12,6 +12,7 @@ use super::{
 use super::{ContractScalarError, ExactScalarOracles, ExactScalarPlan, EXACT_SCALAR_CRATE_NAME};
 use crate::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES};
 use crate::core::contract_package::ContractRequestPosition;
+use crate::core::ir::checked_term::{with_reader_bounds, Spelled};
 use crate::core::naming::unique_names;
 use crate::core::profile::oracle_crate_manifest;
 use crate::core::source_map::SourceProbe;
@@ -141,7 +142,9 @@ pub fn clause_scalar_operation(
         Family::IntegerModulo => {
             let domain = match result_bound {
                 Some((lower, upper)) => {
-                    IntegerDomain::Bounded(IntegerInterval::new(lower.into(), upper.into()).ok()?)
+                    IntegerDomain::Bounded(with_reader_bounds(|bounds, storage| {
+                        IntegerInterval::construct(lower.into(), upper.into(), bounds, storage).ok()
+                    })?)
                 }
                 None => IntegerDomain::Mathematical,
             };
@@ -150,7 +153,9 @@ pub fn clause_scalar_operation(
         Family::IntegerArithmetic(operator) => {
             let domain = match result_bound {
                 Some((lower, upper)) => {
-                    IntegerDomain::Bounded(IntegerInterval::new(lower.into(), upper.into()).ok()?)
+                    IntegerDomain::Bounded(with_reader_bounds(|bounds, storage| {
+                        IntegerInterval::construct(lower.into(), upper.into(), bounds, storage).ok()
+                    })?)
                 }
                 None => IntegerDomain::Mathematical,
             };
@@ -257,8 +262,8 @@ impl SourceBuilder {
         self.needs_integer = true;
         format!(
             "bounded!(rt::IntegerInterval::construct(bounded!(integer(\"{}\", bounds, storage)), bounded!(integer(\"{}\", bounds, storage)), bounds, storage))",
-            interval.lower(),
-            interval.upper()
+            Spelled(interval.lower()),
+            Spelled(interval.upper())
         )
     }
 
@@ -266,8 +271,8 @@ impl SourceBuilder {
         self.needs_integer = true;
         Ok(format!(
             "bounded!(rt::DecimalType::from_bounds(bounded!(integer(\"{}\", bounds, storage)), bounded!(integer(\"{}\", bounds, storage)), {}, {}, {}, bounds, storage)).map_err(OracleStop::IllTyped)?",
-            decimal.lower(),
-            decimal.upper(),
+            Spelled(decimal.lower()),
+            Spelled(decimal.upper()),
             decimal.min_scale(),
             decimal.max_scale(),
             rounding_path(decimal.rounding())?

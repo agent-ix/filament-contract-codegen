@@ -296,8 +296,6 @@ impl KaniFunctionSource {
 pub struct KaniBodyResources {
     /// The maximum nominal ancestor steps.
     pub ancestor_steps: u64,
-    /// The maximum environment work.
-    pub work_units: u64,
     /// A cancellation cause already present at the start of the request.
     #[serde(with = "cancel_cause")]
     pub cancelled: Option<CancelCause>,
@@ -308,7 +306,6 @@ impl Default for KaniBodyResources {
         let limits = TypeEnvironmentLimits::default();
         Self {
             ancestor_steps: limits.ancestor_steps,
-            work_units: limits.work_units,
             cancelled: None,
         }
     }
@@ -325,7 +322,6 @@ impl KaniBodyResources {
         CheckedFunctionResources {
             environment_limits: TypeEnvironmentLimits {
                 ancestor_steps: self.ancestor_steps,
-                work_units: self.work_units,
             },
             cancel,
         }

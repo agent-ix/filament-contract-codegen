@@ -41,12 +41,13 @@
 //! | `text_bounds` | minimum length, maximum length, profile |
 //!
 //! Generated functions call `filament-exact` scalar operators, `filament-semantic-value`
-//! quantity and enumeration operators, or Runtime Boolean operators with a caller-supplied `Meter`. Each
+//! quantity and enumeration operators, or Runtime Boolean operators with a caller-supplied `Bounds`. Each
 //! operator owns its charges; no amount is copied into the generated source.
 //! An item that fails any check receives a typed
 //! [`ExactScalarRefusal`] and contributes no code; its siblings are unaffected.
 
 use super::operator_catalog::IntegerOperator;
+use crate::core::ir::checked_term::Spelled;
 
 pub mod derive;
 pub mod lower;
@@ -755,9 +756,10 @@ impl DivisionClaim {
         Some(Self {
             profile,
             result: match domain {
-                IntegerDomain::Bounded(interval) => {
-                    Some((interval.lower().to_string(), interval.upper().to_string()))
-                }
+                IntegerDomain::Bounded(interval) => Some((
+                    Spelled(interval.lower()).to_string(),
+                    Spelled(interval.upper()).to_string(),
+                )),
                 IntegerDomain::Mathematical => None,
             },
         })
