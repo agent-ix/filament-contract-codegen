@@ -10,8 +10,8 @@ use crate::core::ir::checked_term::Spelled;
 use filament_exact::{
     CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, DecimalType,
     EffectiveId, EnumShape, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, NodeKey,
-    PathSegment, Quantity, QuantityCarrier, RationalDomain, RoundingMode, TextProfile, UnitId,
-    ValueType,
+    NodeKeyView, PathSegmentView, Quantity, QuantityCarrier, RationalDomain, RoundingMode,
+    TextProfile, UnitId, ValueType,
 };
 
 use crate::oracle::claim::OracleGenerationError;
@@ -26,8 +26,8 @@ fn pop(rendered: &mut Vec<String>) -> Result<String, OracleGenerationError> {
 
 /// An expression rebuilding `key` through `NodeKey::new`, without recursion.
 pub(super) fn node_key(key: &NodeKey) -> Rendered {
-    enum Step {
-        Visit(NodeKey, bool),
+    enum Step<'a> {
+        Visit(NodeKeyView<'a>, bool),
         Text(String),
         Finish {
             package: String,
@@ -36,22 +36,23 @@ pub(super) fn node_key(key: &NodeKey) -> Rendered {
             root: bool,
         },
     }
-    let mut pending = vec![Step::Visit(key.clone(), true)];
+    let mut pending = vec![Step::Visit(key.view(), true)];
     let mut rendered: Vec<String> = Vec::new();
     while let Some(step) = pending.pop() {
         match step {
             Step::Visit(node, root) => {
-                let path = node.path();
+                let path: Vec<_> = node.path().collect();
+                let len = path.len();
                 pending.push(Step::Finish {
                     package: node.package().to_owned(),
                     ordinal: node.ordinal(),
-                    len: path.len(),
+                    len,
                     root,
                 });
                 for segment in path.into_iter().rev() {
                     match segment {
-                        PathSegment::Text(text) => pending.push(Step::Text(text)),
-                        PathSegment::Node(child) => pending.push(Step::Visit(child, false)),
+                        PathSegmentView::Text(text) => pending.push(Step::Text(text.to_owned())),
+                        PathSegmentView::Node(child) => pending.push(Step::Visit(child, false)),
                     }
                 }
             }
@@ -70,7 +71,9 @@ pub(super) fn node_key(key: &NodeKey) -> Rendered {
                     .ok_or(OracleGenerationError::InvalidPlanState)?;
                 let path = rendered.split_off(start).join(", ");
                 let expression =
-                    format!("rebuilt(exact::NodeKey::new({package:?}, vec![{path}], {ordinal}))");
+                    format!(
+                    "rebuilt(exact::NodeKey::construct({package:?}.to_owned(), vec![{path}], {ordinal}, bounds, storage))"
+                );
                 rendered.push(if root {
                     expression
                 } else {
@@ -89,14 +92,14 @@ pub(super) fn node_key(key: &NodeKey) -> Rendered {
 
 fn integer(value: &Integer) -> String {
     format!(
-        "rebuilt({:?}.parse::<exact::Integer>())",
+        "rebuilt(exact::Integer::parse_canonical({:?}, bounds, storage))",
         Spelled(value).to_string()
     )
 }
 
 fn interval(value: &IntegerInterval) -> String {
     format!(
-        "rebuilt(exact::IntegerInterval::new({}, {}))",
+        "rebuilt(exact::IntegerInterval::construct({}, {}, bounds, storage))",
         integer(value.lower()),
         integer(value.upper())
     )
@@ -104,7 +107,7 @@ fn interval(value: &IntegerInterval) -> String {
 
 fn rational_domain(value: &RationalDomain) -> String {
     format!(
-        "rebuilt(exact::RationalDomain::new({}, {}))",
+        "rebuilt(exact::RationalDomain::construct({}, {}, bounds, storage))",
         interval(value.numerator()),
         interval(value.denominator())
     )
@@ -123,14 +126,14 @@ fn rounding(mode: RoundingMode) -> Result<&'static str, OracleGenerationError> {
 
 fn unit(value: &UnitId) -> Rendered {
     match value {
-        UnitId::Declared(key) => Ok(format!("exact::UnitId::declared({})", node_key(key)?)),
+        UnitId::Declared(key) => Ok(format!("exact::UnitId::Declared({})", node_key(key)?)),
         UnitId::Compound(terms) => {
             let terms = terms
                 .iter()
                 .map(|(key, exponent)| Ok(format!("({}, {})", node_key(key)?, integer(exponent))))
                 .collect::<Result<Vec<_>, OracleGenerationError>>()?;
             Ok(format!(
-                "exact::UnitId::compound(vec![{}])",
+                "rebuilt(exact::UnitId::from_compound_terms(vec![{}], bounds, storage))",
                 terms.join(", ")
             ))
         }
@@ -139,7 +142,7 @@ fn unit(value: &UnitId) -> Rendered {
 
 fn quantity(value: &Quantity) -> Rendered {
     Ok(format!(
-        "exact::Quantity::new(rebuilt(exact::Rational::new({}, {})), {})",
+        "exact::Quantity::new(rebuilt(exact::Rational::from_parts(&{}, &{}, bounds, storage)), {})",
         integer(value.magnitude().numerator()),
         integer(value.magnitude().denominator()),
         unit(value.unit())?
@@ -194,10 +197,10 @@ fn width(value: IeeeWidth) -> &'static str {
 }
 
 fn effective_id(value: &EffectiveId) -> String {
-    let mut text = String::from("{ let id = None;");
+    let mut text = String::from("{ let mut id: Option<exact::EffectiveId> = None;");
     for original in value.owner_chain() {
         text.push_str(&format!(
-            " let id = Some(exact::EffectiveId::new(id, exact::OriginalDeclarationKey::new({:?}, {:?})));",
+            " id = Some(rebuilt(exact::EffectiveId::construct(id.as_ref(), rebuilt(exact::OriginalDeclarationKey::construct({:?}.to_owned(), {:?}.to_owned(), bounds, storage)), bounds, storage)));",
             original.package(),
             original.node()
         ));
@@ -211,14 +214,14 @@ fn enum_shape(shape: &EnumShape) -> Rendered {
         .variants()
         .map(|variant| {
             Ok(format!(
-                "rebuilt(exact::VariantId::new({}, {:?}))",
+                "rebuilt(exact::VariantId::construct({}, {:?}.to_owned(), bounds, storage))",
                 node_key(variant.owner())?,
                 variant.case()
             ))
         })
         .collect::<Result<Vec<_>, OracleGenerationError>>()?;
     Ok(format!(
-        "exact::EnumShape::new({}, vec![{}])",
+        "rebuilt(exact::EnumShape::construct({}, vec![{}], bounds, storage))",
         shape.is_ordered(),
         variants.join(", ")
     ))
@@ -251,7 +254,7 @@ fn carrier(value: &QuantityCarrier) -> Rendered {
 
 fn decimal_type(value: &DecimalType) -> Rendered {
     Ok(format!(
-        "rebuilt(exact::DecimalType::new({}, {}, {}, {}, {}))",
+        "rebuilt(rebuilt(exact::DecimalType::from_bounds({}, {}, {}, {}, {}, bounds, storage)))",
         integer(value.lower()),
         integer(value.upper()),
         value.min_scale(),
@@ -324,7 +327,7 @@ pub(super) fn value_type(value_type: &ValueType) -> Rendered {
                     pending.push(Step::Visit(map.key()));
                 }
                 ValueType::BoundedQuantity(bounded) => rendered.push(format!(
-                    "exact::ValueType::bounded_quantity(rebuilt(exact::BoundedQuantityType::new({}, {}, {})))",
+                    "rebuilt(exact::ValueType::bounded_quantity(rebuilt(exact::BoundedQuantityType::construct({}, {}, {}, bounds, storage)), bounds, storage))",
                     unit(bounded.unit())?,
                     optional_quantity(bounded.min())?,
                     optional_quantity(bounded.max())?
@@ -341,12 +344,12 @@ pub(super) fn value_type(value_type: &ValueType) -> Rendered {
             },
             Step::Option => {
                 let payload = pop(&mut rendered)?;
-                rendered.push(format!("exact::ValueType::option({payload})"));
+                rendered.push(format!("rebuilt(exact::ValueType::option({payload}, bounds, storage))"));
             }
             Step::Collection(collection) => {
                 let element = pop(&mut rendered)?;
                 rendered.push(format!(
-                    "exact::ValueType::collection(exact::CollectionType::new({}, {element}, {}))",
+                    "rebuilt(exact::ValueType::collection(exact::CollectionType::new({}, {element}, {}), bounds, storage))",
                     kind(collection.kind()),
                     bound(collection.bound())
                 ));
@@ -355,7 +358,7 @@ pub(super) fn value_type(value_type: &ValueType) -> Rendered {
                 let values = pop(&mut rendered)?;
                 let key = pop(&mut rendered)?;
                 rendered.push(format!(
-                    "exact::ValueType::map(rebuilt(exact::MapType::new({key}, {values}, {})))",
+                    "rebuilt(exact::ValueType::map(rebuilt(exact::MapType::new({key}, {values}, {})), bounds, storage))",
                     bound(map.bound())
                 ));
             }
@@ -379,7 +382,7 @@ fn float_type(value: FloatType) -> Rendered {
 
 fn carried_quantity(value: &CarriedQuantityType) -> Rendered {
     Ok(format!(
-        "exact::ValueType::carried_quantity(exact::CarriedQuantityType::new({}, {}))",
+        "rebuilt(exact::ValueType::carried_quantity(exact::CarriedQuantityType::new({}, {}), bounds, storage))",
         unit(value.unit())?,
         carrier(value.carrier())?
     ))

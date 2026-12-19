@@ -91,7 +91,7 @@ fn contains_composite_value_type(value_type: &filament_exact::ValueType) -> bool
     while let Some(value_type) = pending.pop() {
         match value_type {
             filament_exact::ValueType::Composite(_) => return true,
-            filament_exact::ValueType::Option(payload) => pending.push(payload),
+            filament_exact::ValueType::Option(payload) => pending.push(payload.payload()),
             filament_exact::ValueType::Collection(collection) => pending.push(collection.element()),
             filament_exact::ValueType::Map(map) => {
                 pending.push(map.key());
@@ -248,7 +248,7 @@ fn body_index(
 }
 
 /// The value limits of a rebuilt body as the field initializers of a `ValueLimits` literal.
-fn body_limit_fields() -> String {
+pub(in crate::oracle::function) fn body_limit_fields() -> String {
     let ValueLimits {
         integer_bits,
         decimal_digits,
@@ -411,14 +411,15 @@ fn descriptor_resources() -> CheckedFunctionResources {{
 
 #[cfg(any(kani, test))]
 fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
+    let (bounds, storage) = (&resources.bounds, &resources.storage);
     PreparedFunction::from_descriptors(
         vec![{declarations}],
         vec![{parameters}],
         {result},
         sv::location::ExpressionLocation::root({origin}),
         resources.environment_limits,
-        &resources.bounds,
-        &resources.storage,
+        bounds,
+        storage,
     )
 }}
 

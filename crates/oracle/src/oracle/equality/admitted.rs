@@ -390,7 +390,10 @@ pub fn owner_enum(
             .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
         let rank = u32::try_from(position)
             .map_err(|_| OwnerEnumRefusal::NotAdmitted("member rank exceeds u32".to_owned()))?;
-        members.push(filament_exact::EnumMember::new(value.variant(), rank));
+        members.push(
+            filament_exact::EnumMember::construct(value.variant(), rank, &bounds, &storage)
+                .map_err(stopped)?,
+        );
     }
     Ok(OwnerEnum {
         node: node.clone(),
