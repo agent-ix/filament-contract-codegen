@@ -5,8 +5,8 @@ use std::{fmt, fs, io, path::Path, process::Command, time::Instant};
 use filament_codegen_user_source::{PrivateTree, SnapshotCode, SnapshotError, verify_files};
 use filament_exact::Cancel;
 use filament_exact::{
-    ChargePoint, Incomplete, Integer, IntegerInterval, LimitKind, Outcome, Refusal, ScalarLimits,
-    Undefined,
+    Bounds, CancelCause, Integer, IntegerInterval, LimitKind, Needed, Outcome, PhysicalStop,
+    Refusal, SemanticStop, Stop, StorageBox, StorageBudget, StorageClass, Undefined, ValueLimits,
 };
 use ix_trace_rs::implements;
 use semver::Version;
@@ -59,7 +59,7 @@ pub struct KaniScalarNativeRequest<'a> {
     /// Concrete integer operands in the generated oracle's argument order.
     pub operands: &'a [i64],
     /// Limits retained by the admitted native request.
-    pub scalar_limits: ScalarLimits,
+    pub scalar_limits: ValueLimits,
     /// Caller-owned Cargo target root; execution files remain in a private snapshot.
     pub target_directory: &'a Path,
 }
@@ -85,7 +85,7 @@ pub struct KaniScalarNativeRequest<'a> {
 /// ```
 /// ```compile_fail,E0594
 /// use filament_contract_codegen::KaniScalarNativeReceipt;
-/// fn mutate(receipt: &mut KaniScalarNativeReceipt) { receipt.meter_observation().limits().work_units = 0; }
+/// fn mutate(receipt: &mut KaniScalarNativeReceipt) { receipt.bounds_observation().limits().integer_bits = 0; }
 /// ```
 /// ```compile_fail,E0277
 /// use filament_contract_codegen::KaniScalarNativeReceipt;
@@ -97,37 +97,30 @@ pub struct KaniScalarNativeReceipt {
     cleanup_diagnostic: Option<String>,
     harness_identity: crate::kani::identity::ScalarObligationIdentity,
     operands: Vec<i64>,
-    scalar_limits: ScalarLimits,
+    scalar_limits: ValueLimits,
     proof: KaniExecutionEvidence,
     native: Outcome<Integer>,
-    meter: NativeMeterObservation,
+    observation: NativeBoundsObservation,
 }
 
-/// Meter counters observed after the actual native oracle call.
+/// Value and storage bounds observed after the actual native oracle call.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeMeterObservation {
-    limits: ScalarLimits,
-    consumed: [u64; 11],
-    admitted_charges: Vec<ChargePoint>,
+pub struct NativeBoundsObservation {
+    limits: ValueLimits,
+    storage_bytes: u64,
 }
 
-impl NativeMeterObservation {
-    /// Actual configured limits decoded from the native meter.
+impl NativeBoundsObservation {
+    /// Configured value limits decoded from the native invocation.
     #[must_use]
-    pub const fn limits(&self) -> &ScalarLimits {
+    pub const fn limits(&self) -> &ValueLimits {
         &self.limits
     }
 
-    /// Per-counter amounts consumed in `ScalarLimitsV1` field order.
+    /// Configured live operation storage ceiling, in bytes.
     #[must_use]
-    pub const fn consumed(&self) -> &[u64; 11] {
-        &self.consumed
-    }
-
-    /// Named charges admitted by the runtime meter, in occurrence order.
-    #[must_use]
-    pub fn admitted_charges(&self) -> &[ChargePoint] {
-        &self.admitted_charges
+    pub const fn storage_bytes(&self) -> u64 {
+        self.storage_bytes
     }
 }
 
@@ -156,9 +149,9 @@ impl KaniScalarNativeReceipt {
         &self.operands
     }
 
-    /// Exact limits installed in the native meter.
+    /// Exact value limits installed in the native invocation.
     #[must_use]
-    pub const fn scalar_limits(&self) -> &ScalarLimits {
+    pub const fn scalar_limits(&self) -> &ValueLimits {
         &self.scalar_limits
     }
 
@@ -173,10 +166,10 @@ impl KaniScalarNativeReceipt {
         &self.native
     }
 
-    /// Runtime meter observation from the same native invocation.
+    /// Runtime bounds observation from the same native invocation.
     #[must_use]
-    pub const fn meter_observation(&self) -> &NativeMeterObservation {
-        &self.meter
+    pub const fn bounds_observation(&self) -> &NativeBoundsObservation {
+        &self.observation
     }
 }
 
@@ -482,7 +475,7 @@ pub fn execute_with_cleanup(
     }
     ensure_snapshot_matches(snapshot.path(), &entries)?;
 
-    let (native, meter) = execute_native(request, snapshot.path())?;
+    let (native, observation) = execute_native(request, snapshot.path())?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
 
     let cleanup_diagnostic = snapshot
@@ -497,7 +490,7 @@ pub fn execute_with_cleanup(
         scalar_limits: request.scalar_limits,
         proof: evidence,
         native,
-        meter,
+        observation,
     })
 }
 
@@ -598,7 +591,7 @@ fn validate_request(request: &KaniScalarNativeRequest<'_>) -> Result<(), KaniSca
             "selected oracle differs between harness and emitted package",
         ));
     }
-    if harness_oracle.sig.inputs.len() != identity.arguments.len() + 1 {
+    if harness_oracle.sig.inputs.len() != identity.arguments.len() + 2 {
         return Err(KaniScalarNativeError::InvalidRequest(
             "selected oracle arity differs from retained ordered operands",
         ));
@@ -615,14 +608,12 @@ fn validate_request(request: &KaniScalarNativeRequest<'_>) -> Result<(), KaniSca
             syn::FnArg::Receiver(_) => None,
         })
         .collect::<Vec<_>>();
-    if parameters.len() != identity.arguments.len() + 1
+    if parameters.len() != identity.arguments.len() + 2
         || parameters[..identity.arguments.len()]
             .iter()
             .zip(&identity.arguments)
             .any(|(parameter, argument)| parameter != &argument.identifier)
-        || parameters
-            .last()
-            .is_none_or(|parameter| parameter != "meter")
+        || parameters[identity.arguments.len()..] != ["bounds", "storage"]
     {
         return Err(KaniScalarNativeError::InvalidRequest(
             "selected oracle argument order differs from retained scalar identity",
@@ -767,7 +758,7 @@ fn capture_entries(
     Ok(entries)
 }
 
-fn limits_array(limits: ScalarLimits) -> [u64; 11] {
+fn limits_array(limits: ValueLimits) -> [u64; 8] {
     [
         limits.integer_bits,
         limits.decimal_digits,
@@ -777,9 +768,6 @@ fn limits_array(limits: ScalarLimits) -> [u64; 11] {
         limits.normalized_scalars,
         limits.unit_edges,
         limits.value_occurrences,
-        limits.work_units,
-        limits.result_units,
-        limits.projection_bytes,
     ]
 }
 
@@ -807,10 +795,10 @@ fn write_observer(
     };
     let stop_arms = match representation {
         ScalarIntegerRepresentation::General => {
-            "   Err(generated::OracleStop::IllTyped(_)) => println!(\"IR791_NATIVE_V1\\toracle_stop\\till_typed\"),\n   Err(generated::OracleStop::InvalidConstant) => println!(\"IR791_NATIVE_V1\\toracle_stop\\tinvalid_constant\"),\n   Err(generated::OracleStop::OperandWidth) => println!(\"IR791_NATIVE_V1\\toracle_stop\\toperand_width\"),"
+            "   Err(generated::OracleStop::IllTyped(_)) => println!(\"IR791_NATIVE_V2\\toracle_stop\\till_typed\"),\n   Err(generated::OracleStop::InvalidConstant) => println!(\"IR791_NATIVE_V2\\toracle_stop\\tinvalid_constant\"),\n   Err(generated::OracleStop::OperandWidth) => println!(\"IR791_NATIVE_V2\\toracle_stop\\toperand_width\"),"
         }
         ScalarIntegerRepresentation::Native => {
-            "   Err(generated::OracleStop::NativeAdmission(reason)) => { let _ = reason; println!(\"IR791_NATIVE_V1\\toracle_stop\\tnative_admission\"); },"
+            "   Err(generated::OracleStop::NativeAdmission(reason)) => { let _ = reason; println!(\"IR791_NATIVE_V2\\toracle_stop\\tnative_admission\"); },"
         }
     };
     let limits = [
@@ -822,9 +810,6 @@ fn write_observer(
         "normalized_scalars",
         "unit_edges",
         "value_occurrences",
-        "work_units",
-        "result_units",
-        "projection_bytes",
     ]
     .into_iter()
     .map(|field| format!(" {field}: next_u64(&mut arguments)?,"))
@@ -842,36 +827,64 @@ fn next_i64(arguments: &mut impl Iterator<Item = String>) -> Result<i64, Box<dyn
 fn next_u64(arguments: &mut impl Iterator<Item = String>) -> Result<u64, Box<dyn std::error::Error>> {{
  Ok(next_argument(arguments)?.parse()?)
 }}
+fn needed(value: rt::Needed) -> (&'static str, u64) {{
+ match value {{
+  rt::Needed::Exact(n) => ("exact", n),
+  rt::Needed::AtLeast(n) => ("at_least", n),
+  rt::Needed::Unrepresentable => ("unrepresentable", 0),
+ }}
+}}
+fn write_stop(stop: rt::Stop) {{
+ match stop {{
+  rt::Stop::ValueLimit {{ limit, bound, needed: size }} => {{
+   let (kind, amount) = needed(size);
+   println!("IR791_NATIVE_V2\tvalue_limit\t{{}}\t{{bound}}\t{{kind}}\t{{amount}}", limit.as_str());
+  }}
+  rt::Stop::Cancelled {{ cause }} => println!("IR791_NATIVE_V2\tcancelled\t{{}}", match cause {{ rt::CancelCause::Requested => "requested", rt::CancelCause::Deadline => "deadline" }}),
+  rt::Stop::Semantic(rt::SemanticStop::Undefined(reason)) => println!("IR791_NATIVE_V2\tundefined\t{{}}", match reason {{
+   rt::Undefined::DivisionByZero => "division_by_zero",
+   rt::Undefined::IeeeNotFinite => "ieee_not_finite",
+   rt::Undefined::EmptyReduction => "empty_reduction",
+   rt::Undefined::NoneValue => "none_value",
+  }}),
+  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V2\trefused\tinteger_out_of_domain\t{{}}\t{{}}", target.lower(), target.upper()),
+  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::DivisionOutOfDomain {{ domain, member }})) => println!("IR791_NATIVE_V2\trefused\tdivision_out_of_domain\t{{}}\t{{}}\t{{}}", domain.lower(), domain.upper(), match member {{ rt::DivisionMember::Quotient => "quotient", rt::DivisionMember::Remainder => "remainder" }}),
+  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::ModuloOutOfDomain {{ domain }})) => println!("IR791_NATIVE_V2\trefused\tmodulo_out_of_domain\t{{}}\t{{}}", domain.lower(), domain.upper()),
+  rt::Stop::Physical(rt::PhysicalStop::WorkspaceLimit {{ class, bound, requested }}) => {{
+   let (kind, amount) = needed(requested);
+   let class = match class {{ rt::StorageClass::Workspace => "workspace", rt::StorageClass::Builder => "builder", rt::StorageClass::Pending => "pending", rt::StorageClass::Retained => "retained", rt::StorageClass::Cache => "cache" }};
+   println!("IR791_NATIVE_V2\tworkspace_limit\t{{class}}\t{{bound}}\t{{kind}}\t{{amount}}");
+  }}
+  rt::Stop::Physical(rt::PhysicalStop::Allocation {{ requested_bytes }}) => println!("IR791_NATIVE_V2\tallocation\t{{requested_bytes}}"),
+  rt::Stop::Physical(rt::PhysicalStop::Capacity {{ requested }}) => {{
+   let (kind, amount) = needed(requested);
+   println!("IR791_NATIVE_V2\tcapacity\t{{kind}}\t{{amount}}");
+  }}
+  rt::Stop::Semantic(_) => println!("IR791_NATIVE_V2\tunsupported"),
+ }}
+}}
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
  let mut arguments = std::env::args().skip(1);
 {operand_bindings}
- let limits = rt::ScalarLimits {{
+ let limits = rt::ValueLimits {{
 {limits}
  }};
  if arguments.next().is_some() {{ return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "extra native request argument").into()); }}
- let mut meter = rt::Meter::new(limits);
- let result = generated::{}({}, &mut meter);
+ let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+ let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes});
+ let result = generated::{}({}, &bounds, &storage);
  match result {{
-   Ok(rt::Outcome::Completed(value)) => println!("IR791_NATIVE_V1\tcompleted\t{{}}", {completed_value}),
-   Ok(rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => println!("IR791_NATIVE_V1\tundefined\tdivision_by_zero"),
-   Ok(rt::Outcome::Undefined(rt::Undefined::IeeeNotFinite)) => println!("IR791_NATIVE_V1\tundefined\tieee_not_finite"),
-   Ok(rt::Outcome::Undefined(rt::Undefined::EmptyReduction)) => println!("IR791_NATIVE_V1\tundefined\tempty_reduction"),
-   Ok(rt::Outcome::Undefined(rt::Undefined::NoneValue)) => println!("IR791_NATIVE_V1\tundefined\tnone_value"),
-   Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V1\trefused\tinteger_out_of_domain\t{{}}\t{{}}", target.lower(), target.upper()),
-   Ok(rt::Outcome::Incomplete(value)) => println!("IR791_NATIVE_V1\tincomplete\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}", value.limit_kind.as_str(), value.limit, value.consumed, value.next_charge, value.charge_point.as_str()),
-   Ok(_) => println!("IR791_NATIVE_V1\tunsupported"),
+   Ok(rt::Outcome::Completed(value)) => println!("IR791_NATIVE_V2\tcompleted\t{{}}", {completed_value}),
+   Ok(rt::Outcome::Stopped(stop)) => write_stop(stop),
 {stop_arms}
  }}
- let used = meter.limits();
- println!("IR791_LIMITS_V1\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}", used.integer_bits, used.decimal_digits, used.scale_expansion, used.text_input_bytes, used.text_scalars, used.normalized_scalars, used.unit_edges, used.value_occurrences, used.work_units, used.result_units, used.projection_bytes);
- print!("IR791_METER_V1");
- for kind in rt::LimitKind::ALL {{ print!("\t{{}}", meter.consumed(kind)); }}
- for charge in meter.admitted_charges() {{ print!("\t{{}}", charge.point.as_str()); }}
- println!();
+ let used = bounds.limits();
+ println!("IR791_BOUNDS_V2\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}\t{{}}", used.integer_bits, used.decimal_digits, used.scale_expansion, used.text_input_bytes, used.text_scalars, used.normalized_scalars, used.unit_edges, used.value_occurrences, storage.bound());
  Ok(())
 }}
 "#,
         oracle_symbol, parameters,
+        storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
     );
     write_private(&root.join("src/bin/ir791_native.rs"), helper.as_bytes())?;
     write_private(
@@ -884,7 +897,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
 fn execute_native(
     request: &KaniScalarNativeRequest<'_>,
     root: &Path,
-) -> Result<(Outcome<Integer>, NativeMeterObservation), KaniScalarNativeError> {
+) -> Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError> {
     let mut command = Command::new(request.installation.scalar_native_launcher());
     let arguments = native_arguments(request.operands, request.scalar_limits);
     command.args(&arguments);
@@ -908,7 +921,7 @@ fn execute_native(
     decode_native_launch(result.outcome, request.scalar_limits)
 }
 
-fn native_arguments(operands: &[i64], limits: ScalarLimits) -> Vec<String> {
+fn native_arguments(operands: &[i64], limits: ValueLimits) -> Vec<String> {
     let mut arguments = vec![
         "run".to_owned(),
         "--quiet".to_owned(),
@@ -926,8 +939,8 @@ fn native_arguments(operands: &[i64], limits: ScalarLimits) -> Vec<String> {
 
 fn decode_native_launch(
     outcome: LaunchOutcome,
-    limits: ScalarLimits,
-) -> Result<(Outcome<Integer>, NativeMeterObservation), KaniScalarNativeError> {
+    limits: ValueLimits,
+) -> Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError> {
     let LaunchOutcome::Completed {
         exited_successfully: true,
         streams,
@@ -943,105 +956,95 @@ fn decode_native_launch(
 
 fn decode_native_output(
     text: &str,
-    expected_limits: ScalarLimits,
-) -> Result<(Outcome<Integer>, NativeMeterObservation), KaniScalarNativeError> {
+    expected_limits: ValueLimits,
+) -> Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError> {
     if text.lines().any(|line| {
         line.starts_with("IR791_")
             && !matches!(
                 line.split('\t').next(),
-                Some("IR791_NATIVE_V1" | "IR791_LIMITS_V1" | "IR791_METER_V1")
+                Some("IR791_NATIVE_V2" | "IR791_BOUNDS_V2")
             )
     }) {
         return Err(KaniScalarNativeError::NativeResult(
             "unknown helper record".into(),
         ));
     }
-    let result = single_record(text, "IR791_NATIVE_V1")?;
+    let result = single_record(text, "IR791_NATIVE_V2")?;
     let fields = result.split('\t').collect::<Vec<_>>();
+    let bounds = Bounds::new(expected_limits, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES);
+    let parse_integer = |value: &str| Integer::parse_canonical(value, &bounds, &storage).map_err(|_| KaniScalarNativeError::NativeResult("invalid or over-bound native integer".into()));
+    let parse_domain = |lower: &str, upper: &str| {
+        let interval = IntegerInterval::construct(parse_integer(lower)?, parse_integer(upper)?, &bounds, &storage).map_err(|_| KaniScalarNativeError::NativeResult("invalid native domain interval".into()))?;
+        StorageBox::admitted(interval, &bounds, &storage).map_err(|_| KaniScalarNativeError::NativeResult("native domain interval storage".into()))
+    };
     let native = match fields.as_slice() {
-        ["IR791_NATIVE_V1", "completed", value] => {
-            Outcome::Completed(value.parse::<Integer>().map_err(|error| {
-                KaniScalarNativeError::NativeResult(format!(
-                    "invalid typed Integer result: {error}"
-                ))
-            })?)
-        }
-        [
-            "IR791_NATIVE_V1",
-            "refused",
-            "integer_out_of_domain",
-            lower,
-            upper,
-        ] => {
-            let parse_bound = |bound: &str| {
-                bound.parse::<Integer>().map_err(|error| {
-                    KaniScalarNativeError::NativeResult(format!(
-                        "invalid integer domain bound: {error}"
-                    ))
-                })
+        ["IR791_NATIVE_V2", "completed", value] => Outcome::Completed(parse_integer(value)?),
+        ["IR791_NATIVE_V2", "refused", "integer_out_of_domain", lower, upper] => Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain { target: parse_domain(lower, upper)? }))),
+        ["IR791_NATIVE_V2", "refused", "division_out_of_domain", lower, upper, member] => {
+            let member = match *member {
+                "quotient" => filament_exact::DivisionMember::Quotient,
+                "remainder" => filament_exact::DivisionMember::Remainder,
+                _ => return Err(KaniScalarNativeError::NativeResult("unknown division member".into())),
             };
-            let target =
-                IntegerInterval::new(parse_bound(lower)?, parse_bound(upper)?).map_err(|_| {
-                    KaniScalarNativeError::NativeResult("empty integer target interval".into())
-                })?;
-            Outcome::Refused(Refusal::IntegerOutOfDomain {
-                target: Box::new(target),
-            })
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::DivisionOutOfDomain { domain: parse_domain(lower, upper)?, member })))
         }
-        ["IR791_NATIVE_V1", "undefined", reason] => Outcome::Undefined(parse_undefined(reason)?),
-        [
-            "IR791_NATIVE_V1",
-            "incomplete",
-            kind,
-            limit,
-            consumed,
-            next,
-            point,
-        ] => Outcome::Incomplete(Incomplete {
-            limit_kind: LimitKind::ALL
-                .into_iter()
-                .find(|item| item.as_str() == *kind)
-                .ok_or_else(|| {
-                    KaniScalarNativeError::NativeResult("unknown incomplete limit kind".into())
-                })?,
-            limit: parse_u64(limit)?,
-            consumed: parse_u64(consumed)?,
-            next_charge: next.parse::<Integer>().map_err(|error| {
-                KaniScalarNativeError::NativeResult(format!("invalid incomplete charge: {error}"))
-            })?,
-            charge_point: ChargePoint::ALL
-                .into_iter()
-                .find(|item| item.as_str() == *point)
-                .ok_or_else(|| {
-                    KaniScalarNativeError::NativeResult("unknown incomplete charge point".into())
-                })?,
+        ["IR791_NATIVE_V2", "refused", "modulo_out_of_domain", lower, upper] => Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::ModuloOutOfDomain { domain: parse_domain(lower, upper)? }))),
+        ["IR791_NATIVE_V2", "undefined", reason] => Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(parse_undefined(reason)?))),
+        ["IR791_NATIVE_V2", "value_limit", kind, bound, needed_kind, amount] => Outcome::Stopped(Stop::ValueLimit {
+            limit: LimitKind::from_code(kind).ok_or_else(|| KaniScalarNativeError::NativeResult("unknown value limit".into()))?,
+            bound: parse_u64(bound)?,
+            needed: parse_needed(needed_kind, amount)?,
         }),
-        ["IR791_NATIVE_V1", "oracle_stop", "ill_typed"] => {
+        ["IR791_NATIVE_V2", "cancelled", cause] => Outcome::Stopped(Stop::Cancelled {
+            cause: match *cause {
+                "requested" => CancelCause::Requested,
+                "deadline" => CancelCause::Deadline,
+                _ => return Err(KaniScalarNativeError::NativeResult("unknown cancellation cause".into())),
+            },
+        }),
+        ["IR791_NATIVE_V2", "workspace_limit", class, bound, kind, amount] => Outcome::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            class: match *class {
+                "workspace" => StorageClass::Workspace,
+                "builder" => StorageClass::Builder,
+                "pending" => StorageClass::Pending,
+                "retained" => StorageClass::Retained,
+                "cache" => StorageClass::Cache,
+                _ => return Err(KaniScalarNativeError::NativeResult("unknown storage class".into())),
+            },
+            bound: parse_u64(bound)?,
+            requested: parse_needed(kind, amount)?,
+        })),
+        ["IR791_NATIVE_V2", "allocation", bytes] => Outcome::Stopped(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: usize::try_from(parse_u64(bytes)?).map_err(|_| KaniScalarNativeError::NativeResult("allocation size exceeds native usize".into()))?,
+        })),
+        ["IR791_NATIVE_V2", "capacity", kind, amount] => Outcome::Stopped(Stop::Physical(PhysicalStop::Capacity { requested: parse_needed(kind, amount)? })),
+        ["IR791_NATIVE_V2", "oracle_stop", "ill_typed"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::IllTyped,
             ));
         }
-        ["IR791_NATIVE_V1", "oracle_stop", "invalid_constant"] => {
+        ["IR791_NATIVE_V2", "oracle_stop", "invalid_constant"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::InvalidConstant,
             ));
         }
-        ["IR791_NATIVE_V1", "oracle_stop", "operand_width"] => {
+        ["IR791_NATIVE_V2", "oracle_stop", "operand_width"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::OperandWidth,
             ));
         }
-        ["IR791_NATIVE_V1", "oracle_stop", "native_admission"] => {
+        ["IR791_NATIVE_V2", "oracle_stop", "native_admission"] => {
             return Err(KaniScalarNativeError::OracleStop(
                 ScalarOracleStopKind::NativeAdmission,
             ));
         }
-        ["IR791_NATIVE_V1", "unsupported"] => {
+        ["IR791_NATIVE_V2", "unsupported"] => {
             return Err(KaniScalarNativeError::NativeResult(
                 "unsupported runtime result".into(),
             ));
         }
-        ["IR791_NATIVE_V1", kind, _] => {
+        ["IR791_NATIVE_V2", kind, _] => {
             return Err(KaniScalarNativeError::NativeResult(format!(
                 "unsupported runtime result kind {kind}"
             )));
@@ -1052,16 +1055,16 @@ fn decode_native_output(
             ));
         }
     };
-    let limits_line = single_record(text, "IR791_LIMITS_V1")?;
+    let limits_line = single_record(text, "IR791_BOUNDS_V2")?;
     let values = limits_line
         .split('\t')
         .skip(1)
         .map(parse_u64)
         .collect::<Result<Vec<_>, _>>()?;
-    let values: [u64; 11] = values
+    let values: [u64; 9] = values
         .try_into()
-        .map_err(|_| KaniScalarNativeError::NativeResult("meter limits have wrong arity".into()))?;
-    let limits = ScalarLimits {
+        .map_err(|_| KaniScalarNativeError::NativeResult("native bounds have wrong arity".into()))?;
+    let limits = ValueLimits {
         integer_bits: values[0],
         decimal_digits: values[1],
         scale_expansion: values[2],
@@ -1070,44 +1073,24 @@ fn decode_native_output(
         normalized_scalars: values[5],
         unit_edges: values[6],
         value_occurrences: values[7],
-        work_units: values[8],
-        result_units: values[9],
-        projection_bytes: values[10],
     };
-    if limits != expected_limits {
+    let storage_bytes = values[8];
+    if limits != expected_limits || storage_bytes != crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES {
         return Err(KaniScalarNativeError::NativeResult(
-            "native meter limits differ from request".into(),
+            "native bounds differ from request".into(),
         ));
     }
-    let meter_line = single_record(text, "IR791_METER_V1")?;
-    let meter_fields = meter_line.split('\t').skip(1).collect::<Vec<_>>();
-    if meter_fields.len() < 11 {
-        return Err(KaniScalarNativeError::NativeResult(
-            "meter observation omits counters".into(),
-        ));
+    Ok((native, NativeBoundsObservation { limits, storage_bytes }))
+}
+
+fn parse_needed(kind: &str, amount: &str) -> Result<Needed, KaniScalarNativeError> {
+    let amount = parse_u64(amount)?;
+    match (kind, amount) {
+        ("exact", amount) => Ok(Needed::Exact(amount)),
+        ("at_least", amount) => Ok(Needed::AtLeast(amount)),
+        ("unrepresentable", 0) => Ok(Needed::Unrepresentable),
+        _ => Err(KaniScalarNativeError::NativeResult("invalid needed size".into())),
     }
-    let mut consumed = [0_u64; 11];
-    for (slot, value) in consumed.iter_mut().zip(&meter_fields[..11]) {
-        *slot = parse_u64(value)?;
-    }
-    let mut admitted_charges = Vec::new();
-    for name in &meter_fields[11..] {
-        let point = ChargePoint::ALL
-            .into_iter()
-            .find(|point| point.as_str() == *name)
-            .ok_or_else(|| {
-                KaniScalarNativeError::NativeResult("unknown admitted charge point".into())
-            })?;
-        admitted_charges.push(point);
-    }
-    Ok((
-        native,
-        NativeMeterObservation {
-            limits,
-            consumed,
-            admitted_charges,
-        },
-    ))
 }
 
 fn single_record<'a>(text: &'a str, tag: &str) -> Result<&'a str, KaniScalarNativeError> {
@@ -1127,7 +1110,7 @@ fn single_record<'a>(text: &'a str, tag: &str) -> Result<&'a str, KaniScalarNati
 
 fn parse_u64(value: &str) -> Result<u64, KaniScalarNativeError> {
     value.parse().map_err(|error| {
-        KaniScalarNativeError::NativeResult(format!("invalid meter integer: {error}"))
+        KaniScalarNativeError::NativeResult(format!("invalid bounds integer: {error}"))
     })
 }
 
@@ -1299,7 +1282,7 @@ pub fn observe_staged_native_for_test(
     let entries = capture_entries(&package, snapshot.path())?;
     snapshot.seal().map_err(snapshot_io)?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
-    let (native, _meter) = execute_native(request, snapshot.path())?;
+    let (native, _observation) = execute_native(request, snapshot.path())?;
     ensure_snapshot_matches(snapshot.path(), &entries)?;
     let _ = snapshot.cleanup_with(|path| fs::remove_dir_all(path));
     Ok((native, package))
@@ -1845,8 +1828,8 @@ mod tests {
         }
     }
 
-    fn unequal_limits() -> ScalarLimits {
-        ScalarLimits {
+    fn unequal_limits() -> ValueLimits {
+        ValueLimits {
             integer_bits: 101,
             decimal_digits: 102,
             scale_expansion: 103,
@@ -1863,7 +1846,7 @@ mod tests {
 
     fn helper_output(values: &[u64]) -> String {
         format!(
-            "IR791_NATIVE_V1\tcompleted\t5\nIR791_LIMITS_V1\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
+            "IR791_NATIVE_V2\tcompleted\t5\nIR791_BOUNDS_V2\t{}\nIR791_METER_V1\t0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\tinteger-arithmetic.result-retain\n",
             values
                 .iter()
                 .map(ToString::to_string)
@@ -1895,16 +1878,16 @@ mod tests {
             assert_native_result(decode_native_output(&helper_output(&swapped), expected));
         }
         for malformed in [
-            text.replace("IR791_LIMITS_V1", "UNKNOWN_LIMITS"),
+            text.replace("IR791_BOUNDS_V2", "UNKNOWN_LIMITS"),
             text.replace("\t101\t", "\tbad\t"),
             text.replace("\t101\t", "\t18446744073709551616\t"),
-            text.replace("IR791_LIMITS_V1\t", "IR791_LIMITS_V1"),
+            text.replace("IR791_BOUNDS_V2\t", "IR791_BOUNDS_V2"),
             text.replace("\t101\t", "\t-1\t"),
             text.replace("\t111\n", "\n"),
             text.replace("\t110\t111\n", "\t110\t111\t112\n"),
-            format!("{text}IR791_LIMITS_V1\t101\n"),
+            format!("{text}IR791_BOUNDS_V2\t101\n"),
             format!("{text}IR791_METER_V1\t0\n"),
-            format!("{text}IR791_NATIVE_V1\tcompleted\t6\n"),
+            format!("{text}IR791_NATIVE_V2\tcompleted\t6\n"),
             text.replace("completed\t5", "unsupported"),
             text.replace("completed\t5", "completed\tbogus"),
             text.replace("completed\t5", "unknown\t5"),
@@ -1931,7 +1914,7 @@ mod tests {
     }
 
     fn assert_native_result(
-        value: Result<(Outcome<Integer>, NativeMeterObservation), KaniScalarNativeError>,
+        value: Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError>,
     ) {
         let error = value.unwrap_err();
         assert!(
@@ -2561,9 +2544,9 @@ mod tests {
         let limits = unequal_limits();
         let valid = helper_output(&limits_array(limits));
         for text in [
-            format!("{valid}IR791_NATIVE_V1\n"),
-            format!("IR791_NATIVE_V1\n{valid}"),
-            valid.replace("IR791_NATIVE_V1\tcompleted\t5", "IR791_NATIVE_V1"),
+            format!("{valid}IR791_NATIVE_V2\n"),
+            format!("IR791_NATIVE_V2\n{valid}"),
+            valid.replace("IR791_NATIVE_V2\tcompleted\t5", "IR791_NATIVE_V2"),
         ] {
             assert_native_result(decode_native_output(&text, limits));
         }

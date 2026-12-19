@@ -30,9 +30,9 @@ fn outcome_mapping(
             } else {
                 "Remainder"
             };
-            format!("rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &mut reference_meter)")
+            format!("rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &reference_bounds, &reference_storage)")
         }
-        ScalarOperation::Modulo => "rt::modulo(&a, &b, &domain, &mut reference_meter)".to_owned(),
+        ScalarOperation::Modulo => "rt::modulo(&a, &b, &domain, &reference_bounds, &reference_storage)".to_owned(),
         _ => return Err(UnsupportedObligation::RenderFailed),
     };
     let (carrier, equal) = if native {
@@ -51,18 +51,20 @@ fn outcome_mapping(
 fn outcome_agrees<E>(left: i64, right: i64, outcome: &Result<rt::Outcome<{carrier}>, E>) -> bool {{
     let a = rt::Integer::from(left);
     let b = rt::Integer::from(right);
-    let Ok(interval) = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})) else {{ return false }};
+    let reference_bounds = rt::Bounds::new(rt::ValueLimits {{ {limits} }}, rt::Cancel::new());
+    let reference_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes});
+    let Ok(interval) = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), &reference_bounds, &reference_storage) else {{ return false }};
     let domain = rt::IntegerDomain::Bounded(interval);
-    let mut reference_meter = rt::Meter::new(rt::ScalarLimits {{ {limits} }});
     let reference = {call};
     match (outcome, reference) {{
         (Ok(rt::Outcome::Completed(value)), rt::Outcome::Completed(expected)) => {equal},
-        (Ok(rt::Outcome::Undefined(rt::Undefined::DivisionByZero)), rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => true,
-        (Ok(rt::Outcome::Refused(actual)), rt::Outcome::Refused(expected @ (rt::Refusal::DivisionOutOfDomain {{ .. }} | rt::Refusal::ModuloOutOfDomain {{ .. }}))) => *actual == expected,
+        (Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))), rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))) => true,
+        (Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(actual)))), rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(expected @ (rt::Refusal::DivisionOutOfDomain {{ .. }} | rt::Refusal::ModuloOutOfDomain {{ .. }}))))) => *actual == expected,
         _ => false,
     }}
 }}
-"#
+"#,
+        storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
     ))
 }
 
@@ -108,17 +110,24 @@ pub(super) fn render(
     let rendered_guards = lowered.rendered_guards()?;
     body.extend(super::guard_statements(&rendered_guards)?);
     body.push(Statement::Let(LetBinding {
-        name: "meter".to_owned(),
+        name: "bounds".to_owned(),
         ty: None,
-        mutable: true,
-        init: Init::ScalarMeter(scalar_limits),
+        mutable: false,
+        init: Init::ScalarBounds(scalar_limits),
+    }));
+    body.push(Statement::Let(LetBinding {
+        name: "storage".to_owned(),
+        ty: None,
+        mutable: false,
+        init: Init::ScalarStorage,
     }));
     let mut args = operation
         .operand_names()
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::BorrowMut("meter".to_owned()));
+    args.push(Argument::Borrow("bounds".to_owned()));
+    args.push(Argument::Borrow("storage".to_owned()));
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: lowered.oracle_symbol.clone(),
@@ -144,7 +153,8 @@ pub(super) fn render(
     if native {
         // The meter and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
         // native proof never drops them; the cover reads the plain `bool` above and stays last.
-        body.push(Statement::Forget("meter".to_owned()));
+        body.push(Statement::Forget("bounds".to_owned()));
+        body.push(Statement::Forget("storage".to_owned()));
         body.push(Statement::Forget("outcome".to_owned()));
     }
     let support = outcome_mapping(operation, lowered.lower, lowered.upper, native)?;

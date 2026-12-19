@@ -549,9 +549,6 @@ pub(super) fn lower_with_budget(
             l.normalized_scalars,
             l.unit_edges,
             l.value_occurrences,
-            l.work_units,
-            l.result_units,
-            l.projection_bytes,
         ],
         oracles: std::iter::once(&prepared.safety)
             .chain(prepared.constraint.iter())

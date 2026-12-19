@@ -36,8 +36,8 @@ fn binding(source: &mut String, binding: &LetBinding) {
     };
     let init = match &binding.init {
         Init::Expression(expression) => expression.as_str().to_owned(),
-        Init::ScalarMeter(limits) => {
-            let mut text = "rt::Meter::new(rt::ScalarLimits {\n".to_owned();
+        Init::ScalarBounds(limits) => {
+            let mut text = "rt::Bounds::new(rt::ValueLimits {\n".to_owned();
             for (name, value) in scalar_limit_fields(limits) {
                 let literal = if value == u64::MAX {
                     "u64::MAX".to_owned()
@@ -46,9 +46,13 @@ fn binding(source: &mut String, binding: &LetBinding) {
                 };
                 text.push_str(&format!("{name}: {literal},\n"));
             }
-            text.push_str("})");
+            text.push_str("}, rt::Cancel::new())");
             text
         }
+        Init::ScalarStorage => format!(
+            "rt::StorageBudget::new(rt::StorageClass::Workspace, {})",
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
+        ),
     };
     line(
         source,
@@ -256,7 +260,7 @@ fn render_statements(
                     .map(|arg| match arg {
                         Argument::Value(name) => name.to_owned(),
                         Argument::BooleanOutcomeClosure(name) => {
-                            format!("|_| rt::Outcome::Completed({name})")
+                            format!("|_, _| rt::Outcome::Completed({name})")
                         }
                         Argument::Borrow(name) => format!("&{name}"),
                         Argument::BorrowMut(name) => format!("&mut {name}"),
@@ -508,27 +512,26 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn scalar_meter_renders_every_typed_limit() {
+    fn scalar_bounds_render_every_typed_limit() {
         let limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
         let mut source = String::new();
         binding(
             &mut source,
             &LetBinding {
-                name: "meter".into(),
+                name: "bounds".into(),
                 ty: None,
-                mutable: true,
-                init: Init::ScalarMeter(limits),
+                mutable: false,
+                init: Init::ScalarBounds(limits),
             },
         );
 
         let fields = source
-            .strip_prefix("let mut meter = rt::Meter::new(rt::ScalarLimits {\n")
-            .and_then(|literal| literal.strip_suffix("});\n"))
-            .expect("meter declaration");
+            .strip_prefix("let bounds = rt::Bounds::new(rt::ValueLimits {\n")
+            .and_then(|literal| literal.strip_suffix("}, rt::Cancel::new());\n"))
+            .expect("bounds declaration");
         let expected: Vec<_> = scalar_limit_fields(&limits)
             .map(|(name, value)| {
-                assert_eq!(value, u64::MAX);
-                format!("{name}: u64::MAX,")
+                format!("{name}: {value},")
             })
             .collect();
         assert_eq!(fields.lines().collect::<Vec<_>>(), expected);

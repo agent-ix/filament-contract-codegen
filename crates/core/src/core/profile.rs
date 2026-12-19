@@ -2,14 +2,14 @@
 //!
 //! The emitted oracle crate's `Cargo.toml` is written here once and called by the three oracle
 //! emitters. Every first-party dependency it names uses the source this crate's own `Cargo.toml`
-//! uses: a Git URL with a release tag or commit revision. `build.rs` reads those sources from
+//! uses: a Git URL with a release tag, commit revision or integration branch. `build.rs` reads those sources from
 //! `Cargo.toml` at build time (QSL-2939), so no revision is spelled outside Cargo. A scratch crate
 //! seeded with this crate's `Cargo.lock` resolves each first-party crate once and at the locked
-//! commit, with no branch resolved at generation or test time.
+//! commit for the staged build.
 
 use ix_trace_rs::implements;
 
-// The dependency-source constants below are the `git` and `rev` (or `tag`) keys of
+// The dependency-source constants below are the `git` and `rev`, `tag` or `branch` keys of
 // each dependency table.
 // Public so a scratch crate that compiles generated code names each crate the same way and cannot
 // drift from the emitter.
@@ -76,10 +76,10 @@ pub fn equality_oracle_crate_manifest(crate_name: &str) -> String {
     )
 }
 
-/// The isolated observer workspace; only its dev dependencies enable charge logging.
+/// The isolated observer workspace for native invocation.
 pub fn scalar_observer_manifest() -> String {
     format!(
-        "[package]\nname = \"filament-scalar-native-observer\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\nautobins = false\nautoexamples = false\n\n[[example]]\nname = \"ir791_native\"\npath = \"../src/bin/ir791_native.rs\"\n\n[dev-dependencies]\nfilament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE}, features = [\"exact\"] }}\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE}, features = [\"test-support\"] }}\n\n[workspace]\nresolver = \"2\"\n"
+        "[package]\nname = \"filament-scalar-native-observer\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\nautobins = false\nautoexamples = false\n\n[[example]]\nname = \"ir791_native\"\npath = \"../src/bin/ir791_native.rs\"\n\n[dev-dependencies]\nfilament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE}, features = [\"exact\"] }}\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n\n[workspace]\nresolver = \"2\"\n"
     )
 }
 
@@ -135,7 +135,6 @@ mod tests {
             "filament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE}, features = [\"exact\"] }}"
         )));
         assert!(manifest.contains(&format!("filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}")));
-        assert!(!manifest.contains("branch ="));
         assert!(!manifest.contains("test-support"));
         assert!(!manifest.contains("[[example]]"));
         assert!(manifest.contains("publish = false"));
@@ -152,7 +151,6 @@ mod tests {
         assert!(equality.contains(&format!(
             "fsl-package = {{ {FSL_PACKAGE_DEPENDENCY_SOURCE} }}"
         )));
-        assert!(!equality.contains("branch ="));
         assert!(!equality.contains("test-support"));
         assert!(!oracle_crate_manifest("scalar-probe").contains("fsl-replay"));
         assert!(!scalar_observer_manifest().contains("fsl-replay"));
@@ -197,7 +195,6 @@ mod tests {
         }
         assert!(!function.contains("filament-contract-runtime"));
         assert!(!function.contains("filament-contract-codegen"));
-        assert!(!function.contains("branch ="));
     }
 
     #[trace("FR-017-AC-52", "TC-027")]
@@ -216,7 +213,7 @@ mod tests {
             "filament-contract-runtime = {{ {RUNTIME_DEPENDENCY_SOURCE}, features = [\"exact\"] }}"
         )));
         assert!(dev.contains(&format!(
-            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE}, features = [\"test-support\"] }}"
+            "filament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}"
         )));
         let production = oracle_crate_manifest("probe-crate");
         assert!(!production.contains("test-support"));

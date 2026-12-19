@@ -173,7 +173,8 @@ pub(super) enum LetType {
 #[derive(Clone, Debug)]
 pub(super) enum Init {
     Expression(ExprText),
-    ScalarMeter(filament_exact::ScalarLimits),
+    ScalarBounds(filament_exact::ValueLimits),
+    ScalarStorage,
 }
 #[derive(Clone, Debug)]
 pub(super) struct LetBinding {

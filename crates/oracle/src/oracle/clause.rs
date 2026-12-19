@@ -725,9 +725,9 @@ fn render_condition(
             )?;
         }
         if policy.is_native() {
-            source.push_str(&format!("\n/// The admitted V2 clause condition; a stop is a payload-free kind.\npub fn oracle_clause({parameters}meter: &mut rt::Meter) -> Result<bool, ClauseStop> {{\n    value_{root}({arguments}meter)\n}}\n"));
+            source.push_str(&format!("\n/// The admitted V2 clause condition; a stop retains its typed cause.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<bool, ClauseStop> {{\n    value_{root}({arguments}bounds, storage)\n}}\n"));
         } else {
-            source.push_str(&format!("\n/// The admitted V2 clause condition.\npub fn oracle_clause({parameters}meter: &mut rt::Meter) -> Result<rt::Outcome<bool>, ClauseStop> {{\n    match value_{root}({arguments}meter) {{\n        Ok(value) => Ok(rt::Outcome::Completed(value)),\n        Err(ClauseStop::Runtime(outcome)) => Ok(outcome),\n        Err(other) => Err(other),\n    }}\n}}\n"));
+            source.push_str(&format!("\n/// The admitted V2 clause condition.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, ClauseStop> {{\n    match value_{root}({arguments}bounds, storage) {{\n        Ok(value) => Ok(rt::Outcome::Completed(value)),\n        Err(ClauseStop::Runtime(stop)) => Ok(rt::Outcome::Stopped(stop)),\n        Err(other) => Err(other),\n    }}\n}}\n"));
         }
     }
     if source.len() > MAX_GENERATED_SOURCE_BYTES {
@@ -1619,7 +1619,7 @@ const STOP_TYPE: &str = r#"
 #[derive(Debug)]
 pub enum ClauseStop {
     /// A typed runtime evaluation stop.
-    Runtime(rt::Outcome<bool>),
+    Runtime(rt::Stop),
     /// A scalar oracle construction stop.
     Oracle(OracleStop),
     /// An admitted integer literal could not be represented.
@@ -1634,17 +1634,11 @@ pub enum ClauseStop {
 "#;
 
 const THIN_STOP_TYPE: &str = r#"
-/// A generated condition stopped. The kind carries no runtime payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A generated condition stopped.
+#[derive(Debug, Eq, PartialEq)]
 pub enum ClauseStop {
-    /// A typed runtime evaluation was undefined.
-    Undefined,
-    /// A typed runtime evaluation refused with an integer out of its semantic domain.
-    IntegerOutOfDomain,
-    /// A typed runtime evaluation refused for another reason.
-    Refused,
-    /// A typed runtime evaluation did not complete within its meter.
-    Incomplete,
+    /// The kernel's complete typed evaluation stop.
+    Runtime(rt::Stop),
     /// A scalar oracle construction stopped.
     Oracle,
     /// An admitted integer literal could not be represented.
@@ -1658,38 +1652,13 @@ pub enum ClauseStop {
 }
 "#;
 
-const THIN_MEASURED_HELPER: &str = r#"
-fn measured<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
-    match outcome {
-        rt::Outcome::Completed(value) => Ok(value),
-        rt::Outcome::Undefined(reason) => {
-            core::mem::forget(reason);
-            Err(ClauseStop::Undefined)
-        }
-        rt::Outcome::Refused(reason) => {
-            let kind = if matches!(&reason, rt::Refusal::IntegerOutOfDomain { .. }) {
-                ClauseStop::IntegerOutOfDomain
-            } else {
-                ClauseStop::Refused
-            };
-            core::mem::forget(reason);
-            Err(kind)
-        }
-        rt::Outcome::Incomplete(record) => {
-            core::mem::forget(record);
-            Err(ClauseStop::Incomplete)
-        }
-    }
-}
-"#;
+const THIN_MEASURED_HELPER: &str = MEASURED_HELPER;
 
 const MEASURED_HELPER: &str = r#"
 fn measured<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
     match outcome {
         rt::Outcome::Completed(value) => Ok(value),
-        rt::Outcome::Undefined(reason) => Err(ClauseStop::Runtime(rt::Outcome::Undefined(reason))),
-        rt::Outcome::Refused(reason) => Err(ClauseStop::Runtime(rt::Outcome::Refused(reason))),
-        rt::Outcome::Incomplete(record) => Err(ClauseStop::Runtime(rt::Outcome::Incomplete(record))),
+        rt::Outcome::Stopped(stop) => Err(ClauseStop::Runtime(stop)),
     }
 }
 "#;
@@ -1714,7 +1683,7 @@ fn child_call(
             }
         })
         .collect::<String>();
-    Ok(format!("value_{child}({arguments}{binders}meter)"))
+    Ok(format!("value_{child}({arguments}{binders}bounds, storage)"))
 }
 
 #[implements("FR-015-AC-182")]
@@ -1746,8 +1715,8 @@ fn render_step(
             ValueKind::Integer => format!("bound_{}: &{integer_type}, ", bound.binder),
         })
         .collect::<String>();
-    source.push_str(&format!("\nfn value_{index}({parameters}{binder_parameters}meter: &mut rt::Meter) -> Result<{result}, ClauseStop> {{\n"));
-    source.push_str("    let _ = (&meter, ");
+    source.push_str(&format!("\nfn value_{index}({parameters}{binder_parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<{result}, ClauseStop> {{\n"));
+    source.push_str("    let _ = (bounds, storage, ");
     for name in names.values() {
         source.push_str(name);
         source.push_str(", ");
@@ -1755,7 +1724,7 @@ fn render_step(
     for bound in &step.scope {
         source.push_str(&format!("bound_{}, ", bound.binder));
     }
-    source.push_str(");\n");
+    source.push_str(");\n    bounds.poll().map_err(ClauseStop::Runtime)?;\n");
     match &step.term {
         StepTerm::Boolean(value) => source.push_str(&format!("    Ok({value})\n")),
         StepTerm::RecursionBound {
@@ -1786,46 +1755,54 @@ fn render_step(
                 source.push_str(&format!("    Ok(rt::Integer::from({expression}))\n"));
             } else {
                 source.push_str(&format!(
-                    "    \"{value}\".parse().map_err(|_| ClauseStop::InvalidConstant)\n"
+                    "    rt::Integer::parse_canonical(\"{value}\", bounds, storage).map_err(ClauseStop::Runtime)\n"
                 ));
             }
         }
-        StepTerm::Input(input) => source.push_str(&format!(
-            "    Ok({}.clone())\n",
-            names.get(input).ok_or(V2ClauseRefusal::Render)?
-        )),
+        StepTerm::Input(input) => {
+            let name = names.get(input).ok_or(V2ClauseRefusal::Render)?;
+            if step.kind == ValueKind::Integer && !policy.is_native() {
+                source.push_str(&format!("    {name}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)\n"));
+            } else {
+                source.push_str(&format!("    Ok({name}.clone())\n"));
+            }
+        }
         StepTerm::IntegerConversion { operand, target } => {
             let call = child_call(plan, *operand, arguments, None)?;
             source.push_str(&format!("    let value = {call}?;\n"));
             if let Some((lower, upper)) = target {
                 let lower = crate::core::rust_literal::i128_literal(*lower);
                 let upper = crate::core::rust_literal::i128_literal(*upper);
-                if policy.is_native() {
-                    source.push_str(&format!(
-                        "    let target = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})).map_err(|_| ClauseStop::InvalidConstant)?;\n    if !target.contains(&rt::Integer::from(value.value())) {{\n        return Err(ClauseStop::IntegerOutOfDomain);\n    }}\n"
-                    ));
+                let numeric = if policy.is_native() {
+                    "rt::Integer::from(value.value())"
                 } else {
-                    source.push_str(&format!(
-                        "    let target = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})).map_err(|_| ClauseStop::InvalidConstant)?;\n    if !target.contains(&value) {{\n        return Err(ClauseStop::Runtime(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ target: Box::new(target) }})));\n    }}\n"
-                    ));
-                }
+                    "value.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)?"
+                };
+                source.push_str(&format!(
+                    "    let target = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), bounds, storage).map_err(ClauseStop::Runtime)?;\n    let numeric = {numeric};\n    let ty = rt::ValueType::Int(target);\n    if !ty.admits(&rt::Value::Integer(numeric), bounds, storage).map_err(ClauseStop::Runtime)? {{\n        let rt::ValueType::Int(target) = ty else {{ unreachable!() }};\n        let target = rt::StorageBox::admitted(target, bounds, storage).map_err(ClauseStop::Runtime)?;\n        return Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }}))));\n    }}\n"
+                ));
             }
             source.push_str("    Ok(value)\n");
         }
         StepTerm::OptionValue { presence, payload } => {
             let presence = names.get(presence).ok_or(V2ClauseRefusal::Render)?;
             let payload = names.get(payload).ok_or(V2ClauseRefusal::Render)?;
-            let stop = if policy.is_native() {
-                "ClauseStop::Undefined"
+            let stop = "ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::NoneValue)))";
+            let value = if step.kind == ValueKind::Integer && !policy.is_native() {
+                format!("{payload}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)")
             } else {
-                "ClauseStop::Runtime(rt::Outcome::Undefined(rt::Undefined::NoneValue))"
+                format!("Ok({payload}.clone())")
             };
             source.push_str(&format!(
-                "    if !{presence} {{\n        return Err({stop});\n    }}\n    Ok({payload}.clone())\n"
+                "    if !{presence} {{\n        return Err({stop});\n    }}\n    {value}\n"
             ));
         }
         StepTerm::Binder { binder, .. } => {
-            source.push_str(&format!("    Ok(bound_{binder}.clone())\n"));
+            if step.kind == ValueKind::Integer && !policy.is_native() {
+                source.push_str(&format!("    bound_{binder}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)\n"));
+            } else {
+                source.push_str(&format!("    Ok(bound_{binder}.clone())\n"));
+            }
         }
         StepTerm::Let {
             binder,
@@ -1900,7 +1877,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let operand = {};\n    let outcome = scalar_{index}(operand, meter).map_err({oracle_stop})?;",
+                        "let operand = {};\n    let outcome = scalar_{index}(operand, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?
                     )
                 }
@@ -1912,7 +1889,7 @@ fn render_step(
                         BooleanOperator::Not => return Err(V2ClauseRefusal::Render),
                     };
                     format!(
-                        "let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_| rt::Outcome::Completed(right), meter).map_err({oracle_stop})?;",
+                        "let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_, _| rt::Outcome::Completed(right), bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?,
                         arg(1)?
                     )
@@ -1922,7 +1899,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let operand = {};\n    let outcome = scalar_{index}(&operand, meter).map_err({oracle_stop})?;",
+                        "let operand = {};\n    let outcome = scalar_{index}(&operand, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?
                     )
                 }
@@ -1935,7 +1912,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, meter).map_err({oracle_stop})?;",
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?,
                         arg(1)?
                     )
@@ -1945,7 +1922,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, meter).map_err({oracle_stop})?;",
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?,
                         arg(1)?
                     )
@@ -2139,7 +2116,7 @@ mod tests {
             IntegerRenderPolicy::Native,
         )
         .unwrap();
-        assert_eq!(rust.matches("value_0(n, meter)?").count(), 1);
+        assert_eq!(rust.matches("value_0(n, bounds, storage)?").count(), 1);
         assert!(rust.contains("rt::IntegerInterval::new"), "{rust}");
         assert!(
             rust.contains("target.contains(&rt::Integer::from(value.value()))"),
@@ -2248,7 +2225,7 @@ mod tests {
         };
         let rendered_let = render(root);
         assert_eq!(rendered_let.matches("let bound_0 = value_").count(), 1);
-        assert!(rendered_let.contains("&bound_0, meter)"), "{rendered_let}");
+        assert!(rendered_let.contains("&bound_0, bounds, storage)"), "{rendered_let}");
         let rendered_if = render(root - 1);
         assert_eq!(
             rendered_if.matches("value_").count(),

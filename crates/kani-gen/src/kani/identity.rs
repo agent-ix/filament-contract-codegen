@@ -1378,7 +1378,7 @@ pub struct KaniScalarObligationHarness {
     generated_rust: Artifact,
     generated_record: Artifact,
     generated_artifacts: Option<Vec<Artifact>>,
-    original_scalar_limits: Option<filament_exact::ScalarLimits>,
+    original_scalar_limits: Option<filament_exact::ValueLimits>,
     original_scalar_package: Option<std::sync::Arc<filament_contract_model::CheckedPackageV2>>,
     scalar_replay_body: Result<
         crate::core::scalar_authority::ScalarReplayBody,
@@ -1442,7 +1442,7 @@ impl KaniScalarObligationHarness {
         identity: ScalarObligationIdentity,
         rust: Artifact,
         record: Artifact,
-        limits: filament_exact::ScalarLimits,
+        limits: filament_exact::ValueLimits,
     ) -> Self {
         let mut harness = Self::generated(identity, rust, record);
         harness.original_scalar_limits = Some(limits);
@@ -1522,7 +1522,7 @@ impl KaniScalarObligationHarness {
     /// retained scalar meter context.
     pub fn original_scalar_limits(
         &self,
-    ) -> Result<filament_exact::ScalarLimits, ScalarOriginalLimitsError> {
+    ) -> Result<filament_exact::ValueLimits, ScalarOriginalLimitsError> {
         if !self.has_valid_provenance() {
             return Err(ScalarOriginalLimitsError::GeneratedArtifactChanged);
         }

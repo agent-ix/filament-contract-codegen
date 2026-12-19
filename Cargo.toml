@@ -23,8 +23,8 @@ filament-codegen-replay = { path = "crates/replay" }
 filament-codegen-rule-function = { path = "crates/rule-function" }
 filament-codegen-function-runner = { path = "crates/function-runner" }
 filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "147eb66144713fac0474f2b732035a9b9569d0d0" }
-filament-exact = { version = "0.3.0", git = "https://github.com/agent-ix/filament-exact", rev = "cef38817ed962811b37cb3805fce602f2c75533d" }
-filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "0799a50b5d24a5ff6c8a559bddc6451da499f3fe" }
+filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", branch = "track/bounded-exec" }
+filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", branch = "track/bounded-exec" }
 filament-verification-contracts = { version = "0.2.1", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "ed348066f72daa4ab05582b7ee71fafa4c59fb77" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
@@ -78,7 +78,7 @@ filament-codegen-kani-run = { path = "crates/kani-run" }
 filament-codegen-replay = { path = "crates/replay" }
 filament-codegen-routed = { path = "crates/routed" }
 filament-codegen-function-runner = { workspace = true }
-filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "0799a50b5d24a5ff6c8a559bddc6451da499f3fe" }
+filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", branch = "track/bounded-exec" }
 filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "147eb66144713fac0474f2b732035a9b9569d0d0" }
 filament-contract-runtime = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "ff3f471487ad4568789cacccc3c69a7a903aa52d" }
 # Contract IR and model share their cohort revision; all FSL edges share one revision.

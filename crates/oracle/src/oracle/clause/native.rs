@@ -169,7 +169,7 @@ pub(super) fn helpers(
                             semantic_domain: None,
                             division_profile: None,
                         });
-                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, meter: &mut rt::Meter) -> Result<rt::Outcome<bool>, OracleStop> {{\n    Ok(match nx::evaluate_native_integer_equality(*left, *right, meter) {{\n        rt::Outcome::Completed(related) => rt::Outcome::Completed(related == {equal}),\n        outcome => outcome,\n    }})\n}}\n"));
+                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, OracleStop> {{\n    Ok(match nx::evaluate_native_integer_equality(*left, *right, bounds) {{\n        rt::Outcome::Completed(related) => rt::Outcome::Completed(related == {equal}),\n        outcome => outcome,\n    }})\n}}\n"));
                         None
                     }
                     ExactScalarOperation::Ordering { operator, .. } => {
@@ -189,7 +189,7 @@ pub(super) fn helpers(
                             semantic_domain: None,
                             division_profile: None,
                         });
-                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, meter: &mut rt::Meter) -> Result<rt::Outcome<bool>, OracleStop> {{\n    Ok(nx::evaluate_native_integer_ordering(nx::OrderingOperator::{operator}, *left, *right, meter))\n}}\n"));
+                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, OracleStop> {{\n    Ok(nx::evaluate_native_integer_ordering(nx::OrderingOperator::{operator}, *left, *right, bounds))\n}}\n"));
                         None
                     }
                     ExactScalarOperation::IntegerDivision { profile, domain } => {
@@ -246,7 +246,7 @@ pub(super) fn helpers(
                             || "None".to_owned(),
                             |value| format!("Some({})", interval_source(value)),
                         );
-                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, meter: &mut rt::Meter) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let operation = nx::NativeIntegerOperation::Divide {{ profile: nx::DivisionProfile::{profile:?}, member: nx::DivisionMember::Quotient, dividend: {dividend}, divisor: {divisor} }};\n    let plan = nx::NativeIntegerPlan::new(operation, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let admitted = plan.admit(nx::NativeIntegerOperands::Binary {{ left: *left, right: *right }}).map_err(OracleStop::NativeAdmission)?;\n    Ok(nx::evaluate_native_integer_arithmetic(admitted, meter))\n}}\n"));
+                        source.push_str(&format!("\n/// `{identity}`.\npub fn scalar_{index}(left: &nx::NativeInteger, right: &nx::NativeInteger, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let operation = nx::NativeIntegerOperation::Divide {{ profile: nx::DivisionProfile::{profile:?}, member: nx::DivisionMember::Quotient, dividend: {dividend}, divisor: {divisor} }};\n    let plan = nx::NativeIntegerPlan::new(operation, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let admitted = plan.admit(nx::NativeIntegerOperands::Binary {{ left: *left, right: *right }}).map_err(OracleStop::NativeAdmission)?;\n    Ok(nx::evaluate_native_integer_arithmetic(admitted, bounds, storage))\n}}\n"));
                         Some(completed_interval(capacity, domain))
                     }
                     ExactScalarOperation::IntegerArithmetic { operator, domain } => {
@@ -341,7 +341,7 @@ pub(super) fn helpers(
                             || "None".to_owned(),
                             |value| format!("Some({})", interval_source(value)),
                         );
-                        source.push_str(&format!("\n/// `{identity}` with kernel-admitted complete interval capacity.\npub fn scalar_{index}({parameters}, meter: &mut rt::Meter) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let plan = nx::NativeIntegerPlan::new({native_source}, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let operation = plan.admit({payloads}).map_err(OracleStop::NativeAdmission)?;\n    Ok(nx::evaluate_native_integer_arithmetic(operation, meter))\n}}\n"));
+                        source.push_str(&format!("\n/// `{identity}` with kernel-admitted complete interval capacity.\npub fn scalar_{index}({parameters}, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<nx::NativeInteger>, OracleStop> {{\n    let plan = nx::NativeIntegerPlan::new({native_source}, {domain_source}).map_err(OracleStop::NativeAdmission)?;\n    let operation = plan.admit({payloads}).map_err(OracleStop::NativeAdmission)?;\n    Ok(nx::evaluate_native_integer_arithmetic(operation, bounds, storage))\n}}\n"));
                         // Following nodes can only execute after a successful semantic-domain
                         // check. A disjoint domain has no successful value; retain the whole
                         // capacity conservatively rather than inventing a narrowed population.

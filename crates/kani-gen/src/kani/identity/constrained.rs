@@ -42,7 +42,7 @@ fn serialize_snapshot<S: Serializer>(
         .serialize(serializer)
 }
 
-fn serialize_limits<S: Serializer>(limits: &[u64; 11], serializer: S) -> Result<S::Ok, S::Error> {
+fn serialize_limits<S: Serializer>(limits: &[u64; 8], serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeSeq;
     let mut sequence = serializer.serialize_seq(Some(limits.len()))?;
     for limit in limits {
@@ -145,9 +145,9 @@ pub struct ConstrainedMethodIdentity {
     pub ceilings: ProofCeilings,
     /// Exact unwind.
     pub unwind: KaniUnwind,
-    /// Caller-owned Exact limits in `ScalarLimits` declaration order, including projection bytes.
+    /// Caller-owned Exact limits in `ValueLimits` declaration order, in value-limit field order.
     #[serde(serialize_with = "serialize_limits")]
-    pub evaluator_limits: [u64; 11],
+    pub evaluator_limits: [u64; 8],
     /// Owning oracle decisions, including complete native capacity or general integer policy.
     pub oracles: Vec<(
         CheckedNodeId,

@@ -905,10 +905,16 @@ pub(super) fn render_scalar(
     let rendered_guards = lowered.rendered_guards()?;
     body.extend(guard_statements(&rendered_guards)?);
     body.push(Statement::Let(LetBinding {
-        name: "meter".to_owned(),
+        name: "bounds".to_owned(),
         ty: None,
-        mutable: true,
-        init: Init::ScalarMeter(scalar_limits),
+        mutable: false,
+        init: Init::ScalarBounds(scalar_limits),
+    }));
+    body.push(Statement::Let(LetBinding {
+        name: "storage".to_owned(),
+        ty: None,
+        mutable: false,
+        init: Init::ScalarStorage,
     }));
     let mut args = lowered
         .operation
@@ -916,7 +922,8 @@ pub(super) fn render_scalar(
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::BorrowMut("meter".to_owned()));
+    args.push(Argument::Borrow("bounds".to_owned()));
+    args.push(Argument::Borrow("storage".to_owned()));
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: lowered.oracle_symbol.clone(),
@@ -941,7 +948,7 @@ pub(super) fn render_scalar(
     } else {
         "*value == rt::Integer::from(exact)"
     };
-    body.push(Statement::Let(binding("sound", None, Init::Expression(expr(format!("match &outcome {{\nOk(rt::Outcome::Completed(value)) => admitted && {completed_value},\nOk(rt::Outcome::Refused(_)) => !admitted,\n_ => false,\n}}"))?))));
+    body.push(Statement::Let(binding("sound", None, Init::Expression(expr(format!("match &outcome {{\nOk(rt::Outcome::Completed(value)) => admitted && {completed_value},\nOk(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ .. }})))) => !admitted,\n_ => false,\n}}"))?))));
     body.push(Statement::Assert { condition: expr("sound".to_owned())?, message: format!("the oracle must complete with exactly the native {} result when it lies in the checked domain, and refuse otherwise", lowered.operation_identity) });
     body.push(Statement::Let(binding(
         "completed",
@@ -953,7 +960,8 @@ pub(super) fn render_scalar(
     if lowered.native_integer_selection.is_some() {
         // The meter and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
         // native proof never drops them; the cover reads the plain `bool` above and stays last.
-        body.push(Statement::Forget("meter".to_owned()));
+        body.push(Statement::Forget("bounds".to_owned()));
+        body.push(Statement::Forget("storage".to_owned()));
         body.push(Statement::Forget("outcome".to_owned()));
     }
     let spec = HarnessSpec::new(
@@ -1042,10 +1050,16 @@ fn render_boolean_implies(
     body.extend(guard_statements(&rendered_guards)?);
     body.extend([
         Statement::Let(LetBinding {
-            name: "meter".to_owned(),
+            name: "bounds".to_owned(),
             ty: None,
-            mutable: true,
-            init: Init::ScalarMeter(scalar_limits),
+            mutable: false,
+            init: Init::ScalarBounds(scalar_limits),
+        }),
+        Statement::Let(LetBinding {
+            name: "storage".to_owned(),
+            ty: None,
+            mutable: false,
+            init: Init::ScalarStorage,
         }),
         Statement::Call {
             result: "outcome".to_owned(),
@@ -1057,7 +1071,8 @@ fn render_boolean_implies(
                 } else {
                     Argument::Value("right".to_owned())
                 },
-                Argument::BorrowMut("meter".to_owned()),
+                Argument::Borrow("bounds".to_owned()),
+                Argument::Borrow("storage".to_owned()),
             ],
         },
         Statement::Let(LetBinding {
@@ -1247,25 +1262,16 @@ mod {module} {{\n\
     #[kani::proof]\n\
     fn {harness}() {{\n\
 {declarations}\
-        let mut meter = rt::Meter::new(rt::ScalarLimits {{\n\
-            integer_bits: u64::MAX,\n\
-            decimal_digits: u64::MAX,\n\
-            scale_expansion: u64::MAX,\n\
-            text_input_bytes: u64::MAX,\n\
-            text_scalars: u64::MAX,\n\
-            normalized_scalars: u64::MAX,\n\
-            unit_edges: u64::MAX,\n\
-            value_occurrences: u64::MAX,\n\
-            work_units: u64::MAX,\n\
-            result_units: u64::MAX,\n\
-            projection_bytes: u64::MAX,\n\
-        }});\n\
-        let outcome = {symbol}({call_args}, &mut meter);\n\
+        let bounds = rt::Bounds::new(rt::ValueLimits {{\n\
+            {limits}\n\
+        }}, rt::Cancel::new());\n\
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes});\n\
+        let outcome = {symbol}({call_args}, &bounds, &storage);\n\
         let exact: i128 = {exact};\n\
         let admitted = exact >= i128::from({lower}) && exact <= i128::from({upper});\n\
         let sound = match &outcome {{\n\
             Ok(rt::Outcome::Completed(value)) => admitted && *value == rt::Integer::from(exact),\n\
-            Ok(rt::Outcome::Refused(_)) => !admitted,\n\
+            Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ .. }})))) => !admitted,\n\
             _ => false,\n\
         }};\n\
         assert!(sound, \"the oracle must complete with exactly the native {operation} result when it lies in the checked domain, and refuse otherwise\");\n\
@@ -1278,6 +1284,11 @@ mod {module} {{\n\
         symbol = lowered.oracle_symbol,
         exact = lowered.plain_expression()?,
         operation = lowered.operation_identity,
+        limits = crate::kani::abi::scalar_limit_fields(&crate::kani::abi::SCALAR_HARNESS_LIMITS)
+            .map(|(name, value)| format!("{name}: {value},"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
     );
     let identity = ScalarObligationIdentity {
         integer_representation: crate::kani::identity::ScalarIntegerRepresentation::General,

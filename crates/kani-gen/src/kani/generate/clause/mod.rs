@@ -3592,11 +3592,11 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
     match (native, kind) {
         (true, OutcomeKind::CompletedTrue) => "Ok(true)",
         (true, OutcomeKind::Completed) => "Ok(_)",
-        (true, OutcomeKind::OutOfDomain) => "Err(ClauseStop::IntegerOutOfDomain)",
+        (true, OutcomeKind::OutOfDomain) => "Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))))",
         (false, OutcomeKind::CompletedTrue) => "Ok(rt::Outcome::Completed(true))",
         (false, OutcomeKind::Completed) => "Ok(rt::Outcome::Completed(_))",
         (false, OutcomeKind::OutOfDomain) => {
-            "Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain { .. }))"
+            "Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))))"
         }
     }
 }
@@ -3905,12 +3905,14 @@ pub(in crate::kani::generate) fn render_clause(
             .collect::<Vec<_>>();
         if !direct_boolean {
             body.push(Statement::Let(LetBinding {
-                name: "meter".to_owned(),
+                name: "bounds".to_owned(),
                 ty: None,
-                mutable: true,
-                init: Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+                mutable: false,
+                init: Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
             }));
-            oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
+            body.push(binding("storage", Init::ScalarStorage, false));
+            oracle_arguments.push(Argument::Borrow("bounds".to_owned()));
+            oracle_arguments.push(Argument::Borrow("storage".to_owned()));
         }
         body.push(Statement::Call {
             result: "outcome".to_owned(),
@@ -4099,10 +4101,8 @@ fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation
 /// outcome hold symbolic-discriminant sum types whose drop glue the proof would otherwise
 /// execute. The native oracle's `Result<bool, ClauseStop>` is `Copy` and has none.
 fn forget_fat_values(native: bool) -> Vec<Statement> {
-    let mut names = vec!["meter"];
-    if !native {
-        names.push("outcome");
-    }
+    let names = vec!["bounds", "storage", "outcome"];
+    let _ = native;
     names
         .into_iter()
         .map(|name| Statement::Forget(name.to_owned()))
@@ -4308,10 +4308,11 @@ fn render_result_postcondition(
     let direct_boolean = lowered.oracle.descriptor.operation_identities.is_empty();
     if !direct_boolean {
         body.push(binding(
-            "meter",
-            Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            true,
+            "bounds",
+            Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+            false,
         ));
+        body.push(binding("storage", Init::ScalarStorage, false));
     }
     if let Some((minimum, maximum)) = result_domain {
         body.push(Statement::ProducedResultDomainAssert {
@@ -4337,7 +4338,8 @@ fn render_result_postcondition(
         })
         .collect::<Vec<_>>();
     if !direct_boolean {
-        oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
+        oracle_arguments.push(Argument::Borrow("bounds".to_owned()));
+        oracle_arguments.push(Argument::Borrow("storage".to_owned()));
     }
     body.push(Statement::Call {
         result: "outcome".to_owned(),
@@ -4727,14 +4729,13 @@ fn render_state_postcondition(
                     call_arguments.push(format!("&{local}"));
                 }
                 if !direct {
-                    let meter = format!("requires_{index}_meter");
-                    body.push(binding(
-                        &meter,
-                        Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-                        true,
-                    ));
-                    call_arguments.push(format!("&mut {meter}"));
-                    sibling_meters.push(meter);
+                    let bounds = format!("requires_{index}_bounds");
+                    let storage = format!("requires_{index}_storage");
+                    body.push(binding(&bounds, Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS), false));
+                    body.push(binding(&storage, Init::ScalarStorage, false));
+                    call_arguments.push(format!("&{bounds}"));
+                    call_arguments.push(format!("&{storage}"));
+                    sibling_meters.extend([bounds, storage]);
                 }
                 let outcome = format!("requires_{index}_outcome");
                 body.push(binding(
@@ -5037,16 +5038,18 @@ fn render_postcondition(
     linked.assert_type_invariants(&mut body)?;
     if !lowered.native_integer {
         body.push(binding(
-            "meter",
-            Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            true,
+            "bounds",
+            Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+            false,
         ));
+        body.push(binding("storage", Init::ScalarStorage, false));
         body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: vec![
                 Argument::Borrow(input.name.clone()),
-                Argument::BorrowMut("meter".to_owned()),
+                Argument::Borrow("bounds".to_owned()),
+                Argument::Borrow("storage".to_owned()),
             ],
         });
     }
@@ -6007,8 +6010,8 @@ mod machine_integer_exact_agreement_tests {
                         _ => filament_exact::BooleanConnective::Implies(left, right),
                     };
                     let mut meter =
-                        filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
-                    let exact = filament_exact::evaluate_boolean(connective, &mut meter);
+                        filament_exact::Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, filament_exact::Cancel::new());
+                    let exact = filament_exact::evaluate_boolean(connective, &meter);
                     assert_eq!(
                         exact,
                         filament_exact::Outcome::Completed(machine),
@@ -6040,10 +6043,10 @@ mod machine_integer_exact_agreement_tests {
             "a wrong Boolean-not translation fails this generated-expression control"
         );
         for value in [false, true] {
-            let mut meter = filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
+            let mut meter = filament_exact::Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, filament_exact::Cancel::new());
             let exact = filament_exact::evaluate_boolean(
                 filament_exact::BooleanConnective::Not(value),
-                &mut meter,
+                &meter,
             );
             assert_eq!(
                 exact,

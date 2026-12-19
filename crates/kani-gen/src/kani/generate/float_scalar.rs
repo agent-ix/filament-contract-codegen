@@ -489,10 +489,10 @@ fn render_harness(
         });
     }
     body.push(Statement::Let(LetBinding {
-        name: "meter".to_owned(),
+        name: "bounds".to_owned(),
         ty: None,
-        mutable: true,
-        init: Init::ScalarMeter(SCALAR_HARNESS_LIMITS),
+        mutable: false,
+        init: Init::ScalarBounds(SCALAR_HARNESS_LIMITS),
     }));
     body.push(Statement::Let(LetBinding {
         name: "comparison".to_owned(),
@@ -507,7 +507,7 @@ fn render_harness(
             Argument::Value("comparison".to_owned()),
             Argument::Value("left_carrier".to_owned()),
             Argument::Value("right_carrier".to_owned()),
-            Argument::BorrowMut("meter".to_owned()),
+            Argument::Borrow("bounds".to_owned()),
         ],
     });
     // The expected side reads the operand bit patterns directly: a classification by exponent and
@@ -536,9 +536,9 @@ fn render_harness(
     // failing check names the typed outcome instead of folding it into a disagreement.
     for (name, pattern, message) in [
         (
-            "incomplete",
-            "Ok(rt::Outcome::Incomplete(_))",
-            "the comparison stopped Incomplete, which is never a verified agreement",
+            "stopped",
+            "Ok(rt::Outcome::Stopped(_))",
+            "the comparison returned a stop, which is never a verified agreement",
         ),
         (
             "ill_typed",
@@ -580,7 +580,7 @@ fn render_harness(
             "matches!(outcome, Ok(rt::Outcome::Completed(_)))".to_owned(),
         )?),
     }));
-    body.push(Statement::Forget("meter".to_owned()));
+    body.push(Statement::Forget("bounds".to_owned()));
     body.push(Statement::Forget("outcome".to_owned()));
     let oracle_source =
         "use filament_exact as rt;\nuse filament_exact::compare_native_float;\n".to_owned();
