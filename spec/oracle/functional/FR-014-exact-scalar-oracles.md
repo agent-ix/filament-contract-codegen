@@ -37,6 +37,12 @@ semantic, value-limit, physical and cancellation stops at the corresponding
 semantic operation boundary. The same contract applies to the scalar, clause,
 function and composite oracle requirements and their Kani proof harnesses.
 
+The generator has no caller execution context, so it reads admitted literal bound
+spellings and copies requested operations under a fixed set of generation-time
+value limits and a fixed storage budget, with no cancellation source. A
+spelling or operation payload beyond those limits is unreadable and refuses the
+item or generation; a limit stop never becomes a verdict of a generated oracle.
+
 When a caller supplies an admitted `filament.checked-package/v2` package and a set
 of scalar expression nodes, the code generator shall emit a deterministic Rust
 oracle crate whose functions evaluate each node by calling the
