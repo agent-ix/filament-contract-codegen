@@ -4094,7 +4094,7 @@ fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation
     ExprText::new(text).map_err(Into::into)
 }
 
-/// A generated harness never drops a fat runtime value. The meter and a general oracle's
+/// A generated harness never drops a fat runtime value. The bounds and a general oracle's
 /// outcome hold symbolic-discriminant sum types whose drop glue the proof would otherwise
 /// execute. The native oracle's `Result<bool, ClauseStop>` is `Copy` and has none.
 fn forget_fat_values(native: bool) -> Vec<Statement> {

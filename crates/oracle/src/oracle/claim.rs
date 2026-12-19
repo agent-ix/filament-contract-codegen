@@ -134,6 +134,9 @@ pub enum OracleGenerationError {
         /// Publication ceiling for a bundle.
         limit: usize,
     },
+    /// An exact payload of a requested operation exceeds the generation-time reader bounds
+    /// when copied.
+    OperationCopyBounds,
     /// The claim map could not be serialized.
     ClaimMapSerialization,
     /// A location or coverage-probe source map could not be serialized.

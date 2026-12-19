@@ -153,7 +153,7 @@ pub(super) fn render(
         Init::Expression(expr("matches!(outcome, Ok(rt::Outcome::Completed(_)))")?),
     )));
     if native {
-        // The meter and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
+        // The bounds and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
         // native proof never drops them; the cover reads the plain `bool` above and stays last.
         body.push(Statement::Forget("bounds".to_owned()));
         body.push(Statement::Forget("storage".to_owned()));

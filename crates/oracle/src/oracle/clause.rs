@@ -649,11 +649,7 @@ fn render_condition(
                 identity,
                 operation,
                 ..
-            } => Some((
-                format!("scalar_{index}"),
-                identity.clone(),
-                operation.clone(),
-            )),
+            } => Some((format!("scalar_{index}"), identity.clone(), operation)),
             _ => None,
         })
         .collect::<Vec<_>>();

@@ -845,7 +845,7 @@ fn count_bounds(minimum: &CheckedTerm, maximum: &CheckedTerm) -> Option<(String,
 /// Each operand's `kani::assume` is its own bound (the `bounded_domain` typing it; a literal
 /// operand, which is a constant, takes the result's). The operation is genuinely partial over that
 /// domain (`filament.op.integer.add` over `[-1000,1000]` admits `600 + 600`), which is why the
-/// refused direction is part of the property rather than an unconditional `Completed`. The meter
+/// refused direction is part of the property rather than an unconditional `Completed`. The bounds
 /// is unlimited, so `Incomplete` cannot occur. A `kani::cover!` on the `Completed` branch is the
 /// FR-015-AC-7 non-vacuity guard: the property is checked on at least one completing input.
 ///
@@ -958,7 +958,7 @@ pub(super) fn render_scalar(
         )?),
     )));
     if lowered.native_integer_selection.is_some() {
-        // The meter and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
+        // The bounds and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
         // native proof never drops them; the cover reads the plain `bool` above and stays last.
         body.push(Statement::Forget("bounds".to_owned()));
         body.push(Statement::Forget("storage".to_owned()));

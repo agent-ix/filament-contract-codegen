@@ -100,7 +100,7 @@ pub(super) struct SourceBuilder {
 /// Render scalar operation helpers for a checked clause condition using the same
 /// runtime calls and source template as standalone scalar oracles.
 pub fn render_clause_operation_helpers(
-    operations: &[(String, String, ExactScalarOperation)],
+    operations: &[(String, String, &ExactScalarOperation)],
 ) -> Result<String, OracleGenerationError> {
     let mut source = SourceBuilder::default();
     for (symbol, identity, operation) in operations {
@@ -110,7 +110,7 @@ pub fn render_clause_operation_helpers(
 }
 
 pub fn render_clause_native_operation_helpers(
-    operations: &[(String, String, ExactScalarOperation)],
+    operations: &[(String, String, &ExactScalarOperation)],
 ) -> Result<String, OracleGenerationError> {
     let mut source = SourceBuilder {
         needs_native_admission: true,

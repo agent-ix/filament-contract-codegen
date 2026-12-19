@@ -771,17 +771,22 @@ fn render_proof(
     } else {
         if plan.metered {
             body.push(binding(
-                "meter",
-                Init::ScalarMeter(SCALAR_HARNESS_LIMITS),
-                true,
+                "bounds",
+                Init::ScalarBounds(SCALAR_HARNESS_LIMITS),
+                false,
             ));
-            oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
+            body.push(binding("storage", Init::ScalarStorage, false));
+            oracle_arguments.push(Argument::Borrow("bounds".to_owned()));
+            oracle_arguments.push(Argument::Borrow("storage".to_owned()));
         }
         body.push(Statement::Call {
             result: "clause_outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: oracle_arguments,
         });
+        if plan.metered {
+            body.extend(["bounds", "storage"].map(|name| Statement::Forget(name.to_owned())));
+        }
         if plan.metered {
             "matches!(clause_outcome, Ok(true))"
         } else {
