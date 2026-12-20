@@ -357,7 +357,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                 let value = match kind {
                     CollectionRustType::ExactValue if expression_route => match &field.bounds {
                         SymbolicBounds::Sequence { .. } => format!(
-                            "{{ let filament_exact::Value::Collection(items) = &pre.{slot} else {{ unreachable!() }}; filament_exact::Value::Collection(items.clone()) }}"
+                            "pre.{slot}.checked_copy(&execution.bounds, &execution.storage).expect(\"subject collection copy\")"
                         ),
                         SymbolicBounds::Boolean => {
                             format!("filament_exact::Value::Boolean({slot}_input)")
