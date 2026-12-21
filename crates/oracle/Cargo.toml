@@ -13,9 +13,9 @@ test-support = []
 
 [dependencies]
 fsl-replay.workspace = true
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
-fsl-replay-engine = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
-fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "0f0e3e38815069fa83a42a96320d7ee5b8c02c4e" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
+fsl-replay-engine = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-exact.workspace = true
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", branch = "track/bounded-exec" }
