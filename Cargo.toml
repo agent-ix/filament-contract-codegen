@@ -100,7 +100,7 @@ fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spe
 fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 fsl-replay-certificate-check = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 fsl-replay-engine = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", branch = "track/bounded-exec" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "8374e2d44548ef2bfb0132a535cdc437f8d05519" }
 # RFC 8785 encoding for CG artifact JSON, document content hashes, and fixed-shape records.
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 libc = "0.2"
@@ -125,7 +125,7 @@ filament-codegen-replay = { path = "crates/replay", features = ["test-support"] 
 fsl-replay-clause = { version = "0.3.1", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 arch-lint = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 # The temporal formula ids fsl-eval's traits take; the same bounded branch as filament-eval.
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", branch = "track/bounded-exec" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "8374e2d44548ef2bfb0132a535cdc437f8d05519" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 fsl-analyze = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec", features = ["test-support"] }
 fsl-command = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
