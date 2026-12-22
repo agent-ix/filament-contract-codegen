@@ -19,7 +19,8 @@ use filament_contract_codegen::{
     KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol,
     ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs, ReplayPackage,
     ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict, SpineReplayError,
-    WitnessDecodeLimits, parse_assertion_playback, replay_settlement, run_terminal_value,
+    WitnessDecodeLimits,
+    parse_assertion_playback, replay_settlement, run_terminal_value,
 };
 use filament_contract_model::{
     ClauseId, ClauseRef, IntegerDomain, OverflowPolicy, RequirementRef, SourceSpan,
@@ -799,10 +800,13 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
         let actual = wire.dependencies.get(position).cloned();
         let mut calls = 0;
         let refusal = package
-            .replay_request_through(wire, |_| {
-                calls += 1;
-                panic!("{case} dependency selection must stop before FSL replay")
-            })
+            .replay_request_through(
+                wire,
+                |_| -> Result<fsl_replay::ReplayResult, ReplayRefusal> {
+                    calls += 1;
+                    panic!("{case} dependency selection must stop before FSL replay")
+                },
+            )
             .expect_err("the admitted dependency selection must match exactly");
         let SpineReplayError::DependencySelectionMismatch(cause) = refusal else {
             panic!("{case} returned a different refusal: {refusal}")
@@ -1101,7 +1105,7 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
             &typed_playback(&playback(&harness, 1, 5)),
         )
         .expect("Codegen prepares the public function request");
-    let (wire, packages, _envelope, bounds, storage, limits) = prepared.into_parts();
+    let (wire, packages, bounds, storage, limits, _envelope) = prepared.into_parts();
     let mut eval = fsl_eval::context::EvalContext::route_root(
         &bounds,
         filament_eval::StorageLimits::default(),
@@ -1131,11 +1135,10 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
         &storage,
     ))
     .expect("Driver's FSL call reproduces the counterexample");
-    let outcome = Ok(ReplayE9Result::Function(Box::new(result)));
-    let settlement = replay_settlement(&outcome);
+    let settlement = replay_settlement(Ok(ReplayE9Result::Function(Box::new(result))));
     assert!(matches!(
         settlement,
-        filament_contract_codegen::ReplaySettlement::Reproduced
+        fsl_replay_base::proof_result::TerminalValue::Refuted
     ));
 }
 
@@ -1464,14 +1467,23 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
             &package,
             |wire| {
                 calls += 1;
+                let (bounds, storage) = request_owners();
+                let mut eval = fsl_eval::context::EvalContext::route_root(
+                    &bounds,
+                    filament_eval::StorageLimits::default(),
+                    fsl_eval::context::StorageSettings {
+                        builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+                        pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+                    },
+                );
+                let limits = ReplayLimits::default();
                 fsl_replay::replay(fsl_replay::ReplayJob::new(
-                    fsl_replay_certificate_check::request::decoder::decode(
-                        wire,
-                        ReplayLimits::default(),
-                    ),
+                    fsl_replay_certificate_check::request::decoder::decode(wire, limits),
                     &crate::empty_model_packages(),
-                    ReplayLimits::default(),
+                    limits,
+                    &mut eval,
                     &mut output_owner(),
+                    &storage,
                 ))
             },
         );
