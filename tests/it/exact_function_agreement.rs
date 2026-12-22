@@ -1258,9 +1258,17 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
         );
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
-        let mut exec = fsl_foundation::exec::Exec::route_root(
+        let no_origins = filament_eval::origins::CheckedOriginMaps {
+            units: &[],
+            expression: None,
+        };
+        let mut exec = filament_eval::Exec::new(
             &bounds,
-            fsl_foundation::exec::StorageOwner::new(storage, "test.direct_function"),
+            &no_origins,
+            filament_eval::StorageLimits {
+                builder_bytes: storage.bound(),
+                pending_bytes: storage.bound(),
+            },
         );
         let left = if name == "multiply" { 4_u64 } else { 3_u64 };
         let right = if name == "multiply" { 7_u64 } else { 4_u64 };
