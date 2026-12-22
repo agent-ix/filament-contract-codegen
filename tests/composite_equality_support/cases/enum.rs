@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 
@@ -28,17 +27,18 @@ fn original_shape_vectors_enum_8() {
                 let left = declaration.value(l);
                 let right = declaration.value(r);
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_typed(enum_status_type()),
                 operand_typed(enum_status_type()),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_enum_equal( // E_ENUM Equal
-                &generated::environment_e_enum_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_enum_equal( // E_ENUM Equal
+                &generated::environment_e_enum_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

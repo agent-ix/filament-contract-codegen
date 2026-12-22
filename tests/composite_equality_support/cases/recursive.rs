@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 use package::*;
@@ -29,20 +28,19 @@ fn original_shape_vectors_recursive_4() {
                 let left = leaf.clone();
                 let right = if nested_right { nested } else { leaf };
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_typed(composite_type(R_SELF)),
                 operand_typed(composite_type(R_SELF)),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_self_equal( // E_SELF Equal
-                &generated::environment_e_self_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_self_equal( // E_SELF Equal
+                &generated::environment_e_self_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
-
-
 }

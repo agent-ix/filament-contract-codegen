@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 
@@ -30,7 +29,7 @@ fn original_conv_dec_dec_vectors() {
                 let left = Value::Decimal(Decimal::new(Integer::from(l), 0));
                 let right = Value::Decimal(Decimal::new(Integer::from(r), 0));
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(
@@ -45,13 +44,12 @@ fn original_conv_dec_dec_vectors() {
                 operand_typed(ValueType::Decimal(target.clone())),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_conv_dec_dec_equal( // E_CONV_DEC_DEC Equal
-                &generated::environment_e_conv_dec_dec_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_conv_dec_dec_equal( // E_CONV_DEC_DEC Equal
+                &generated::environment_e_conv_dec_dec_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
-
-
 }

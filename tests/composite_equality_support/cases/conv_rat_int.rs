@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 
@@ -26,20 +25,19 @@ fn original_conv_rat_int_vectors() {
                 let left = rational_value(l, 1);
                 let right = Value::Integer(Integer::from(r));
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(rational_type(-50, 50, 1, 1), ValueType::Integer),
                 operand_typed(ValueType::Integer),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_conv_rat_int_equal( // E_CONV_RAT_INT Equal
-                &generated::environment_e_conv_rat_int_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_conv_rat_int_equal( // E_CONV_RAT_INT Equal
+                &generated::environment_e_conv_rat_int_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
-
-
 }
