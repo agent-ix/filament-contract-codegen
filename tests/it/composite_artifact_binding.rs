@@ -144,8 +144,8 @@ fn main() {{
  let outcome=generated::{}(&environment,&value,&value,&bounds,&storage);
  match outcome {{ Outcome::Completed(value)=>println!("native:{{value}}"), other=>panic!("native stopped: {{other:?}}") }}
 }}"#,
-        binding.environment_symbol(),
         binding.value_limits(),
+        binding.environment_symbol(),
         binding.oracle_symbol()
     );
     let program = program.replace(
