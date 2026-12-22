@@ -2,7 +2,7 @@
 //! carries is the one FSL derives (FR-269), and equals the one FSL's replay holds on the result.
 
 use filament_contract_codegen::StateClauseReplay;
-use fsl_replay::{ReplayResult, replay_state_clause};
+use fsl_replay::{replay_state_clause, ReplayResult};
 use ix_trace_rs::trace;
 
 use crate::kani_obligations_state_frame::{emitted_fixture, native_twin::Twin};
@@ -24,7 +24,7 @@ fn replayed(pre: (i64, i64), post: (i64, i64)) -> bool {
     replay
         .replay_through(|wire, packages, envelope, limits, cancel| {
             let result = replay_state_clause(wire, packages, envelope, limits, cancel);
-            let expected = envelope.family_payload().witness;
+            let expected = envelope.family_payload().witness.as_ref();
             let actual = match &result {
                 Ok(result) => match result.result() {
                     ReplayResult::Witness(arm) => Some(arm.record()),
