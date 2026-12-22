@@ -654,18 +654,32 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
         let source = "language \"ix:native\" edition \"1-draft\";\n\
              profile v = \"filament.value.complete/v1\";\n\
              function f using v(a: Int[0, 9]): Int[0, 18] pure { a + a }\n";
-        let compiled = compile_package(fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "selected-add.native"),
-                package_name: "selected-add".to_owned(),
-                path: "selected-add.native",
-                bytes: source.as_bytes(),
-            },
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let cancel = filament_exact::Cancel::new();
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            cancel,
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+        );
+        let compiled = compile_package(
+            fsl_replay::CompileRequest::new(
+                fsl_replay::CompileUnit {
+                    source: SourceIdentity::new("test", "selected-add.native"),
+                    package_name: "selected-add".to_owned(),
+                    path: "selected-add.native",
+                    bytes: source.as_bytes(),
+                },
+                &crate::empty_model_packages(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("FSL emits bounded integer add");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
