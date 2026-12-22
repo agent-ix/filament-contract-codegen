@@ -46,7 +46,6 @@ use filament_contract_model::{
     CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractSourceV1, ScalarTypeForm,
     Stop,
 };
-use filament_exact::Stop;
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
@@ -524,11 +523,19 @@ fn plan(
         .package()
         .term(root)
         .ok_or_else(|| not_rendered(root))?;
-    if let Some(refusal) = unsupported_condition_operator(view, term, Some(root), parameters, true)
+    if let Some(refusal) = unsupported_condition_operator(
+        view,
+        term,
+        Some(root),
+        parameters,
+        true,
+        bounds,
+        storage,
+    )
     {
         return match operator_refusal(root, refusal) {
             Ok(refusal) => Err(ValueClauseReadError::Unsupported(refusal)),
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         };
     }
     let mut union_members = BTreeMap::new();
@@ -540,7 +547,7 @@ fn plan(
         .map_err(ValueClauseReadError::Stopped)?
         .ok_or_else(|| not_rendered(root))?;
     if condition.inputs.iter().any(|read| !inputs.contains(read)) {
-        return Err(not_rendered(root));
+        return Err(ValueClauseReadError::from(not_rendered(root)));
     }
     condition.inputs = inputs;
     let expression_term = condition.term.clone();

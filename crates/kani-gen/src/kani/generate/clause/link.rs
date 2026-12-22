@@ -676,12 +676,12 @@ impl LinkedClause {
 impl LoweredV2Clause {
     pub(super) fn linked(&self) -> Result<&LinkedClause, UnsupportedObligation> {
         if let Some(refusal) = &self.link_refusal {
-            return Err(refusal.clone());
+            return Err(refusal.refusal());
         }
         self.linked.as_ref().ok_or_else(|| {
             refuse(
                 ResolveCode::MissingBinding,
-                &super::super::outcome::node_label(&self.node_id).to_string(),
+                &self.node_label,
             )
         })
     }

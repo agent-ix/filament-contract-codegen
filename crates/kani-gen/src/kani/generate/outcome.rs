@@ -414,7 +414,7 @@ pub fn serialize_traversal_budget<S: Serializer>(
 
 /// Why a well-formed item has no harness.
 #[non_exhaustive]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
     /// The selected rule family has no generator for this request.
@@ -470,6 +470,7 @@ pub enum UnsupportedObligation {
     /// An operation clause cannot call the selected Rust implementation.
     RuleFunction {
         /// The failing linkage step and the name of its element.
+        #[serde(serialize_with = "serialize_resolve_error")]
         source: filament_codegen_rule_function::ResolveError,
     },
     /// Type invariants were unavailable or could not be checked for this operation.
@@ -558,7 +559,7 @@ pub enum UnsupportedObligation {
         /// Selected postcondition.
         node_id: CheckedNodeId,
         /// Original bounded census result with its typed refusal or stop cause.
-        #[serde(serialize_with = "constrained::serialize_bounded_census")]
+        #[serde(serialize_with = "serialize_bounded_census")]
         source: filament_contract_model::CheckedOperationReadBoundedError,
     },
     /// The clause's anchor or ordered binders disagree with its effective signature.
@@ -900,7 +901,7 @@ pub enum PathGuardRefusal {
 }
 
 /// Why an item is not a valid request.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum InvalidObligationItem {
     /// A selected method or its complete initial/binding provision is invalid.
@@ -979,7 +980,7 @@ pub enum InvalidObligationItem {
 }
 
 /// Per-item negotiation outcome.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "disposition", rename_all = "snake_case")]
 pub enum ObligationDisposition {
     /// One harness is emitted.
@@ -1175,7 +1176,7 @@ pub enum CollectionUnsupportedReason {
 }
 
 /// Accounting for one requested item.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct ObligationRecord {
     /// Position in the request.
     pub request_index: usize,
@@ -1191,7 +1192,7 @@ pub struct ObligationRecord {
 }
 
 /// The result of one negotiated request.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum KaniObligationOutcome {
     /// No item was invalid; one harness per supported record, in request order.
     Emitted {
@@ -1372,6 +1373,51 @@ fn serialize_node_tag<S: Serializer>(
     serializer.serialize_str(tag.as_wire())
 }
 
+/// Serialize the non-stop portion of a resolver failure. A `Stop` is control flow and must
+/// reach the caller as its original typed value instead of being converted to diagnostic text.
+pub(super) fn serialize_resolve_error<S: Serializer>(
+    error: &filament_codegen_rule_function::ResolveError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    use serde::ser::SerializeStruct;
+
+    if error.stop.is_some() {
+        return Err(S::Error::custom(
+            "stopped resolver errors are not serializable",
+        ));
+    }
+    let mut record = serializer.serialize_struct("ResolveError", 2)?;
+    record.serialize_field("code", &format!("{:?}", error.code))?;
+    record.serialize_field("element", &error.element)?;
+    record.end()
+}
+
+/// Serialize bounded census refusals while rejecting a stop that should have propagated as a
+/// typed result through the owning request.
+pub(super) fn serialize_bounded_census<S: Serializer>(
+    error: &filament_contract_model::CheckedOperationReadBoundedError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    use serde::ser::SerializeStruct;
+
+    let mut record = serializer.serialize_struct("CheckedOperationReadBoundedError", 3)?;
+    match error {
+        filament_contract_model::CheckedOperationReadBoundedError::Stopped(_) => {
+            return Err(S::Error::custom(
+                "stopped census errors are not serializable",
+            ));
+        }
+        filament_contract_model::CheckedOperationReadBoundedError::Refused { code, context } => {
+            record.serialize_field("outcome", "refused")?;
+            record.serialize_field("context", context)?;
+            record.serialize_field("code", &format!("{:?}", code))?;
+        }
+    }
+    record.end()
+}
+
 /// The snake_case name of a lowering limit. Exhaustive, so a kind IR adds fails to compile here.
 fn serialize_limit_kind<S: Serializer>(
     limit: &CheckedPackageLimit,
@@ -1396,6 +1442,7 @@ pub enum StateFrameRefusal {
     /// The FSL link or Rust implementation cannot be used for this frame.
     RuleFunction {
         /// The failing linkage step and the name of its element.
+        #[serde(serialize_with = "serialize_resolve_error")]
         source: filament_codegen_rule_function::ResolveError,
     },
     /// The frame ABI cannot enforce the selected operation's type invariants.

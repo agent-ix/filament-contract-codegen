@@ -23,7 +23,7 @@ impl GenerationContext {
     }
 
     /// Adapt the same ledger for the checked package's typed traversal APIs.
-    pub fn traversal(&mut self) -> CheckedNativeTraversalBudget<'_> {
+    pub fn traversal(&self) -> CheckedNativeTraversalBudget<'_> {
         CheckedNativeTraversalBudget::new(&self.bounds, &self.storage)
     }
 

@@ -65,12 +65,12 @@ impl RuleFunctionLink<'_> {
             clause,
             bounds,
             storage,
-            &self.bound.item.to_string(),
+            &format!("{:?}", self.bound.item),
         )? != *self.bound.item.node()
         {
             return Err(link_error(
                 ResolveCode::WrongSelection,
-                self.bound.item.to_string(),
+                format!("{:?}", self.bound.item),
             ));
         }
         self.resolve(facts, bounds, storage)
@@ -90,7 +90,7 @@ impl RuleFunctionLink<'_> {
         {
             return Err(link_error(
                 ResolveCode::WrongSelection,
-                self.bound.item.to_string(),
+                format!("{:?}", self.bound.item),
             ));
         }
         self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
@@ -168,7 +168,7 @@ impl RuleFunctionLink<'_> {
                 operation_node,
                 bounds,
                 storage,
-                &self.bound.item.to_string(),
+                &format!("{:?}", self.bound.item),
             )? == *self.bound.item.node())
     }
 
@@ -250,11 +250,8 @@ fn checked_structural_key(
     let identity = package
         .structural_key(node)
         .ok_or_else(|| link_error(ResolveCode::WrongSelection, element))?;
-    fsl_package::wire_id::structural_key(identity, bounds, storage).map_err(|stop| ResolveError {
-        code: ResolveCode::Stopped,
-        element: element.to_owned(),
-        stop: Some(stop),
-    })
+    fsl_package::wire_id::structural_key(identity, bounds, storage)
+        .map_err(|error| wire_id_error(error, element))
 }
 
 pub(super) fn crate_path(parts: &[String]) -> String {
@@ -278,6 +275,17 @@ pub(super) fn link_error(code: ResolveCode, element: impl Into<String>) -> Resol
         code,
         element: element.into(),
         stop: None,
+    }
+}
+
+fn wire_id_error(error: fsl_package::wire_id::WireIdError, element: &str) -> ResolveError {
+    match error {
+        fsl_package::wire_id::WireIdError::Stopped(stop) => ResolveError {
+            code: ResolveCode::Stopped,
+            element: element.to_owned(),
+            stop: Some(stop),
+        },
+        _ => link_error(ResolveCode::WrongSelection, element),
     }
 }
 
@@ -342,11 +350,8 @@ fn check_object_key(
         return Err(link_error(ResolveCode::WrongSelection, name));
     };
     let key =
-        fsl_package::wire_id::structural_key(id, bounds, storage).map_err(|stop| ResolveError {
-            code: ResolveCode::Stopped,
-            element: name.to_owned(),
-            stop: Some(stop),
-        })?;
+        fsl_package::wire_id::structural_key(id, bounds, storage)
+            .map_err(|error| wire_id_error(error, name))?;
     if &key == expected {
         Ok(())
     } else {

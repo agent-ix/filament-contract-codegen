@@ -58,12 +58,9 @@ impl LoweredCollectionClaim {
             return Ok(());
         }
         let identity = &operation.spec.identity;
-        let invalid_anchor = || {
-            refuse(
-                ResolveCode::WrongSelection,
-                &super::super::outcome::node_label(&identity.anchor_id).to_string(),
-            )
-        };
+        let anchor_label = super::super::outcome::node_label(&identity.anchor_id, bounds, storage)
+            .map_err(CollectionLinkError::Stopped)?;
+        let invalid_anchor = || refuse(ResolveCode::WrongSelection, &anchor_label);
         let Some(CheckedTerm::OperationAnchorBody(anchor)) = package.term(&identity.anchor_id)
         else {
             return Err(invalid_anchor().into());
@@ -88,16 +85,22 @@ impl LoweredCollectionClaim {
             .ok_or_else(invalid_anchor)?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, name))?;
         let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
-        let invariant_refusal = |reason| UnsupportedObligation::TypeInvariant {
-            operation: name.to_owned(),
-            reason,
+        let invariant_error = |reason| match reason {
+            crate::kani::generate::outcome::TypeInvariantRefusal::Budget { source } => {
+                CollectionLinkError::Stopped(*source)
+            }
+            reason => CollectionLinkError::Refused(UnsupportedObligation::TypeInvariant {
+                operation: name.to_owned(),
+                reason,
+            }),
         };
-        let invariants =
-            crate::kani::generate::clause::invariant::InvariantFacts::read(package, budget)
-                .map_err(invariant_refusal)?;
+        let invariants = crate::kani::generate::clause::invariant::InvariantFacts::read(
+            package, budget, bounds, storage,
+        )
+        .map_err(invariant_error)?;
         invariants
             .refuse_unrendered_operation(context, checked_operation, budget)
-            .map_err(invariant_refusal)?;
+            .map_err(invariant_error)?;
         let facts = RangeFacts {
             fields: identity
                 .fields

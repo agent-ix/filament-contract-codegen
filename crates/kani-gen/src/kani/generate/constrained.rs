@@ -2,7 +2,9 @@
 //! A constrained search method retains its boundary separately from its safety obligation.
 
 use super::clause::invariant::{member_invariant_type, InvariantFacts, InvariantField};
-use super::outcome::{constrained::*, KaniObligationError, TypeInvariantSlot};
+use super::outcome::{
+    constrained::*, KaniObligationError, TypeInvariantRefusal, TypeInvariantSlot,
+};
 use super::rule_function::{
     check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
 };
@@ -257,9 +259,15 @@ pub(super) fn lower_with_budget(
         .first()
         .filter(|_| request.maximum_steps > 0)
         .map(|first| {
-            InvariantFacts::read(package, budget).map_err(|reason| R::TypeInvariant {
-                operation: first.name().to_owned(),
-                reason,
+            InvariantFacts::read(package, budget, bounds, storage).map_err(|reason| match reason {
+                TypeInvariantRefusal::Budget { source } => {
+                    ConstrainedLoweringError::Stopped(*source)
+                }
+                reason => R::TypeInvariant {
+                    operation: first.name().to_owned(),
+                    reason,
+                }
+                .into(),
             })
         })
         .transpose()?;

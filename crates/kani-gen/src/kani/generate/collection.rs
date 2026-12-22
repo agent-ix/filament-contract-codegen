@@ -100,6 +100,25 @@ pub enum CollectionDomainRefusal {
     OperationContext(CollectionUnsupportedReason),
 }
 
+/// Collection lowering keeps an admitted refusal separate from owner-issued termination.
+#[derive(Debug)]
+pub(super) enum CollectionOperationLoweringError {
+    Refused(CollectionDomainRefusal),
+    Stopped(filament_contract_model::Stop),
+}
+
+impl From<CollectionDomainRefusal> for CollectionOperationLoweringError {
+    fn from(refusal: CollectionDomainRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<filament_contract_model::Stop> for CollectionOperationLoweringError {
+    fn from(stop: filament_contract_model::Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
 /// A completely checked collection claim ready for deterministic rendering.
 pub(super) struct LoweredCollectionClaim {
     pub(super) dependencies: ProofDependencySnapshot,
@@ -295,7 +314,10 @@ pub(super) fn lower_collection_claim(
     graph: &CollectionGraph<'_>,
     function_id: &CheckedNodeId,
     quantifier_id: &CheckedNodeId,
-) -> Result<LoweredCollectionClaim, CollectionDomainRefusal> {
+    bounds: &filament_exact::Bounds,
+    _storage: &filament_exact::StorageBudget,
+) -> Result<LoweredCollectionClaim, CollectionOperationLoweringError> {
+    bounds.poll()?;
     let quantifier = graph
         .index
         .node(quantifier_id)
@@ -324,9 +346,12 @@ pub(super) fn lower_collection_operation(
     graph: &CollectionGraph<'_>,
     clause_id: &CheckedNodeId,
     obligation: &crate::kani::identity::V2ClauseObligationClaim,
-) -> Result<LoweredCollectionClaim, CollectionDomainRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<LoweredCollectionClaim, CollectionOperationLoweringError> {
+    bounds.poll()?;
     if crate::core::ir::frame::is_imported_operation_clause(graph.package, clause_id) {
-        return Err(CollectionDomainRefusal::UnsupportedShape);
+        return Err(CollectionDomainRefusal::UnsupportedShape.into());
     }
     let claim = graph
         .index
@@ -337,9 +362,9 @@ pub(super) fn lower_collection_operation(
     let role = match kind {
         StateClauseKind::Precondition => CollectionClaimRole::Precondition,
         StateClauseKind::Postcondition => CollectionClaimRole::Postcondition,
-        _ => return Err(CollectionDomainRefusal::UnsupportedShape),
+        _ => return Err(CollectionDomainRefusal::UnsupportedShape.into()),
     };
-    let field = if operation::has_collection_expression(graph, &body) {
+    let field = if operation::has_collection_expression(graph, &body, bounds)? {
         None
     } else {
         let quantifier = operation::first_quantifier(graph, &body)
@@ -352,7 +377,14 @@ pub(super) fn lower_collection_operation(
             role,
         )?)
     };
-    let operation = operation::lower(graph, clause_id, field.as_ref(), obligation)?;
+    let operation = operation::lower(
+        graph,
+        clause_id,
+        field.as_ref(),
+        obligation,
+        bounds,
+        storage,
+    )?;
     Ok(LoweredCollectionClaim {
         dependencies: ProofDependencySnapshot::default(),
         package: ContractSourceV1 {
@@ -744,7 +776,7 @@ fn render_collection_operation(
         .ok_or(UnsupportedObligation::RenderFailed)?;
     operation::validate(request, operation, &operation.clause)?;
     if let Some(refusal) = &operation.link_refusal {
-        return Err(refusal.clone());
+        return Err(refusal.refusal());
     }
     let context = &operation.spec.identity;
     let operation_spec = operation.spec.clone();
@@ -855,7 +887,7 @@ fn render_collection_operation(
 impl LoweredCollectionClaim {
     pub(super) fn retain_link_refusal(&mut self, refusal: UnsupportedObligation) {
         if let Some(operation) = &mut self.operation {
-            operation.link_refusal = Some(refusal);
+            operation.link_refusal = Some(operation::CollectionLinkRefusal::from_refusal(refusal));
         }
     }
 

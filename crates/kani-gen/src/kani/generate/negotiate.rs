@@ -93,7 +93,7 @@ use crate::{
         collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
         preconditions_by_anchor, render_collection_operation_with_context,
         render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
-        LoweredCollectionClaim,
+        CollectionOperationLoweringError, LoweredCollectionClaim,
     },
     kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
@@ -558,8 +558,16 @@ fn negotiate_integer_policy(
             {
                 let view = checked_lookup(&mut checked_lookups, package, context, index)?
                     .clause(context, index)?;
-                if let Err(reason) = lowered.select_native_integer(view) {
-                    state.outcome = Outcome::Unsupported(reason);
+                if let Err(reason) =
+                    lowered.select_native_integer(view, context.bounds(), context.storage())
+                {
+                    state.outcome = match reason {
+                        ClauseLoweringError::Refused(reason) => Outcome::Unsupported(reason),
+                        ClauseLoweringError::RequiresBound(bound) => Outcome::RequiresBound(bound),
+                        ClauseLoweringError::Stopped(stop) => {
+                            return Err(KaniObligationError::Stopped(stop));
+                        }
+                    };
                 }
             }
         }
@@ -1371,7 +1379,9 @@ fn classify<'a>(
                 result_selection,
                 path_condition,
                 requirement_occurrence,
-            )
+                context.bounds(),
+                context.storage(),
+            )?
         }
         ObligationItem::CollectionClaim {
             package,
@@ -1892,8 +1902,14 @@ fn lower_invariant_checked_rule<'a>(
     }
     let view = lookup.clause(context, index)?;
     if route == IntegerRoute::Native {
-        if let Err(reason) = base.select_native_integer(view) {
-            state.outcome = Outcome::Unsupported(reason);
+        if let Err(reason) = base.select_native_integer(view, context.bounds(), context.storage()) {
+            state.outcome = match reason {
+                ClauseLoweringError::Refused(reason) => Outcome::Unsupported(reason),
+                ClauseLoweringError::RequiresBound(bound) => Outcome::RequiresBound(bound),
+                ClauseLoweringError::Stopped(stop) => {
+                    return Err(KaniObligationError::Stopped(stop));
+                }
+            };
             return Ok(state);
         }
     }
@@ -2343,9 +2359,16 @@ fn classify_v2_clause<'a>(
                         collection.as_ref().expect("collection view initialized"),
                         clause,
                         claim,
+                        context.bounds(),
+                        context.storage(),
                     ) {
                         Ok(lowered) => Outcome::LoweredCollectionOperation(Box::new(lowered)),
-                        Err(refusal) => collection_domain_refusal(clause, refusal, None),
+                        Err(CollectionOperationLoweringError::Refused(refusal)) => {
+                            collection_domain_refusal(clause, refusal, None)
+                        }
+                        Err(CollectionOperationLoweringError::Stopped(stop)) => {
+                            return Err(KaniObligationError::Stopped(stop));
+                        }
                     }
                 }
                 ClauseGenerator::Record if claim.record.state_reads.is_empty() => {
@@ -2389,12 +2412,17 @@ fn classify_v2_clause<'a>(
                                 },
                                 clause,
                                 claim,
+                                context.bounds(),
+                                context.storage(),
                             ) {
                                 Ok(lowered) => {
                                     Outcome::LoweredCollectionOperation(Box::new(lowered))
                                 }
-                                Err(refusal) => {
+                                Err(CollectionOperationLoweringError::Refused(refusal)) => {
                                     collection_domain_refusal(clause, refusal, Some(reason))
+                                }
+                                Err(CollectionOperationLoweringError::Stopped(stop)) => {
+                                    return Err(KaniObligationError::Stopped(stop));
                                 }
                             }
                         }
@@ -2481,20 +2509,34 @@ fn classify_v2_clause<'a>(
         } else {
             (Vec::new(), None)
         };
+    let mut requires_bound = None;
     match &mut outcome {
         Outcome::LoweredV2Clause(lowered) => {
-            lowered.link_refusal = tuple_shape_snapshot_refusal.or_else(|| {
-                lowered
-                    .bind_link_with_budget(
-                        package,
-                        &tuple_shapes,
-                        claim,
-                        link,
-                        context.bounds(),
-                        context.storage(),
-                    )
-                    .err()
-            });
+            if let Some(refusal) = tuple_shape_snapshot_refusal {
+                lowered.link_refusal =
+                    Some(super::clause::LinkedClauseRefusal::from_binding(refusal));
+            } else {
+                match lowered.bind_link_with_budget(
+                    package,
+                    &tuple_shapes,
+                    claim,
+                    link,
+                    context.bounds(),
+                    context.storage(),
+                ) {
+                    Ok(()) => lowered.link_refusal = None,
+                    Err(ClauseLoweringError::Stopped(stop)) => {
+                        return Err(KaniObligationError::Stopped(stop));
+                    }
+                    Err(ClauseLoweringError::RequiresBound(bound)) => {
+                        requires_bound = Some(bound);
+                    }
+                    Err(ClauseLoweringError::Refused(refusal)) => {
+                        lowered.link_refusal =
+                            Some(super::clause::LinkedClauseRefusal::from_binding(refusal));
+                    }
+                }
+            }
         }
         Outcome::LoweredCollectionOperation(lowered) => {
             match lowered.bind_link(package, claim, link, context.bounds(), context.storage()) {
@@ -2508,6 +2550,9 @@ fn classify_v2_clause<'a>(
             }
         }
         _ => {}
+    }
+    if let Some(bound) = requires_bound {
+        outcome = Outcome::RequiresBound(bound);
     }
     Ok(ItemState {
         kind,
@@ -2568,9 +2613,20 @@ fn classify_collection<'a>(
     let package = lookup.package;
     let graph = lookup.collection(context, index)?;
     admit_rule_terms(context, index, "traverse Kani collection", package, node_id)?;
-    let outcome = match lower_collection_claim(graph, function_id, node_id) {
+    let outcome = match lower_collection_claim(
+        graph,
+        function_id,
+        node_id,
+        context.bounds(),
+        context.storage(),
+    ) {
         Ok(lowered) => Outcome::LoweredCollection(Box::new(lowered)),
-        Err(refusal) => collection_domain_refusal(node_id, refusal, None),
+        Err(CollectionOperationLoweringError::Refused(refusal)) => {
+            collection_domain_refusal(node_id, refusal, None)
+        }
+        Err(CollectionOperationLoweringError::Stopped(stop)) => {
+            return Err(KaniObligationError::Stopped(stop));
+        }
     };
     Ok(ItemState {
         kind: None,
@@ -2755,7 +2811,9 @@ fn classify_node(
     result_selection: &ContractDriverResultSelection,
     path_condition: &[RequirementGuard],
     requirement_occurrence: Option<&RequirementOccurrence>,
-) -> ItemState {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ItemState, KaniObligationError> {
     let graph_node = lookup.source_node(node_id);
     let kind = graph_node.and_then(|node| {
         (&*node.node_tag == "state" && &*node.semantic_form == "frame")
@@ -2783,7 +2841,9 @@ fn classify_node(
             .filter(|claim| &claim.node_id == node_id)
         {
             None => Outcome::Invalid(InvalidObligationItem::UnknownNode),
-            Some(claim) => match classify_claim(lookup, claim, path_condition) {
+            Some(claim) => match classify_claim(lookup, claim, path_condition, bounds, storage)
+                .map_err(KaniObligationError::Stopped)?
+            {
                 Outcome::LoweredScalar(lowered) => Outcome::LoweredScalar(Box::new(
                     lowered.with_requirement_occurrence(requirement_occurrence),
                 )),
@@ -2792,12 +2852,12 @@ fn classify_node(
         }
     };
     let outcome = refuse_unknown_node_kind(graph_node, kind, outcome);
-    ItemState {
+    Ok(ItemState {
         kind,
         subject,
         identity,
         outcome,
-    }
+    })
 }
 
 /// Artifact-free scalar-form classification shared with capability settlement.
@@ -2868,7 +2928,10 @@ pub fn classify_scalar_form<'a>(
         storage,
     ) {
         Ok(claim) => match lookups.contract(package, contract, bounds, storage) {
-            Ok(lookup) => classify_claim(lookup, &claim, &[]),
+            Ok(lookup) => match classify_claim(lookup, &claim, &[], bounds, storage) {
+                Ok(outcome) => outcome,
+                Err(stop) => return ScalarFormAssessment::Stopped(stop),
+            },
             Err(crate::oracle::checked_graph::CheckedGraphError::Stopped(stop)) => {
                 return ScalarFormAssessment::Stopped(stop);
             }
@@ -2991,9 +3054,11 @@ fn classify_claim(
     lookup: &ContractLookup<'_>,
     claim: &ExactScalarClaim,
     path_condition: &[RequirementGuard],
-) -> Outcome {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Outcome, Stop> {
     let graph = |id: &CheckedNodeId| lookup.source_node(id);
-    match &claim.result {
+    Ok(match &claim.result {
         ClaimDisposition::Generated(generated) => {
             let mut derived = Vec::new();
             let bound_ids = generated
@@ -3003,9 +3068,9 @@ fn classify_claim(
                 .collect::<BTreeSet<_>>();
             for bound in bound_ids.into_iter().filter_map(graph) {
                 let term = lookup.graph.term(&bound.node_id);
-                let mut domain = derive_domain(bound, term);
+                let mut domain = derive_domain(bound, term, bounds, storage)?;
                 let Some(original_bound) = lookup.original_node(&bound.node_id) else {
-                    return Outcome::Invalid(InvalidObligationItem::UnknownNode);
+                    return Ok(Outcome::Invalid(InvalidObligationItem::UnknownNode));
                 };
                 match &mut domain {
                     super::outcome::DerivedDomain::IntegerRange { bound, .. }
@@ -3013,13 +3078,15 @@ fn classify_claim(
                         *bound = original_bound.clone()
                     }
                 }
-                if let Some((lower, upper)) = unsatisfiable(bound, term) {
-                    return Outcome::Unsupported(UnsupportedObligation::UnsatisfiableBound {
-                        bound: original_bound.clone(),
-                        form: bound.semantic_form.to_string(),
-                        lower,
-                        upper,
-                    });
+                if let Some((lower, upper)) = unsatisfiable(bound, term, bounds, storage)? {
+                    return Ok(Outcome::Unsupported(
+                        UnsupportedObligation::UnsatisfiableBound {
+                            bound: original_bound.clone(),
+                            form: bound.semantic_form.to_string(),
+                            lower,
+                            upper,
+                        },
+                    ));
                 }
                 derived.push(domain);
             }
@@ -3043,7 +3110,7 @@ fn classify_claim(
                 }
                 OperationProvenance::IrConfirmed => {
                     let Some(admitted_node) = lookup.admitted_node(&claim.node_id) else {
-                        return Outcome::Invalid(InvalidObligationItem::UnknownNode);
+                        return Ok(Outcome::Invalid(InvalidObligationItem::UnknownNode));
                     };
                     let mut operand_ranges = operand_ranges(&lookup.graph, admitted_node);
                     for range in &mut operand_ranges {
@@ -3054,7 +3121,9 @@ fn classify_claim(
                                 ..
                             } => {
                                 let Some(original) = lookup.original_node(id) else {
-                                    return Outcome::Invalid(InvalidObligationItem::UnknownNode);
+                                    return Ok(Outcome::Invalid(
+                                        InvalidObligationItem::UnknownNode,
+                                    ));
                                 };
                                 *id = original.clone();
                             }
@@ -3067,11 +3136,18 @@ fn classify_claim(
                     } else {
                         operand_parameters(lookup, admitted_node, &operand_ranges)
                     };
-                    let guards = guard::resolve_guards(lookup, path_condition, &operand_targets);
+                    let guards = guard::resolve_guards(
+                        lookup,
+                        path_condition,
+                        &operand_targets,
+                        bounds,
+                        storage,
+                    );
                     let lowering =
-                        lower_scalar_claim(claim, generated, &derived, &operand_ranges, &guards);
+                        lower_scalar_claim(claim, generated, &derived, &operand_ranges, guards);
                     match lowering {
                         Ok(lowered) => Outcome::LoweredScalar(Box::new(lowered)),
+                        Err(ScalarLoweringRefusal::Stopped(stop)) => return Err(stop),
                         Err(ScalarLoweringRefusal::NoRenderer) => {
                             Outcome::Unsupported(UnsupportedObligation::OperationNotRendered {
                                 operation_identity: claim.operation.identity.clone(),
@@ -3147,10 +3223,16 @@ fn classify_claim(
                 issue: *issue,
             }),
             ExactScalarRefusal::UnreadableBound { bound } => {
-                match graph(bound).and_then(|node| {
-                    unsatisfiable(node, lookup.graph.term(&node.node_id)).map(|pair| (node, pair))
-                }) {
-                    Some((node, (lower, upper))) => {
+                let (node, pair) = if let Some(node) = graph(bound) {
+                    (
+                        Some(node),
+                        unsatisfiable(node, lookup.graph.term(&node.node_id), bounds, storage)?,
+                    )
+                } else {
+                    (None, None)
+                };
+                match (node, pair) {
+                    (Some(node), Some((lower, upper))) => {
                         Outcome::Unsupported(UnsupportedObligation::UnsatisfiableBound {
                             bound: bound.clone(),
                             form: node.semantic_form.to_string(),
@@ -3158,7 +3240,7 @@ fn classify_claim(
                             upper,
                         })
                     }
-                    None => Outcome::Unsupported(UnsupportedObligation::OracleRefused {
+                    _ => Outcome::Unsupported(UnsupportedObligation::OracleRefused {
                         refusal: refusal.clone(),
                     }),
                 }
@@ -3195,7 +3277,7 @@ fn classify_claim(
                 })
             }
         },
-    }
+    })
 }
 
 /// The V2 parameter each operand position of the claimed application directly references, for the

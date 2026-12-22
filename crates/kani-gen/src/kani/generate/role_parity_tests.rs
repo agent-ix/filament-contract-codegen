@@ -12,11 +12,12 @@ pub(super) mod bound_link;
 pub(super) mod native_twin;
 
 use crate::kani::generate::collection::{
-    lower_collection_claim, take_collection_graph_builds, CollectionDomainRefusal, CollectionGraph,
+    CollectionDomainRefusal, CollectionGraph, CollectionOperationLoweringError,
+    lower_collection_claim, take_collection_graph_builds,
 };
 use crate::kani::generate::frame::{
-    generate_state_frame_obligations, generate_state_frame_role,
-    generate_state_frame_role_with_context, StateFrameRequest, StateFrameRoleIdentities,
+    StateFrameRequest, StateFrameRoleIdentities, generate_state_frame_obligations,
+    generate_state_frame_role, generate_state_frame_role_with_context,
 };
 use crate::kani::generate::negotiate::negotiate_kani_obligations;
 use crate::kani::generate::outcome::{
@@ -30,8 +31,8 @@ use std::cell::Cell;
 
 use crate::core::ir::clause::{ClauseGraphView, ClauseNodeIndex};
 use crate::oracle::clause::{
-    derive_v2_clause_descriptor, derive_v2_clause_descriptor_with_view, generate_v2_clause_oracle,
-    generate_v2_clause_oracle_with_view, V2ClauseRefusal,
+    V2ClauseRefusal, derive_v2_clause_descriptor, derive_v2_clause_descriptor_with_view,
+    generate_v2_clause_oracle, generate_v2_clause_oracle_with_view,
 };
 
 fn frame_link(
@@ -90,7 +91,7 @@ fn role_identities() -> StateFrameRoleIdentities {
 #[test]
 fn cancelled_generation_stops_without_a_verdict() {
     use crate::kani::generate::{
-        context::{test_context, GenerationContext},
+        context::{GenerationContext, test_context},
         outcome::KaniObligationError,
     };
     use filament_exact::{Cancel, CancelCause, Stop};
@@ -191,12 +192,20 @@ fn clause_test_node(number: u8, label: &str) -> CheckedSemanticNodeV2 {
 fn collection_lower_calls_reuse_the_admitted_graph_constructor() {
     let (package, function_id) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let missing_quantifier = clause_test_id(255);
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let _ = take_collection_graph_builds();
     let graph = CollectionGraph::new(&package);
     for _ in 0..3 {
         assert!(matches!(
-            lower_collection_claim(&graph, &function_id, &missing_quantifier),
-            Err(CollectionDomainRefusal::UnsupportedShape)
+            lower_collection_claim(&graph, &function_id, &missing_quantifier, &bounds, &storage),
+            Err(CollectionOperationLoweringError::Refused(
+                CollectionDomainRefusal::UnsupportedShape
+            ))
         ));
     }
     assert_eq!(take_collection_graph_builds(), 1);

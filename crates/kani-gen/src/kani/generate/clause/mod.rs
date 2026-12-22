@@ -81,6 +81,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     pub(super) module_identity: serde_json::Value,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
+    pub(super) node_label: String,
     kind: ObligationKind,
     oracle: V2ClauseOracle,
     native_integer: bool,
@@ -96,9 +97,45 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     obligation: ObligationIdentity,
     linked: Option<link::LinkedClause>,
     preservation: Option<preservation::Preservation>,
-    pub(super) link_refusal: Option<UnsupportedObligation>,
+    pub(super) link_refusal: Option<LinkedClauseRefusal>,
     pub(super) module_symbol: String,
     pub(super) harness_symbol: String,
+}
+
+#[derive(Clone)]
+pub(super) enum LinkedClauseRefusal {
+    RuleFunction(filament_codegen_rule_function::ResolveError),
+    TypeInvariant {
+        operation: String,
+        reason: crate::kani::generate::outcome::TypeInvariantRefusal,
+    },
+    RenderFailed,
+}
+
+impl LinkedClauseRefusal {
+    pub(super) fn from_binding(refusal: UnsupportedObligation) -> Self {
+        match refusal {
+            UnsupportedObligation::RuleFunction { source } => Self::RuleFunction(source),
+            UnsupportedObligation::TypeInvariant { operation, reason } => {
+                Self::TypeInvariant { operation, reason }
+            }
+            UnsupportedObligation::RenderFailed => Self::RenderFailed,
+            _ => unreachable!("clause link binding produced an unrelated refusal"),
+        }
+    }
+
+    pub(super) fn refusal(&self) -> UnsupportedObligation {
+        match self {
+            Self::RuleFunction(source) => UnsupportedObligation::RuleFunction {
+                source: source.clone(),
+            },
+            Self::TypeInvariant { operation, reason } => UnsupportedObligation::TypeInvariant {
+                operation: operation.clone(),
+                reason: reason.clone(),
+            },
+            Self::RenderFailed => UnsupportedObligation::RenderFailed,
+        }
+    }
 }
 
 const V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN: usize = 10;
@@ -434,8 +471,8 @@ enum StateRequireLowering {
 
 /// Encode the complete structural key for a generated message. Escaping `%` keeps
 /// this reversible even when a source name itself contains an escape-looking span.
-pub(in crate::kani::generate) fn message_safe_node_label(node: &CheckedNodeId) -> String {
-    escape_message_label(&node_label(node).to_string())
+pub(in crate::kani::generate) fn message_safe_node_label(label: &str) -> String {
+    escape_message_label(label)
 }
 
 fn escape_message_label(raw: &str) -> String {
@@ -664,7 +701,7 @@ fn lower_with_census<'a>(
             crate::oracle::clause::V2ClauseError::Stopped(stop) => {
                 ClauseLoweringError::Stopped(stop)
             }
-            _ => refusal(),
+            _ => refusal().into(),
         },
     )?;
     // An option operand is drawn as a presence and its payload leaves only for a Boolean-result
@@ -889,7 +926,7 @@ fn lower_with_census<'a>(
         name: package.name().into(),
         lock: package.lock().clone(),
     };
-    let node_key = node_label(clause).to_string();
+    let node_key = node_label(clause, bounds, storage).map_err(ClauseLoweringError::Stopped)?;
     let occurrence = &claim.record.occurrence;
     let preimage = crate::core::canonical::preimage_value(&(
         &package_identity,
@@ -906,6 +943,7 @@ fn lower_with_census<'a>(
         module_identity: preimage,
         package: package_identity,
         node_id: clause.clone(),
+        node_label: node_key,
         kind,
         oracle,
         native_integer: false,
@@ -974,6 +1012,7 @@ fn refuse_if_not_tractable(
         route,
         decider,
     )
+    .map_err(Into::into)
 }
 
 fn refuse_clause_features(
@@ -1250,7 +1289,7 @@ fn read_state_postcondition(
                 | None => false,
             };
             if !matches_result || input.leaf != ClauseLeaf::Whole {
-                return Err(refusal());
+                return Err(refusal().into());
             }
         } else if input.side == ClauseInputSide::Parameter && input.leaf != ClauseLeaf::Whole {
             let admitted = match &input.leaf {
@@ -1288,7 +1327,7 @@ fn read_state_postcondition(
                 ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. } => false,
             };
             if !admitted {
-                return Err(refusal());
+                return Err(refusal().into());
             }
         } else {
             let admitted = if matches!(&input.leaf, ClauseLeaf::TuplePosition { .. }) {
@@ -1310,7 +1349,7 @@ fn read_state_postcondition(
             .ok_or_else(not_rendered)?;
         for input in &read.inputs {
             if input.side == ClauseInputSide::Pre {
-                return Err(not_rendered());
+                return Err(not_rendered().into());
             }
             let admitted = if matches!(&input.leaf, ClauseLeaf::TuplePosition { .. }) {
                 record_state_tuple_input(view, &mut fields, input)
@@ -1479,7 +1518,7 @@ fn read_state_postcondition(
                 )
             })
         {
-            return Err(not_rendered());
+            return Err(not_rendered().into());
         }
         // These operations can stop. The oracle supplies the sibling's completion check
         // before the harness assumes its predicate.
@@ -1519,7 +1558,7 @@ fn read_state_postcondition(
                     })
                 };
                 if input.boolean {
-                    return Err(not_rendered());
+                    return Err(not_rendered().into());
                 }
                 inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
@@ -3634,10 +3673,11 @@ impl LoweredV2Clause {
                             ClauseLoweringError::Stopped(stop)
                         }
                         crate::oracle::clause::V2ClauseError::Refused(refusal) => {
-                            UnsupportedObligation::NativeV2ClauseCapability { refusal }
+                            ClauseLoweringError::Refused(
+                                UnsupportedObligation::NativeV2ClauseCapability { refusal },
+                            )
                         }
                     }
-                    .into()
                 })?;
         let selection = oracle
             .native_integer_selection
@@ -4031,7 +4071,7 @@ pub(in crate::kani::generate) fn render_clause(
     if !lowered.native_integer && !direct_boolean {
         body.extend(forget_fat_values(false));
     }
-    let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
+    let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_label));
     let covers = vec![cover];
     let spec = if lowered.native_integer {
         let unwind = lowered
@@ -4428,7 +4468,7 @@ fn render_result_postcondition(
     let spec = HarnessSpec::new(
         format!(
             "V2 postcondition {}",
-            message_safe_node_label(&lowered.node_id)
+            message_safe_node_label(&lowered.node_label)
         ),
         path,
         lowered.oracle.source.clone(),
@@ -4628,7 +4668,7 @@ fn render_result_postcondition_machine(
     let spec = HarnessSpec::new_without_oracle(
         format!(
             "V2 postcondition {}",
-            message_safe_node_label(&lowered.node_id)
+            message_safe_node_label(&lowered.node_label)
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
         ProofKind::Proof,
@@ -4895,7 +4935,7 @@ fn render_state_postcondition(
         HarnessSpec::new(
             format!(
                 "V2 postcondition {}",
-                message_safe_node_label(&lowered.node_id)
+                message_safe_node_label(&lowered.node_label)
             ),
             path,
             oracle_source,
@@ -4910,7 +4950,7 @@ fn render_state_postcondition(
         HarnessSpec::new_without_oracle(
             format!(
                 "V2 postcondition {}",
-                message_safe_node_label(&lowered.node_id)
+                message_safe_node_label(&lowered.node_label)
             ),
             path,
             ProofKind::Proof,
@@ -5138,7 +5178,7 @@ fn render_postcondition(
     }
     let label = format!(
         "V2 postcondition {}",
-        message_safe_node_label(&lowered.node_id)
+        message_safe_node_label(&lowered.node_label)
     );
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {

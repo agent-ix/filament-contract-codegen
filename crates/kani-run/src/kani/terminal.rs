@@ -41,10 +41,12 @@ pub enum ReplaySettlement<'a> {
     /// counterexample is a refutation.
     Reproduced,
     /// The replay settled `Inconclusive`, with FSL's typed cause.
-    Disagreement(DisagreementCause),
+    Disagreement(&'a DisagreementCause),
     /// FSL's `replay`, `replay_frame` or `replay_state_clause` entry returned a refusal. A
     /// fault is `Failed`; any other refusal is `Inconclusive` carrying its catalog code.
     Refused(&'a ReplayRefusal),
+    /// A call-site refusal whose terminal value carries typed stop evidence.
+    Terminal(TerminalValue),
     /// A refusal of the replay setup on data, reached after the run was falsified, that is not a
     /// `ReplayRefusal`: a non-fault `CallSiteRefusal` or a `DependencyLockError::Input`. The code
     /// is the one FSL's refusal value supplied.
@@ -65,6 +67,9 @@ impl<'a> From<&'a CallSiteRefusal> for ReplaySettlement<'a> {
     fn from(refusal: &'a CallSiteRefusal) -> Self {
         match refusal {
             CallSiteRefusal::Fault(_) => Self::Fault,
+            CallSiteRefusal::Stopped(_) | CallSiteRefusal::KernelStop(_) => {
+                Self::Terminal(refusal.into())
+            }
             CallSiteRefusal::Compile { .. }
             | CallSiteRefusal::ModelIntake { .. }
             | CallSiteRefusal::DependencyInput(_)
@@ -108,7 +113,7 @@ impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
                         Self::Reproduced
                     }
                     (WitnessSettlement::Inconclusive, _, Some(cause)) => {
-                        Self::Disagreement(preserve_disagreement(cause))
+                        Self::Disagreement(cause)
                     }
                     (WitnessSettlement::Inconclusive, _, None)
                     | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
@@ -123,41 +128,6 @@ impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
     }
 }
 
-fn preserve_disagreement(cause: &DisagreementCause) -> DisagreementCause {
-    match cause {
-        DisagreementCause::Failure {
-            expected,
-            recomputed,
-        } => DisagreementCause::Failure {
-            expected: expected.clone(),
-            recomputed: recomputed.clone(),
-        },
-        DisagreementCause::Verdicts { proved, replayed } => DisagreementCause::Verdicts {
-            proved: *proved,
-            replayed: *replayed,
-        },
-        DisagreementCause::NoValue { proved, replayed } => DisagreementCause::NoValue {
-            proved: *proved,
-            replayed: *replayed,
-        },
-        DisagreementCause::Witness {
-            proved,
-            replayed,
-            given,
-            derived,
-            failure,
-        } => DisagreementCause::Witness {
-            proved: *proved,
-            replayed: *replayed,
-            given: given.clone(),
-            derived: derived.clone(),
-            failure: failure.clone(),
-        },
-        DisagreementCause::HybridTrace(disagreement) => {
-            DisagreementCause::HybridTrace(disagreement.clone())
-        }
-    }
-}
 impl ProofStrength {
     /// The FSL refinement state a bounded-shadow strength is evidence of (FR-029-AC-17), or
     /// `None` for `production_proved`, which keeps the ordinary production map and is never
@@ -389,9 +359,9 @@ pub fn ir_outcome_terminal_value(
 /// scalar pair function checks that a settlement belongs to the paired obligation: the driver
 /// is the trusted pairing authority.
 #[derive(Debug)]
-pub enum ScalarSettlement<'a> {
+pub enum ScalarSettlement {
     /// The genuine FSL operator-parity result of the driver's replay.
-    Parity(&'a OperatorParityResult),
+    Parity(OperatorParityResult),
     /// A failure CG raised on a supported scalar family (FR-032-AC-24): read as `Failed`.
     CgDefect,
 }
@@ -401,16 +371,9 @@ pub enum ScalarSettlement<'a> {
     clippy::wildcard_enum_match_arm,
     clippy::match_wildcard_for_single_variants
 )]
-fn scalar_settled(settlement: ScalarSettlement<'_>) -> TerminalValue {
+fn scalar_settled(settlement: ScalarSettlement) -> TerminalValue {
     match settlement {
-        ScalarSettlement::Parity(result) => match result {
-            OperatorParityResult::Diverged { .. } => result.terminal_value(),
-            OperatorParityResult::Agrees { .. } => result.terminal_value(),
-            OperatorParityResult::GeneratedFault(_) => result.terminal_value(),
-            OperatorParityResult::RefusedInput(_) => result.terminal_value(),
-            OperatorParityResult::Incomplete(_) => result.terminal_value(),
-            OperatorParityResult::Refused(_) => result.terminal_value(),
-        },
+        ScalarSettlement::Parity(result) => result.into_terminal_value(),
         ScalarSettlement::CgDefect => TerminalValue::Failed,
     }
 }
@@ -427,7 +390,7 @@ fn scalar_settled(settlement: ScalarSettlement<'_>) -> TerminalValue {
 /// [`TerminalPairError`] when a falsified run has no settlement, or another outcome has one.
 pub fn scalar_run_terminal_value(
     evidence: &KaniExecutionEvidence,
-    settlement: Option<ScalarSettlement<'_>>,
+    settlement: Option<ScalarSettlement>,
 ) -> Result<TerminalValue, TerminalPairError> {
     match settlement {
         None => run_terminal_value(evidence, None),
@@ -453,7 +416,7 @@ pub fn scalar_run_terminal_value(
 /// the ordinary entry point refuses.
 pub fn scalar_ir_outcome_terminal_value(
     outcome: &KaniOutcome,
-    settlement: Option<ScalarSettlement<'_>>,
+    settlement: Option<ScalarSettlement>,
 ) -> Result<TerminalValue, TerminalPairError> {
     match settlement {
         None => ir_outcome_terminal_value(outcome, None),
@@ -486,6 +449,7 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
             ) => TerminalValue::Failed,
             _ => TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code())),
         },
+        ReplaySettlement::Terminal(value) => value,
         ReplaySettlement::SetupRefused(code) => {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(code))
         }

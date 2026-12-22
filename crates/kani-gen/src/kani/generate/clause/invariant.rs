@@ -11,7 +11,7 @@ use filament_codegen_core::core::ir::traversal;
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, BorrowedTypeInvariantForm, CheckedMemberType,
     CheckedModelOperation, CheckedNodeComparisonError, CheckedNodeId, CheckedPackageV2,
-    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, LiteralKind,
+    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, LeasedVec, LiteralKind,
     NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, TypeInvariantFormRow,
 };
 use filament_exact::Stop;
@@ -26,7 +26,7 @@ pub(in crate::kani::generate) type Budget<'a> = dyn CheckedTraversalBudget<Error
 
 pub(in crate::kani::generate) struct InvariantFacts<'a> {
     package: &'a CheckedPackageV2,
-    forms: Vec<BorrowedTypeInvariantForm<'a>>,
+    forms: LeasedVec<BorrowedTypeInvariantForm<'a>>,
 }
 
 #[derive(Clone, Debug)]

@@ -3,7 +3,6 @@
 use std::{fmt, fs, io, path::Path, process::Command, time::Instant};
 
 use filament_codegen_user_source::{verify_files, PrivateTree, SnapshotCode, SnapshotError};
-use filament_exact::Cancel;
 use filament_exact::{
     Bounds, CancelCause, Integer, IntegerInterval, LimitKind, Needed, Outcome, PhysicalStop,
     Refusal, SemanticStop, Stop, StorageBox, StorageBudget, StorageClass, Undefined, ValueLimits,
@@ -768,7 +767,7 @@ fn write_observer(
     oracle_symbol: &str,
     argument_count: usize,
     representation: ScalarIntegerRepresentation,
-    storage_bytes: u64,
+    _storage_bytes: u64,
     root: &Path,
 ) -> Result<(), KaniScalarNativeError> {
     let operand_bindings = (0..argument_count)
@@ -1485,6 +1484,7 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filament_exact::Cancel;
     use ix_trace_rs::trace;
     use std::process::Command;
 

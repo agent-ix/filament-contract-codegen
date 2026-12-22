@@ -11,7 +11,7 @@
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
     compare_native_enum, Bounds, Cancel, ComparisonOperator, EnumMember, EnumShape, IllTypedCause,
-    NativeEnum, NativeEnumRefusal, Outcome,
+    NativeEnum, Outcome, StorageBudget,
 };
 use fsl_replay_spine::admitted::AdmittedContext;
 
@@ -298,9 +298,18 @@ fn settle_with(
     };
     let count = carrier_count(declaration.members.len(), &declaration.qualified.join("."))?;
     let (passed_shape, passed_members) = mint(&declaration);
-    admit_carriers(&passed_shape, &passed_members, &declaration.shape, 0)?;
+    admit_carriers(
+        &passed_shape,
+        &passed_members,
+        &declaration.shape,
+        0,
+        request.bounds,
+        request.storage,
+    )?;
     check_typed(*operator, &declaration, other.as_ref(), count)?;
-    render_harness(request, identity, *operator, native, &declaration, count)
+    let node_label = super::outcome::node_label(request.node_id, request.bounds, request.storage)
+        .map_err(EnumScalarRefusal::Stopped)?;
+    render_harness(request, identity, *operator, native, &declaration, count, &node_label)
 }
 
 /// The admitted context, once it is the owner's context for this very package.
@@ -352,6 +361,8 @@ pub(super) fn admit_carriers(
     members: &[EnumMember],
     owner: &EnumShape,
     declaration: u64,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<Vec<NativeEnum>, EnumScalarRefusal> {
     if shape != owner {
         return Err(EnumScalarRefusal::ShapeNotOwnerAdmitted);
@@ -359,14 +370,8 @@ pub(super) fn admit_carriers(
     members
         .iter()
         .map(|member| {
-            NativeEnum::from_member(declaration, shape, member).map_err(|refusal| match refusal {
-                NativeEnumRefusal::MemberNotInShape => EnumScalarRefusal::MemberNotInShape,
-                NativeEnumRefusal::IndexOutOfRange => EnumScalarRefusal::Unsupported {
-                    capability: EnumCapability::CarrierMemberCount,
-                    enum_name: String::new(),
-                    detail: "the member count does not fit u32".to_owned(),
-                },
-            })
+            NativeEnum::from_member(declaration, shape, member, bounds, storage)
+                .map_err(EnumScalarRefusal::Stopped)
         })
         .collect()
 }
@@ -416,6 +421,7 @@ fn render_harness(
     native: &str,
     declaration: &OwnerEnum,
     count: u32,
+    node_label: &str,
 ) -> Result<EnumScalarHarness, EnumScalarRefusal> {
     render_text(
         request,
@@ -424,6 +430,7 @@ fn render_harness(
         native,
         declaration,
         count,
+        node_label,
     )
     .map_err(|error| EnumScalarRefusal::Unsupported {
         capability: EnumCapability::OwnerAdmittedDeclaration,
@@ -439,6 +446,7 @@ fn render_text(
     native: &str,
     declaration: &OwnerEnum,
     count: u32,
+    node_label: &str,
 ) -> Result<EnumScalarHarness, UnsupportedObligation> {
     let ordered = declaration.shape.is_ordered();
     let expr = |text: String| ExprText::new(text);
@@ -559,7 +567,7 @@ fn render_text(
     let spec = HarnessSpec::new(
         format!(
             "enum-scalar {} `{operation_identity}`",
-            super::clause::message_safe_node_label(request.node_id)
+            super::clause::message_safe_node_label(node_label)
         ),
         harness_path(&module_symbol, &harness_symbol)?,
         oracle_source,
@@ -717,7 +725,16 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     #[test]
     fn owner_shape_and_members_yield_one_carrier_per_member_in_declared_order() {
         let (level, _) = owners();
-        let carriers = admit_carriers(&level.shape, &level.members, &level.shape, 0).unwrap();
+        let (bounds, storage) = test_owner();
+        let carriers = admit_carriers(
+            &level.shape,
+            &level.members,
+            &level.shape,
+            0,
+            &bounds,
+            &storage,
+        )
+        .unwrap();
         assert_eq!(
             carriers.iter().map(NativeEnum::index).collect::<Vec<_>>(),
             [0, 1, 2]
@@ -731,14 +748,15 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     #[test]
     fn a_minted_member_identity_at_the_same_position_yields_no_carrier() {
         let (level, _) = owners();
+        let (bounds, storage) = test_owner();
         let minted = renamed(&level.shape)
             .into_iter()
             .zip(0..)
             .map(|(variant, rank)| EnumMember::new(variant, rank))
             .collect::<Vec<_>>();
         assert!(matches!(
-            admit_carriers(&level.shape, &minted, &level.shape, 0),
-            Err(EnumScalarRefusal::MemberNotInShape)
+            admit_carriers(&level.shape, &minted, &level.shape, 0, &bounds, &storage),
+            Err(EnumScalarRefusal::Stopped(_))
         ));
     }
 
@@ -746,6 +764,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     #[test]
     fn a_generator_mint_in_both_shape_and_members_is_not_the_owner_admitted_shape() {
         let (level, _) = owners();
+        let (bounds, storage) = test_owner();
         let variants = renamed(&level.shape);
         let shape = EnumShape::new(level.shape.is_ordered(), variants.clone());
         let members = variants
@@ -754,9 +773,9 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .map(|(variant, rank)| EnumMember::new(variant, rank))
             .collect::<Vec<_>>();
         // The minted pair is self-consistent: `from_member` alone would accept it.
-        assert!(admit_carriers(&shape, &members, &shape, 0).is_ok());
+        assert!(admit_carriers(&shape, &members, &shape, 0, &bounds, &storage).is_ok());
         assert!(matches!(
-            admit_carriers(&shape, &members, &level.shape, 0),
+            admit_carriers(&shape, &members, &level.shape, 0, &bounds, &storage),
             Err(EnumScalarRefusal::ShapeNotOwnerAdmitted)
         ));
     }
@@ -765,6 +784,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     #[test]
     fn a_member_list_reordered_against_the_declaration_yields_no_carrier() {
         let (level, _) = owners();
+        let (bounds, storage) = test_owner();
         let mut variants = level.shape.variants().cloned().collect::<Vec<_>>();
         variants.swap(0, 2);
         let reordered = variants
@@ -773,8 +793,8 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .map(|(variant, rank)| EnumMember::new(variant, rank))
             .collect::<Vec<_>>();
         assert!(matches!(
-            admit_carriers(&level.shape, &reordered, &level.shape, 0),
-            Err(EnumScalarRefusal::MemberNotInShape)
+            admit_carriers(&level.shape, &reordered, &level.shape, 0, &bounds, &storage),
+            Err(EnumScalarRefusal::Stopped(_))
         ));
     }
 

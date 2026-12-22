@@ -45,7 +45,7 @@ pub struct ConstrainedMethodRequest<'a> {
 }
 
 /// A refused method selection or unsupported admitted domain, before rendering.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, thiserror::Error)]
+#[derive(Debug, Eq, PartialEq, Serialize, thiserror::Error)]
 pub enum ConstrainedMethodRefusal {
     /// Clause owners disagree even if their structural node names collide.
     #[error("constraint belongs to another admitted package")]
@@ -72,7 +72,7 @@ pub enum ConstrainedMethodRefusal {
     #[error("complete operation census refused: {source}")]
     Census {
         /// Original bounded-reader refusal, including its exact context or stop cause.
-        #[serde(serialize_with = "serialize_bounded_census")]
+        #[serde(serialize_with = "super::serialize_bounded_census")]
         source: filament_contract_model::CheckedOperationReadBoundedError,
     },
     /// Missing, repeated or extra operation implementation binding.
@@ -82,6 +82,7 @@ pub enum ConstrainedMethodRefusal {
     #[error("{source}")]
     RuleFunction {
         /// The failing linkage step and the name of its element.
+        #[serde(serialize_with = "super::serialize_resolve_error")]
         source: filament_codegen_rule_function::ResolveError,
     },
     /// An initial field is missing, extra or outside its admitted domain.
@@ -104,27 +105,4 @@ pub enum ConstrainedMethodRefusal {
     /// The complete generated artifact exceeds its source ceiling.
     #[error("method rendering failed")]
     Render,
-}
-
-pub(super) fn serialize_bounded_census<S: serde::Serializer>(
-    error: &filament_contract_model::CheckedOperationReadBoundedError,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeStruct;
-    let mut record = serializer.serialize_struct("CheckedOperationReadBoundedError", 4)?;
-    match error {
-        filament_contract_model::CheckedOperationReadBoundedError::Stopped(stop) => {
-            record.serialize_field("outcome", "stopped")?;
-            record.serialize_field("stop", &format!("{stop:?}"))?;
-            record.serialize_field("context", &Option::<String>::None)?;
-            record.serialize_field("code", &Option::<String>::None)?;
-        }
-        filament_contract_model::CheckedOperationReadBoundedError::Refused { code, context } => {
-            record.serialize_field("outcome", "refused")?;
-            record.serialize_field("stop", &Option::<String>::None)?;
-            record.serialize_field("context", context)?;
-            record.serialize_field("code", &format!("{code:?}"))?;
-        }
-    }
-    record.end()
 }

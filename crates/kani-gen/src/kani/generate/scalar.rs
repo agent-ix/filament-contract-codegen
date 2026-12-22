@@ -7,7 +7,8 @@ pub mod guard;
 use crate::oracle::operator_catalog::{
     IntegerOperator, Operator as CatalogOperator, ScalarKaniOperator,
 };
-use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
+use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm, Stop};
+use filament_exact::{Bounds, Integer, StorageBudget};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
 };
 
 use crate::{
-    core::ir::checked_term::{aggregate_members, bound_members, literal_count, literal_integer},
+    core::ir::checked_term::{aggregate_members, bound_members, literal, literal_count},
     core::ir::scalar_bounds::{
         COLLECTION_BOUNDS_MEMBERS, INTEGER_RANGE_MEMBERS, TEXT_BOUNDS_MEMBERS,
     },
@@ -301,8 +302,16 @@ pub(super) enum ScalarLoweringRefusal {
     },
     /// A guard of the path condition is not lowered.
     GuardNotLowered(guard::GuardRefusal),
+    /// A request owner stopped checked guard or bound rendering.
+    Stopped(Stop),
     /// The path condition empties a parameter's domain.
     PathConditionUnsatisfiable(Box<guard::UnsatisfiedPath>),
+}
+
+/// The guard classifier either produced a typed refusal or stopped under its request owners.
+pub(super) enum GuardResolutionError {
+    Refused(guard::GuardRefusal),
+    Stopped(Stop),
 }
 
 impl From<guard::NarrowingRefusal> for ScalarLoweringRefusal {
@@ -327,7 +336,7 @@ pub(super) fn lower_scalar_claim(
     generated: &GeneratedScalarClaim,
     derived: &[DerivedDomain],
     operand_ranges: &[OperandRange],
-    guards: &Result<guard::GuardPlan, guard::GuardRefusal>,
+    guards: Result<guard::GuardPlan, GuardResolutionError>,
 ) -> Result<LoweredScalarClaim, ScalarLoweringRefusal> {
     let division_profile = generated
         .division
@@ -336,9 +345,15 @@ pub(super) fn lower_scalar_claim(
     let operation = ScalarOperation::of(&claim.operation.identity, division_profile)
         .ok_or(ScalarLoweringRefusal::NoRenderer)?;
     if operation == ScalarOperation::Implies {
-        let plan = guards
-            .as_ref()
-            .map_err(|refusal| ScalarLoweringRefusal::GuardNotLowered(refusal.clone()))?;
+        let plan = match guards {
+            Ok(plan) => plan,
+            Err(GuardResolutionError::Refused(refusal)) => {
+                return Err(ScalarLoweringRefusal::GuardNotLowered(refusal));
+            }
+            Err(GuardResolutionError::Stopped(stop)) => {
+                return Err(ScalarLoweringRefusal::Stopped(stop));
+            }
+        };
         let narrowed = plan.narrow()?;
         return Ok(LoweredScalarClaim {
             node_id: claim.node_id.clone(),
@@ -405,9 +420,15 @@ pub(super) fn lower_scalar_claim(
         }
         _ => Ok((0, 0)),
     })?;
-    let plan = guards
-        .as_ref()
-        .map_err(|refusal| ScalarLoweringRefusal::GuardNotLowered(refusal.clone()))?;
+    let plan = match guards {
+        Ok(plan) => plan,
+        Err(GuardResolutionError::Refused(refusal)) => {
+            return Err(ScalarLoweringRefusal::GuardNotLowered(refusal));
+        }
+        Err(GuardResolutionError::Stopped(stop)) => {
+            return Err(ScalarLoweringRefusal::Stopped(stop));
+        }
+    };
     let to_i64 = |(lower, upper): (&String, &String)| match (lower.parse(), upper.parse()) {
         (Ok(lower), Ok(upper)) => Ok((lower, upper)),
         _ => Err(ScalarLoweringRefusal::BoundNotI64 {
@@ -775,22 +796,30 @@ mod native_selection_tests {
 pub(super) fn derive_domain<Body>(
     bound: &CheckedSemanticNodeV2<Body>,
     term: Option<&CheckedTerm>,
-) -> DerivedDomain {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<DerivedDomain, Stop> {
     let members = aggregate_members(term);
     match (&*bound.semantic_form, members) {
         ("integer_range", Some(members)) => {
-            match bound_members(members, INTEGER_RANGE_MEMBERS)
-                .map(|[lower, upper]| (literal_integer(lower), literal_integer(upper)))
-            {
-                Some((Some(lower), Some(upper))) => DerivedDomain::IntegerRange {
-                    bound: bound.node_id.clone(),
-                    lower: lower.to_string(),
-                    upper: upper.to_string(),
-                },
-                _ => not_symbolic(bound),
-            }
+            let Some([lower, upper]) = bound_members(members, INTEGER_RANGE_MEMBERS) else {
+                return Ok(not_symbolic(bound));
+            };
+            let (Some(lower), Some(upper)) = (
+                literal(lower, filament_contract_model::LiteralKind::Integer),
+                literal(upper, filament_contract_model::LiteralKind::Integer),
+            ) else {
+                return Ok(not_symbolic(bound));
+            };
+            let lower = Integer::parse_canonical(lower, bounds, storage)?;
+            let upper = Integer::parse_canonical(upper, bounds, storage)?;
+            Ok(DerivedDomain::IntegerRange {
+                bound: bound.node_id.clone(),
+                lower: lower.to_decimal_text(bounds, storage)?.as_str().to_owned(),
+                upper: upper.to_decimal_text(bounds, storage)?.as_str().to_owned(),
+            })
         }
-        _ => not_symbolic(bound),
+        _ => Ok(not_symbolic(bound)),
     }
 }
 
@@ -805,23 +834,49 @@ fn not_symbolic<Body>(bound: &CheckedSemanticNodeV2<Body>) -> DerivedDomain {
 pub(super) fn unsatisfiable<Body>(
     bound: &CheckedSemanticNodeV2<Body>,
     term: Option<&CheckedTerm>,
-) -> Option<(String, String)> {
-    let members = aggregate_members(term)?;
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<(String, String)>, Stop> {
+    let Some(members) = aggregate_members(term) else {
+        return Ok(None);
+    };
     match &*bound.semantic_form {
         "integer_range" => {
-            let [lower, upper] = bound_members(members, INTEGER_RANGE_MEMBERS)?;
-            let (lower, upper) = (literal_integer(lower)?, literal_integer(upper)?);
-            (lower > upper).then(|| (lower.to_string(), upper.to_string()))
+            let Some([lower, upper]) = bound_members(members, INTEGER_RANGE_MEMBERS) else {
+                return Ok(None);
+            };
+            let (Some(lower), Some(upper)) = (
+                literal(lower, filament_contract_model::LiteralKind::Integer),
+                literal(upper, filament_contract_model::LiteralKind::Integer),
+            ) else {
+                return Ok(None);
+            };
+            let (lower, upper) = (
+                Integer::parse_canonical(lower, bounds, storage)?,
+                Integer::parse_canonical(upper, bounds, storage)?,
+            );
+            if lower > upper {
+                Ok(Some((
+                    lower.to_decimal_text(bounds, storage)?.as_str().to_owned(),
+                    upper.to_decimal_text(bounds, storage)?.as_str().to_owned(),
+                )))
+            } else {
+                Ok(None)
+            }
         }
         "text_bounds" => {
-            let [minimum, maximum, _] = bound_members(members, TEXT_BOUNDS_MEMBERS)?;
-            count_bounds(minimum, maximum)
+            let Some([minimum, maximum, _]) = bound_members(members, TEXT_BOUNDS_MEMBERS) else {
+                return Ok(None);
+            };
+            Ok(count_bounds(minimum, maximum))
         }
         "collection_bounds" => {
-            let [minimum, maximum] = bound_members(members, COLLECTION_BOUNDS_MEMBERS)?;
-            count_bounds(minimum, maximum)
+            let Some([minimum, maximum]) = bound_members(members, COLLECTION_BOUNDS_MEMBERS) else {
+                return Ok(None);
+            };
+            Ok(count_bounds(minimum, maximum))
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -962,7 +1017,7 @@ pub(super) fn render_scalar(
         body.push(Statement::Forget("outcome".to_owned()));
     }
     let spec = HarnessSpec::new(
-        format!("exact-scalar {} `{}`", super::clause::message_safe_node_label(&lowered.node_id), lowered.operation_identity),
+        format!("exact-scalar {} `{}`", super::clause::message_safe_node_label(&format!("{:?}", lowered.node_id)), lowered.operation_identity),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
         lowered.oracle_source.clone(), ProofKind::Proof, body,
         vec![Cover { condition: expr("completed".to_owned())?, message: "the generated oracle's Ok(Outcome::Completed(_)) branch is reachable within its checked domain".to_owned() }],
@@ -1094,7 +1149,7 @@ fn render_boolean_implies(
     let spec = HarnessSpec::new(
         format!(
             "exact-scalar {} `{}`",
-            super::clause::message_safe_node_label(&lowered.node_id),
+            super::clause::message_safe_node_label(&format!("{:?}", lowered.node_id)),
             lowered.operation_identity
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
@@ -1310,7 +1365,7 @@ mod {module} {{\n\
         "// SPDX-License-Identifier: MIT OR Apache-2.0\n\
 // @generated by filament-contract-codegen. Do not edit.\n\
 // Obligation: exact-scalar {} `{}`\n\n",
-        super::clause::message_safe_node_label(&lowered.node_id),
+        super::clause::message_safe_node_label(&format!("{:?}", lowered.node_id)),
         lowered.operation_identity,
     );
     source.push_str(&lowered.oracle_source);
@@ -1342,10 +1397,29 @@ mod {module} {{\n\
 #[cfg(test)]
 mod tests {
     use filament_contract_model::LiteralKind;
+    use filament_exact::{Cancel, ValueLimits};
     use ix_trace_rs::trace;
     use serde_json::json;
 
     use super::*;
+
+    fn derive_domain<Body>(
+        bound: &CheckedSemanticNodeV2<Body>,
+        term: Option<&CheckedTerm>,
+    ) -> DerivedDomain {
+        let bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        super::derive_domain(bound, term, &bounds, &storage).expect("test owner remains available")
+    }
+
+    fn unsatisfiable<Body>(
+        bound: &CheckedSemanticNodeV2<Body>,
+        term: Option<&CheckedTerm>,
+    ) -> Option<(String, String)> {
+        let bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        super::unsatisfiable(bound, term, &bounds, &storage).expect("test owner remains available")
+    }
 
     /// A quantity conversion has no scalar harness renderer: the operation lookup declines it, so
     /// no harness is rendered for it.
@@ -1617,7 +1691,7 @@ mod tests {
             generated,
             &derived,
             &[],
-            &Ok(guard::GuardPlan::default()),
+            Ok(guard::GuardPlan::default()),
         ) {
             Err(ScalarLoweringRefusal::BoundNotI64 {
                 lower: got_lower,
@@ -1720,7 +1794,7 @@ mod tests {
                         generated,
                         &derived,
                         &[],
-                        &Ok(guard::GuardPlan::default())
+                        Ok(guard::GuardPlan::default())
                     ),
                     Err(ScalarLoweringRefusal::NoRenderer)
                 ),
@@ -1745,14 +1819,6 @@ mod tests {
             lower: "0".to_owned(),
             upper: "9".to_owned(),
         }];
-        let unlowered: Result<guard::GuardPlan, guard::GuardRefusal> = Err(Box::new((
-            crate::core::requirement::RequirementOccurrence {
-                node_id: checked_node_id("5"),
-                role: filament_contract_model::CheckedOccurrenceRole::Expression,
-                ordinal: 0,
-            },
-            crate::kani::generate::outcome::PathGuardRefusal::UnsupportedGuardForm,
-        )));
         // A bound outside `checked_bounds`, and one listed with no derived range.
         for (checked_bounds, foreign) in [
             (vec![bound.clone()], unlisted),
@@ -1763,7 +1829,17 @@ mod tests {
                 panic!("built as Generated above");
             };
             let ranges = [OperandRange::Bound(foreign), OperandRange::Result];
-            for guards in [&Ok(guard::GuardPlan::default()), &unlowered] {
+            for guards in [
+                Ok(guard::GuardPlan::default()),
+                Err(GuardResolutionError::Refused(Box::new((
+                    crate::core::requirement::RequirementOccurrence {
+                        node_id: checked_node_id("5"),
+                        role: filament_contract_model::CheckedOccurrenceRole::Expression,
+                        ordinal: 0,
+                    },
+                    crate::kani::generate::outcome::PathGuardRefusal::UnsupportedGuardForm,
+                )))),
+            ] {
                 assert!(
                     matches!(
                         lower_scalar_claim(&claim, generated, &derived, &ranges, guards),

@@ -28,8 +28,8 @@ use crate::{
     },
     oracle::checked_graph::CheckedGraph,
     oracle::scalar::{
-        lower::{operand_form, operand_own_bound},
         EXACT_SCALAR_CRATE_NAME,
+        lower::{operand_form, operand_own_bound},
     },
 };
 
@@ -167,6 +167,8 @@ impl FloatScalarRefusal {
 
     fn into_unsupported(self) -> UnsupportedObligation {
         let (cause, operation, detail) = match self {
+            Self::Stopped(_) => ("stopped".to_owned(), String::new(), String::new()),
+            Self::GraphRefused => ("graph_refused".to_owned(), String::new(), String::new()),
             Self::RequiresBound { .. } => {
                 ("requires_bound".to_owned(), String::new(), String::new())
             }
@@ -361,14 +363,17 @@ fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatS
             "a float harness does not lower a path condition",
         ));
     }
-    if let Some(CompleteLoweringRecordV2::RequiresBound { unbounded_type, .. }) = request
+    let lowering = request
         .source
         .lower(
             std::slice::from_ref(request.node_id),
             &crate::oracle::scalar::lower::scalar_profile(),
+            request.bounds,
+            request.storage,
         )
-        .records
-        .first()
+        .map_err(FloatScalarRefusal::Stopped)?;
+    if let Some(CompleteLoweringRecordV2::RequiresBound { unbounded_type, .. }) =
+        lowering.records.first()
     {
         return Err(FloatScalarRefusal::RequiresBound {
             unbounded_type: unbounded_type.clone(),
@@ -440,10 +445,12 @@ fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatS
                     "the operand forms are `{}` and `{}`, not one float width",
                     left.form, right.form
                 ),
-            ))
+            ));
         }
     };
-    render_harness(request, identity, comparison, wide, [left, right]).map_err(|error| {
+    let node_label = super::outcome::node_label(request.node_id, request.bounds, request.storage)
+        .map_err(FloatScalarRefusal::Stopped)?;
+    render_harness(request, identity, comparison, wide, [left, right], &node_label).map_err(|error| {
         unsupported(
             FloatCapability::OperandForm,
             identity,
@@ -471,6 +478,7 @@ fn render_harness(
     comparison: &str,
     wide: bool,
     operands: [Operand; 2],
+    node_label: &str,
 ) -> Result<FloatScalarHarness, UnsupportedObligation> {
     let expr = |text: String| ExprText::new(text);
     let (bits, shift, exponent, fraction, carrier) = if wide {
@@ -610,7 +618,7 @@ fn render_harness(
     let spec = HarnessSpec::new(
         format!(
             "float-scalar {} `{operation_identity}`",
-            super::clause::message_safe_node_label(request.node_id)
+            super::clause::message_safe_node_label(node_label)
         ),
         harness_path(&module_symbol, &harness_symbol)?,
         oracle_source,

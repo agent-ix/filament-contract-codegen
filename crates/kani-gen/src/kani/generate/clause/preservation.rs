@@ -133,6 +133,8 @@ fn lower(
         result_node_id: None,
         parameters,
     };
+    let bounds = context.bounds().clone();
+    let storage = context.storage().clone();
     let linked = {
         let mut budget = context.traversal();
         super::link::LinkedClause::bind(
@@ -141,8 +143,8 @@ fn lower(
             &signature,
             (&[], None),
             &mut budget,
-            context.bounds(),
-            context.storage(),
+            &bounds,
+            &storage,
             |facts| {
                 entry.link.resolve_for_operation(
                     package,
@@ -150,8 +152,8 @@ fn lower(
                     operation,
                     operation.context(),
                     facts,
-                    bounds,
-                    storage,
+                    &bounds,
+                    &storage,
                 )
             },
         )?
@@ -192,7 +194,7 @@ fn lower(
             MachineScalar::Aggregate { .. } => continue,
             MachineScalar::Option { .. }
             | MachineScalar::Tuple { .. }
-            | MachineScalar::Union { .. } => return Err(refuse(entry.operation)),
+            | MachineScalar::Union { .. } => return Err(refuse(entry.operation).into()),
         };
         let identifier = format!("preservation_argument_{position}");
         body.push(Statement::Input {
@@ -235,14 +237,14 @@ fn lower(
     let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
         let condition = read_clause(node, view, context.bounds(), context.storage())
             .map_err(PreservationLoweringError::Stopped)?
-            .ok_or_else(|| refuse(node))?;
+            .ok_or_else(|| PreservationLoweringError::from(refuse(node)))?;
         let mut slots = Vec::new();
         for input in &condition.inputs {
             // A selected state constraint is pointwise over each object. A field read that is
             // not one of this operation context's own fields would depend on another object or
             // on population structure, so the one-other-object argument does not apply.
             if input.leaf != ClauseLeaf::Whole {
-                return Err(refuse(node));
+                return Err(PreservationLoweringError::from(refuse(node)));
             }
             let value = match input.side {
                 ClauseInputSide::Current => input.declaring_node_id.as_ref().and_then(|owner| {
@@ -251,7 +253,7 @@ fn lower(
                 ClauseInputSide::Parameter if allow_parameters => argument(&input.name),
                 _ => None,
             }
-            .ok_or_else(|| refuse(node))?;
+            .ok_or_else(|| PreservationLoweringError::from(refuse(node)))?;
             slots.push(value);
         }
         let bindings = condition
@@ -268,11 +270,12 @@ fn lower(
         let mut arithmetic = Vec::new();
         let expectation = native_term(&condition.term, &bindings, &[], &mut arithmetic, &mut None)
             .and_then(NativeTerm::boolean)
-            .ok_or_else(|| refuse(node))?;
+            .ok_or_else(|| PreservationLoweringError::from(refuse(node)))?;
         // Completion is part of the predicate. It short-circuits before reading an undefined
         // intermediate in either the premises or the assertions.
-        let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)?;
-        Ok::<_, UnsupportedObligation>((completed, expectation))
+        let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)
+            .map_err(PreservationLoweringError::from)?;
+        Ok::<_, PreservationLoweringError>((completed, expectation))
     };
     if let Some((constraint, _)) = clauses.constraint {
         // Admit only self-local constraints before lowering the predicate into the harness. In
@@ -324,7 +327,14 @@ fn lower(
         let (completed, expectation) = predicate(node, false, "linked_state")?;
         let undefined_assertion = format!(
             "selected state constraint {} is undefined before operation {}",
-            super::message_safe_node_label(node),
+            super::message_safe_node_label(
+                &super::super::outcome::node_label(
+                    &node,
+                    context.bounds(),
+                    context.storage(),
+                )
+                .map_err(PreservationLoweringError::Stopped)?,
+            ),
             super::escape_message_label(operation.name())
         );
         let completion_guard = expression(completed)?;
@@ -401,11 +411,37 @@ fn lower(
         });
     }
 
+    let constraint = clauses
+        .constraint
+        .map(|(node, occurrence)| {
+            let label = super::super::outcome::node_label(
+                node,
+                context.bounds(),
+                context.storage(),
+            )
+            .map_err(PreservationLoweringError::Stopped)?;
+            Ok::<_, PreservationLoweringError>(crate::kani::identity::InvariantPreservationConstraint {
+                node: node.clone(),
+                occurrence: occurrence.clone(),
+                undefined_assertion: format!(
+                    "selected state constraint {} is undefined before operation {}",
+                    super::message_safe_node_label(&label),
+                    super::escape_message_label(operation.name())
+                ),
+            })
+        })
+        .transpose()?;
     Ok(LoweredV2Clause {
         dependencies: lowered.dependencies.clone(),
         module_identity: lowered.module_identity.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
+        node_label: super::super::outcome::node_label(
+            &lowered.node_id,
+            context.bounds(),
+            context.storage(),
+        )
+        .map_err(PreservationLoweringError::Stopped)?,
         kind: ObligationKind::Invariant,
         oracle: lowered.oracle.clone(),
         native_integer: true,
@@ -440,17 +476,7 @@ fn lower(
             arguments,
             fields,
             requires: clauses.preconditions.into_iter().cloned().collect(),
-            constraint: clauses.constraint.map(|(node, occurrence)| {
-                crate::kani::identity::InvariantPreservationConstraint {
-                    node: node.clone(),
-                    occurrence: occurrence.clone(),
-                    undefined_assertion: format!(
-                        "selected state constraint {} is undefined before operation {}",
-                        super::message_safe_node_label(node),
-                        super::escape_message_label(operation.name())
-                    ),
-                }
-            }),
+            constraint,
             playback_inputs,
         }),
         module_symbol: lowered.module_symbol.clone(),
@@ -487,13 +513,13 @@ fn another_object_may_exist(
             .map_err(PreservationLoweringError::Stopped)?;
         if &row.clause == constraint && &row.occurrence == occurrence {
             if selected.is_some() {
-                return Err(refuse("duplicate constraint population census".to_owned()));
+                return Err(refuse("duplicate constraint population census".to_owned()).into());
             }
             selected = Some(row);
         }
     }
     let Some(census) = selected else {
-        return Err(refuse("constraint population census".to_owned()));
+        return Err(refuse("constraint population census".to_owned()).into());
     };
 
     let mut total = 0u8;
@@ -505,7 +531,7 @@ fn another_object_may_exist(
             None => return Ok(true),
             Some(value) => {
                 let Some(maximum) = canonical_population_maximum(value) else {
-                    return Err(refuse(domain.population.to_string()));
+                    return Err(refuse(domain.population.to_string()).into());
                 };
                 total = total.saturating_add(maximum.min(2));
                 if total >= 2 {
@@ -553,7 +579,7 @@ fn another_object_may_exist(
                 }
             }
             if !covered {
-                return Err(refuse(population.original_identity().to_owned()));
+                return Err(refuse(population.original_identity().to_owned()).into());
             }
         }
     }
@@ -585,7 +611,7 @@ pub(super) fn render(
     let spec = HarnessSpec::new_without_oracle(
         format!(
             "V2 invariant {} after operation {label}",
-            super::message_safe_node_label(&lowered.node_id)
+            super::message_safe_node_label(&lowered.node_label)
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
         ProofKind::Proof,
