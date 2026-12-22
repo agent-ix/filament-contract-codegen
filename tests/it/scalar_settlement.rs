@@ -97,8 +97,6 @@ fn sum_fixture() -> ReplayFixture {
 fn reachable_reports(
     fixture: &ReplayFixture,
 ) -> Vec<(&'static str, VerifiedScalarSend, OperatorParityReport)> {
-    let original = plan(fixture, &[2, 4]);
-    let observation = observe(fixture, &original, false);
     let mut reports = Vec::new();
     for (label, outcome) in [
         ("agrees", NativeOutcome::Completed(Integer::from(6_i64))),
@@ -106,9 +104,10 @@ fn reachable_reports(
         ("incomplete", NativeOutcome::Incomplete),
         ("fault", NativeOutcome::ExecutionFault),
     ] {
-        let mut driver = observation.clone();
+        let original = plan(fixture, &[2, 4]);
+        let mut driver = observe(fixture, &original, false);
         driver.outcome = outcome;
-        let completed = plan(fixture, &[2, 4]).complete(driver).unwrap();
+        let completed = original.complete(driver).unwrap();
         let (verified, sent) = sent_of(completed);
         let report = fsl_replay::replay_operator_parity(
             sent.wire,
