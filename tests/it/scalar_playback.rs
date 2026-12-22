@@ -88,7 +88,7 @@ pub(super) fn replay_fixture_guarded(
     guard: Option<(&str, bool)>,
 ) -> ReplayFixture {
     let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -283,7 +283,7 @@ pub(super) fn replay_fixture_guarded(
 /// any scalar harness, but the family has no operator-parity route.
 pub(super) fn routed_implies_fixture() -> ReplayFixture {
     let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let exec = fsl_foundation::exec::Exec::route_root(

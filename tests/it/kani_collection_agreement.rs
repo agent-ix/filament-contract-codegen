@@ -104,7 +104,7 @@ fn exact_query(
         while let Flow::Visit { element, .. } = iteration.next(context)? {
             let result = body(iteration.accumulator(), element);
             let absorbed = iteration.absorb(&spec, result, |total, summand| {
-                collections::sum_exact(ty, total, summand, context.exec_mut())
+                collections::sum_exact(ty, total, summand, context)
                     .expect("Exact integer sum")
                     .map(|(value, _)| value)
             })?;
@@ -429,7 +429,7 @@ fn check_integer_accumulators<const N: usize>() {
                         panic!("the Integer fold has an Integer accumulator");
                     };
                     let left = decode_integer(acc, &bounds, &storage);
-                    let right = decode_integer(item, &bounds, &storage);
+                    let right = decode_integer(&item, &bounds, &storage);
                     Value::Integer(Integer::from(left - right))
                 },
             );

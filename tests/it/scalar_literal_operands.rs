@@ -21,7 +21,7 @@ use ix_trace_rs::trace;
 
 fn test_bounds() -> filament_exact::Bounds {
     filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     )
 }

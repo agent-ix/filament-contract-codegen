@@ -2,7 +2,7 @@
 //! Codegen but whose observable disposition is settled by FSL.
 
 use filament_contract_codegen as cg;
-use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
     analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
@@ -503,7 +503,7 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
             max_cases: None,
             reported: None,
         }),
-        ValueLimits::default(),
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
     )
     .disposed(fsl_disposition, None);
     let provider_calls = Arc::new(AtomicUsize::new(0));
