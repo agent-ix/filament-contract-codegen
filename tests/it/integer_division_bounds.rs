@@ -58,6 +58,7 @@ fn generate_exact_scalar_oracles(
 ) -> filament_contract_codegen::ExactScalarOracles {
     let (bounds, storage) = test_owner_pair();
     generate_exact_scalar_oracles_impl(package, items, &bounds, &storage)
+        .expect("bounded integer-division oracle generation completes")
 }
 
 fn compiled_with_profile(
