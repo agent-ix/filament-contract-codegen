@@ -57,7 +57,7 @@ fn locate<S: CallSiteSelection>(
     let bounds =
         filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
     let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let packages = fsl_model_intake::package_input_from_documents([domain], &bounds, &storage)
         .expect("the twin domain is a valid package input");
     let dependencies = DependencyInput::default();
@@ -83,7 +83,8 @@ fn locate<S: CallSiteSelection>(
 fn fixture_identifier(value: &str) -> Identifier {
     let bounds =
         filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     Identifier::construct(value.to_owned(), &bounds, &storage)
         .expect("fixture identifier fits its owners")
 }
@@ -2483,7 +2484,7 @@ impl Twin {
         let bounds =
             filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
         let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let packages = fsl_model_intake::package_input_from_documents(
             [self.domain.as_slice()],
             &bounds,
@@ -2954,7 +2955,7 @@ impl Twin {
         ));
         let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
-            4096,
+            1 << 24,
         ));
         self.run_with_owners(bounds, storage)
     }
@@ -3120,7 +3121,7 @@ impl Twin {
         let bounds =
             filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
         let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let envelope = WitnessEnvelope::reconstruct(packet, replay_limits, &bounds, &storage)
             .expect("a complete packet reconstructs");
         let packages = fsl_model_intake::package_input_from_documents(
