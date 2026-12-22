@@ -12,20 +12,58 @@ use filament_contract_codegen::{
     generate_exact_function_oracles, generate_function_schedules,
     generate_function_schedules_with_limits, CallPointKind, ClaimDisposition, ExactFunctionItem,
     ExactFunctionRefusal, FunctionScheduleDeclaration, FunctionScheduleDisposition,
-    FunctionScheduleItem, FunctionScheduleLimits, FunctionScheduleOperand as ScheduleOperand,
-    FunctionScheduleParameter, FunctionScheduleRefusal as ScheduleRefusal,
-    FunctionScheduledOperation, GeneratedExactFunctionClaim, UpstreamBlocker,
+    FunctionScheduleGenerationError as ScheduleError, FunctionScheduleItem, FunctionScheduleLimits,
+    FunctionScheduleOperand as ScheduleOperand, FunctionScheduleParameter,
+    FunctionScheduleRefusal as ScheduleRefusal, FunctionScheduledOperation,
+    GeneratedExactFunctionClaim, UpstreamBlocker,
 };
 use filament_contract_model::CheckedPackageV2;
 use ix_trace_rs::trace;
 use std::ops::Deref;
+
+fn schedule_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
+fn schedule_request(
+    package: &CheckedPackageV2,
+    declarations: &[FunctionScheduleDeclaration],
+    items: &[FunctionScheduleItem],
+) -> Result<filament_contract_codegen::FunctionScheduleGeneration, ScheduleError> {
+    let (bounds, storage) = schedule_owners();
+    generate_function_schedules(package, declarations, items, &bounds, &storage)
+}
+
+fn schedule_request_with_limits(
+    package: &CheckedPackageV2,
+    declarations: &[FunctionScheduleDeclaration],
+    items: &[FunctionScheduleItem],
+    limits: FunctionScheduleLimits,
+) -> Result<filament_contract_codegen::FunctionScheduleGeneration, ScheduleError> {
+    let (bounds, storage) = schedule_owners();
+    generate_function_schedules_with_limits(package, declarations, items, limits, &bounds, &storage)
+}
 
 #[trace(
     "FR-021-AC-28",
     "FR-021-AC-34",
     "TC-031",
     "TC-001",
-    "bounded-execution-discrete-visits",
     "NFR-002-AC-1",
     "NFR-002-AC-2"
 )]
@@ -354,13 +392,8 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             function: format!("chain_{terminal}"),
         },
     ];
-    // One source traversal visits 3 node entries + 2 child edges + 3 instructions + 3 locations;
-    // a call also visits its declaration binding once.
-    let required_call_visits = 3 + 2 + 3 + 3 + 1;
-    let required_scalar_visits = 3 + 2 + 3 + 3;
-    let visit_limit = required_call_visits.max(required_scalar_visits);
-    let generated = generate_function_schedules(&checked, &declarations, &items, visit_limit)
-        .expect("caller-raised visit limit admits the complete flat schedule");
+    let generated = schedule_request(&checked, &declarations, &items)
+        .expect("the request owners admit the complete flat schedule");
     let mut subjects = generated
         .functions
         .iter()
@@ -384,32 +417,30 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     for artifact in &generated.modules {
         crate::generated_headers::assert_header(&artifact.path, &artifact.contents, &subject_refs);
     }
-    let generated_with_limits = generate_function_schedules_with_limits(
+    let generated_with_limits = schedule_request_with_limits(
         &checked,
         &declarations,
         &items,
         FunctionScheduleLimits {
-            max_body_visits: visit_limit,
             source_bytes: generated.source_bytes,
         },
     )
     .expect("the public source limit admits the measured complete source");
     assert_eq!(generated_with_limits, generated);
     assert_eq!(
-        generate_function_schedules_with_limits(
+        schedule_request_with_limits(
             &checked,
             &declarations,
             &items,
             FunctionScheduleLimits {
-                max_body_visits: visit_limit,
                 source_bytes: generated.source_bytes - 1,
             },
         ),
-        Err(ScheduleRefusal::SourceTooLarge {
+        Err(ScheduleError::Refused(ScheduleRefusal::SourceTooLarge {
             bytes: generated.source_bytes,
             limit: generated.source_bytes - 1,
             setting: "cg.function.source_bytes",
-        }),
+        })),
         "the public generator refuses one byte below its measured source size"
     );
     assert_eq!(generated.functions.len(), COUNT as usize);
@@ -532,62 +563,13 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     );
     assert!(generated.source.len() < 1_048_576);
 
-    let one_less = generate_function_schedules(&checked, &declarations, &items, visit_limit - 1)
-        .expect("one-less visit limit returns per-function refusals");
-    assert_eq!(
-        one_less.functions.len(),
-        1,
-        "the terminal scalar still fits 11 units"
-    );
-    assert_eq!(one_less.refused_functions.len(), 128);
-    assert!(one_less.refused_functions.iter().all(|function| {
-        matches!(
-            function.refusal,
-            filament_contract_codegen::FunctionScheduleRefusal::VisitLimitExceeded {
-                limit: 11,
-                visited: 12
-            }
-        )
-    }));
-
-    let projection_denied = generate_function_schedules(&checked, &declarations, &items, 4)
-        .expect("projection visit-limit refusal is reported per function");
-    assert!(projection_denied.functions.is_empty());
-    assert_eq!(projection_denied.refused_functions.len(), COUNT as usize);
-    assert!(projection_denied.refused_functions.iter().all(|function| {
-        matches!(
-            function.refusal,
-            filament_contract_codegen::FunctionScheduleRefusal::VisitLimitExceeded {
-                limit: 4,
-                visited: 5
-            }
-        )
-    }));
-
     let scalar_declaration = declarations[terminal as usize].clone();
-    let scalar_exact =
-        generate_function_schedules(&checked, std::slice::from_ref(&scalar_declaration), &[], 11)
-            .expect("the exact nested-scalar visit limit admits its schedule");
+    let scalar_exact = schedule_request(&checked, std::slice::from_ref(&scalar_declaration), &[])
+        .expect("the request owners admit the nested-scalar schedule");
     assert_eq!(scalar_exact.functions.len(), 1);
-    let scalar_one_less =
-        generate_function_schedules(&checked, std::slice::from_ref(&scalar_declaration), &[], 10)
-            .expect("one-less scalar visit limit produces a typed refusal");
-    assert!(scalar_one_less.functions.is_empty());
-    assert!(matches!(
-        scalar_one_less
-            .refused_functions
-            .first()
-            .map(|function| &function.refusal),
-        Some(
-            filament_contract_codegen::FunctionScheduleRefusal::VisitLimitExceeded {
-                limit: 10,
-                visited: 11
-            }
-        )
-    ));
 
     let reversed = items.iter().cloned().rev().collect::<Vec<_>>();
-    let permuted = generate_function_schedules(&checked, &declarations, &reversed, visit_limit)
+    let permuted = schedule_request(&checked, &declarations, &reversed)
         .expect("permuted request retains the same schedule");
     assert_eq!(generated.source, permuted.source);
     assert_eq!(generated.claims, permuted.claims);
@@ -623,7 +605,7 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
         };
     reordered_names[lower_index].name = "z_decl".to_owned();
     reordered_names[higher_index].name = "a_decl".to_owned();
-    let claim_order = generate_function_schedules(
+    let claim_order = schedule_request(
         &checked,
         &reordered_names,
         &[
@@ -648,7 +630,6 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
                 function: "zz_unknown".to_owned(),
             },
         ],
-        visit_limit,
     )
     .expect("claim ordering and duplicate handling are independent of request order");
     assert_eq!(
@@ -835,32 +816,29 @@ fn tc_031_ac7_admitted_hundred_thousand_call_nodes_generate_on_a_512_kib_stack()
         .name("ir496-ac7-public-small-stack".to_owned())
         .stack_size(512 * 1024)
         .spawn(move || {
-            const REQUIRED_VISITS: u64 = 500_003;
             eprintln!("IR-496 AC7 phase=public-default-start");
-            let default_result = generate_function_schedules_with_limits(
+            let default_result = schedule_request_with_limits(
                 &package,
                 &declarations,
                 &requested,
                 FunctionScheduleLimits {
-                    max_body_visits: REQUIRED_VISITS,
                     source_bytes: 1_048_576,
                 },
             );
             let (raised, source_bytes, exceeded_default) = match default_result {
-                Err(ScheduleRefusal::SourceTooLarge {
+                Err(ScheduleError::Refused(ScheduleRefusal::SourceTooLarge {
                     bytes,
                     limit: 1_048_576,
                     setting: "cg.function.source_bytes",
-                }) => {
+                })) => {
                     assert_eq!(calls, CALLS, "only the 100K case should exceed the default");
                     eprintln!("IR-496 AC7 phase=public-default-complete bytes={bytes}");
                     eprintln!("IR-496 AC7 phase=public-raised-start");
-                    let raised = generate_function_schedules_with_limits(
+                    let raised = schedule_request_with_limits(
                         &package,
                         &declarations,
                         &requested,
                         FunctionScheduleLimits {
-                            max_body_visits: REQUIRED_VISITS,
                             source_bytes: bytes,
                         },
                     )

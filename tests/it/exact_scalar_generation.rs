@@ -31,6 +31,63 @@ use filament_exact::{
 };
 use serde_json::{json, Value};
 
+fn function_schedule_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
+fn function_schedule_request(
+    package: &CheckedPackageV2,
+    declarations: &[filament_contract_codegen::FunctionScheduleDeclaration],
+    items: &[filament_contract_codegen::FunctionScheduleItem],
+) -> Result<
+    filament_contract_codegen::FunctionScheduleGeneration,
+    filament_contract_codegen::FunctionScheduleGenerationError,
+> {
+    let (bounds, storage) = function_schedule_owners();
+    filament_contract_codegen::generate_function_schedules(
+        package,
+        declarations,
+        items,
+        &bounds,
+        &storage,
+    )
+}
+
+fn function_schedule_request_with_limits(
+    package: &CheckedPackageV2,
+    declarations: &[filament_contract_codegen::FunctionScheduleDeclaration],
+    items: &[filament_contract_codegen::FunctionScheduleItem],
+    limits: filament_contract_codegen::FunctionScheduleLimits,
+) -> Result<
+    filament_contract_codegen::FunctionScheduleGeneration,
+    filament_contract_codegen::FunctionScheduleGenerationError,
+> {
+    let (bounds, storage) = function_schedule_owners();
+    filament_contract_codegen::generate_function_schedules_with_limits(
+        package,
+        declarations,
+        items,
+        limits,
+        &bounds,
+        &storage,
+    )
+}
+
 // package.rs holds a process-global `application_registry()` static keyed by small integer
 // fixture codes that this file and `kani_obligations.rs` each pick independently, on the
 // assumption of an isolated registry (verified: centralizing this module produced real
@@ -4159,7 +4216,6 @@ fn tc_024_equality_generator_refuses_a_quantity_conversion_node_before_any_artif
 #[test]
 fn tc_024_function_schedules_refuse_quantity_bodies_per_function() {
     use filament_contract_codegen::{
-        generate_function_schedules, generate_function_schedules_with_limits,
         FunctionScheduleDeclaration, FunctionScheduleLimits, FunctionScheduleRefusal,
     };
     let (package, ids) = conversion_operand_package().admit_resolved();
@@ -4176,8 +4232,8 @@ fn tc_024_function_schedules_refuse_quantity_bodies_per_function() {
             result_type_node_id: result_type_node_id.clone(),
         };
         for generated in [
-            generate_function_schedules(&package, std::slice::from_ref(&declaration), &[], 1_000),
-            generate_function_schedules_with_limits(
+            function_schedule_request(&package, std::slice::from_ref(&declaration), &[]),
+            function_schedule_request_with_limits(
                 &package,
                 std::slice::from_ref(&declaration),
                 &[],
@@ -4303,8 +4359,8 @@ fn tc_024_function_schedule_item_with_a_conversion_argument_is_refused() {
         call_node_id: ids.resolve(&code_id(CALL_REFERENCE_OVER_CONVERSION)),
         function: ADDER_NAME.to_owned(),
     };
-    let generated = generate_function_schedules(&package, &[declaration], &[item], 1_000)
-        .expect("the request settles");
+    let generated =
+        function_schedule_request(&package, &[declaration], &[item]).expect("the request settles");
     assert_eq!(generated.claims.len(), 1);
     assert!(
         matches!(
@@ -4526,13 +4582,9 @@ fn unit_function_signatures_refuse_per_function_and_preserve_supported_siblings(
                 unit.clone()
             },
         };
-        let output = generate_function_schedules(
-            &package,
-            &[unsupported.clone(), supported.clone()],
-            &[],
-            1000,
-        )
-        .expect("request settles");
+        let output =
+            function_schedule_request(&package, &[unsupported.clone(), supported.clone()], &[])
+                .expect("request settles");
         assert_eq!(output.functions.len(), 1);
         assert_eq!(
             output.functions[0].function_node_id,

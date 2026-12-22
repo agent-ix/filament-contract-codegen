@@ -378,7 +378,7 @@ fn payload_leaves(
     path: &str,
     out: &mut Vec<OptionLeaf>,
     unbounded: &mut Option<CheckedNodeId>,
-    visiting: &mut BTreeSet<CheckedNodeId>,
+    depth: usize,
 ) -> Result<(), OptionShape> {
     let owner = nodes
         .package_for_node(package, type_node)

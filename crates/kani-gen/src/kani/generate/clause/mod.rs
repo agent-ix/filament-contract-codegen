@@ -6330,7 +6330,7 @@ mod postcondition_signature_tests {
 
     #[trace("FR-025-AC-11", "TC-036")]
     #[test]
-    fn bounded_census_propagates_visit_limit_stop() {
+    fn bounded_census_propagates_value_size_stop() {
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
         let view = ClauseGraphView::new(&package);

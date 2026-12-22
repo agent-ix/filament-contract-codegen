@@ -270,7 +270,7 @@ pub use oracle::scalar::{
     ExactScalarOperation, ExactScalarOracles, ExactScalarPlan, ExactScalarRefusal,
     GeneratedScalarClaim, IeeeArithmeticOperator, OperandRangeLimitKind, OperationClaim,
     OperationProvenance, OrderingOperandKind, QuantityOperator, RationalOperator, ScalarForm,
-    EXACT_SCALAR_CRATE_NAME, SCALAR_LOWERING_SUPPORTED_TAGS, SCALAR_LOWERING_WORK_LIMIT,
+    EXACT_SCALAR_CRATE_NAME, SCALAR_LOWERING_SUPPORTED_TAGS,
 };
 
 pub use oracle::equality::{
@@ -304,7 +304,7 @@ pub use oracle::function::{
     FunctionScheduleDisposition, FunctionScheduleGeneration, FunctionScheduleItem,
     FunctionScheduleLimits, FunctionScheduleParameter, GeneratedExactFunctionClaim,
     LocationMapEntry, RecordedLocation, RecordedOrigin, RefusedFunctionBody, ScheduledFunctionBody,
-    EXACT_FUNCTION_CRATE_NAME, EXACT_FUNCTION_LOWERING_WORK_LIMIT,
+    EXACT_FUNCTION_CRATE_NAME,
 };
 
 pub use oracle::function::schedule::{
@@ -314,9 +314,9 @@ pub use oracle::function::schedule::{
     LocationQueryRefusal as FunctionScheduleLocationQueryRefusal,
     LocationRecord as FunctionScheduleLocation, Occurrence as FunctionScheduleOccurrence,
     Operand as FunctionScheduleOperand, Operation as FunctionScheduleOperation,
-    Schedule as FunctionBodySchedule, ScheduleRefusal as FunctionScheduleRefusal,
-    ScheduledOperation as FunctionScheduledOperation, SsaSlot as FunctionScheduleSlot,
-    ValueKind as FunctionScheduleValueKind, DEFAULT_GENERATION_WORK_LIMIT,
+    Schedule as FunctionBodySchedule, ScheduleGenerationError as FunctionScheduleGenerationError,
+    ScheduleRefusal as FunctionScheduleRefusal, ScheduledOperation as FunctionScheduledOperation,
+    SsaSlot as FunctionScheduleSlot, ValueKind as FunctionScheduleValueKind,
 };
 
 pub use evidence::common::BoundAnalysisState;
