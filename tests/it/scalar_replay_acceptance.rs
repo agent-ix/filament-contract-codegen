@@ -71,6 +71,25 @@ fn fixture_node(
         .expect("fixture node fits its owners")
 }
 
+fn fixture_path(
+    view: filament_exact::NodeKeyView<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Vec<PathSegment> {
+    view.path()
+        .map(|segment| match segment {
+            filament_exact::PathSegmentView::Text(text) => PathSegment::Text(text.to_owned()),
+            filament_exact::PathSegmentView::Node(node) => PathSegment::Node(fixture_node(
+                node.package(),
+                fixture_path(node, bounds, storage),
+                node.ordinal(),
+                bounds,
+                storage,
+            )),
+        })
+        .collect()
+}
+
 fn copy_range(
     range: &IntegerInterval,
     bounds: &Bounds,
@@ -418,16 +437,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     ));
 
     let (bounds, storage) = test_owners();
-    let source_path = source
-        .view()
-        .path()
-        .map(|segment| match segment {
-            filament_exact::PathSegmentView::Text(text) => PathSegment::Text(text.to_owned()),
-            filament_exact::PathSegmentView::Node(_) => {
-                panic!("scalar source identity has a text-only path")
-            }
-        })
-        .collect();
+    let source_path = fixture_path(source.view(), &bounds, &storage);
     let nodes = [
         fixture_node(
             "other-package",
