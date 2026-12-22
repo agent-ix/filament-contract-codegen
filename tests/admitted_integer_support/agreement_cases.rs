@@ -17,8 +17,8 @@ mod generated {
     }
 }
 use filament_exact::{
-    ChargePoint, Integer, IntegerInterval, LimitKind, Meter, Outcome, ScalarLimits, Value,
-    ValueType,
+    Bounds, Cancel, Integer, IntegerInterval, Outcome, StorageBudget, StorageClass, Value,
+    ValueLimits, ValueType,
 };
 use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
 use ix_trace_rs::trace;
@@ -45,7 +45,7 @@ fn bounded_integer() -> ValueType {
             .expect("valid source interval"),
     )
 }
-const LIMITS: ScalarLimits = ScalarLimits {
+const LIMITS: ValueLimits = ValueLimits {
     integer_bits: 1000,
     decimal_digits: 1000,
     scale_expansion: 1000,
@@ -54,27 +54,11 @@ const LIMITS: ScalarLimits = ScalarLimits {
     normalized_scalars: 1000,
     unit_edges: 1000,
     value_occurrences: 1000,
-    work_units: 1000,
-    result_units: 1000,
-    projection_bytes: u64::MAX,
 };
-fn observed(
-    run: impl FnOnce(&mut Meter) -> Outcome<bool>,
-) -> (Outcome<bool>, Vec<ChargePoint>, Vec<u64>) {
-    let mut meter = Meter::new(LIMITS);
-    let outcome = run(&mut meter);
-    (
-        outcome,
-        meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect(),
-        LimitKind::ALL
-            .iter()
-            .map(|kind| meter.consumed(*kind))
-            .collect(),
-    )
+fn observed(run: impl FnOnce(&Bounds, &StorageBudget) -> Outcome<bool>) -> Outcome<bool> {
+    let bounds = Bounds::new(LIMITS, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    run(&bounds, &storage)
 }
 
 #[trace("FR-018-AC-43", "TC-029")]
@@ -97,19 +81,18 @@ fn unbounded_right_values_outside_sibling_interval_still_complete() {
         for right in [-100_i64, -1, 0, 9, 10, 42, 100] {
             let l = Value::Integer(Integer::from(left));
             let r = Value::Integer(Integer::from(right));
-            let direct = observed(|meter| checked.evaluate(&environment, &l, &r, meter));
-            assert_eq!(direct.0, Outcome::Completed(left == right));
-            assert!(
-                !direct.1.is_empty(),
-                "actual successful integer equality must charge"
-            );
-            let actual = observed(|meter| generated::oracle_numeric(&prepared, &l, &r, meter));
+            let direct = observed(|bounds, storage| {
+                checked.evaluate(&environment, &l, &r, bounds, storage)
+            });
+            assert_eq!(direct, Outcome::Completed(left == right));
+            let actual = observed(|bounds, storage| {
+                generated::oracle_numeric(&prepared, &l, &r, bounds, storage)
+            });
+            assert_eq!(actual, direct, "right source Integer is not Int[0,9]: ({left},{right})");
             assert_eq!(
-                actual, direct,
-                "right source Integer is not Int[0,9]: ({left},{right})"
-            );
-            assert_eq!(
-                observed(|meter| generated::oracle_numeric(&no_context, &l, &r, meter)),
+                observed(|bounds, storage| {
+                    generated::oracle_numeric(&no_context, &l, &r, bounds, storage)
+                }),
                 direct
             );
         }
@@ -117,16 +100,21 @@ fn unbounded_right_values_outside_sibling_interval_still_complete() {
     for left in [-1_i64, 10] {
         let l = Value::Integer(Integer::from(left));
         let r = Value::Integer(Integer::from(42_i64));
-        let direct = observed(|meter| checked.evaluate(&environment, &l, &r, meter));
+        let direct = observed(|bounds, storage| {
+            checked.evaluate(&environment, &l, &r, bounds, storage)
+        });
         assert_eq!(
-            direct.0,
-            Outcome::Refused(filament_exact::Refusal::CheckedInvariant {
-                cause: filament_exact::CheckedInvariantCause::EqualityOperandSourceNotAdmitted,
-            }),
+            direct,
+            Outcome::Stopped(filament_exact::Stop::Semantic(
+                filament_exact::SemanticStop::Refused(filament_exact::Refusal::CheckedInvariant {
+                    cause: filament_exact::CheckedInvariantCause::EqualityOperandSourceNotAdmitted,
+                }),
+            )),
             "left source bound is preserved"
         );
-        assert!(direct.1.is_empty());
-        let actual = observed(|meter| generated::oracle_numeric(&prepared, &l, &r, meter));
+        let actual = observed(|bounds, storage| {
+            generated::oracle_numeric(&prepared, &l, &r, bounds, storage)
+        });
         assert_eq!(actual, direct, "fix must not widen left Int source");
     }
 }
