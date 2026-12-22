@@ -715,7 +715,12 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 .nodes
                 .iter()
                 .find(|node| {
-                    context.wire_graph().key(&node.node_id).ok().as_ref() == Some(admitted.key())
+                    context
+                        .wire_graph()
+                        .key(&node.node_id, &bounds, &storage)
+                        .ok()
+                        .as_ref()
+                        == Some(admitted.key())
                 })
                 .expect("IR retains the declaration")
                 .node_id
@@ -793,7 +798,13 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         let (level, _) = owners();
         let (bounds, storage) = test_owner();
         let variants = renamed(&level.shape, &bounds, &storage);
-        let shape = EnumShape::new(level.shape.is_ordered(), variants.clone());
+        let shape = EnumShape::construct(
+            level.shape.is_ordered(),
+            variants.clone(),
+            &bounds,
+            &storage,
+        )
+        .expect("the test owner admits the minted shape");
         let members = variants
             .into_iter()
             .zip(0..)
@@ -975,7 +986,11 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                         .expect("the test owner admits the minted member")
                 })
                 .collect();
-            (EnumShape::new(owner.shape.is_ordered(), variants), members)
+            (
+                EnumShape::construct(owner.shape.is_ordered(), variants, &bounds, &storage)
+                    .expect("the test owner admits the minted shape"),
+                members,
+            )
         };
         assert!(matches!(
             generate_with_mint(&request, mint_both),
