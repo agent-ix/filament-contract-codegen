@@ -216,7 +216,10 @@ fn main() {{
             .collect(),
         oracle_symbol: binding.oracle_symbol().to_owned(),
         environment_symbol: binding.environment_symbol().to_owned(),
-        operands: binding.operands().clone(),
+        operands: [
+            WitnessValue::Sequence(vec![WitnessValue::Integer(1), WitnessValue::Integer(2)]),
+            WitnessValue::Sequence(vec![WitnessValue::Integer(1), WitnessValue::Integer(2)]),
+        ],
         value_limits: binding.value_limits(),
         source: actual_source,
         package: package.clone(),
