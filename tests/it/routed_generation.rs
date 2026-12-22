@@ -2988,7 +2988,7 @@ fn tc_033_lowering_and_bound_refusals_keep_their_fr015_dispositions() {
                 },
                 Some(expected),
             ) => {
-                assert_eq!(found.as_ref(), expected.as_ref(), "node {code}");
+                assert_eq!(found, &expected, "node {code}");
             }
             (ObligationDisposition::RequiresBound { .. }, None) => {}
             (other, _) => panic!("node {code}: {other:?}"),
