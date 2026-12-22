@@ -1012,28 +1012,40 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
         BackendKind::Process(filament_contract_codegen::BackendId("kani".to_owned())).index(),
         1
     );
-    let mut request = item(
-        RequestedKind::Known(CapabilityKind::ValueValidity),
-        Candidates::Set(vec![candidate("kani")]),
-    );
-    request.named_backend = Some("kani".to_owned());
-    request.extent.as_mut().unwrap().bounds = vec![proof_bound(DomainKind::Integer, 8)];
-    let supported = settle_one(vec![backend.clone()], request.clone()).disposition;
+    let request_for = |backend: &str, domain, maximum| {
+        let mut request = item(
+            RequestedKind::Known(CapabilityKind::ValueValidity),
+            Candidates::Set(vec![candidate(backend)]),
+        );
+        request.named_backend = Some(backend.to_owned());
+        request.extent.as_mut().unwrap().bounds = vec![proof_bound(domain, maximum)];
+        request
+    };
+    let supported = settle_one(
+        vec![backend.clone()],
+        request_for("kani", DomainKind::Integer, 8),
+    )
+    .disposition;
     assert_eq!(
         supported,
         SettlementDisposition::Supported {
             backend: "kani".to_owned()
         }
     );
-    request.extent.as_mut().unwrap().bounds = vec![proof_bound(DomainKind::Integer, 1000)];
     let mut changed_defaults = backend.clone();
     changed_defaults.bounds = Some(BTreeMap::from([("model_check.max_depth".to_owned(), 1)]));
     assert_eq!(
-        settle_one(vec![changed_defaults], request.clone()).disposition,
+        settle_one(
+            vec![changed_defaults],
+            request_for("kani", DomainKind::Integer, 1000),
+        )
+        .disposition,
         supported
     );
-    request.extent.as_mut().unwrap().bounds = vec![proof_bound(DomainKind::Population, 8)];
-    let unsupported = settle_one(vec![backend], request.clone());
+    let unsupported = settle_one(
+        vec![backend],
+        request_for("kani", DomainKind::Population, 8),
+    );
     assert_eq!(
         unsupported.disposition,
         SettlementDisposition::Unsupported {
@@ -1049,10 +1061,12 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
     assert_eq!(wire["cause"]["cause"], "unsupported-requested-capability");
     assert_eq!(wire["cause"]["domain"], "population");
     let unbounded_only = process("solver", &[Mode::Unbounded], &[]);
-    request.named_backend = Some("solver".to_owned());
-    request.candidates = Candidates::Set(vec![candidate("solver")]);
     assert_eq!(
-        settle_one(vec![unbounded_only], request).disposition,
+        settle_one(
+            vec![unbounded_only],
+            request_for("solver", DomainKind::Population, 8),
+        )
+        .disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
