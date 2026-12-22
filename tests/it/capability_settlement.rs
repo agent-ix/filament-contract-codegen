@@ -576,6 +576,45 @@ fn item(kind: RequestedKind, candidates: Candidates) -> RequestItem {
     }
 }
 
+fn request_copy(request: &RequestItem) -> RequestItem {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    RequestItem {
+        kind: request.kind.clone(),
+        extent: request.extent.as_ref().map(|extent| ExtentClassification {
+            extent: extent.extent,
+            finite_bound_available: extent.finite_bound_available,
+            domains: extent.domains.clone(),
+            bounds: extent
+                .bounds
+                .iter()
+                .map(|bound| {
+                    bound
+                        .checked_copy(&bounds, &storage)
+                        .expect("request fixture bound copies under fresh owners")
+                })
+                .collect(),
+        }),
+        named_backend: request.named_backend.clone(),
+        candidates: request.candidates.clone(),
+        kani_input: request.kani_input.clone(),
+        requirements: request.requirements.clone(),
+    }
+}
+
+fn envelope_copy(envelope: &BackendProviderEnvelope) -> BackendProviderEnvelope {
+    BackendProviderEnvelope {
+        contract_version: envelope.contract_version.clone(),
+        capability_vocabulary: envelope.capability_vocabulary.clone(),
+        manifest: envelope.manifest.clone(),
+        items: envelope.items.iter().map(request_copy).collect(),
+    }
+}
+
 fn selected_scalar_form(package: CheckedPackageV2, node_id: CheckedNodeId) -> KaniForm {
     let application = package
         .source_map()
@@ -1102,15 +1141,15 @@ fn process_manifest_bounds_keep_absence_distinct_from_present_empty() {
         Candidates::Set(vec![candidate("solver")]),
     );
     assert_eq!(
-        settle_one(vec![absent.clone()], valid.clone()).disposition,
-        settle_one(vec![present_empty.clone()], valid.clone()).disposition
+        settle_one(vec![absent.clone()], request_copy(&valid)).disposition,
+        settle_one(vec![present_empty.clone()], request_copy(&valid)).disposition
     );
 
     let mut invalid = valid;
     invalid.kind = RequestedKind::Absent;
     invalid.candidates = Candidates::UnknownBackend("missing".to_owned());
     assert_eq!(
-        settle_one(vec![absent], invalid.clone()).disposition,
+        settle_one(vec![absent], request_copy(&invalid)).disposition,
         SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentKind,
         }
@@ -1143,14 +1182,14 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
         extent_domain(DomainKind::Quantity),
     ];
     assert_eq!(
-        settle_one(vec![backend.clone()], request.clone()).disposition,
+        settle_one(vec![backend.clone()], request_copy(&request)).disposition,
         SettlementDisposition::RequiresBound {
             backend: "solver".to_owned()
         }
     );
     request.extent.as_mut().unwrap().finite_bound_available = false;
     assert_eq!(
-        settle_one(vec![backend.clone()], request.clone()).disposition,
+        settle_one(vec![backend.clone()], request_copy(&request)).disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent {
                 kind: CapabilityKind::ValueValidity,
@@ -1165,7 +1204,7 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
         .domains
         .push(extent_domain(DomainKind::Integer));
     assert_eq!(
-        settle_one(vec![backend], request.clone()).disposition,
+        settle_one(vec![backend], request_copy(&request)).disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
@@ -1197,7 +1236,7 @@ fn process_bounded_coverage_reads_explicit_kind_with_fixed_domain_key() {
     assert_eq!(covered.bound(), uncovered.bound());
     request.extent.as_mut().unwrap().bounds = vec![covered];
     assert_eq!(
-        settle_one(vec![backend.clone()], request.clone()).disposition,
+        settle_one(vec![backend.clone()], request_copy(&request)).disposition,
         SettlementDisposition::Supported {
             backend: "solver".to_owned()
         }
@@ -1244,7 +1283,7 @@ fn process_bounded_maximum_does_not_change_domain_coverage() {
         for maximum in [8, 1000] {
             request.extent.as_mut().unwrap().bounds = vec![proof_bound(kind, maximum)];
             assert_eq!(
-                settle_one(vec![backend.clone()], request.clone()).disposition,
+                settle_one(vec![backend.clone()], request_copy(&request)).disposition,
                 expected,
                 "{kind:?} maximum {maximum} must not affect coverage"
             );
@@ -1685,11 +1724,15 @@ fn tc_030_repeated_backend_identity_refuses_in_both_orders() {
     request.extent = unbounded(false);
 
     assert!(matches!(
-        settle_one(vec![unbounded_advertisement.clone()], request.clone()).disposition,
+        settle_one(
+            vec![unbounded_advertisement.clone()],
+            request_copy(&request)
+        )
+        .disposition,
         SettlementDisposition::Supported { .. }
     ));
     assert!(matches!(
-        settle_one(vec![bounded_only.clone()], request.clone()).disposition,
+        settle_one(vec![bounded_only.clone()], request_copy(&request)).disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent { .. }
         }
@@ -1700,7 +1743,7 @@ fn tc_030_repeated_backend_identity_refuses_in_both_orders() {
         vec![unbounded_advertisement.clone(), bounded_only.clone()],
     ] {
         assert_eq!(
-            negotiate_backend_provider(&envelope(manifest, vec![request.clone()])),
+            negotiate_backend_provider(&envelope(manifest, vec![request_copy(&request)])),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
                 identity: BackendKind::Kani.identity().to_owned(),
             }),
@@ -1761,7 +1804,7 @@ fn tc_030_repeated_descriptors_refuse_the_whole_envelope() {
     ];
     for manifest in manifests {
         assert_eq!(
-            negotiate_backend_provider(&envelope(manifest, vec![request.clone()])),
+            negotiate_backend_provider(&envelope(manifest, vec![request_copy(&request)])),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
                 identity: BackendKind::Kani.identity().to_owned(),
             }),
@@ -1791,7 +1834,7 @@ fn tc_030_domains_only_change_refuses_without_settlements() {
         vec![different_domains.clone(), first.clone()],
     ] {
         assert_eq!(
-            negotiate_backend_provider(&envelope(manifest, vec![request.clone()])),
+            negotiate_backend_provider(&envelope(manifest, vec![request_copy(&request)])),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
                 identity: BackendKind::Kani.identity().to_owned(),
             }),
@@ -1868,7 +1911,7 @@ fn tc_030_repeated_identity_precedence_and_bytewise_selection() {
         vec![b.clone(), b.clone(), a.clone(), a.clone()],
         vec![a.clone(), a.clone(), b.clone(), b.clone()],
     ] {
-        let valid = envelope(manifest.clone(), vec![request.clone()]);
+        let valid = envelope(manifest.clone(), vec![request_copy(&request)]);
         assert_eq!(
             negotiate_backend_provider(&valid),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
@@ -1878,11 +1921,11 @@ fn tc_030_repeated_identity_precedence_and_bytewise_selection() {
         for invalid in [
             BackendProviderEnvelope {
                 contract_version: "bad-version".to_owned(),
-                ..valid.clone()
+                ..envelope_copy(&valid)
             },
             BackendProviderEnvelope {
                 capability_vocabulary: "foreign".to_owned(),
-                ..valid.clone()
+                ..envelope_copy(&valid)
             },
             BackendProviderEnvelope {
                 capability_vocabulary: String::new(),
@@ -1925,14 +1968,14 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         // (advertised mode, extent, finite bound available, expected)
         (
             Mode::Bounded,
-            bounded(),
+            None,
             SettlementDisposition::Supported {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Unbounded,
-            bounded(),
+            None,
             SettlementDisposition::Unsupported {
                 cause: Cause::UnsupportedRequestedCapability {
                     kind,
@@ -1942,21 +1985,21 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         ),
         (
             Mode::Unbounded,
-            unbounded(false),
+            Some(false),
             SettlementDisposition::Supported {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Bounded,
-            unbounded(true),
+            Some(true),
             SettlementDisposition::RequiresBound {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Bounded,
-            unbounded(false),
+            Some(false),
             SettlementDisposition::Unsupported {
                 cause: Cause::UnboundedExtent {
                     kind,
@@ -1966,17 +2009,18 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         ),
     ];
 
-    for (advertised, extent, expected) in rows {
+    for (advertised, finite_bound_available, expected) in rows {
+        let extent = finite_bound_available.map_or_else(bounded, |finite| unbounded(finite));
         let settlement = settle_one(
             vec![kani(vec![(kind, advertised)])],
             RequestItem {
-                extent: extent.clone(),
+                extent,
                 ..item(RequestedKind::Known(kind), Candidates::Set(only.clone()))
             },
         );
         assert_eq!(
             settlement.disposition, expected,
-            "advertised {advertised:?} against extent {extent:?}"
+            "advertised {advertised:?}"
         );
     }
 }
@@ -2054,7 +2098,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::Supported {
@@ -2067,7 +2111,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::RequiresBound {
@@ -2161,7 +2205,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone()
+            request_copy(&request)
         )
         .disposition,
         SettlementDisposition::InvalidRequest {
@@ -2175,7 +2219,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone()
+            request_copy(&request)
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -2228,7 +2272,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         vec![argument_a.clone(), argument_b.clone()],
     )));
     assert_eq!(
-        settle_one(kani_manifest.clone(), request.clone()).disposition,
+        settle_one(kani_manifest.clone(), request_copy(&request)).disposition,
         SettlementDisposition::Supported {
             backend: BackendKind::Kani.identity().to_owned(),
         }
@@ -2237,7 +2281,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -2253,7 +2297,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         other_function,
         vec![argument_a.clone(), argument_b.clone()],
     )));
-    let wrong_callee = settle_one(kani_manifest.clone(), request.clone());
+    let wrong_callee = settle_one(kani_manifest.clone(), request_copy(&request));
     match wrong_callee.disposition {
         SettlementDisposition::InvalidRequest {
             cause:
@@ -2458,7 +2502,7 @@ fn kani_selected_division_settles_and_renders() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -3114,7 +3158,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -3124,7 +3168,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
 
     // The generic arm settles first: an unbounded extent on a bounded-only
     // Kani candidate is not hidden by the unsupported form.
-    let mut unbounded_item = one.clone();
+    let mut unbounded_item = request_copy(&one);
     unbounded_item.extent = unbounded(false);
     assert!(matches!(
         settle_one(
@@ -3151,7 +3195,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::InvalidRequest {
@@ -3164,7 +3208,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -3190,7 +3234,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
                 kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)]),
                 process_candidate,
             ],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::InvalidRequest {
