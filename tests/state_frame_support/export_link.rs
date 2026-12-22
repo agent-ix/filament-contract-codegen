@@ -94,6 +94,7 @@ pub fn export_from_source_with_imports(
         })
         .collect::<Vec<_>>();
     fsl_package::export_bindings(&checked, &occurrences, &bounds, &storage)
+        .expect("linked fixture bindings export")
         .into_iter()
         .map(|bound| OwnedRuleFunctionLink {
             bound: bound.expect("fixture has its FSL link"),

@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
-    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
-    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
-    parse_assertion_playback,
+    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
+    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
+    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
+    StateObjectAddress,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection, CallSiteUnit, ClaimedChange,
-    ClauseName, ClauseSite, CompileRequest, CompileUnit, DEFAULT_REPLAY_INPUT_BYTES,
+    call_site, compile_package, AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection,
+    CallSiteUnit, ClaimedChange, ClauseName, ClauseSite, CompileRequest, CompileUnit,
     DependencyInput, DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName,
     OperationSite, ReplayLimits, ReplayRefusal, SelectedAnchor, SelectedObject, SourceIdentity,
-    StageLimits, WitnessEnvelope, call_site, compile_package,
+    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -42,7 +42,7 @@ fn locate<S: CallSiteSelection>(
     selection: &S,
 ) -> Result<fsl_replay::CallSite<S::Site>, Box<CallSiteRefusal>> {
     let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
@@ -70,7 +70,7 @@ fn locate<S: CallSiteSelection>(
 
 fn fixture_identifier(value: &str) -> Identifier {
     let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
@@ -2471,7 +2471,7 @@ impl Twin {
             .map(|(name, point)| ((*name).to_owned(), point.clone()))
             .collect();
         let bounds = filament_exact::Bounds::new(
-            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         );
         let storage =
@@ -2941,7 +2941,7 @@ impl Twin {
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.
     fn run(&self) -> ReplayInputs {
         let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
-            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ));
         let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
@@ -3110,7 +3110,7 @@ impl Twin {
         }
         let replay_limits = ReplayLimits::default();
         let bounds = filament_exact::Bounds::new(
-            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         );
         let storage =
