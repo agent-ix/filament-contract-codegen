@@ -130,13 +130,15 @@ fn package_from_identity_with_models(
     path: &str,
     additional_models: &[&str],
 ) -> CheckedPackage {
+    let (bounds, storage) = request_owners();
     let mut models =
         vec![filament_specification::published_file(MODEL_PATH)
             .expect("published ConfigVersion model")];
     models.extend(additional_models.iter().map(|model| {
         filament_specification::published_file(model).expect("published secondary model")
     }));
-    let packages = fsl_model_intake::package_input(models).expect("model package intake");
+    let packages =
+        fsl_model_intake::package_input(models, &bounds, &storage).expect("model package intake");
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
         identity,
@@ -155,6 +157,8 @@ fn package_from_identity_with_models(
         &built.selections().models,
         &packages,
         fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        &bounds,
+        &storage,
     )
     .expect("admitted ConfigVersion model");
     let graph = PackageDeclarations::assemble(
@@ -163,6 +167,8 @@ fn package_from_identity_with_models(
         built,
         models,
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("assembled ConfigVersion unit")
     .check(
@@ -237,6 +243,7 @@ fn package_from_withdrawal(source: &str) -> CheckedPackage {
 }
 
 fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) -> CheckedPackage {
+    let (bounds, storage) = request_owners();
     let identity = SourceIdentity::new("codegen", "verus-withdrawal");
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
@@ -253,11 +260,14 @@ fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) ->
     );
     let built = fsl_forms::build_unit(&parsed).expect("build withdrawal unit");
     let domain = withdrawal_model_with_amount_lower(amount_lower);
-    let inputs = fsl_model_intake::package_input([domain.as_slice()]).expect("model intake");
+    let inputs = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+        .expect("model intake");
     let models = fsl_semantics::model::intake::admit_unit(
         &built.selections().models,
         &inputs,
         fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        &bounds,
+        &storage,
     )
     .expect("admit withdrawal model");
     let graph = PackageDeclarations::assemble(
@@ -266,6 +276,8 @@ fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) ->
         built,
         models,
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("assemble withdrawal package")
     .check(
@@ -293,6 +305,7 @@ fn preconditioned(condition: &str) -> CheckedPackage {
 }
 
 fn same_context_different_operation_preconditioned() -> (CheckedPackage, usize) {
+    let (bounds, storage) = request_owners();
     // Derived from the published ConfigVersion SemanticIR by adding a second
     // Boolean-returning operation; both source operations map to one Rust target.
     let mut model: serde_json::Value = serde_json::from_slice(
@@ -352,12 +365,14 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         parsed.diagnostics()
     );
     let built = fsl_forms::build_unit(&parsed).expect("build same-context operation fixture");
-    let packages = fsl_model_intake::package_input([model_bytes.as_slice()])
+    let packages = fsl_model_intake::package_input([model_bytes.as_slice()], &bounds, &storage)
         .expect("admit derived ConfigVersion SemanticIR");
     let models = fsl_semantics::model::intake::admit_unit(
         &built.selections().models,
         &packages,
         fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        &bounds,
+        &storage,
     )
     .expect("admit derived ConfigVersion model selection");
     let graph = PackageDeclarations::assemble(
@@ -366,6 +381,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         built,
         models,
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("assemble same-context operation fixture")
     .check(
@@ -617,6 +634,7 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
             fields: [("balance".to_owned(), amount_range)].into(),
             parameters: [("amount".to_owned(), amount_range)].into(),
             assumed: vec![amount_range],
+            nominal_union_abi: false,
         },
         &bounds,
         &storage,
@@ -1131,8 +1149,6 @@ fn loop_refusal_uses_the_separate_frame_without_opening_rust() {
     assert_eq!(before.rust(), generated(fixture(), &root).rust());
 }
 
-#[trace("FR-059-AC-1", "FR-059-AC-2")]
-#[test]
 #[trace("FR-059-AC-1", "FR-059-AC-2")]
 #[test]
 fn typed_unsupported_terms_and_foreign_projection_cannot_emit() {

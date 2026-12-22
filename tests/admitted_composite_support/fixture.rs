@@ -21,18 +21,31 @@ function other_holder_same using v(a: OtherHolder,b: OtherHolder): Boolean pure 
 "#;
 
 pub fn compile(source: &str, dependencies: &DependencyInput) -> EmittedUnit<AdmittedContext> {
-    compile_admitted(fsl_replay::CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "admitted-composites.native"),
-            package_name: "admitted-composites".to_owned(),
-            path: "admitted-composites.native",
-            bytes: source.as_bytes(),
-        },
-        &fsl_replay::ModelPackageInput::new(),
-        dependencies,
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.admitted_composite_compile"),
+    );
+    compile_admitted(
+        fsl_replay::CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "admitted-composites.native"),
+                package_name: "admitted-composites".to_owned(),
+                path: "admitted-composites.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_replay::ModelPackageInput::new(),
+            dependencies,
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("authentic composite source compiles")
 }
 
@@ -50,18 +63,31 @@ pub fn imported(
         bytes: format!("{header}{body}").into_bytes(),
     };
     let compile_library = |item: &SuppliedLibrary, dependencies: &DependencyInput| {
-        compile_admitted(fsl_replay::CompileRequest::new(
-            CompileUnit {
-                source: item.source.clone(),
-                package_name: item.identity.clone(),
-                path: &item.path,
-                bytes: &item.bytes,
-            },
-            &fsl_replay::ModelPackageInput::new(),
-            dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.admitted_composite_library"),
+        );
+        compile_admitted(
+            fsl_replay::CompileRequest::new(
+                CompileUnit {
+                    source: item.source.clone(),
+                    package_name: item.identity.clone(),
+                    path: &item.path,
+                    bytes: &item.bytes,
+                },
+                &fsl_replay::ModelPackageInput::new(),
+                dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("real library compiles")
     };
     let leaf = library(

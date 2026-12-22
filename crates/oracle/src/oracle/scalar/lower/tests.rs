@@ -573,11 +573,9 @@ fn text_member(name: &str, value: &str) -> CheckedTerm {
 }
 
 fn interval_of(lower: &str, upper: &str) -> IntegerInterval {
-    IntegerInterval::new(
-        lower.parse().expect("integer"),
-        upper.parse().expect("integer"),
-    )
-    .expect("interval")
+    read_integer_range(&[binding_member("min", lower), binding_member("max", upper)])
+        .expect("interval")
+        .expect("integer range")
 }
 
 fn range_body(members: Vec<CheckedTerm>) -> CheckedTerm {
@@ -738,7 +736,7 @@ fn tc_024_integer_range_is_read_from_binding_members_and_refuses_bare_literals()
     let mut missing = node('2');
     missing.bounds.clear();
     assert_eq!(
-        Bounds {
+        BoundsForNode {
             graph: &graph,
             node: BoundView::complete(&missing)
         }
@@ -750,7 +748,7 @@ fn tc_024_integer_range_is_read_from_binding_members_and_refuses_bare_literals()
     );
 
     assert_eq!(
-        Bounds {
+        BoundsForNode {
             graph: &graph,
             node: BoundView::complete(&good)
         }
@@ -758,7 +756,7 @@ fn tc_024_integer_range_is_read_from_binding_members_and_refuses_bare_literals()
         Ok(bound_id)
     );
     assert_eq!(
-        Bounds {
+        BoundsForNode {
             graph: &graph,
             node: BoundView::complete(&bad)
         }
@@ -789,7 +787,13 @@ fn tc_024_bound_members_are_looked_up_by_name_in_any_order() {
     .expect("shuffled rational range");
     assert_eq!(
         rational,
-        RationalDomain::new(interval_of("-3", "5"), interval_of("2", "7")).expect("domain")
+        read_rational_range(&[
+            binding_member("numerator_min", "-3"),
+            binding_member("numerator_max", "5"),
+            binding_member("denominator_min", "2"),
+            binding_member("denominator_max", "7"),
+        ])
+        .expect("domain")
     );
     // A shuffled decimal range and text bounds.
     let decimal = read_decimal_range(&[
@@ -802,13 +806,13 @@ fn tc_024_bound_members_are_looked_up_by_name_in_any_order() {
     .expect("shuffled decimal range");
     assert_eq!(
         decimal,
-        DecimalType::new(
-            "-1000".parse().expect("integer"),
-            "1000".parse().expect("integer"),
-            0,
-            2,
-            RoundingMode::NearestEven,
-        )
+        read_decimal_range(&[
+            binding_member("coefficient_min", "-1000"),
+            binding_member("coefficient_max", "1000"),
+            binding_member("scale_min", "0"),
+            binding_member("scale_max", "2"),
+            text_member("rounding", "nearest-even"),
+        ])
         .expect("decimal type")
     );
     assert!(read_text_bounds(&[

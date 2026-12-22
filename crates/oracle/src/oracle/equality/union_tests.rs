@@ -53,7 +53,7 @@ fn closure<'ctx>(
         .nodes
         .iter()
         .find(|node| {
-            fsl_package::wire_id::structural_key(&node.node_id)
+            fsl_package::wire_id::structural_key(&node.node_id, bounds, storage)
                 .ok()
                 .as_ref()
                 == Some(root.node())
@@ -276,7 +276,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .nodes
         .iter()
         .find(|node| {
-            fsl_package::wire_id::structural_key(&node.node_id)
+            fsl_package::wire_id::structural_key(&node.node_id, &bounds, &storage)
                 .ok()
                 .as_ref()
                 == Some(shape.node())
@@ -314,8 +314,8 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .push(filament_contract_model::CheckedNodePathSegment::Name(
             "unknown".into(),
         ));
-    let unknown_key =
-        fsl_package::wire_id::structural_key(&unknown.node_id).expect("structural unknown key");
+    let unknown_key = fsl_package::wire_id::structural_key(&unknown.node_id, &bounds, &storage)
+        .expect("structural unknown key");
     assert_eq!(
         admitted::resolve_composite(
             &context,
@@ -333,7 +333,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .nodes
         .iter()
         .find(|node| {
-            fsl_package::wire_id::structural_key(&node.node_id)
+            fsl_package::wire_id::structural_key(&node.node_id, &bounds, &storage)
                 .ok()
                 .as_ref()
                 == Some(marker.key())

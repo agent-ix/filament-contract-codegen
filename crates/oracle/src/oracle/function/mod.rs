@@ -229,11 +229,9 @@ pub struct FunctionScheduleGeneration {
     pub source_bytes: usize,
 }
 
-/// Caller-selected graph-visit and source ceilings for function schedule generation.
+/// Caller-selected source ceiling for function schedule generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FunctionScheduleLimits {
-    /// Maximum graph-node and edge visits per function body.
-    pub max_body_visits: u64,
     /// Maximum total generated Rust source bytes across the crate and modules.
     pub source_bytes: usize,
 }
@@ -241,7 +239,6 @@ pub struct FunctionScheduleLimits {
 impl Default for FunctionScheduleLimits {
     fn default() -> Self {
         Self {
-            max_body_visits: schedule::DEFAULT_GENERATION_VISIT_LIMIT,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         }
     }
@@ -249,13 +246,11 @@ impl Default for FunctionScheduleLimits {
 
 /// Builds target-neutral flat body schedules from one admitted V2 graph.
 ///
-/// Every declaration and item is resolved against the package's retained node identities. The
-/// visit ceiling applies independently to each function body.
+/// Every declaration and item is resolved against the package's retained node identities.
 pub fn generate_function_schedules(
     package: &CheckedPackageV2,
     declarations: &[FunctionScheduleDeclaration],
     items: &[FunctionScheduleItem],
-    visit_limit: u64,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleGenerationError> {
@@ -264,7 +259,6 @@ pub fn generate_function_schedules(
         declarations,
         items,
         FunctionScheduleLimits {
-            max_body_visits: visit_limit,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         },
         bounds,
@@ -272,9 +266,7 @@ pub fn generate_function_schedules(
     )
 }
 
-/// Builds target-neutral schedules with caller-selected visit and source-byte limits.
-///
-/// The visit ceiling applies independently to each function body. The default source ceiling is
+/// Builds target-neutral schedules with a caller-selected source-byte limit. The default is
 /// 1,048,576 bytes; larger callers may raise it, while each emitted source artifact remains
 /// bounded by the publication artifact limit and is split into deterministic ordinal modules.
 pub fn generate_function_schedules_with_limits(
@@ -285,8 +277,6 @@ pub fn generate_function_schedules_with_limits(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleGenerationError> {
-    // Reject the unrepresentable setting before package indexing or graph projection begins.
-    let _ = schedule::VisitCounter::new(limits.max_body_visits)?;
     let source_nodes =
         Graph::from_checked(package, bounds, storage).map_err(|error| match error {
             crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
@@ -467,24 +457,25 @@ pub fn generate_function_schedules_with_limits(
                     .map_err(|_| schedule::ScheduleRefusal::CounterOverflow)
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let mut visits = schedule::VisitCounter::new(limits.max_body_visits)?;
         let result = if let Some(refusal) = lowering_failures.get(&declaration.body_node_id) {
-            Err(refusal.clone())
+            Err(refusal.clone().into())
         } else {
             project_body_graph(
                 &source_nodes,
                 &type_kinds,
                 &declaration.body_node_id,
-                &mut visits,
+                bounds,
+                storage,
             )
             .and_then(|projected| {
-                let schedule = schedule::build_schedule_with_visits(
+                let schedule = schedule::build_schedule(
                     &declaration.body_node_id,
                     &projected,
                     &parameters,
                     binding,
                     &bindings,
-                    &mut visits,
+                    bounds,
+                    storage,
                 )?;
                 let root = schedule
                     .instructions
@@ -505,7 +496,10 @@ pub fn generate_function_schedules_with_limits(
                     schedule,
                 });
             }
-            Err(refusal) => {
+            Err(schedule::ScheduleGenerationError::Stopped(stop)) => {
+                return Err(schedule::ScheduleGenerationError::Stopped(stop));
+            }
+            Err(schedule::ScheduleGenerationError::Refused(refusal)) => {
                 schedules_by_node
                     .insert(declaration.function_node_id.clone(), Err(refusal.clone()));
                 refused_functions.push(RefusedFunctionBody {
@@ -818,8 +812,9 @@ fn project_body_graph(
     source_nodes: &CheckedGraph<'_, CheckedTerm>,
     type_kinds: &BTreeMap<CheckedNodeId, schedule::ValueKind>,
     root: &CheckedNodeId,
-    visits: &mut schedule::VisitCounter,
-) -> Result<BTreeMap<CheckedNodeId, schedule::GraphNode>, schedule::ScheduleRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<BTreeMap<CheckedNodeId, schedule::GraphNode>, schedule::ScheduleGenerationError> {
     enum ProjectionEvent {
         Enter(CheckedNodeId),
         Continue {
@@ -829,25 +824,33 @@ fn project_body_graph(
     }
 
     let mut projected = BTreeMap::new();
-    let mut stack = vec![ProjectionEvent::Enter(root.clone())];
-    while let Some(event) = stack.pop() {
+    let mut stack = vec![(
+        ProjectionEvent::Enter(root.clone()),
+        storage
+            .reserve(std::mem::size_of::<ProjectionEvent>() as u64)
+            .map_err(schedule::ScheduleGenerationError::Stopped)?,
+    )];
+    let mut output_leases = Vec::new();
+    while let Some((event, _event_lease)) = stack.pop() {
+        bounds
+            .poll()
+            .map_err(schedule::ScheduleGenerationError::Stopped)?;
         match event {
             ProjectionEvent::Enter(node_id) => {
-                visits.visit()?;
                 if projected.contains_key(&node_id) {
                     continue;
                 }
                 let source = source_nodes
                     .node(&node_id)
                     .ok_or_else(|| schedule::ScheduleRefusal::MissingNode(node_id.clone()))?;
-                if source_nodes.operator(&source.node_id) == Some(ApplicationOperator::Call) {
-                    // The call's argument-zero declaration binding is a child edge and is
-                    // visited before its identity is decoded or any value argument is visited.
-                    visits.visit()?;
-                }
                 let (value_kind, kind, children) =
                     project_function_node(source, source_nodes.term(&source.node_id), type_kinds)?
                         .ok_or_else(|| schedule::ScheduleRefusal::MalformedTerm(node_id.clone()))?;
+                output_leases.push(
+                    storage
+                        .reserve(std::mem::size_of::<schedule::GraphNode>() as u64)
+                        .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                );
                 projected.insert(
                     node_id.clone(),
                     schedule::GraphNode {
@@ -856,17 +859,41 @@ fn project_body_graph(
                         kind,
                     },
                 );
-                stack.push(ProjectionEvent::Continue { children, next: 0 });
+                let continue_bytes = std::mem::size_of::<ProjectionEvent>().saturating_add(
+                    children
+                        .len()
+                        .saturating_mul(std::mem::size_of::<schedule::GraphOperand>()),
+                );
+                stack.push((
+                    ProjectionEvent::Continue { children, next: 0 },
+                    storage
+                        .reserve(u64::try_from(continue_bytes).unwrap_or(u64::MAX))
+                        .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                ));
             }
             ProjectionEvent::Continue { children, next } => {
                 if let Some(child) = children.get(next).cloned() {
-                    visits.visit()?;
-                    stack.push(ProjectionEvent::Continue {
-                        children,
-                        next: next + 1,
-                    });
+                    let continue_bytes = std::mem::size_of::<ProjectionEvent>().saturating_add(
+                        children
+                            .len()
+                            .saturating_mul(std::mem::size_of::<schedule::GraphOperand>()),
+                    );
+                    stack.push((
+                        ProjectionEvent::Continue {
+                            children,
+                            next: next + 1,
+                        },
+                        storage
+                            .reserve(u64::try_from(continue_bytes).unwrap_or(u64::MAX))
+                            .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                    ));
                     if let schedule::GraphOperand::Node(child) = child {
-                        stack.push(ProjectionEvent::Enter(child));
+                        stack.push((
+                            ProjectionEvent::Enter(child),
+                            storage
+                                .reserve(std::mem::size_of::<ProjectionEvent>() as u64)
+                                .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                        ));
                     }
                 }
             }
@@ -1791,6 +1818,17 @@ impl<'a, Body: GraphBody> FunctionSourceIndex<'a, Body> {
             .copied()
             .flatten()
     }
+}
+
+#[cfg(test)]
+fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
 }
 
 #[cfg(test)]
@@ -3884,18 +3922,26 @@ mod tests {
         let library_source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function f using v(a: Int[0, 9]): Boolean pure { a < 5 }\n";
-        let library_compiled = compile_package(CompileRequest::new(
-            CompileUnit {
-                source: SourceIdentity::new("test", "selected-library"),
-                package_name: "test/selected-library".to_owned(),
-                path: "selected-library.native",
-                bytes: library_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (library_bounds, library_storage) = test_owner();
+        let library_exec = fsl_foundation::exec::Exec::route_root(
+            &library_bounds,
+            fsl_foundation::exec::StorageOwner::new(library_storage, "test.selected_library"),
+        );
+        let library_compiled = compile_package(
+            CompileRequest::new(
+                CompileUnit {
+                    source: SourceIdentity::new("test", "selected-library"),
+                    package_name: "test/selected-library".to_owned(),
+                    path: "selected-library.native",
+                    bytes: library_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &library_exec,
+        )
         .expect("source-backed library compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3918,18 +3964,26 @@ mod tests {
             bytes: library_source.as_bytes().to_vec(),
         }])
         .expect("one selected library");
-        let compiled = compile_package(CompileRequest::new(
-            CompileUnit {
-                source: SourceIdentity::new("test", "selected-program"),
-                package_name: "selected-program".to_owned(),
-                path: "selected-program.native",
-                bytes: source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (program_bounds, program_storage) = test_owner();
+        let program_exec = fsl_foundation::exec::Exec::route_root(
+            &program_bounds,
+            fsl_foundation::exec::StorageOwner::new(program_storage, "test.selected_program"),
+        );
+        let compiled = compile_package(
+            CompileRequest::new(
+                CompileUnit {
+                    source: SourceIdentity::new("test", "selected-program"),
+                    package_name: "selected-program".to_owned(),
+                    path: "selected-program.native",
+                    bytes: source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &program_exec,
+        )
         .expect("imported call compiles");
         evidence
             .insert_dependency_package(

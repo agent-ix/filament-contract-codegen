@@ -1079,6 +1079,7 @@ mod tests {
     use filament_codegen_verus_gen::{
         generate_verus_operation_contract, VerusEmissionKind, VerusGenerationRequest,
     };
+    use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
     use filament_semantic_value::{
         checking::{CheckMode, CheckingLimits},
         provenance::OccurrenceKey,
@@ -1086,7 +1087,6 @@ mod tests {
     use fsl_foundation::SourceIdentity;
     use fsl_package::{export_bindings, CheckedPackage};
     use fsl_semantics::check::PackageDeclarations;
-    use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
     use std::{
         fs,
         sync::atomic::{AtomicUsize, Ordering},
@@ -2499,8 +2499,9 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         );
         let model = filament_specification::published_file(MODEL_PATH)
             .expect("published ConfigVersion SemanticIR");
-        let packages =
-            fsl_model_intake::package_input([model.as_ref()]).expect("admitted published model");
+        let (bounds, storage) = request_owners();
+        let packages = fsl_model_intake::package_input([model.as_ref()], &bounds, &storage)
+            .expect("admitted published model");
         let parsed = fsl_cst::parse(
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new("verus-run", "trust-fixture"),
@@ -2519,6 +2520,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
             &built.selections().models,
             &packages,
             fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+            &bounds,
+            &storage,
         )
         .expect("admit checked fixture model");
         let graph = PackageDeclarations::assemble(
@@ -2527,6 +2530,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
             built,
             models,
             Vec::new(),
+            &bounds,
+            &storage,
         )
         .expect("assemble checked fixture")
         .check(
@@ -2557,10 +2562,10 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
             &bounds,
             &storage,
         )
-            .expect("owner-bounded binding export")
-            .pop()
-            .unwrap()
-            .expect("complete owner binding export");
+        .expect("owner-bounded binding export")
+        .pop()
+        .unwrap()
+        .expect("complete owner binding export");
         generate_verus_operation_contract(
             VerusGenerationRequest {
                 package,

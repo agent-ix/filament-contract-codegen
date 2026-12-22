@@ -3,6 +3,7 @@ use crate::oracle::function::owner_path::CheckedFunctionErrorCode;
 use filament_codegen_core::core::fsl_replay::acquire_checked_closure;
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageV2ReadResult,
 };
 use fsl_foundation::SourceIdentity;
 use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
@@ -59,6 +60,9 @@ fn evidence() -> CheckedPackageEvidence {
 
 impl Fixture {
     fn new(source: &'static str) -> Self {
+        let bounds = Bounds::new(BODY_VALUE_LIMITS, filament_exact::Cancel::new());
+        let storage =
+            StorageBudget::new(filament_exact::StorageClass::Workspace, BODY_STORAGE_BYTES);
         let compiled = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -70,6 +74,10 @@ impl Fixture {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &fsl_foundation::exec::Exec::route_root(
+                &bounds,
+                fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.function_owner"),
+            ),
         )
         .expect("genuine checked source");
         let bytes = compiled.package().package().bytes().to_vec();
@@ -282,7 +290,7 @@ fn descriptors_cover_record_tuple_and_union_declarations() {
     assert!(kani.contains("\"Empty\""));
     assert!(kani.contains("\"Some\""));
     // A union carries the final key `seal_union_verified` needs beside its handle.
-    assert!(kani.contains("node:rebuilt(exact::NodeKey::new("));
+    assert!(kani.contains("node:rebuilt(exact::NodeKey::construct("));
 }
 
 #[test]
@@ -467,8 +475,11 @@ fn a_nested_call_body_is_refused_naming_the_function() {
 #[trace("TC-031", "FR-021-AC-46")]
 #[test]
 fn the_entry_signature_takes_no_admitted_package_or_body_classification() {
-    let _: fn(&KaniFunctionRequest) -> Result<KaniFunctionHarness, OracleGenerationError> =
-        generate_kani_function_harness;
+    let _: fn(
+        &KaniFunctionRequest,
+        &Bounds,
+        &StorageBudget,
+    ) -> Result<KaniFunctionHarness, OracleGenerationError> = generate_kani_function_harness;
     let fixture = Fixture::new(SAME);
     let KaniFunctionRequest {
         package_bytes: _,
@@ -521,10 +532,14 @@ fn composite_equality_is_refused_by_its_named_proof_capability() {
 #[trace("FR-021-AC-46", "TC-031")]
 #[test]
 fn composite_capability_scan_follows_type_wrappers_and_keeps_scalar_rows() {
-    let key = filament_exact::NodeKey::new(
-        "function-fixture",
+    let bounds = Bounds::new(BODY_VALUE_LIMITS, filament_exact::Cancel::new());
+    let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, BODY_STORAGE_BYTES);
+    let key = filament_exact::NodeKey::construct(
+        "function-fixture".to_owned(),
         vec![filament_exact::PathSegment::Text("Pair".to_owned())],
         0,
+        &bounds,
+        &storage,
     )
     .expect("fixture key");
     let wrapped = filament_exact::ValueType::option(filament_exact::ValueType::Composite(key));

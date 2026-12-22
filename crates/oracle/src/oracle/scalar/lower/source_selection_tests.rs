@@ -294,6 +294,7 @@ fn ir_988_scalar_source_selections_use_retained_occurrences() {
         for unrelated in [4, 8, 16] {
             let (source, admitted, positions) = admitted_case(requests, unrelated);
             let selected = (0..requests).collect::<Vec<_>>();
+            let (bounds, storage) = test_owner();
             source_selection_work::take();
             let (generated, indexes) = generate_contract_scalar_oracles(
                 &source, &admitted, &positions, &selected, &bounds, &storage,

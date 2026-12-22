@@ -302,12 +302,20 @@ pub mod fixture {
             let unique: std::collections::BTreeMap<_, _> = input.into_iter().collect();
             let nodes: Vec<_> = unique.into_iter().collect();
             let ordered = nodes.iter().map(|(_, node)| &node.metadata).collect();
+            let bounds = filament_exact::Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                filament_exact::Cancel::new(),
+            );
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                1 << 24,
+            );
             Self {
                 keys: std::sync::Arc::new(
                     nodes
                         .iter()
                         .filter_map(|(id, _)| {
-                            fsl_package::wire_id::structural_key(id)
+                            fsl_package::wire_id::structural_key(id, &bounds, &storage)
                                 .ok()
                                 .map(|key| ((*id).clone(), key))
                         })

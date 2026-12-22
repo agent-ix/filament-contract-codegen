@@ -27,6 +27,7 @@ mod tests {
     use filament_codegen_core::core::fsl_replay::compile_admitted;
     use filament_exact::{Integer, Quantity, Rational, ValueType};
     use filament_semantic_value::declaration::TypeEnvironment;
+    use fsl_foundation::exec::{Exec, StorageOwner};
     use fsl_foundation::SourceIdentity;
     use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
     use fsl_replay_spine::spine::{
@@ -38,24 +39,34 @@ mod tests {
     #[trace("TC-029", "FR-018-AC-45")]
     #[test]
     fn preparation_preserves_the_complete_owner_table_and_returned_unit_ids() {
-        let compiled = compile_admitted(CompileRequest::new(
-            CompileUnit {
-                source: SourceIdentity::new("agent-ix", "unit-environment"),
-                package_name: "unit-environment".to_owned(),
-                path: "unit-environment.native",
-                bytes: br#"language "ix:native" edition "1-draft";
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+        let exec = Exec::route_root(&bounds, StorageOwner::new(storage.clone(), "test.units"));
+        let compiled = compile_admitted(
+            CompileRequest::new(
+                CompileUnit {
+                    source: SourceIdentity::new("agent-ix", "unit-environment"),
+                    package_name: "unit-environment".to_owned(),
+                    path: "unit-environment.native",
+                    bytes: br#"language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 dimension Length;
 unit m : Length = rational(1, 1);
 unit km : Length = rational(1000, 1) * m;
 function keep using v(a: Quantity<m>): Boolean pure { true }
 "#,
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("genuine owner quantity declarations compile");
         let context = compiled.context();
         let original = TypeEnvironment::new([], []).expect("an empty environment");

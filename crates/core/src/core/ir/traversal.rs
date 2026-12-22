@@ -19,6 +19,6 @@ pub fn admit_bytes<B: CheckedTraversalBudget + ?Sized>(
 ) -> Result<(), B::Error> {
     budget.bounds().poll()?;
     let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-    budget.storage().reserve(bytes)?;
+    let _lease = budget.storage().reserve(bytes)?;
     Ok(())
 }

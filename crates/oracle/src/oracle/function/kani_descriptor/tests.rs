@@ -18,22 +18,50 @@ fn interval(lower: &str, upper: &str) -> IntegerInterval {
 }
 
 fn key(ordinal: u64) -> NodeKey {
-    NodeKey::new("pkg\"é", vec![PathSegment::Text("a\n".to_owned())], ordinal).expect("key")
+    let (bounds, storage) = owners();
+    NodeKey::construct(
+        "pkg\"é".to_owned(),
+        vec![PathSegment::Text("a\n".to_owned())],
+        ordinal,
+        &bounds,
+        &storage,
+    )
+    .expect("key")
 }
 
 fn nested_key() -> NodeKey {
-    NodeKey::new(
-        "pkg",
+    let (bounds, storage) = owners();
+    NodeKey::construct(
+        "pkg".to_owned(),
         vec![
             PathSegment::Text(String::new()),
             PathSegment::Node(key(1)),
             PathSegment::Node(
-                NodeKey::new("pkg", vec![PathSegment::Node(key(2))], 3).expect("nested"),
+                NodeKey::construct(
+                    "pkg".to_owned(),
+                    vec![PathSegment::Node(key(2))],
+                    3,
+                    &bounds,
+                    &storage,
+                )
+                .expect("nested"),
             ),
         ],
         4,
+        &bounds,
+        &storage,
     )
     .expect("nested key")
+}
+
+fn owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
 }
 
 fn quantity(numerator: &str, denominator: &str, unit: UnitId) -> Quantity {
@@ -272,11 +300,28 @@ fn the_round_trip_distinguishes_a_dropped_part() {
 
 #[test]
 fn node_keys_render_without_recursion_at_depth() {
-    let mut key =
-        NodeKey::new("deep", vec![PathSegment::Text("leaf".to_owned())], 0).expect("leaf");
+    let (bounds, storage) = owners();
+    let mut key = NodeKey::construct(
+        "deep".to_owned(),
+        vec![PathSegment::Text("leaf".to_owned())],
+        0,
+        &bounds,
+        &storage,
+    )
+    .expect("leaf");
     for ordinal in 1..2_000u64 {
-        key = NodeKey::new("deep", vec![PathSegment::Node(key)], ordinal).expect("wrapper");
+        key = NodeKey::construct(
+            "deep".to_owned(),
+            vec![PathSegment::Node(key)],
+            ordinal,
+            &bounds,
+            &storage,
+        )
+        .expect("wrapper");
     }
     let rendered = node_key(&key).expect("a deep key renders");
-    assert_eq!(rendered.matches("exact::NodeKey::new(").count(), 2_000);
+    assert_eq!(
+        rendered.matches("exact::NodeKey::construct(").count(),
+        2_000
+    );
 }

@@ -193,7 +193,7 @@ pub fn checked_function_key(
     clippy::result_large_err,
     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
 )]
-fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunctionError> {
+pub(super) fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunctionError> {
     LibraryName::new(package.name()).map_err(|_| CheckedFunctionError::InvalidIdentity)
 }
 
@@ -205,7 +205,7 @@ fn owner_name(package: &CheckedPackageV2) -> Result<LibraryName, CheckedFunction
     clippy::result_large_err,
     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
 )]
-fn package_bytes(package: &CheckedPackageV2) -> Result<Vec<u8>, CheckedFunctionError> {
+pub(super) fn package_bytes(package: &CheckedPackageV2) -> Result<Vec<u8>, CheckedFunctionError> {
     let correlation_rows = match package.protocol_correlation_provenance() {
         ProtocolCorrelationProvenance::Unavailable(_) => None,
         ProtocolCorrelationProvenance::Complete(table) => Some(
@@ -290,7 +290,7 @@ pub fn select_checked_callable(
     clippy::result_large_err,
     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
 )]
-fn validate_selected_callable(
+pub(super) fn validate_selected_callable(
     owner: &LibraryName,
     function: &filament_exact::NodeKey,
     selection: &CallableSelection,

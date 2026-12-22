@@ -5,11 +5,9 @@
 //! publishes a schedule after this module has validated the entire reachable body.
 
 use filament_contract_model::CheckedNodeId;
+use filament_exact::{Bounds, StorageBudget};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Default maximum number of graph visits applied independently to each function body.
-pub const DEFAULT_GENERATION_VISIT_LIMIT: u64 = 65_536;
 
 /// Stable SSA slot assigned in left-to-right postorder.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -258,8 +256,6 @@ impl Schedule {
 pub enum ScheduleRefusal {
     /// The admitted package could not produce a structural graph frame.
     CheckedGraphRefused,
-    /// The caller selected `u64::MAX`, whose first denied visit cannot be represented.
-    InvalidVisitLimit,
     /// Contract IR refused one Scalar/Equality body under its source-byte ceiling.
     LoweringByteLimitExceeded {
         /// Contract IR source-byte ceiling.
@@ -275,13 +271,6 @@ pub enum ScheduleRefusal {
         limit: u64,
         /// Contract IR consumed count.
         consumed: u64,
-    },
-    /// Graph traversal exceeded the caller-selected visit ceiling.
-    VisitLimitExceeded {
-        /// Caller-selected visit ceiling.
-        limit: u64,
-        /// First visit count above the ceiling.
-        visited: u64,
     },
     /// A requested V2 node identity is absent from the admitted package.
     MissingNode(CheckedNodeId),
@@ -424,123 +413,22 @@ enum Event {
     },
 }
 
-pub struct VisitCounter {
-    limit: u64,
-    visited: u64,
-}
-
-impl VisitCounter {
-    pub fn new(limit: u64) -> Result<Self, ScheduleRefusal> {
-        if limit == u64::MAX {
-            return Err(ScheduleRefusal::InvalidVisitLimit);
-        }
-        Ok(Self { limit, visited: 0 })
-    }
-
-    /// Records one discrete graph visit before the caller performs the action.
-    pub fn visit(&mut self) -> Result<(), ScheduleRefusal> {
-        let visited = self
-            .visited
-            .checked_add(1)
-            .ok_or(ScheduleRefusal::CounterOverflow)?;
-        if visited > self.limit {
-            return Err(ScheduleRefusal::VisitLimitExceeded {
-                limit: self.limit,
-                visited,
-            });
-        }
-        self.visited = visited;
-        Ok(())
-    }
-}
-
-/// Builds one complete schedule using an explicit heap stack.
-#[cfg(test)]
+/// Builds one complete schedule using the request's bounds and storage owners.
 pub fn build_schedule(
     root: &CheckedNodeId,
     nodes: &BTreeMap<CheckedNodeId, GraphNode>,
     parameters: &BTreeMap<CheckedNodeId, u32>,
     current_function: &FunctionBinding,
     functions: &BTreeMap<CheckedNodeId, FunctionBinding>,
-    visit_limit: u64,
-) -> Result<Schedule, ScheduleRefusal> {
-    let mut visits = VisitCounter::new(visit_limit)?;
-    visit_graph_nodes(root, nodes, &mut visits)?;
-    build_schedule_with_visits(
-        root,
-        nodes,
-        parameters,
-        current_function,
-        functions,
-        &mut visits,
-    )
-}
-
-#[cfg(test)]
-fn visit_graph_nodes(
-    root: &CheckedNodeId,
-    nodes: &BTreeMap<CheckedNodeId, GraphNode>,
-    visits: &mut VisitCounter,
-) -> Result<(), ScheduleRefusal> {
-    enum GraphEvent {
-        Enter(CheckedNodeId),
-        Continue {
-            edges: Vec<GraphOperand>,
-            next: usize,
-        },
-    }
-
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![GraphEvent::Enter(root.clone())];
-    while let Some(event) = stack.pop() {
-        match event {
-            GraphEvent::Enter(node) => {
-                visits.visit()?;
-                if !seen.insert(node.clone()) {
-                    continue;
-                }
-                let graph_node = nodes
-                    .get(&node)
-                    .ok_or_else(|| ScheduleRefusal::MissingNode(node.clone()))?;
-                let edges = match &graph_node.kind {
-                    NodeKind::Parameter => Vec::new(),
-                    NodeKind::Binary { left, right, .. } => vec![left.clone(), right.clone()],
-                    NodeKind::Call {
-                        callee: _,
-                        arguments,
-                    } => {
-                        visits.visit()?;
-                        arguments.clone()
-                    }
-                };
-                stack.push(GraphEvent::Continue { edges, next: 0 });
-            }
-            GraphEvent::Continue { edges, next } => {
-                if let Some(edge) = edges.get(next).cloned() {
-                    visits.visit()?;
-                    stack.push(GraphEvent::Continue {
-                        edges,
-                        next: next + 1,
-                    });
-                    if let GraphOperand::Node(child) = edge {
-                        stack.push(GraphEvent::Enter(child));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Builds one schedule using the visit counter already advanced by graph projection.
-pub fn build_schedule_with_visits(
-    root: &CheckedNodeId,
-    nodes: &BTreeMap<CheckedNodeId, GraphNode>,
-    parameters: &BTreeMap<CheckedNodeId, u32>,
-    current_function: &FunctionBinding,
-    functions: &BTreeMap<CheckedNodeId, FunctionBinding>,
-    visits: &mut VisitCounter,
-) -> Result<Schedule, ScheduleRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Schedule, ScheduleGenerationError> {
+    let row_bytes = nodes
+        .len()
+        .saturating_mul(std::mem::size_of::<Instruction>() + std::mem::size_of::<LocationRecord>());
+    let _output_lease = storage
+        .reserve(u64::try_from(row_bytes).unwrap_or(u64::MAX))
+        .map_err(ScheduleGenerationError::Stopped)?;
     let mut bound_slots = BTreeSet::new();
     for index in parameters.values() {
         if !bound_slots.insert(*index)
@@ -548,13 +436,18 @@ pub fn build_schedule_with_visits(
                 index >= current_function.parameter_kinds.len()
             })
         {
-            return Err(ScheduleRefusal::WrongType(root.clone()));
+            return Err(ScheduleRefusal::WrongType(root.clone()).into());
         }
     }
-    let mut stack = vec![Event::Enter {
-        node: root.clone(),
-        parent: None,
-    }];
+    let mut stack = vec![(
+        Event::Enter {
+            node: root.clone(),
+            parent: None,
+        },
+        storage
+            .reserve(std::mem::size_of::<Event>() as u64)
+            .map_err(ScheduleGenerationError::Stopped)?,
+    )];
     let mut states = BTreeMap::<CheckedNodeId, VisitState>::new();
     let mut slots = BTreeMap::<CheckedNodeId, SsaSlot>::new();
     let mut operations = BTreeMap::<CheckedNodeId, Operation>::new();
@@ -563,7 +456,8 @@ pub fn build_schedule_with_visits(
     let mut location_index_by_occurrence = Vec::with_capacity(nodes.len());
     let mut next_occurrence = 0u64;
 
-    while let Some(event) = stack.pop() {
+    while let Some((event, _event_lease)) = stack.pop() {
+        bounds.poll().map_err(ScheduleGenerationError::Stopped)?;
         match event {
             Event::Enter { node, parent } => {
                 let graph_node = nodes
@@ -573,20 +467,23 @@ pub fn build_schedule_with_visits(
                     return Err(ScheduleRefusal::NodeIdentityMismatch {
                         key: node,
                         stored: graph_node.id.clone(),
-                    });
+                    }
+                    .into());
                 }
                 if parent.is_none() && graph_node.value_kind != current_function.result_kind {
-                    return Err(ScheduleRefusal::WrongType(node.clone()));
+                    return Err(ScheduleRefusal::WrongType(node.clone()).into());
                 }
                 match states.get(&node) {
-                    Some(VisitState::Active) => return Err(ScheduleRefusal::Cycle(node)),
+                    Some(VisitState::Active) => {
+                        return Err(ScheduleRefusal::Cycle(node).into());
+                    }
                     Some(VisitState::Complete)
                         if matches!(
                             graph_node.kind,
                             NodeKind::Binary { .. } | NodeKind::Call { .. }
                         ) =>
                     {
-                        return Err(ScheduleRefusal::SharedExpression(node));
+                        return Err(ScheduleRefusal::SharedExpression(node).into());
                     }
                     Some(VisitState::Complete) | None => {}
                 }
@@ -612,30 +509,46 @@ pub fn build_schedule_with_visits(
                             .get(callee)
                             .ok_or_else(|| ScheduleRefusal::UnknownCallee(callee.clone()))?;
                         if binding.declaration != *callee {
-                            return Err(ScheduleRefusal::UnknownCallee(callee.clone()));
+                            return Err(ScheduleRefusal::UnknownCallee(callee.clone()).into());
                         }
                         if binding.parameter_kinds.len() != arguments.len() {
                             return Err(ScheduleRefusal::WrongArity {
                                 function: binding.declaration.clone(),
                                 expected: binding.parameter_kinds.len(),
                                 found: arguments.len(),
-                            });
+                            }
+                            .into());
                         }
                         (arguments.clone(), 1)
                     }
                 };
-                stack.push(Event::Finish {
-                    node: node.clone(),
-                    occurrence,
-                    parent,
-                });
-                stack.push(Event::Continue {
-                    node: node.clone(),
-                    occurrence,
-                    edges,
-                    next: 0,
-                    child_ordinal_base,
-                });
+                stack.push((
+                    Event::Finish {
+                        node: node.clone(),
+                        occurrence,
+                        parent,
+                    },
+                    storage
+                        .reserve(std::mem::size_of::<Event>() as u64)
+                        .map_err(ScheduleGenerationError::Stopped)?,
+                ));
+                let continue_bytes = std::mem::size_of::<Event>().saturating_add(
+                    edges
+                        .len()
+                        .saturating_mul(std::mem::size_of::<GraphOperand>()),
+                );
+                stack.push((
+                    Event::Continue {
+                        node: node.clone(),
+                        occurrence,
+                        edges,
+                        next: 0,
+                        child_ordinal_base,
+                    },
+                    storage
+                        .reserve(u64::try_from(continue_bytes).unwrap_or(u64::MAX))
+                        .map_err(ScheduleGenerationError::Stopped)?,
+                ));
             }
             Event::Continue {
                 node,
@@ -646,26 +559,41 @@ pub fn build_schedule_with_visits(
             } => {
                 if next < edges.len() {
                     let child = edges[next].clone();
-                    stack.push(Event::Continue {
-                        node: node.clone(),
-                        occurrence,
-                        edges,
-                        next: next + 1,
-                        child_ordinal_base,
-                    });
+                    let continue_bytes = std::mem::size_of::<Event>().saturating_add(
+                        edges
+                            .len()
+                            .saturating_mul(std::mem::size_of::<GraphOperand>()),
+                    );
+                    stack.push((
+                        Event::Continue {
+                            node: node.clone(),
+                            occurrence,
+                            edges,
+                            next: next + 1,
+                            child_ordinal_base,
+                        },
+                        storage
+                            .reserve(u64::try_from(continue_bytes).unwrap_or(u64::MAX))
+                            .map_err(ScheduleGenerationError::Stopped)?,
+                    ));
                     if let GraphOperand::Node(child) = child {
-                        stack.push(Event::Enter {
-                            node: child,
-                            parent: Some(Parent {
-                                occurrence,
-                                child_ordinal: child_ordinal_base
-                                    .checked_add(
-                                        u32::try_from(next)
-                                            .map_err(|_| ScheduleRefusal::CounterOverflow)?,
-                                    )
-                                    .ok_or(ScheduleRefusal::CounterOverflow)?,
-                            }),
-                        });
+                        stack.push((
+                            Event::Enter {
+                                node: child,
+                                parent: Some(Parent {
+                                    occurrence,
+                                    child_ordinal: child_ordinal_base
+                                        .checked_add(
+                                            u32::try_from(next)
+                                                .map_err(|_| ScheduleRefusal::CounterOverflow)?,
+                                        )
+                                        .ok_or(ScheduleRefusal::CounterOverflow)?,
+                                }),
+                            },
+                            storage
+                                .reserve(std::mem::size_of::<Event>() as u64)
+                                .map_err(ScheduleGenerationError::Stopped)?,
+                        ));
                     }
                 }
             }
@@ -688,7 +616,7 @@ pub fn build_schedule_with_visits(
                             .and_then(|index| current_function.parameter_kinds.get(index))
                             .ok_or_else(|| ScheduleRefusal::WrongType(node.clone()))?;
                         if *expected_kind != graph_node.value_kind {
-                            return Err(ScheduleRefusal::WrongType(node.clone()));
+                            return Err(ScheduleRefusal::WrongType(node.clone()).into());
                         }
                         (ScheduledOperation::Parameter(index), Vec::new())
                     }
@@ -722,12 +650,12 @@ pub fn build_schedule_with_visits(
                                     GraphOperand::Node(id) => id.clone(),
                                     GraphOperand::Literal { .. } => node.clone(),
                                 };
-                                return Err(ScheduleRefusal::WrongType(id));
+                                return Err(ScheduleRefusal::WrongType(id).into());
                             }
                             slots_for_args.push(schedule_operand(argument, &slots)?);
                         }
                         if graph_node.value_kind != binding.result_kind {
-                            return Err(ScheduleRefusal::WrongType(node.clone()));
+                            return Err(ScheduleRefusal::WrongType(node.clone()).into());
                         }
                         (
                             ScheduledOperation::Call {
@@ -737,7 +665,6 @@ pub fn build_schedule_with_visits(
                         )
                     }
                 };
-                visits.visit()?;
                 let output = SsaSlot(
                     u32::try_from(instructions.len())
                         .map_err(|_| ScheduleRefusal::CounterOverflow)?,
@@ -749,7 +676,6 @@ pub fn build_schedule_with_visits(
                     node: node.clone(),
                     occurrence,
                 });
-                visits.visit()?;
                 let location_index = usize::try_from(occurrence.0)
                     .ok()
                     .ok_or(ScheduleRefusal::CounterOverflow)?;
@@ -887,6 +813,38 @@ mod tests {
         }
     }
 
+    fn build_schedule_request(
+        root: &CheckedNodeId,
+        nodes: &BTreeMap<CheckedNodeId, GraphNode>,
+        parameters: &BTreeMap<CheckedNodeId, u32>,
+        current_function: &FunctionBinding,
+        functions: &BTreeMap<CheckedNodeId, FunctionBinding>,
+    ) -> Result<Schedule, ScheduleGenerationError> {
+        let bounds = Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        );
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+        super::build_schedule(
+            root,
+            nodes,
+            parameters,
+            current_function,
+            functions,
+            &bounds,
+            &storage,
+        )
+    }
+
     fn deep_id(value: u32) -> CheckedNodeId {
         CheckedNodeId {
             package: "fixture".into(),
@@ -910,7 +868,6 @@ mod tests {
     fn ac7_hundred_thousand_call_nodes_schedule_on_a_512_kib_stack() {
         const CALLS: u32 = 100_000;
         const CALL_COUNT: usize = 100_000;
-        const REQUIRED_VISITS: u64 = 500_003;
 
         let parameter = deep_id(1);
         let declaration = deep_id(0);
@@ -990,24 +947,39 @@ mod tests {
                 let source_node_map: super::super::CheckedGraph<'_, CheckedTerm> = source_nodes
                     .iter().map(|node| (&node.node_id, node)).collect();
                 let type_kinds = BTreeMap::from([(integer_type, ValueKind::Integer)]);
-                let mut visits = VisitCounter::new(REQUIRED_VISITS)
-                    .expect("the exact visit limit is representable");
+                let bounds = Bounds::new(
+                    filament_exact::ValueLimits {
+                        integer_bits: 4096,
+                        decimal_digits: 4096,
+                        scale_expansion: 4096,
+                        text_input_bytes: 1 << 20,
+                        text_scalars: 1 << 20,
+                        normalized_scalars: 1 << 20,
+                        unit_edges: 1 << 20,
+                        value_occurrences: 1 << 20,
+                    },
+                    filament_exact::Cancel::new(),
+                );
+                let storage =
+                    StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
                 let projected = super::super::project_body_graph(
                     &source_node_map,
                     &type_kinds,
                     &root,
-                    &mut visits,
+                    &bounds,
+                    &storage,
                 )
                 .expect("the V2 reference tree projects iteratively");
-                let complete = build_schedule_with_visits(
+                let complete = super::build_schedule(
                     &root,
                     &projected,
                     &parameters,
                     &current,
                     &functions,
-                    &mut visits,
+                    &bounds,
+                    &storage,
                 )
-                .expect("the exact visit limit admits the complete deep schedule");
+                .expect("the bounded owners admit the complete deep schedule");
                 assert_eq!(complete.instructions.len(), CALL_COUNT + 1);
                 assert_eq!(complete.locations.len(), CALL_COUNT + 1);
                 assert_eq!(
@@ -1057,31 +1029,6 @@ mod tests {
                         consumed: 400_000,
                     })
                 );
-
-                drop(projected);
-                let mut one_less_visits = VisitCounter::new(REQUIRED_VISITS - 1)
-                    .expect("the one-less visit limit is representable");
-                let one_less_projected = super::super::project_body_graph(
-                    &source_node_map,
-                    &type_kinds,
-                    &root,
-                    &mut one_less_visits,
-                )
-                .expect("projection fits, leaving the last schedule visit to refuse");
-                assert!(matches!(
-                    build_schedule_with_visits(
-                        &root,
-                        &one_less_projected,
-                        &parameters,
-                        &current,
-                        &functions,
-                        &mut one_less_visits,
-                    ),
-                    Err(ScheduleRefusal::VisitLimitExceeded {
-                        limit: 500_002,
-                        visited: REQUIRED_VISITS,
-                    })
-                ));
 
                 let body = super::super::ScheduledFunctionBody {
                     function_node_id: declaration,
@@ -1153,15 +1100,9 @@ mod tests {
         schedule.join().expect("deep schedule stays within 512 KiB");
     }
 
-    #[trace(
-        "FR-021-AC-25",
-        "FR-021-AC-26",
-        "FR-021-AC-27",
-        "TC-031",
-        "bounded-execution-discrete-visits"
-    )]
+    #[trace("FR-021-AC-25", "FR-021-AC-26", "FR-021-AC-27", "TC-031")]
     #[test]
-    fn ac25_nested_add_schedule_is_postorder_and_visit_limit_refusal_publishes_nothing() {
+    fn ac25_nested_add_schedule_is_postorder_and_publishes_complete_schedule() {
         let root = id(3);
         let left = id(2);
         let mut nodes = BTreeMap::new();
@@ -1197,8 +1138,8 @@ mod tests {
             vec![ValueKind::Integer, ValueKind::Integer],
             ValueKind::Integer,
         );
-        let exact = build_schedule(&root, &nodes, &parameters, &current, &BTreeMap::new(), 19)
-            .expect("the exact visit limit admits the complete schedule");
+        let exact = build_schedule_request(&root, &nodes, &parameters, &current, &BTreeMap::new())
+            .expect("the request owners admit the complete schedule");
         assert_eq!(exact.instructions.len(), 5);
         assert_eq!(
             exact.instructions[2].operation,
@@ -1221,13 +1162,6 @@ mod tests {
             })
         }));
         assert_eq!(exact.locations.len(), 5);
-        assert!(matches!(
-            build_schedule(&root, &nodes, &parameters, &current, &BTreeMap::new(), 18),
-            Err(ScheduleRefusal::VisitLimitExceeded {
-                limit: 18,
-                visited: 19
-            })
-        ));
     }
 
     #[trace("FR-021-AC-25", "FR-021-AC-27", "TC-031")]
@@ -1256,13 +1190,12 @@ mod tests {
                 ),
             ),
         ]);
-        let schedule = build_schedule(
+        let schedule = build_schedule_request(
             &root,
             &graph,
             &BTreeMap::from([(parameter, 0)]),
             &binding(90, vec![ValueKind::Integer], ValueKind::Integer),
             &BTreeMap::new(),
-            8,
         )
         .expect("literal and reference operands are both retained");
         assert_eq!(
@@ -1306,7 +1239,7 @@ mod tests {
             ),
         ]);
         assert!(matches!(
-            build_schedule(
+            build_schedule_request(
                 &root,
                 &graph,
                 &BTreeMap::from([(id(1), 0), (id(2), 1)]),
@@ -1315,10 +1248,9 @@ mod tests {
                     vec![ValueKind::Boolean, ValueKind::Boolean],
                     ValueKind::Boolean
                 ),
-                &BTreeMap::new(),
-                20
+                &BTreeMap::new()
             ),
-            Err(ScheduleRefusal::WrongType(node_id)) if node_id == root
+            Err(ScheduleGenerationError::Refused(ScheduleRefusal::WrongType(node_id))) if node_id == root
         ));
     }
 
@@ -1351,8 +1283,8 @@ mod tests {
             binding(8, vec![ValueKind::Integer], ValueKind::Integer),
         )]);
         let current = binding(4, vec![ValueKind::Integer], ValueKind::Integer);
-        let schedule =
-            build_schedule(&root, &graph, &params, &current, &functions, 10).expect("bound call");
+        let schedule = build_schedule_request(&root, &graph, &params, &current, &functions)
+            .expect("bound call");
         assert_eq!(
             schedule.instructions[1].operation,
             ScheduledOperation::Call { function: callee }
@@ -1364,8 +1296,10 @@ mod tests {
             binding(9, vec![ValueKind::Integer], ValueKind::Integer),
         )]);
         assert!(matches!(
-            build_schedule(&root, &graph, &params, &current, &wrong, 10),
-            Err(ScheduleRefusal::UnknownCallee(_))
+            build_schedule_request(&root, &graph, &params, &current, &wrong),
+            Err(ScheduleGenerationError::Refused(
+                ScheduleRefusal::UnknownCallee(_)
+            ))
         ));
     }
 
@@ -1391,15 +1325,14 @@ mod tests {
         ]);
         let current = binding(90, vec![], ValueKind::Integer);
         assert!(matches!(
-            build_schedule(
+            build_schedule_request(
                 &root,
                 &unsupported,
                 &BTreeMap::new(),
                 &current,
-                &BTreeMap::new(),
-                20
+                &BTreeMap::new()
             ),
-            Err(ScheduleRefusal::UnsupportedOperation(node_id)) if node_id == root
+            Err(ScheduleGenerationError::Refused(ScheduleRefusal::UnsupportedOperation(node_id))) if node_id == root
         ));
 
         let mistyped = BTreeMap::from([
@@ -1419,37 +1352,15 @@ mod tests {
             ),
         ]);
         assert!(matches!(
-            build_schedule(
+            build_schedule_request(
                 &root,
                 &mistyped,
                 &BTreeMap::from([(id(1), 0), (id(2), 1)]),
                 &binding(90, vec![ValueKind::Boolean, ValueKind::Integer], ValueKind::Integer),
-                &BTreeMap::new(),
-                20
+                &BTreeMap::new()
             ),
-            Err(ScheduleRefusal::WrongType(node_id)) if node_id == root
+            Err(ScheduleGenerationError::Refused(ScheduleRefusal::WrongType(node_id))) if node_id == root
         ));
-    }
-
-    #[trace("FR-021-AC-25", "TC-031", "bounded-execution-discrete-visits")]
-    #[test]
-    fn ac25_max_visit_limit_is_rejected_before_any_graph_action() {
-        let root = id(1);
-        let nodes = BTreeMap::from([(
-            root.clone(),
-            node(1, ValueKind::Integer, NodeKind::Parameter),
-        )]);
-        assert_eq!(
-            build_schedule(
-                &root,
-                &nodes,
-                &BTreeMap::new(),
-                &binding(9, vec![], ValueKind::Integer),
-                &BTreeMap::new(),
-                u64::MAX
-            ),
-            Err(ScheduleRefusal::InvalidVisitLimit)
-        );
     }
 
     #[trace("FR-021-AC-27", "TC-031")]
@@ -1470,15 +1381,8 @@ mod tests {
         )]);
         let current = binding(90, vec![], ValueKind::Integer);
         assert!(matches!(
-            build_schedule(
-                &root,
-                &cycle,
-                &BTreeMap::new(),
-                &current,
-                &BTreeMap::new(),
-                20
-            ),
-            Err(ScheduleRefusal::Cycle(_))
+            build_schedule_request(&root, &cycle, &BTreeMap::new(), &current, &BTreeMap::new()),
+            Err(ScheduleGenerationError::Refused(ScheduleRefusal::Cycle(_)))
         ));
 
         let unbound = BTreeMap::from([(
@@ -1486,15 +1390,16 @@ mod tests {
             node(2, ValueKind::Integer, NodeKind::Parameter),
         )]);
         assert!(matches!(
-            build_schedule(
+            build_schedule_request(
                 &root,
                 &unbound,
                 &BTreeMap::new(),
                 &current,
-                &BTreeMap::new(),
-                20
+                &BTreeMap::new()
             ),
-            Err(ScheduleRefusal::UnboundParameter(_))
+            Err(ScheduleGenerationError::Refused(
+                ScheduleRefusal::UnboundParameter(_)
+            ))
         ));
 
         let shared = BTreeMap::from([
@@ -1526,7 +1431,7 @@ mod tests {
             (id(4), node(4, ValueKind::Integer, NodeKind::Parameter)),
         ]);
         assert!(matches!(
-            build_schedule(
+            build_schedule_request(
                 &id(2),
                 &shared,
                 &BTreeMap::from([(id(3), 0), (id(4), 1)]),
@@ -1535,10 +1440,11 @@ mod tests {
                     vec![ValueKind::Integer, ValueKind::Integer],
                     ValueKind::Integer
                 ),
-                &BTreeMap::new(),
-                20
+                &BTreeMap::new()
             ),
-            Err(ScheduleRefusal::SharedExpression(_))
+            Err(ScheduleGenerationError::Refused(
+                ScheduleRefusal::SharedExpression(_)
+            ))
         ));
     }
 }
