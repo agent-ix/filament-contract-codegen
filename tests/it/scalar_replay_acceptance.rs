@@ -12,7 +12,7 @@ use filament_contract_codegen::{
     CompletedScalarReplay, KaniRunOutcome, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
     ScalarBuildError, TerminalPairError, scalar_run_terminal_value,
 };
-use filament_exact::{Integer, IntegerInterval};
+use filament_exact::{Cancel, Integer, IntegerInterval};
 use fsl_replay::{
     Code, Domain, InconclusiveCause, NodeKey, OperandIdentity, OperatorClaim, OperatorParityReport,
     OperatorParityResult, Origin, ParityArgument, ParityPreimage, ReplayLimits, ReplayRefusal,
@@ -302,7 +302,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(
         filament_contract_codegen::CompletedScalarReplay::settlement(verified, Some(genuine))
@@ -344,7 +344,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
             &crate::empty_model_packages(),
             changed,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         assert!(
             matches!(
@@ -374,7 +374,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         control.result(),
@@ -403,7 +403,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
             &crate::empty_model_packages(),
             changed,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         assert!(
             matches!(
@@ -431,7 +431,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         scalar_identity(&report),
@@ -578,7 +578,7 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
             &crate::empty_model_packages(),
             claim,
             limits,
-            &mut crate::test_output_owner()
+            &Cancel::new()
         )
         .result(),
         OperatorParityResult::Agrees { .. }
@@ -609,7 +609,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
                 &crate::empty_model_packages(),
                 control_claim,
                 limits,
-                &mut crate::test_output_owner()
+                &Cancel::new()
             )
             .result(),
             OperatorParityResult::Agrees { .. }
@@ -659,7 +659,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
             &crate::empty_model_packages(),
             changed,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         let mismatch = scalar_identity(&report);
         let expected = match member {
