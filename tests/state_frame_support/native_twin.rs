@@ -56,7 +56,8 @@ fn locate<S: CallSiteSelection>(
 ) -> Result<fsl_replay::CallSite<S::Site>, Box<CallSiteRefusal>> {
     let bounds =
         filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let packages = fsl_model_intake::package_input_from_documents([domain], &bounds, &storage)
         .expect("the twin domain is a valid package input");
     let dependencies = DependencyInput::default();
