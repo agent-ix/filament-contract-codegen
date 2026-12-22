@@ -2,19 +2,19 @@
 //! Whole-object collection operation contexts from authentic FSL emission and IR admission.
 
 use filament_contract_codegen::{
-    CollectionKindIdentity, KaniObligationOutcome, KaniObligationRequest,
-    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem, ObligationKind,
-    RequirementOccurrence, UnsupportedObligation, V2ClauseClaimField, V2ClauseElementDomain,
-    V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter, V2ClauseRead,
-    negotiate_kani_obligations,
+    negotiate_kani_obligations, CollectionKindIdentity, KaniObligationOutcome,
+    KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
+    ObligationKind, RequirementOccurrence, UnsupportedObligation, V2ClauseClaimField,
+    V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter,
+    V2ClauseRead,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm,
 };
-use fsl_replay::{ClauseName, DependencyInput, Identifier, SourceIdentity, call_site};
+use fsl_replay::{call_site, ClauseName, DependencyInput, Identifier, SourceIdentity};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 const MODEL: &str = "ir1091.operation/domain";
@@ -81,6 +81,21 @@ fn fixture_with_invariant_table(
     carry_invariants: bool,
 ) -> CheckedPackageV2 {
     let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_collection_operation"),
+    );
+    let storage = exec.storage().budget();
+    let packages = fsl_model_intake::package_input([bytes.as_slice()], &bounds, storage)
+        .expect("the model package is valid");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\n{preconditions}\npost CollectionReady using v on M::Node::step {{ {body} }}\n"
     );
@@ -92,10 +107,16 @@ fn fixture_with_invariant_table(
             "ir1091-operation.native",
             source.as_bytes(),
         ),
-        &crate::model_packages([bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new("CollectionReady").unwrap()),
+        fsl_replay::CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &ClauseName(
+            Identifier::construct("CollectionReady".to_owned(), &bounds, &storage)
+                .expect("the clause identifier fits the test owner"),
+        ),
+        &exec,
     )
     .unwrap_or_else(|error| panic!("FSL emits {body}: {error:?}"));
     let mut evidence = CheckedPackageEvidence::new();
@@ -176,12 +197,22 @@ fn linked_collection_fixture(
     claim: &V2ClauseObligationClaim,
     alternate: bool,
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let result = package
         .resolved_graph()
         .nodes
         .iter()
         .filter(|node| node.semantic_form.as_ref() == "object_type")
-        .filter_map(|node| package.model_operations(&node.node_id, 65_536).ok())
+        .filter_map(|node| {
+            package
+                .model_operations_bounded(&node.node_id, &bounds, &storage)
+                .ok()
+        })
         .any(|census| {
             census
                 .operations()
@@ -230,10 +261,18 @@ abstraction Bindings using v {{
     // collection expression control supplies its own selected occurrence.
     link.bound.item = fsl_replay::OccurrenceKey::new(
         claim.obligation.node().clone(),
-        fsl_replay::Origin::new(
-            fsl_replay::Role::new(claim.record.occurrence.role.as_wire()),
+        fsl_replay::Origin::construct(
+            fsl_replay::Role::construct(
+                claim.record.occurrence.role.as_wire().to_owned(),
+                &bounds,
+                &storage,
+            )
+            .expect("the fixture role fits the test owner"),
             claim.record.occurrence.ordinal,
-        ),
+            &bounds,
+            &storage,
+        )
+        .expect("the fixture occurrence fits the test owner"),
     );
     link
 }
@@ -473,18 +512,14 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
         assert!(context.quantifier_id.is_none(), "{name}");
         if name == "remove_one" {
             assert!(harness.rust.contents.contains("fn membership_equal("));
-            assert!(
-                harness
-                    .rust
-                    .contents
-                    .contains("filament_exact::member_equal(left, right")
-            );
-            assert!(
-                harness
-                    .rust
-                    .contents
-                    .contains("!removed && membership_equal(probe, value)")
-            );
+            assert!(harness
+                .rust
+                .contents
+                .contains("filament_exact::member_equal(left, right"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("!removed && membership_equal(probe, value)"));
         }
         if name == "seq" {
             let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
@@ -496,27 +531,21 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             };
             assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
             assert!(!expression.contains("range_value"), "{expression}");
-            assert!(
-                harness
-                    .rust
-                    .contents
-                    .contains("let field_0_occurrences = match field_0_len")
-            );
-            assert!(
-                harness
-                    .rust
-                    .contents
-                    .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]")
-            );
+            assert!(harness
+                .rust
+                .contents
+                .contains("let field_0_occurrences = match field_0_len"));
+            assert!(harness
+                .rust
+                .contents
+                .contains("field_0_len <= 2 || field_0_items[2] != field_0_items[1]"));
         }
         assert!(harness.rust.contents.contains("field_0_len == 3"), "{name}");
-        assert!(
-            !harness
-                .identity
-                .options
-                .iter()
-                .any(|option| option == "--no-unwinding-checks")
-        );
+        assert!(!harness
+            .identity
+            .options
+            .iter()
+            .any(|option| option == "--no-unwinding-checks"));
     }
     let package = fixture_with_body(
         &document,
@@ -552,9 +581,9 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     assert!(outcome.checked_rule_harness(0).is_none());
 
     use filament_exact::{
-        Bounds, Cancel, CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeValue,
-        IeeeWidth, Outcome, RoundingMode, StorageBudget, StorageClass, Value, ValueLimits,
-        ValueType, form_collection, member_equal, planned_equality,
+        form_collection, member_equal, planned_equality, Bounds, Cancel, CardinalityBound,
+        CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, Outcome, RoundingMode,
+        StorageBudget, StorageClass, Value, ValueLimits, ValueType,
     };
     let ty = CollectionType::new(
         CollectionKind::Sequence,
@@ -686,7 +715,7 @@ fn linked_nested_collection_expressions_are_refused() {
 
 fn verify_linked_collection_controls(cases: &[(&str, &str)]) {
     use filament_contract_codegen::kani::run::user_source::{
-        KaniUserProofRequest, execute_kani_user_proof,
+        execute_kani_user_proof, KaniUserProofRequest,
     };
     use filament_contract_codegen::{KaniExecutableHarness, KaniInstallation, KaniRunOutcome};
     let installation = KaniInstallation::discover().expect("installed Kani");
@@ -834,12 +863,10 @@ fn operation_context_retains_every_field_and_parameter_in_declared_order() {
     }));
     assert!(harness.rust.contents.contains("build_typed_prestate"));
     assert!(harness.rust.contents.contains("inspect_typed_poststate"));
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("crate::CollectionSubject::step(&mut subject, parameter_0, parameter_1)")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("crate::CollectionSubject::step(&mut subject, parameter_0, parameter_1)"));
 }
 
 #[test]
@@ -902,12 +929,10 @@ fn checked_rule_collection_operation_retains_the_resolved_subject() {
         harness.identity.subject_path,
         "::filament_user_crate::CollectionSubject::step"
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains(&harness.identity.subject_path)
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains(&harness.identity.subject_path));
 
     let unresolved = generate(None);
     assert!(matches!(
@@ -1170,12 +1195,10 @@ fn linked_remove_one_preserves_opposite_signed_zero() {
         "convert<Integer>(result) = size(removeOne(self.z_items, limit))",
     );
     let harness = postcondition(negotiate(&package, &clauses(&package)));
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("membership_equal(probe, value)")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("membership_equal(probe, value)"));
     let executable = Executable::compile_for_remove_one_signed_zero(&harness);
     let output = executable.run("signed-zero-remove-one", "", "");
     assert!(
@@ -1327,12 +1350,10 @@ fn present_unrenderable_sibling_refuses_collection_postcondition() {
             }
         } if precondition == pre
     )));
-    assert!(
-        v2_clause_harnesses
-            .iter()
-            .all(|harness| harness.identity.kind
-                != filament_contract_codegen::ObligationKind::Postcondition)
-    );
+    assert!(v2_clause_harnesses
+        .iter()
+        .all(|harness| harness.identity.kind
+            != filament_contract_codegen::ObligationKind::Postcondition));
 }
 
 #[test]
@@ -1361,10 +1382,8 @@ fn operation_context_checks_result_domain_and_the_authored_postcondition() {
     );
     let output = executable.run("result-domain", "2,1,2,0,1,2,2,1", "1,2");
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("the produced result retains its admitted domain")
-    );
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("the produced result retains its admitted domain"));
 
     drop(executable);
     let package = fixture_with_body(&document(), "", "exists(item in self.z_items: item = 2)");
@@ -1372,10 +1391,8 @@ fn operation_context_checks_result_domain_and_the_authored_postcondition() {
     let executable = Executable::compile(&harness);
     let output = executable.run("healthy", "2,1,3,0,1,2,2,1", "1,3");
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("the produced state satisfies the authored collection postcondition")
-    );
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("the produced state satisfies the authored collection postcondition"));
 }
 
 #[test]
@@ -1497,9 +1514,21 @@ fn whole_object_precondition_totality_and_playback_keep_all_state_and_parameters
         limits.values,
     )
     .unwrap();
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.collection_precondition_decode"),
+    );
     let (witness, settlement) =
         filament_contract_codegen::settle_v2_collection_precondition_falsification(
-            harness, &playback, limits,
+            harness, &playback, limits, &exec,
         )
         .unwrap();
     assert_eq!(
@@ -1679,10 +1708,8 @@ fn boolean_ordered_set_operation_draws_both_values_and_enforces_distinct_slots()
     }
     let output = executable.run("healthy", "1,0,1,1,2,2,1", "0");
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("the produced state satisfies the authored collection postcondition")
-    );
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("the produced state satisfies the authored collection postcondition"));
     let output = executable.run("healthy", "2,1,1,1,2,2,1", "1,1");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("symbolic input excluded"));
@@ -2159,11 +2186,9 @@ fn sequence_field_read_domain_is_cardinality_range_plus_element_domain() {
         ),
         (0, 3)
     );
-    assert!(
-        claim.record.state_reads[1..]
-            .iter()
-            .all(|read| read.element.is_none())
-    );
+    assert!(claim.record.state_reads[1..]
+        .iter()
+        .all(|read| read.element.is_none()));
 
     // (a) control: the matching record is admitted and a harness is generated.
     assert!(matches!(
@@ -2378,7 +2403,7 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
             &frame_request,
             crate::common::state_frame_identities::roles(),
         ),
-        Err(filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at })
+        Ok(Err(filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at }))
             if at == imported
     ));
 }
