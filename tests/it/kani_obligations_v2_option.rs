@@ -509,7 +509,7 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
         .expect("the checked tuple is admitted")
     };
     let tuple_value = exact_tuple(values);
-    let exact_integer = |value: &filament_exact::Value, position: usize| {
+    fn exact_integer(value: &filament_exact::Value, position: usize) -> &filament_exact::Integer {
         let filament_exact::Value::Composite(tuple) = value else {
             panic!("the tuple field is a checked Exact composite: {value:?}")
         };
@@ -1301,7 +1301,13 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
     let harness = linked_harness(&twin, "check_tuple_option");
     let (package, _) = twin.emitted_package("BalanceNeverDrops");
     let expected_tuple = selected_option_tuple(&package);
-    let expected_wire = fsl_package::wire_id::structural_key(&expected_tuple)
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
+    let expected_wire = fsl_package::wire_id::structural_key(&expected_tuple, &bounds, &storage)
         .expect("the checked tuple has a structural witness identity");
     let foreign_twin = tuple_twin(
         "result = ((present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1])) and self.balance >= 0)",
@@ -1312,12 +1318,6 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
     assert_eq!(foreign_selected_tuple, expected_tuple);
     let foreign_tuple = foreign_model_tuple(&foreign_package, &foreign_selected_tuple);
     assert_ne!(foreign_tuple, expected_tuple);
-    let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
     let mut traversal =
         filament_contract_model::CheckedNativeTraversalBudget::new(&bounds, &storage);
     let locus = filament_contract_model::NativeJoinLocus {
