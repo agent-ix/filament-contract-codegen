@@ -335,7 +335,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     );
     let original = plan(&fixture, &[2, 4]);
     let observation = observe(&fixture, &original, false);
-    let completed = original.complete(observation.clone()).unwrap();
+    let completed = original.complete(observation).unwrap();
     let (wire, claim, limits, verified) = completed.request();
     let report = fsl_replay::replay_operator_parity(
         wire,
@@ -352,7 +352,8 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     // Mutate independently retained actual driver records after a real run.
     // These are adverse assertions, never claimed as fresh executions.
     for changed in 0..8 {
-        let mut bad = observation.clone();
+        let original = plan(&fixture, &[2, 4]);
+        let mut bad = observe(&fixture, &original, false);
         match changed {
             0 => bad.staged_entries[0].1.push(0),
             1 => bad.identity.oracle_symbol.push_str("_other"),
@@ -365,10 +366,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
             _ => unreachable!(),
         }
         assert!(
-            matches!(
-                plan(&fixture, &[2, 4]).complete(bad),
-                Err(ScalarBuildError::Observation)
-            ),
+            matches!(original.complete(bad), Err(ScalarBuildError::Observation)),
             "driver tie {changed}"
         );
     }
