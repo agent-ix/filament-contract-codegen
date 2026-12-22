@@ -266,14 +266,7 @@ fn render_statements(
             } => {
                 let args = args
                     .iter()
-                    .map(|arg| match arg {
-                        Argument::Value(name) => name.to_owned(),
-                        Argument::BooleanOutcomeClosure(name) => {
-                            format!("|_, _| rt::Outcome::Completed({name})")
-                        }
-                        Argument::Borrow(name) => format!("&{name}"),
-                        Argument::BorrowMut(name) => format!("&mut {name}"),
-                    })
+                    .map(Argument::render)
                     .collect::<Vec<_>>()
                     .join(", ");
                 line(&mut source, &format!("let {result} = {callee}({args});"));
@@ -554,6 +547,41 @@ pub(super) mod tests {
             .map(|(name, value)| format!("{name}: {value},"))
             .collect();
         assert_eq!(fields.lines().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn borrowed_owner_tuple_fields_validate_and_render_as_borrows() {
+        let spec = make_spec(
+            "fn probe(_: &i64, _: &i64) -> bool { true }".into(),
+            vec![
+                Statement::Let(LetBinding {
+                    name: "execution_owner".into(),
+                    ty: None,
+                    mutable: false,
+                    init: Init::Expression(expression("(1_i64, 2_i64)")),
+                }),
+                Statement::Call {
+                    result: "answer".into(),
+                    callee: "probe".into(),
+                    args: vec![
+                        Argument::BorrowTupleField {
+                            base: "execution_owner".into(),
+                            index: 0,
+                        },
+                        Argument::BorrowTupleField {
+                            base: "execution_owner".into(),
+                            index: 1,
+                        },
+                    ],
+                },
+                Statement::Assert {
+                    condition: expression("answer"),
+                    message: "the owner fields are borrowed".into(),
+                },
+            ],
+        );
+        let source = render(&spec).unwrap().contents;
+        assert!(source.contains("probe(&execution_owner.0, &execution_owner.1)"));
     }
 
     #[trace(

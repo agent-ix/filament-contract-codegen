@@ -450,7 +450,15 @@ fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatS
     };
     let node_label = super::outcome::node_label(request.node_id, request.bounds, request.storage)
         .map_err(FloatScalarRefusal::Stopped)?;
-    render_harness(request, identity, comparison, wide, [left, right], &node_label).map_err(|error| {
+    render_harness(
+        request,
+        identity,
+        comparison,
+        wide,
+        [left, right],
+        &node_label,
+    )
+    .map_err(|error| {
         unsupported(
             FloatCapability::OperandForm,
             identity,
@@ -537,8 +545,14 @@ fn render_harness(
             Argument::Value("comparison".to_owned()),
             Argument::Value("left_carrier".to_owned()),
             Argument::Value("right_carrier".to_owned()),
-            Argument::Borrow("execution_owner.0".to_owned()),
-            Argument::Borrow("execution_owner.1".to_owned()),
+            Argument::BorrowTupleField {
+                base: "execution_owner".to_owned(),
+                index: 0,
+            },
+            Argument::BorrowTupleField {
+                base: "execution_owner".to_owned(),
+                index: 1,
+            },
         ],
     });
     // The expected side reads the operand bit patterns directly: a classification by exponent and

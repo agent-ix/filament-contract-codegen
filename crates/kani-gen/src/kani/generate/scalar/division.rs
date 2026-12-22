@@ -2,7 +2,7 @@
 //! The reference reconstructs the law, member and bounded domain from the lowered claim.
 use super::{LoweredScalarClaim, ScalarOperation};
 use crate::kani::{
-    abi::{i64_literal, KaniPrimitiveType, KaniSolver},
+    abi::{KaniPrimitiveType, KaniSolver, i64_literal},
     generate::{
         outcome::{KaniObligationRequest, UnsupportedObligation},
         record::{harness_path, record},
@@ -30,7 +30,9 @@ fn outcome_mapping(
             } else {
                 "Remainder"
             };
-            format!("rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &reference_bounds, &reference_storage)")
+            format!(
+                "rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &reference_bounds, &reference_storage)"
+            )
         }
         ScalarOperation::Modulo => {
             "rt::modulo(&a, &b, &domain, &reference_bounds, &reference_storage)".to_owned()
@@ -125,8 +127,14 @@ pub(super) fn render(
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::Borrow("execution_owner.0".to_owned()));
-    args.push(Argument::Borrow("execution_owner.1".to_owned()));
+    args.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 0,
+    });
+    args.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 1,
+    });
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: lowered.oracle_symbol.clone(),

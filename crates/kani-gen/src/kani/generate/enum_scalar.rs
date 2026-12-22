@@ -10,8 +10,8 @@
 
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
-    compare_native_enum, Bounds, Cancel, ComparisonOperator, EnumMember, EnumShape, IllTypedCause,
-    NativeEnum, Outcome, StorageBudget,
+    Bounds, Cancel, ComparisonOperator, EnumMember, EnumShape, IllTypedCause, NativeEnum, Outcome,
+    StorageBudget, compare_native_enum,
 };
 use fsl_replay_spine::admitted::AdmittedContext;
 
@@ -29,7 +29,7 @@ use crate::{
         ScalarIntegerRepresentation, ScalarObligationArgument, ScalarObligationIdentity,
     },
     oracle::checked_graph::CheckedGraph,
-    oracle::equality::admitted::{owner_enum, OwnerEnum, OwnerEnumRefusal},
+    oracle::equality::admitted::{OwnerEnum, OwnerEnumRefusal, owner_enum},
     oracle::scalar::EXACT_SCALAR_CRATE_NAME,
 };
 
@@ -504,8 +504,14 @@ fn render_text(
             Argument::Value("operator".to_owned()),
             Argument::Borrow("left_carrier".to_owned()),
             Argument::Borrow("right_carrier".to_owned()),
-            Argument::Borrow("execution_owner.0".to_owned()),
-            Argument::Borrow("execution_owner.1".to_owned()),
+            Argument::BorrowTupleField {
+                base: "execution_owner".to_owned(),
+                index: 0,
+            },
+            Argument::BorrowTupleField {
+                base: "execution_owner".to_owned(),
+                index: 1,
+            },
         ],
     });
     body.push(Statement::Let(LetBinding {
@@ -661,7 +667,7 @@ mod tests {
     use fsl_foundation::SourceIdentity;
     use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
     use fsl_replay_spine::spine::compile::CompileRequest;
-    use fsl_replay_spine::spine::{compile::CompileUnit, DependencyInput};
+    use fsl_replay_spine::spine::{DependencyInput, compile::CompileUnit};
     use ix_trace_rs::trace;
 
     const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
@@ -768,9 +774,11 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             carriers.iter().map(NativeEnum::index).collect::<Vec<_>>(),
             [0, 1, 2]
         );
-        assert!(carriers
-            .iter()
-            .all(|c| c.is_ordered() && c.member_count() == 3));
+        assert!(
+            carriers
+                .iter()
+                .all(|c| c.is_ordered() && c.member_count() == 3)
+        );
     }
 
     #[trace("TC-063", "FR-049-AC-3")]

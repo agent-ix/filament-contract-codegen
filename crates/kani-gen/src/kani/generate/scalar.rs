@@ -21,13 +21,13 @@ use crate::{
     core::ir::scalar_bounds::{
         COLLECTION_BOUNDS_MEMBERS, INTEGER_RANGE_MEMBERS, TEXT_BOUNDS_MEMBERS,
     },
-    kani::abi::{i64_literal, readable_component, KaniSolver},
+    kani::abi::{KaniSolver, i64_literal, readable_component},
     kani::generate::outcome::{DerivedDomain, KaniObligationRequest, UnsupportedObligation},
     kani::generate::record::{harness_path, record},
     kani::identity::{
         KaniScalarObligationHarness, ScalarObligationArgument, ScalarObligationIdentity,
     },
-    oracle::scalar::{lower::OperandRange, ExactScalarClaim, GeneratedScalarClaim},
+    oracle::scalar::{ExactScalarClaim, GeneratedScalarClaim, lower::OperandRange},
 };
 use filament_exact::DivisionProfile;
 
@@ -739,12 +739,16 @@ mod native_selection_tests {
             );
             assert_eq!(decision.operands.len(), operands.len());
             assert!(claim.oracle_source.contains("nx::NativeIntegerPlan::new"));
-            assert!(claim
-                .oracle_source
-                .contains("nx::evaluate_native_integer_non_division"));
-            assert!(!claim
-                .oracle_source
-                .contains("nx::evaluate_native_integer_arithmetic"));
+            assert!(
+                claim
+                    .oracle_source
+                    .contains("nx::evaluate_native_integer_non_division")
+            );
+            assert!(
+                !claim
+                    .oracle_source
+                    .contains("nx::evaluate_native_integer_arithmetic")
+            );
         }
     }
 
@@ -974,8 +978,14 @@ pub(super) fn render_scalar(
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::Borrow("execution_owner.0".to_owned()));
-    args.push(Argument::Borrow("execution_owner.1".to_owned()));
+    args.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 0,
+    });
+    args.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 1,
+    });
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: lowered.oracle_symbol.clone(),
@@ -1120,8 +1130,8 @@ fn render_boolean_implies(
                 } else {
                     Argument::Value("right".to_owned())
                 },
-                Argument::Borrow("execution_owner.0".to_owned()),
-                Argument::Borrow("execution_owner.1".to_owned()),
+                Argument::BorrowTupleField { base: "execution_owner".to_owned(), index: 0 },
+                Argument::BorrowTupleField { base: "execution_owner".to_owned(), index: 1 },
             ],
         },
         Statement::Let(LetBinding {
@@ -1970,7 +1980,10 @@ mod tests {
                         }
                         let actual = render_scalar(&request, &lowered).unwrap();
                         let reference = render_scalar_reference(&request, &lowered).unwrap();
-                        assert_eq!(actual.rust, reference.rust, "{identity}, {operands:?}, inferred={inferred}, unwind={unwind}, seconds={seconds}");
+                        assert_eq!(
+                            actual.rust, reference.rust,
+                            "{identity}, {operands:?}, inferred={inferred}, unwind={unwind}, seconds={seconds}"
+                        );
                         assert_eq!(actual.identity, reference.identity);
                         assert_eq!(actual.identity.options, reference.identity.options);
                         assert_eq!(actual.record, reference.record);

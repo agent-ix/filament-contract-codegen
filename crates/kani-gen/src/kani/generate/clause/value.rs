@@ -801,8 +801,14 @@ fn render_proof(
             },
             false,
         ));
-        oracle_arguments.push(Argument::Borrow("execution_owner.0".to_owned()));
-        oracle_arguments.push(Argument::Borrow("execution_owner.1".to_owned()));
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 0,
+        });
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 1,
+        });
         body.push(Statement::Call {
             result: "clause_outcome".to_owned(),
             callee: "oracle_clause".to_owned(),

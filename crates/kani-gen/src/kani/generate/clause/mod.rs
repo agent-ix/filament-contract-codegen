@@ -38,19 +38,19 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_payload, option_payload_in, option_shape, read_clause, union_members,
-            union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
-            ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, TuplePosition, TupleShape,
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, OPTION_PRESENT, OPTION_VALUE,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
+            ClauseInputSide, ClauseLeaf, ClauseTerm, OPTION_PRESENT, OPTION_VALUE, OptionLeaf,
+            OptionShape, TuplePosition, TupleShape, option_payload, option_payload_in,
+            option_shape, read_clause, union_members, union_payload_scalar,
         },
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver},
-        census::{dependency_readiness, ProofDependencyEdge, ProofExecutionState},
+        census::{ProofDependencyEdge, ProofExecutionState, dependency_readiness},
         generate::{
             outcome::{
-                node_label, KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
-                V2ClauseControlReason, V2ClauseFunctionRefusalReason,
+                KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
+                V2ClauseControlReason, V2ClauseFunctionRefusalReason, node_label,
             },
             record::{harness_path, record},
             render,
@@ -61,16 +61,15 @@ use crate::{
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
-            SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationClaim,
-            V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead, V2ClauseSelection,
-            V2ClauseStateField, V2ClauseUnionPayloadComponent, V2ClauseUnionPayloadMember,
-            V2_INVARIANT_ASSERTION_MESSAGE,
+            SymbolicBounds, V2_INVARIANT_ASSERTION_MESSAGE, V2ClauseArgumentGroup,
+            V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
+            V2ClauseSelection, V2ClauseStateField, V2ClauseUnionPayloadComponent,
+            V2ClauseUnionPayloadMember,
         },
     },
     oracle::clause::{
-        admitted_literal_narrow, clause_operation_features,
+        V2ClauseOracle, admitted_literal_narrow, clause_operation_features,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
     },
 };
 
@@ -2275,9 +2274,12 @@ fn control_operands<'a>(
                     let CheckedTerm::Aggregate { members: parts, .. } = value.as_ref() else {
                         return None;
                     };
-                    let [CheckedTerm::Aggregate {
-                        members: binders, ..
-                    }, _] = parts.as_slice()
+                    let [
+                        CheckedTerm::Aggregate {
+                            members: binders, ..
+                        },
+                        _,
+                    ] = parts.as_slice()
                     else {
                         return None;
                     };
@@ -2634,10 +2636,12 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [CheckedTerm::Literal {
-                                value_kind: LiteralKind::Integer,
-                                ..
-                            }] => true,
+                            [
+                                CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                },
+                            ] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -4003,8 +4007,14 @@ pub(in crate::kani::generate) fn render_clause(
             },
             false,
         ));
-        oracle_arguments.push(Argument::Borrow("execution_owner.0".to_owned()));
-        oracle_arguments.push(Argument::Borrow("execution_owner.1".to_owned()));
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 0,
+        });
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 1,
+        });
         body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
@@ -4431,8 +4441,14 @@ fn render_result_postcondition(
             }
         })
         .collect::<Vec<_>>();
-    oracle_arguments.push(Argument::Borrow("execution_owner.0".to_owned()));
-    oracle_arguments.push(Argument::Borrow("execution_owner.1".to_owned()));
+    oracle_arguments.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 0,
+    });
+    oracle_arguments.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 1,
+    });
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: "oracle_clause".to_owned(),
@@ -4827,8 +4843,20 @@ fn render_state_postcondition(
                     ));
                     call_arguments.push(format!("&{local}"));
                 }
-                call_arguments.push("&execution_owner.0".to_owned());
-                call_arguments.push("&execution_owner.1".to_owned());
+                call_arguments.push(
+                    Argument::BorrowTupleField {
+                        base: "execution_owner".to_owned(),
+                        index: 0,
+                    }
+                    .render(),
+                );
+                call_arguments.push(
+                    Argument::BorrowTupleField {
+                        base: "execution_owner".to_owned(),
+                        index: 1,
+                    }
+                    .render(),
+                );
                 let outcome = format!("requires_{index}_outcome");
                 body.push(binding(
                     &outcome,
@@ -5141,8 +5169,14 @@ fn render_postcondition(
             callee: "oracle_clause".to_owned(),
             args: vec![
                 Argument::Borrow(input.name.clone()),
-                Argument::Borrow("execution_owner.0".to_owned()),
-                Argument::Borrow("execution_owner.1".to_owned()),
+                Argument::BorrowTupleField {
+                    base: "execution_owner".to_owned(),
+                    index: 0,
+                },
+                Argument::BorrowTupleField {
+                    base: "execution_owner".to_owned(),
+                    index: 1,
+                },
             ],
         });
     }
@@ -6283,7 +6317,7 @@ mod postcondition_signature_tests {
     #[trace("FR-015-AC-177", "TC-025")]
     #[test]
     fn funded_model_operation_census_propagates_native_denial_and_cancellation() {
-        use super::super::context::{test_context, GenerationContext};
+        use super::super::context::{GenerationContext, test_context};
         use filament_exact::{Cancel, CancelCause, Stop};
 
         let (package, clause) =
@@ -6488,7 +6522,7 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
+    use super::{NativeBinding, NativeTerm, escape_message_label, native_term};
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
 
@@ -6568,8 +6602,8 @@ mod native_probe_tests {
 #[cfg(test)]
 mod state_postcondition_shape_tests {
     use super::{
-        record_state_input, state_parameters, state_reads, MachineScalar, ResultParameter,
-        ResultPostcondition, StateFieldDomains, StateParameter,
+        MachineScalar, ResultParameter, ResultPostcondition, StateFieldDomains, StateParameter,
+        record_state_input, state_parameters, state_reads,
     };
     use crate::core::ir::clause::{ClauseInput, ClauseInputSide, ClauseLeaf};
     use filament_contract_model::CheckedNodeId;
@@ -6931,7 +6965,7 @@ mod control_shape_tests {
 #[cfg(test)]
 mod tuple_option_budget_tests {
     use super::*;
-    use crate::kani::generate::context::{test_context, GenerationContext};
+    use crate::kani::generate::context::{GenerationContext, test_context};
     use filament_exact::{Cancel, CancelCause, Stop};
     use ix_trace_rs::trace;
 

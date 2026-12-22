@@ -1,19 +1,19 @@
 //! Validated, private harness descriptions (FR-015).
 
-use super::outcome::{UnsupportedObligation, MAX_OBLIGATION_UNWIND};
+use super::outcome::{MAX_OBLIGATION_UNWIND, UnsupportedObligation};
 use crate::oracle::clause::V2ClauseOracle;
 use crate::{
     core::identity::HarnessPath,
-    kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
+    kani::abi::{KaniPrimitiveType, KaniSolver, KaniUnwind, adapter_options, witness_options},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use syn::{
+    Expr, Pat, Token,
     ext::IdentExt,
     parse::{Parse, ParseStream},
     visit::{self, Visit},
-    Expr, Pat, Token,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -191,7 +191,25 @@ pub(super) enum Argument {
     /// A fixed lazy Boolean outcome passed to the generated oracle.
     BooleanOutcomeClosure(String),
     Borrow(String),
+    BorrowTupleField {
+        base: String,
+        index: u8,
+    },
     BorrowMut(String),
+}
+
+impl Argument {
+    pub(super) fn render(&self) -> String {
+        match self {
+            Self::Value(name) => name.to_owned(),
+            Self::BooleanOutcomeClosure(name) => {
+                format!("|_, _| rt::Outcome::Completed({name})")
+            }
+            Self::Borrow(name) => format!("&{name}"),
+            Self::BorrowTupleField { base, index } => format!("&{base}.{index}"),
+            Self::BorrowMut(name) => format!("&mut {name}"),
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub(super) enum Statement {
@@ -629,7 +647,7 @@ impl HarnessSpec {
                     }
                 }
                 Statement::Assume { .. } if called => {
-                    return Err(HarnessSpecError::AssumeAfterCall)
+                    return Err(HarnessSpecError::AssumeAfterCall);
                 }
                 Statement::Assume { .. } => {}
                 Statement::CoverHere => {
@@ -649,13 +667,18 @@ impl HarnessSpec {
                     bind(&mut names, result)?;
                     identifier(callee)?;
                     for argument in args {
-                        let name = match argument {
+                        match argument {
                             Argument::Value(name)
                             | Argument::BooleanOutcomeClosure(name)
                             | Argument::Borrow(name)
-                            | Argument::BorrowMut(name) => name,
-                        };
-                        identifier(name)?;
+                            | Argument::BorrowMut(name) => identifier(name)?,
+                            Argument::BorrowTupleField { base, index } => {
+                                identifier(base)?;
+                                if *index > 1 {
+                                    return Err(HarnessSpecError::InvalidExpression);
+                                }
+                            }
+                        }
                     }
                     called = true;
                 }
@@ -1178,12 +1201,14 @@ mod tests {
             ),
             HarnessSpecError::ForgetUnbound("x".into())
         );
-        assert!(construct(
-            vec![input("x"), call(), Statement::Forget("x".into())],
-            vec![cover()],
-            1
-        )
-        .is_ok());
+        assert!(
+            construct(
+                vec![input("x"), call(), Statement::Forget("x".into())],
+                vec![cover()],
+                1
+            )
+            .is_ok()
+        );
     }
 
     #[trace("FR-015-AC-112", "TC-025")]
@@ -1555,6 +1580,70 @@ mod tests {
                 HarnessSpecError::DuplicateBinding(name.into())
             );
         }
+    }
+
+    #[test]
+    fn borrow_tuple_field_validates_its_base_and_owner_index() {
+        for index in [0, 1] {
+            assert!(
+                construct(
+                    vec![
+                        input("execution_owner"),
+                        Statement::Call {
+                            result: "answer".into(),
+                            callee: "probe".into(),
+                            args: vec![Argument::BorrowTupleField {
+                                base: "execution_owner".into(),
+                                index,
+                            }],
+                        },
+                    ],
+                    vec![cover()],
+                    1,
+                )
+                .is_ok()
+            );
+        }
+
+        let invalid_index = construct(
+            vec![
+                input("execution_owner"),
+                Statement::Call {
+                    result: "answer".into(),
+                    callee: "probe".into(),
+                    args: vec![Argument::BorrowTupleField {
+                        base: "execution_owner".into(),
+                        index: 2,
+                    }],
+                },
+            ],
+            vec![cover()],
+            1,
+        );
+        assert_eq!(
+            invalid_index.unwrap_err(),
+            HarnessSpecError::InvalidExpression
+        );
+
+        let invalid_base = construct(
+            vec![
+                input("execution_owner"),
+                Statement::Call {
+                    result: "answer".into(),
+                    callee: "probe".into(),
+                    args: vec![Argument::BorrowTupleField {
+                        base: "execution_owner.0".into(),
+                        index: 0,
+                    }],
+                },
+            ],
+            vec![cover()],
+            1,
+        );
+        assert!(matches!(
+            invalid_base,
+            Err(HarnessSpecError::InvalidIdentifier(_))
+        ));
     }
 }
 
