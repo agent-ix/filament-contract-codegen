@@ -2,14 +2,15 @@
 //! Codegen but whose observable disposition is settled by FSL.
 
 use filament_contract_codegen as cg;
+use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines, analyze_items, value_item,
+    analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{
-    BackendId, RequestIndex, SourceIdentity,
     budget::{OutputAdmission, OutputAdmissionLimits},
+    BackendId, RequestIndex, SourceIdentity,
 };
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
@@ -17,8 +18,8 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    Arc,
     atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 fn negotiate_item(
@@ -37,7 +38,34 @@ fn negotiate_item(
 
 const BACKEND: &str = "qsl4148-kani";
 
+fn bounds_storage(cancel: &Cancel) -> (Bounds, StorageBudget) {
+    let bounds = Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        cancel.clone(),
+    );
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+    (bounds, storage)
+}
+
+fn test_owners() -> (Cancel, Bounds, StorageBudget) {
+    let cancel = Cancel::new();
+    let (bounds, storage) = bounds_storage(&cancel);
+    (cancel, bounds, storage)
+}
+
+fn eval_context(bounds: &Bounds) -> fsl_eval::context::EvalContext<'_> {
+    fsl_eval::context::EvalContext::route_root(
+        bounds,
+        filament_eval::StorageLimits::default(),
+        fsl_eval::context::StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    )
+}
+
 fn package_with_integer_division() -> CheckedPackage {
+    let (_cancel, bounds, storage) = test_owners();
     let text = "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
          function quotient using v(a: Integer, b: Integer): Integer pure {\
@@ -57,6 +85,8 @@ fn package_with_integer_division() -> CheckedPackage {
         unit,
         fsl_semantics::model::intake::SelectedModels::default(),
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the package declarations assemble");
     declarations.integer_division = Some(
@@ -77,6 +107,7 @@ fn package_with_integer_division() -> CheckedPackage {
 }
 
 fn package_with_bounded_value() -> CheckedPackage {
+    let (_cancel, bounds, storage) = test_owners();
     let text = "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
          function IsAtLeastOne using v(n: Int[0, 1]): Boolean pure { n >= 1 }\n";
@@ -95,6 +126,8 @@ fn package_with_bounded_value() -> CheckedPackage {
         unit,
         fsl_semantics::model::intake::SelectedModels::default(),
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the package declarations assemble");
     let graph = declarations
@@ -138,13 +171,7 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
             "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
             "extent": "closed", "origin": provenance()}]
     }).to_string().into_bytes();
-    let cancel = Cancel::new();
-    let bounds = filament_exact::Bounds::new(
-        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
-        cancel,
-    );
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let (cancel, bounds, storage) = test_owners();
     let model_input =
         fsl_model_intake::package_input([model_document.as_slice()], &bounds, &storage)
             .expect("the model package input admits");
@@ -166,6 +193,8 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
         &unit.selections().models,
         &model_input,
         fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        &bounds,
+        &storage,
     )
     .expect("the model selection admits");
     let graph = fsl_semantics::check::PackageDeclarations::assemble(
@@ -174,6 +203,8 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
         unit,
         selections,
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the package assembles")
     .check(
@@ -190,10 +221,9 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
 fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use std::{ffi::OsString, num::NonZeroUsize, path::Path, time::Duration};
 
-    use filament_exact::Cancel;
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
+        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -253,8 +283,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         },
         proof_bounds: Vec::new(),
     };
+    let (cancel, bounds, _storage) = test_owners();
+    let mut eval = eval_context(&bounds);
     let request = fsl_replay::CertificateRequest {
-        subject: checked_model_subject(&subject).expect("the FSL source subject is constructible"),
+        subject: checked_model_subject(&subject, &eval)
+            .expect("the FSL source subject fits its owners")
+            .expect("the FSL source subject is constructible"),
         package_provision: Ok(None),
         temporal_clock_selections: &clocks,
         item: CheckItem::Clause { claim: &occurrence },
@@ -273,21 +307,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         },
         form: Some(ItemForm::Temporal(TemporalItem::default())),
     };
-    let bound = BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request)
-        .expect("the Codegen solver run binds to the exact FSL claim");
-    let cancel = Cancel::new();
-    let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        cancel.clone(),
-    );
-    let mut eval = fsl_eval::context::EvalContext::route_root(
-        &bounds,
-        filament_eval::StorageLimits::default(),
-        fsl_eval::context::StorageSettings {
-            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
-            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
-        },
-    );
+    let bound =
+        BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request, &eval)
+            .expect("the source subject fits the evaluation owner")
+            .expect("the Codegen solver run binds to the exact FSL claim");
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
@@ -322,12 +345,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(
-        settlement
-            .queries
-            .iter()
-            .all(|query| query.process().started)
-    );
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.process().started));
 }
 
 fn descriptor() -> BackendDescriptor {
@@ -466,9 +487,11 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         "the actual Codegen disposition must be the FSL settlement input"
     );
 
+    let (cancel, bounds, storage) = test_owners();
+    let eval = eval_context(&bounds);
     let occurrence = division.occurrence().clone();
     let target = fsl_analyze::value_check::NativeValueTarget::new(
-        ValueTarget::select(&package, "quotient", &occurrence)
+        ValueTarget::select(&package, "quotient", &occurrence, &bounds, &storage)
             .expect("the fixture has a selectable value target that would run if admitted"),
     );
     let item = value_item(
@@ -480,6 +503,7 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
             max_cases: None,
             reported: None,
         }),
+        ValueLimits::default(),
     )
     .disposed(fsl_disposition, None);
     let provider_calls = Arc::new(AtomicUsize::new(0));
@@ -498,7 +522,8 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
     let records = analyze_items(
         &engines,
         vec![item],
-        &filament_exact::Cancel::new(),
+        &cancel,
+        &eval,
         fsl_replay::CertificationPolicy::AdmitAny,
         &mut crate::test_output_owner(),
     )
@@ -561,9 +586,11 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
         cg::SettlementDisposition::Supported { .. }
     ));
 
+    let (cancel, bounds, storage) = test_owners();
+    let mut eval = eval_context(&bounds);
     let occurrence = request.occurrence().clone();
     let target = fsl_analyze::value_check::NativeValueTarget::new(
-        ValueTarget::select(&package, "IsAtLeastOne", &occurrence)
+        ValueTarget::select(&package, "IsAtLeastOne", &occurrence, &bounds, &storage)
             .expect("the package selects the same value occurrence"),
     );
     let outcome = fsl_analyze::value_check::check_value(
@@ -573,7 +600,7 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
             reported: None,
         },
         std::num::NonZeroU64::new(8).expect("positive case bound"),
-        &filament_exact::Cancel::new(),
+        &mut eval,
     )
     .expect("the native FSL value checker accepts its bounded input");
     assert!(matches!(
@@ -596,6 +623,8 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
         fsl_foundation::budget::OutputAdmissionFailure,
     > {
         self.0.fetch_add(1, Ordering::SeqCst);
+        let (bounds, _storage) = bounds_storage(cancel);
+        let mut eval = eval_context(&bounds);
         Ok(request
             .targets()
             .iter()
@@ -607,7 +636,7 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                 let verdict = match fsl_analyze::value_check::check_value_target(
                     target,
                     std::num::NonZeroU64::new(8).expect("positive case bound"),
-                    cancel,
+                    &mut eval,
                 )
                 .expect("the native bounded checker completes")
                 {
@@ -615,8 +644,17 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                         fsl_analyze::provider::ProviderVerdict::Proved
                     }
                     fsl_analyze::value_check::ValueOutcome::Refuted(found) => {
+                        let storage = eval.builder();
                         fsl_analyze::provider::ProviderVerdict::Refuted {
-                            counterexample: found.assignment().to_vec(),
+                            counterexample: found
+                                .assignment()
+                                .iter()
+                                .map(|value| {
+                                    value
+                                        .checked_copy(&bounds, storage)
+                                        .expect("bounded fixture assignment copies")
+                                })
+                                .collect(),
                         }
                     }
                     other => panic!("unexpected bounded result: {other:?}"),
