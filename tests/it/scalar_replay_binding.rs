@@ -195,7 +195,7 @@ pub(super) fn observe(
     );
     let output = String::from_utf8(execution.stdout).unwrap();
     let outcome = if let Some(value) = output.trim().strip_prefix("completed:") {
-        NativeOutcome::Completed(value.parse::<Integer>().unwrap())
+        NativeOutcome::Completed(Integer::from(value.parse::<i64>().unwrap()))
     } else {
         match output.trim() {
             "out_of_range" => NativeOutcome::RefusedOutOfRange,
