@@ -852,7 +852,7 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
     let source_bound = ProofBound::new(
         DomainKey::Node {
             node: graph
-                .key(checked_bound)
+                .key(checked_bound, &bounds, &storage)
                 .expect("checked bound belongs to graph"),
             path: Vec::new(),
         },
@@ -912,16 +912,22 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
 #[trace("FR-019-AC-2", "FR-019-AC-32")]
 #[test]
 fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let make_bound = |seed: u8, kind: DomainKind, path: Vec<u32>, maximum: i64| {
         let finite = match kind {
             DomainKind::Integer => {
-            FiniteBound::integer_range(
-                Integer::from(0_i64),
-                Integer::from(maximum),
-                &bounds,
-                &storage,
-            )
-            .unwrap()
+                FiniteBound::integer_range(
+                    Integer::from(0_i64),
+                    Integer::from(maximum),
+                    &bounds,
+                    &storage,
+                )
+                .unwrap()
             }
             DomainKind::Collection | DomainKind::Population => {
                 FiniteBound::cardinality(u64::try_from(maximum).unwrap())
@@ -953,7 +959,11 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
             request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
                 "filament.op.integer.add",
             )));
-            request.extent.as_mut().unwrap().bounds = vec![bound.clone()];
+            request.extent.as_mut().unwrap().bounds = vec![
+                bound
+                    .checked_copy(&bounds, &storage)
+                    .expect("request bound copies under fixture owners"),
+            ];
             request
         })
         .collect::<Vec<_>>();
