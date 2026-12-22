@@ -574,7 +574,6 @@ fn text_member(name: &str, value: &str) -> CheckedTerm {
 
 fn interval_of(lower: &str, upper: &str) -> IntegerInterval {
     read_integer_range(&[binding_member("min", lower), binding_member("max", upper)])
-        .expect("interval")
         .expect("integer range")
 }
 
