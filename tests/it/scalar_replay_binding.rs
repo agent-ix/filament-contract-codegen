@@ -161,7 +161,7 @@ pub(super) fn observe(
         .collect::<Vec<_>>()
         .join(", ");
     let main = format!(
-        "#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ValueLimits;\nfn main() {{ let bounds = rt::Bounds::new({:?}, rt::Cancel::new()); let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n let outcome = generated::{}({arguments}, &bounds, &storage);\n match outcome {{ Ok(rt::Outcome::Completed(value)) => println!(\"completed:{{value}}\"), Ok(rt::Outcome::Stopped(_)) => println!(\"incomplete\"), Err(error) => panic!(\"unexpected native oracle stop: {{error:?}}\") }} }}",
+        "#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ValueLimits;\nfn main() {{ let bounds = rt::Bounds::new({:?}, rt::Cancel::new()); let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n let outcome = generated::{}({arguments}, &bounds, &storage);\n match outcome {{ Ok(rt::Outcome::Completed(value)) => println!(\"completed:{{}}\", value.to_decimal_text(&bounds, &storage).expect(\"bounded integer output\").as_str()), Ok(rt::Outcome::Stopped(_)) => println!(\"incomplete\"), Err(error) => panic!(\"unexpected native oracle stop: {{error:?}}\") }} }}",
         plan.value_limits(),
         fixture.harness.identity.oracle_symbol
     );
