@@ -3007,7 +3007,7 @@ fn tc_033_lowering_and_bound_refusals_keep_their_fr015_dispositions() {
     };
     assert_eq!(
         unsupported(package::FUNCTION),
-        UnsupportedObligation::BlockedOnUpstream {
+        &UnsupportedObligation::BlockedOnUpstream {
             node_id: node(package::FUNCTION),
             node_tag: "function",
             issue: filament_contract_codegen::UpstreamBlocker::FilamentContractRuntime34,
