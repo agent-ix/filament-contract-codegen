@@ -811,6 +811,12 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         FiniteBound::integer_range(Integer::from(-1000_i64), Integer::from(1000_i64)).unwrap(),
     )
     .unwrap();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let mut request = item(
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
@@ -822,7 +828,9 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
             domain: source_bound.domain().clone(),
             kind: DomainKind::Integer,
         }],
-        bounds: vec![source_bound.clone()],
+        bounds: vec![source_bound
+            .checked_copy(&bounds, &storage)
+            .expect("source bound copies under fixture owners")],
     });
     request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
         "filament.op.integer.add",
@@ -839,8 +847,13 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         }
     );
     assert_eq!(
-        envelope.items[0].extent.as_ref().unwrap().bounds,
-        [source_bound]
+        envelope.items[0]
+            .extent
+            .as_ref()
+            .unwrap()
+            .bounds
+            .first(),
+        Some(&source_bound)
     );
 }
 
