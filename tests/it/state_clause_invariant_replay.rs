@@ -797,7 +797,7 @@ fn ir492_tc_035_public_invariant_request_settles_success_and_disagreement() {
         let outcome = Ok(ReplayE9Result::StateClause(Box::new(result)));
         let settlement = replay_settlement(outcome);
         if violating {
-            assert_eq!(settlement, TerminalValue::Refuted);
+            assert!(matches!(settlement, TerminalValue::Refuted));
         } else {
             assert!(matches!(settlement, TerminalValue::Inconclusive(_)));
         }
