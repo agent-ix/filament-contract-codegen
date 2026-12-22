@@ -157,18 +157,32 @@ fn fsl_package_with(
     rewrite: impl FnOnce(&mut serde_json::Value),
 ) -> CheckedPackageV2 {
     let path = format!("{name}.native");
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", &path),
-            package_name: name.to_owned(),
-            path: &path,
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel,
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", &path),
+                package_name: name.to_owned(),
+                path: &path,
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the source");
     let mut wire: serde_json::Value =
         serde_json::from_slice(compiled.package().bytes()).expect("FSL emits JSON");
