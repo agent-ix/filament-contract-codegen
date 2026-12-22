@@ -743,18 +743,38 @@ fn process(id: &str, modes: &[Mode], domains: &[DomainKind]) -> NegotiationDescr
 }
 
 fn fixture_node(seed: u8) -> NodeKey {
-    NodeKey::new(
-        "fixture",
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    NodeKey::construct(
+        "fixture".to_owned(),
         vec![PathSegment::Text(format!("bound-{seed}"))],
         0,
+        &bounds,
+        &storage,
     )
     .expect("fixture structural node")
 }
 
 fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let bound = match kind {
         DomainKind::Integer => {
-            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum)).unwrap()
+            FiniteBound::integer_range(
+                Integer::from(0_i64),
+                Integer::from(maximum),
+                &bounds,
+                &storage,
+            )
+            .unwrap()
         }
         DomainKind::Collection | DomainKind::Population => {
             FiniteBound::cardinality(u64::try_from(maximum).unwrap())
