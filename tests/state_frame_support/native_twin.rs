@@ -35,16 +35,27 @@ const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
 const PACKAGE: &str = "test/bank";
 
+fn scalar_harness_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: 65_536,
+        decimal_digits: 16_384,
+        scale_expansion: 4_096,
+        text_input_bytes: 1_048_576,
+        text_scalars: 1_048_576,
+        normalized_scalars: 4_194_304,
+        unit_edges: 1_024,
+        value_occurrences: 1_048_576,
+    }
+}
+
 fn locate<S: CallSiteSelection>(
     identity: &str,
     unit: &[u8],
     domain: &[u8],
     selection: &S,
 ) -> Result<fsl_replay::CallSite<S::Site>, Box<CallSiteRefusal>> {
-    let bounds = filament_exact::Bounds::new(
-        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
+    let bounds =
+        filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     let packages = fsl_model_intake::package_input_from_documents([domain], &bounds, &storage)
         .expect("the twin domain is a valid package input");
@@ -69,10 +80,8 @@ fn locate<S: CallSiteSelection>(
 }
 
 fn fixture_identifier(value: &str) -> Identifier {
-    let bounds = filament_exact::Bounds::new(
-        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
+    let bounds =
+        filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     Identifier::construct(value.to_owned(), &bounds, &storage)
         .expect("fixture identifier fits its owners")
@@ -2470,10 +2479,8 @@ impl Twin {
             .iter()
             .map(|(name, point)| ((*name).to_owned(), point.clone()))
             .collect();
-        let bounds = filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
-            filament_exact::Cancel::new(),
-        );
+        let bounds =
+            filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
         let packages = fsl_model_intake::package_input_from_documents(
@@ -2941,7 +2948,7 @@ impl Twin {
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.
     fn run(&self) -> ReplayInputs {
         let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            scalar_harness_limits(),
             filament_exact::Cancel::new(),
         ));
         let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
@@ -3109,10 +3116,8 @@ impl Twin {
             }
         }
         let replay_limits = ReplayLimits::default();
-        let bounds = filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
-            filament_exact::Cancel::new(),
-        );
+        let bounds =
+            filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
         let envelope = WitnessEnvelope::reconstruct(packet, replay_limits, &bounds, &storage)
