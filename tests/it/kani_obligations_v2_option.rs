@@ -1641,12 +1641,8 @@ fn direct_value_step(source: &str) -> String {
 fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_mutant() {
     let source = direct_oracle_source(&option_twin(GUARDED));
     let step = direct_value_step(&source);
-    let absent = format!(
-        "{step}(false, &nx::NativeInteger::new(0_i128), true, &bounds, &storage)"
-    );
-    let present = format!(
-        "{step}(true, &nx::NativeInteger::new(7_i128), true, &bounds, &storage)"
-    );
+    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &bounds, &storage)");
+    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &bounds, &storage)");
     assert_eq!(
         direct_oracle_result("ir1669-ac5-direct-absent", &source, &absent),
         "Err(Undefined)"

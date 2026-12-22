@@ -130,10 +130,33 @@ fn fsl_emitted_state_clause_derives_a_confirmed_field_backed_oracle() {
     assert_eq!(&line[start..end], "pub");
 
     let scratch = super::scratch_crate::TemporaryDirectory::new("filament-v2-clause-oracle");
-    fs::write(scratch.path.join("src/lib.rs"), format!(
-        "{}\n#[test]\nfn clause_values() {{\n    use rt::{{Meter, ScalarLimits}};\n    let limits = ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }};\n    let mut meter = Meter::new(limits);\n    let current = rt::Integer::from(5i64);\n    let pre = rt::Integer::from(4i64);\n    assert!(matches!(oracle_clause(&current, projection_bytes: u64::MAX, &pre, &mut meter), Ok(rt::Outcome::Completed(true))));\n    let mut meter = Meter::new(limits);\n    assert!(matches!(oracle_clause(&pre, &current, &mut meter), Ok(rt::Outcome::Completed(false))));\n    let lower = rt::Integer::from(0i64);\n    let upper = rt::Integer::from(1000i64);\n    let mut meter = Meter::new(limits);\n    assert!(matches!(oracle_clause(&lower, &upper, &mut meter), Ok(rt::Outcome::Completed(false))));\n    let mut meter = Meter::new(limits);\n    assert!(matches!(oracle_clause(&upper, &lower, &mut meter), Ok(rt::Outcome::Completed(true))));\n    let mut meter = Meter::new(ScalarLimits {{ work_units: 0, ..limits }});\n    assert!(matches!(oracle_clause(&current, &pre, &mut meter), Ok(rt::Outcome::Incomplete(_))));\n}}\n",
-        generated.source
-    )).unwrap();
+    fs::write(
+        scratch.path.join("src/lib.rs"),
+        format!(
+            r#"{}
+#[test]
+fn clause_values() {{
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let current = rt::Integer::from(5i64);
+    let pre = rt::Integer::from(4i64);
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause(&current, &pre, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+    assert!(matches!(oracle_clause(&pre, &current, &bounds, &storage), Ok(rt::Outcome::Completed(false))));
+    let lower = rt::Integer::from(0i64);
+    let upper = rt::Integer::from(1000i64);
+    assert!(matches!(oracle_clause(&lower, &upper, &bounds, &storage), Ok(rt::Outcome::Completed(false))));
+    assert!(matches!(oracle_clause(&upper, &lower, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+    let cancel = rt::Cancel::new();
+    cancel.cancel(rt::CancelCause::Requested);
+    let stopped_bounds = rt::Bounds::new(limits, cancel);
+    assert!(matches!(oracle_clause(&current, &pre, &stopped_bounds, &storage), Ok(rt::Outcome::Stopped(rt::Stop::Cancelled {{ cause: rt::CancelCause::Requested }}))));
+}}
+"#,
+            generated.source
+        ),
+    )
+    .unwrap();
     super::scratch_crate::write_manifest(
         &scratch.path,
         &format!(
@@ -387,7 +410,18 @@ fn fsl_bounded_operation_parameter_becomes_a_clause_input() {
     fs::write(
         scratch.path.join("src/lib.rs"),
         format!(
-            "{}\n#[test]\nfn parameter_values() {{\n    let five = rt::Integer::from(5i64);\n    let four = rt::Integer::from(4i64);\n    let limits = rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }};\n    let mut meter = rt::Meter::new(limits);\n    assert!(matches!(oracle_clause(&five, projection_bytes: u64::MAX, &four, &mut meter), Ok(rt::Outcome::Completed(true))));\n    let mut meter = rt::Meter::new(limits);\n    assert!(matches!(oracle_clause(&four, &five, &mut meter), Ok(rt::Outcome::Completed(false))));\n}}\n",
+            r#"{}
+#[test]
+fn parameter_values() {{
+    let five = rt::Integer::from(5i64);
+    let four = rt::Integer::from(4i64);
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause(&five, &four, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+    assert!(matches!(oracle_clause(&four, &five, &bounds, &storage), Ok(rt::Outcome::Completed(false))));
+}}
+"#,
             generated.source
         ),
     )
@@ -705,7 +739,7 @@ fn fsl_precondition_draws_selected_own_field_domain() {
     assert!(harness
         .rust
         .contents
-        .contains("oracle_clause(&current_balance, &mut meter)"));
+        .contains("oracle_clause(&current_balance, &bounds, &storage)"));
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert!(harness.rust.contents.contains(&oracle.source));
 }
@@ -771,7 +805,7 @@ fn fsl_two_parameter_precondition_draws_each_declared_domain() {
     assert!(harness
         .rust
         .contents
-        .contains("oracle_clause(&parameter_offset, &parameter_other, &mut meter)"));
+        .contains("oracle_clause(&parameter_offset, &parameter_other, &bounds, &storage)"));
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert!(harness.rust.contents.contains(&oracle.source));
 }
@@ -1263,7 +1297,7 @@ fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
     // Boolean equality on the native path is a generation-time fact plus the kernel.
     assert!(native
         .source
-        .contains("rt::evaluate_native_boolean_equality(left, right, meter)"));
+        .contains("rt::evaluate_native_boolean_equality(left, right, bounds, storage)"));
     assert!(native
         .source
         .contains("rt::Outcome::Completed(related) => rt::Outcome::Completed(related == true)"));
@@ -1343,16 +1377,16 @@ fn linked_native_clause_harness_uses_no_fat_runtime_values() {
     let text = &harness.rust.contents;
     syn::parse_file(text).expect("valid Rust");
     assert!(!text.contains("core::mem::forget("));
-    assert!(!text.contains("let mut meter"));
+    assert!(!text.contains("let bounds ="));
     assert!(!text.contains("rt::Outcome::Completed(true)"));
     assert!(text.rfind("assert!(").unwrap() < text.find("kani::cover!(").unwrap());
 }
 
 /// The general (non-native) harness keeps the full runtime outcome, which is not `Copy`, so it
-/// forgets the outcome as well as the meter, before the cover and after its condition is read.
+/// forgets the outcome before the cover and after its condition is read.
 #[trace("TC-025", "FR-015-AC-143", "FR-015-AC-149")]
 #[test]
-fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cover() {
+fn general_clause_harness_forgets_the_outcome_before_the_final_cover() {
     let (package, clause) = Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
     let item = ObligationItem::V2Clause {
         package: &package,
@@ -1382,7 +1416,7 @@ fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cov
     };
     let text = &harness.rust.contents;
     syn::parse_file(text).expect("valid Rust");
-    assert_forgets_between_cover_condition_and_cover(text, &["outcome", "meter"]);
+    assert_forgets_between_cover_condition_and_cover(text, &["outcome"]);
     assert!(text.contains("rt::Outcome::Completed(true)"));
 }
 
@@ -2594,7 +2628,18 @@ fn fsl_emitted_clause_composes_boolean_and_integer_operations() {
         }
         let arguments = "&value, ".repeat(generated.descriptor.inputs.len());
         compiled.push_str(&format!(
-            "pub mod case_{index} {{\n{}\n#[test]\nfn runs() {{\n    let value = rt::Integer::from(0i64);\n    let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }});\n    assert!(matches!(oracle_clause({arguments}&mut meter), projection_bytes: u64::MAX, Ok(rt::Outcome::Completed({expected}))));\n}}\n}}\n",
+            r#"pub mod case_{index} {{
+{}
+#[test]
+fn runs() {{
+    let value = rt::Integer::from(0i64);
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause({arguments}&bounds, &storage), Ok(rt::Outcome::Completed({expected}))));
+}}
+}}
+"#,
             generated.source,
         ));
     }
@@ -2648,7 +2693,16 @@ fn skipped_v2_clause_consequent_has_a_measured_zero_native_probe() {
     fs::write(
         scratch.path.join("src/lib.rs"),
         format!(
-            "{}\n#[test]\nfn skipped_consequent() {{\n    let zero = rt::Integer::from(0i64);\n    let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }});\n    assert!(matches!(oracle_clause(&zero, projection_bytes: u64::MAX, &zero, &mut meter), Ok(rt::Outcome::Completed(true))));\n}}\n",
+            r#"{{}}
+#[test]
+fn skipped_consequent() {{
+    let zero = rt::Integer::from(0i64);
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause(&zero, &zero, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+}}
+"#,
             generated.source
         ),
     )
@@ -8533,7 +8587,7 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
                 } else {
                     "Ok(rt::Outcome::Completed(actual))"
                 };
-                format!("let outcome = oracle_clause({arguments}&mut meter); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");")
+                format!("let outcome = oracle_clause({arguments}&bounds, &storage); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");")
             };
             source.push_str(&format!(r#"
 mod case_{index}_{native} {{
@@ -8545,7 +8599,8 @@ pub fn check() {{
             let balance_value = convert(balance);
             let audit_value = convert(audit);
             let _ = &audit_value;
-            let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }});
+    let bounds = rt::Bounds::new(rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }}, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
             {evaluation}
         }}
     }}
@@ -8631,14 +8686,14 @@ fn fsl_constant_invariants_need_no_symbolic_input_or_subject() {
                 .contents
                 .contains("let outcome = oracle_clause();"));
             assert!(harness.rust.contents.contains("assert!(outcome,"));
-            assert!(!harness.rust.contents.contains("let mut meter"));
+            assert!(!harness.rust.contents.contains("let bounds ="));
         } else {
             assert!(harness
                 .rust
                 .contents
                 .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))"));
         }
-        // A harness that forgets a meter reads its cover condition first and ends with the cover.
+        // A harness without a runtime owner reads its cover condition and ends with the cover.
         let cover = if oracle.descriptor.operation_identities.is_empty() {
             "kani::cover!(matches!(invariant_domain, ()),"
         } else {
@@ -8659,10 +8714,9 @@ fn generated_helper_name(source: &str, operation: &str) -> String {
 }
 
 /// The Boolean `=` and `!=` helpers the generator renders on the native path, compiled and run
-/// against the typed route they replace: value, outcome kind, every captured charge event and
-/// every counter, over the four Boolean pairs, unlimited and at every bound up to the spend of
-/// each of the ten limit kinds, and every limit kind a run does not spend is zero. The same
-/// crate drives the generated native clause oracle into its payload-free out-of-domain stop.
+/// against the typed route they replace for all four Boolean pairs. The same crate checks that
+/// pre-requested cancellation reaches the generated oracle and that out-of-domain refusal keeps
+/// its payload-free classification.
 #[trace("TC-025", "FR-015-AC-145", "FR-015-AC-146", "FR-015-AC-150")]
 #[test]
 fn generated_native_boolean_equality_matches_the_typed_route() {
@@ -8692,53 +8746,18 @@ fn generated_native_boolean_equality_matches_the_typed_route() {
             native.source
         ));
         cases.push_str(&format!(
-            "    check(sv::EqualityOperator::{operator}, &|l, r, m| generated_{index}::{helper}(l, r, m).expect(\"oracle\"));\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
+            "    check(sv::EqualityOperator::{operator}, &|l, r, bounds, storage| match generated_{index}::{helper}(l, r, bounds, storage) {{ Ok(value) => rt::Outcome::Completed(value), Err(ClauseStop::Runtime(stop)) => rt::Outcome::Stopped(stop), Err(other) => panic!(\"unexpected generated refusal: {{other:?}}\") }});\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
         ));
     }
     source.push_str(r#"
-const KINDS: [rt::LimitKind; 10] = [
-    rt::LimitKind::IntegerBits, rt::LimitKind::DecimalDigits, rt::LimitKind::ScaleExpansion,
-    rt::LimitKind::TextInputBytes, rt::LimitKind::TextScalars, rt::LimitKind::NormalizedScalars,
-    rt::LimitKind::UnitEdges, rt::LimitKind::ValueOccurrences, rt::LimitKind::WorkUnits,
-    rt::LimitKind::ResultUnits,
-];
-fn limits() -> rt::ScalarLimits {
-    rt::ScalarLimits {
+fn limits(value_occurrences: u64) -> rt::ValueLimits {
+    rt::ValueLimits {
         integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
         text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
-        result_units: u64::MAX, projection_bytes: u64::MAX,
+        unit_edges: u64::MAX, value_occurrences,
     }
 }
-fn tighten(mut l: rt::ScalarLimits, kind: rt::LimitKind, bound: u64) -> rt::ScalarLimits {
-    match kind {
-        rt::LimitKind::IntegerBits => l.integer_bits = bound,
-        rt::LimitKind::DecimalDigits => l.decimal_digits = bound,
-        rt::LimitKind::ScaleExpansion => l.scale_expansion = bound,
-        rt::LimitKind::TextInputBytes => l.text_input_bytes = bound,
-        rt::LimitKind::TextScalars => l.text_scalars = bound,
-        rt::LimitKind::NormalizedScalars => l.normalized_scalars = bound,
-        rt::LimitKind::UnitEdges => l.unit_edges = bound,
-        rt::LimitKind::ValueOccurrences => l.value_occurrences = bound,
-        rt::LimitKind::WorkUnits => l.work_units = bound,
-        rt::LimitKind::ResultUnits => l.result_units = bound,
-        _ => unreachable!(),
-    }
-    l
-}
-type Run = (rt::Outcome<bool>, Vec<rt::ChargeEvent>, Vec<u64>);
-fn run(l: rt::ScalarLimits, f: &dyn Fn(&mut rt::Meter) -> rt::Outcome<bool>) -> Run {
-    let mut meter = rt::Meter::new(l);
-    meter.enable_charge_capture(64, 256);
-    let outcome = f(&mut meter);
-    let counters = KINDS.iter().map(|k| meter.consumed(*k)).collect();
-    let events = match meter.disable_charge_capture() {
-        Some(Ok(capture)) => capture.events().to_vec(),
-        _ => panic!("charge capture missing or truncated"),
-    };
-    (outcome, events, counters)
-}
-fn typed(op: sv::EqualityOperator, l: bool, r: bool, m: &mut rt::Meter) -> rt::Outcome<bool> {
+fn typed(op: sv::EqualityOperator, l: bool, r: bool, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<bool> {
     let env = sv::TypeEnvironment::default();
     let Ok(checked) = env.check_equality(
         op,
@@ -8746,44 +8765,42 @@ fn typed(op: sv::EqualityOperator, l: bool, r: bool, m: &mut rt::Meter) -> rt::O
         sv::EqualityOperand::typed(rt::ValueType::Boolean),
         &filament_semantic_value::enumeration::EnumMemberIndex::default(),
     ) else { panic!("well typed") };
-    checked.evaluate(&env, &rt::Value::Boolean(l), &rt::Value::Boolean(r), m)
+    checked.evaluate(&env, &rt::Value::Boolean(l), &rt::Value::Boolean(r), bounds, storage)
 }
-fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &mut rt::Meter) -> rt::Outcome<bool>) {
+fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &rt::Bounds, &rt::StorageBudget) -> rt::Outcome<bool>) {
     for left in [false, true] {
         for right in [false, true] {
-            let (outcome, events, counters) = run(limits(), &|m| typed(op, left, right, m));
             let expected = (left == right) == matches!(op, sv::EqualityOperator::Equal);
-            assert_eq!(outcome, rt::Outcome::Completed(expected), "{op:?} {left} {right}");
-            assert_eq!(events.len(), 4);
-            assert_eq!(
-                run(limits(), &|m| generated(left, right, m)),
-                (outcome, events, counters.clone()),
-                "{op:?} {left} {right} unlimited"
-            );
-            for (kind, spend) in KINDS.iter().zip(&counters) {
-                if !matches!(kind, rt::LimitKind::ValueOccurrences | rt::LimitKind::WorkUnits | rt::LimitKind::ResultUnits) {
-                    assert_eq!(*spend, 0, "{kind:?} is not spent by Boolean equality");
-                }
-                for bound in 0..=*spend {
-                    let tight = tighten(limits(), *kind, bound);
-                    assert_eq!(
-                        run(tight, &|m| generated(left, right, m)),
-                        run(tight, &|m| typed(op, left, right, m)),
-                        "{op:?} {left} {right} {kind:?} {bound}"
-                    );
+            for value_occurrences in 0..=4 {
+                let generated_bounds = rt::Bounds::new(limits(value_occurrences), rt::Cancel::new());
+                let generated_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+                let typed_bounds = rt::Bounds::new(limits(value_occurrences), rt::Cancel::new());
+                let typed_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+                let actual = generated(left, right, &generated_bounds, &generated_storage);
+                let outcome = typed(op, left, right, &typed_bounds, &typed_storage);
+                assert_eq!(actual, outcome, "{op:?} {left} {right} ValueOccurrences={value_occurrences}");
+                if value_occurrences == 4 {
+                    assert_eq!(outcome, rt::Outcome::Completed(expected));
                 }
             }
         }
     }
 }
 fn stop_kind<S: core::fmt::Debug + PartialEq>(
-    oracle: fn(&rt::NativeInteger, bool, &mut rt::Meter) -> Result<bool, S>,
+    oracle: fn(&rt::NativeInteger, bool, &rt::Bounds, &rt::StorageBudget) -> Result<bool, S>,
 ) {
     for amount in [-5i128, 0, 999, 1000, i128::from(i64::MAX)] {
-        let mut meter = rt::Meter::new(limits());
-        let stop = oracle(&rt::NativeInteger::new(amount), true, &mut meter);
+        let bounds = rt::Bounds::new(limits(u64::MAX), rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+        let stop = oracle(&rt::NativeInteger::new(amount), true, &bounds, &storage);
         println!("STOP {amount} {stop:?}");
     }
+    let cancel = rt::Cancel::new();
+    cancel.cancel(rt::CancelCause::Requested);
+    let bounds = rt::Bounds::new(limits(u64::MAX), cancel);
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    let stopped = oracle(&rt::NativeInteger::new(999), true, &bounds, &storage);
+    println!("STOP {stopped:?}");
 }
 fn main() {
 "#);
@@ -8818,8 +8835,9 @@ fn main() {
     assert!(
         stops.contains("CLASSIFY Err(IntegerOutOfDomain)")
             && stops.contains("STOP -5 Err(Oracle)")
-            && stops.contains("STOP 999 Ok("),
-        "the generated stop classifier keeps an out-of-domain refusal as its payload-free kind: {stops}"
+            && stops.contains("STOP 999 Ok(")
+            && stops.contains("STOP Err(Runtime(Cancelled { cause: Requested }))"),
+        "the generated classifier retains semantic refusal and cancellation cause: {stops}"
     );
     eprintln!("{stops}");
 }
