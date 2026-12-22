@@ -8,7 +8,6 @@ use super::{
     SourceBuilder,
 };
 use filament_exact as exact;
-use filament_exact as exact;
 use ix_trace_rs::trace;
 use std::{fs, process::Command};
 
@@ -165,11 +164,8 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    assert!(
-        String::from_utf8_lossy(&run.stdout).contains(
-            "test native_checks::preparation_preserves_owner_errors_and_semantics ... ok"
-        )
-    );
+    assert!(String::from_utf8_lossy(&run.stdout)
+        .contains("test native_checks::preparation_preserves_owner_errors_and_semantics ... ok"));
 }
 
 const NATIVE_CHECKS: &str = r#"
