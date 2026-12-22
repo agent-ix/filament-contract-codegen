@@ -47,11 +47,11 @@ use filament_contract_codegen::{
     KaniObligationRequest, KaniRunOutcome, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
     ModuleSymbol, ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord,
     PreStateFault, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-    ProofExecutionState, ProofReadiness, ReplayE9Result, ScopeMember,
-    SelectedTargetMember, StateClauseReplay, StateComparison, StateFieldDomain, StateFrameHarness,
-    StateFrameIdentity, StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty,
-    StateFrameRefusal, StateFrameRequest, StateFrameRole, UnsupportedFrameEffect,
-    UnsupportedObligation, execute_kani_obligation,
+    ProofExecutionState, ProofReadiness, ReplayE9Result, ScopeMember, SelectedTargetMember,
+    StateClauseReplay, StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
+    StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty, StateFrameRefusal,
+    StateFrameRequest, StateFrameRole, UnsupportedFrameEffect, UnsupportedObligation,
+    execute_kani_obligation,
     generate_state_frame_obligations as generate_state_frame_obligations_owned,
     negotiate_kani_native_obligations, negotiate_kani_obligations,
 };
@@ -5600,6 +5600,8 @@ fn ir492_tc_035_public_frame_request_settles_as_reproduced() {
         &model_packages,
         &envelope,
         limits,
+        &bounds,
+        &_storage,
         bounds.cancel(),
     )
     .expect("Driver's FSL call admits the frame envelope");
@@ -7680,10 +7682,8 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
         filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        1 << 20,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     for (replay_domain, expected_domain) in replay_domains.iter().zip(&expected) {
         assert_eq!(
             replay_domain.bound(),

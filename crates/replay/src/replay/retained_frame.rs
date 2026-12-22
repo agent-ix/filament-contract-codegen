@@ -6,8 +6,8 @@ use fsl_model_intake::ModelPackageInput;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
 use fsl_replay::{
-    prepare_frame_replay_selection, CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal,
-    ReplayRequestWire,
+    CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal, ReplayRequestWire,
+    prepare_frame_replay_selection,
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,
@@ -79,6 +79,8 @@ pub struct RetainedFrameReplayRequest {
     models: ModelPackageInput,
     envelope: WitnessEnvelope<FrameCounterexample>,
     limits: ReplayLimits,
+    bounds: Bounds,
+    storage: StorageBudget,
 }
 
 impl RetainedFrameReplayRequest {
@@ -90,8 +92,17 @@ impl RetainedFrameReplayRequest {
         ModelPackageInput,
         WitnessEnvelope<FrameCounterexample>,
         ReplayLimits,
+        Bounds,
+        StorageBudget,
     ) {
-        (self.request, self.models, self.envelope, self.limits)
+        (
+            self.request,
+            self.models,
+            self.envelope,
+            self.limits,
+            self.bounds,
+            self.storage,
+        )
     }
 }
 
@@ -157,6 +168,8 @@ pub fn prepare_retained_frame(
         models,
         envelope,
         limits: caller.replay,
+        bounds,
+        storage,
     })
 }
 
@@ -168,15 +181,17 @@ pub fn replay_retained_frame(
     caller: &CallerLimits,
     cancel: &Cancel,
 ) -> Result<FrameReplayResult, RetainedFrameReplayError> {
-    let (request, models, envelope, limits) =
+    let (request, models, envelope, limits, bounds, storage) =
         prepare_retained_frame(request, packet, caller, cancel)?.into_parts();
     #[cfg(test)]
     tests::before_final_poll(cancel);
     poll(cancel)?;
     #[cfg(test)]
     tests::record_dispatch();
-    fsl_replay::replay_frame(request, &models, &envelope, limits, cancel)
-        .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
+    fsl_replay::replay_frame(
+        request, &models, &envelope, limits, &bounds, &storage, cancel,
+    )
+    .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
 }
 
 #[implements("FR-024-AC-83")]

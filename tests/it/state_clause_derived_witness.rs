@@ -2,7 +2,7 @@
 //! carries is the one FSL derives (FR-269), and equals the one FSL's replay holds on the result.
 
 use filament_contract_codegen::StateClauseReplay;
-use fsl_replay::{replay_state_clause, ReplayResult};
+use fsl_replay::{ReplayResult, replay_state_clause};
 use ix_trace_rs::trace;
 
 use crate::kani_obligations_state_frame::{emitted_fixture, native_twin::Twin};
@@ -22,37 +22,40 @@ fn replayed(pre: (i64, i64), post: (i64, i64)) -> bool {
     .expect("the replay is built");
     let mut witness_matches = None;
     replay
-        .replay_through(|wire, packages, envelope, limits, cancel| {
-            let result = replay_state_clause(wire, packages, envelope, limits, cancel);
-            let payload = envelope.family_payload();
-            let expected = &payload.witness;
-            let actual = match &result {
-                Ok(result) => match result.result() {
-                    ReplayResult::Witness(arm) => arm.record(),
-                    _ => None,
-                },
-                Err(_) => None,
-            };
-            assert_eq!(expected.is_some(), actual.is_some());
-            if let (Some(expected), Some(actual)) = (expected.as_ref(), actual.as_ref()) {
-                assert_eq!(expected.quantifier, actual.quantifier);
-                assert_eq!(expected.deciding_comparison, actual.deciding_comparison);
-                assert_eq!(expected.decision_path, actual.decision_path);
-                assert_eq!(expected.index, actual.index);
-                assert_eq!(expected.trace_position, actual.trace_position);
-                assert_eq!(
-                    expected.value_path.observation,
-                    actual.value_path.observation
-                );
-                assert_eq!(expected.value_path.subject, actual.value_path.subject);
-                assert_eq!(
-                    format!("{:?}", expected.value_path.steps),
-                    format!("{:?}", actual.value_path.steps),
-                );
-            }
-            witness_matches = Some(expected.is_some());
-            result
-        })
+        .replay_through(
+            |wire, packages, envelope, limits, bounds, storage, cancel| {
+                let result =
+                    replay_state_clause(wire, packages, envelope, limits, bounds, storage, cancel);
+                let payload = envelope.family_payload();
+                let expected = &payload.witness;
+                let actual = match &result {
+                    Ok(result) => match result.result() {
+                        ReplayResult::Witness(arm) => arm.record(),
+                        _ => None,
+                    },
+                    Err(_) => None,
+                };
+                assert_eq!(expected.is_some(), actual.is_some());
+                if let (Some(expected), Some(actual)) = (expected.as_ref(), actual.as_ref()) {
+                    assert_eq!(expected.quantifier, actual.quantifier);
+                    assert_eq!(expected.deciding_comparison, actual.deciding_comparison);
+                    assert_eq!(expected.decision_path, actual.decision_path);
+                    assert_eq!(expected.index, actual.index);
+                    assert_eq!(expected.trace_position, actual.trace_position);
+                    assert_eq!(
+                        expected.value_path.observation,
+                        actual.value_path.observation
+                    );
+                    assert_eq!(expected.value_path.subject, actual.value_path.subject);
+                    assert_eq!(
+                        format!("{:?}", expected.value_path.steps),
+                        format!("{:?}", actual.value_path.steps),
+                    );
+                }
+                witness_matches = Some(expected.is_some());
+                result
+            },
+        )
         .expect("the replay settles");
     assert!(witness_matches.is_some(), "the replay seam was called");
     witness_matches.unwrap()
