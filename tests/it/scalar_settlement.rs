@@ -17,7 +17,7 @@ use filament_contract_codegen::{
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
-use filament_exact::Integer;
+use filament_exact::{Cancel, Integer};
 use fsl_replay::{
     Code, IdentityEncodeError, IncompleteCause, InconclusiveCause, NativeOutcome,
     OperatorParityReport, OperatorParityResult, ReplayLimits, Std001Code, TerminalValue,
@@ -114,7 +114,7 @@ fn reachable_reports(
             &crate::empty_model_packages(),
             sent.claim,
             sent.replay_limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         reports.push((label, verified, report));
     }
@@ -157,7 +157,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         &crate::empty_model_packages(),
         out_of_range,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         refused_input.result(),
@@ -175,7 +175,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         &crate::empty_model_packages(),
         exhausted,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         incomplete.result(),
@@ -196,7 +196,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         &crate::empty_model_packages(),
         occurrence,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     let OperatorParityResult::Refused(refusal) = refused.result() else {
         panic!("a changed occurrence is refused: {:?}", refused.result())
@@ -225,7 +225,7 @@ fn step_10_settlement_consumes_a_verified_send_and_requires_a_report() {
         &crate::empty_model_packages(),
         sent.claim,
         sent.replay_limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
     let (missing_report, _sent) = completed_sum(&fixture);
@@ -245,7 +245,7 @@ fn settlement_consumes_verified_request_and_genuine_report() {
         &crate::empty_model_packages(),
         sent.claim,
         sent.replay_limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
 }
@@ -556,7 +556,7 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
         &crate::empty_model_packages(),
         other.claim,
         other.replay_limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         other_report.result(),
@@ -878,7 +878,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
         &crate::empty_model_packages(),
         other.claim,
         other.replay_limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     let report = CompletedScalarReplay::settlement(verified, Some(other_report)).unwrap_err();
     assert!(matches!(report, ScalarBuildError::Report));
@@ -970,7 +970,7 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     let settlement = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
     assert!(
@@ -1226,7 +1226,7 @@ fn increment_fixture_has_no_out_of_result_range_value_and_agrees_natively() {
         &crate::empty_model_packages(),
         sent.claim,
         sent.replay_limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     let settlement = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
     assert!(matches!(
