@@ -56,7 +56,17 @@ pub fn lowered_package_length(
     requested: &[CheckedNodeId],
     profile: &CompleteLoweringProfileV2,
 ) -> u64 {
-    let lowering = package.lower(requested, profile);
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        LARGEST_CEILING,
+    );
+    let lowering = package
+        .lower(requested, profile, &bounds, &storage)
+        .expect("bounded byte-ceiling fixture lowering");
     assert_eq!(
         lowering.records.len(),
         requested.len(),
