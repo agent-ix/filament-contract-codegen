@@ -5,14 +5,16 @@
 //! Native controls only: no Kani proof or backend falsification.
 
 use super::kani_obligations::boolean_implies_scalar;
-use super::scalar_playback::{ReplayFixture, replay_fixture, routed_implies_fixture, transcript};
+use super::scalar_playback::{replay_fixture, routed_implies_fixture, transcript, ReplayFixture};
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    CompletedScalarReplay, KaniRunOutcome, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
-    ScalarBuildError, TerminalPairError, scalar_run_terminal_value,
+    scalar_run_terminal_value, CompletedScalarReplay, KaniRunOutcome, ScalarAuthorityError,
+    ScalarBuildError, TerminalPairError, SCALAR_PLAYBACK_BYTES,
 };
-use filament_exact::{Cancel, Integer, IntegerInterval};
+use filament_exact::{
+    Bounds, Cancel, Integer, IntegerInterval, PathSegment, StorageBudget, StorageClass,
+};
 use fsl_replay::{
     Code, Domain, InconclusiveCause, NodeKey, OperandIdentity, OperatorClaim, OperatorParityReport,
     OperatorParityResult, Origin, ParityArgument, ParityPreimage, ReplayLimits, ReplayRefusal,
@@ -48,6 +50,41 @@ fn genuine_request(
     completed_sum(fixture).request()
 }
 
+fn test_owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        ),
+        StorageBudget::new(StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn fixture_node(
+    package: &str,
+    path: Vec<PathSegment>,
+    ordinal: u64,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> NodeKey {
+    NodeKey::construct(package.to_owned(), path, ordinal, bounds, storage)
+        .expect("fixture node fits its owners")
+}
+
+fn copy_range(
+    range: &IntegerInterval,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> IntegerInterval {
+    IntegerInterval::construct(
+        range.lower().try_clone().expect("lower endpoint copies"),
+        range.upper().try_clone().expect("upper endpoint copies"),
+        bounds,
+        storage,
+    )
+    .expect("copied interval is ordered")
+}
+
 fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
     match operation {
         ScalarOperation::Add { left, right }
@@ -60,6 +97,7 @@ fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
 /// The obligation identity FSL's public mint gives `claim`, so a mutated claim stays
 /// self-consistent with the identity it travels under.
 fn remint(wire: &mut ReplayRequestWire, claim: &OperatorClaim) {
+    let (bounds, storage) = test_owners();
     let preimage = ParityPreimage {
         node: claim.node.clone(),
         occurrence: claim.occurrence.clone(),
@@ -68,7 +106,7 @@ fn remint(wire: &mut ReplayRequestWire, claim: &OperatorClaim) {
             .into_iter()
             .map(|operand| ParityArgument {
                 identity: operand.identity.clone(),
-                domain: Domain::Range(operand.range.clone()),
+                domain: Domain::Range(copy_range(&operand.range, &bounds, &storage)),
             })
             .collect(),
     };
@@ -310,12 +348,14 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
     );
 
     let node = |package: &str| {
-        NodeKey::new(
+        let (bounds, storage) = test_owners();
+        fixture_node(
             package,
             vec![filament_exact::PathSegment::Text("0".to_owned())],
             0,
+            &bounds,
+            &storage,
         )
-        .unwrap()
     };
     for member in [0, 1, 2, 4] {
         let (wire, claim, limits, verified) = genuine_request(&fixture);
@@ -381,19 +421,30 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         OperatorParityResult::Agrees { .. }
     ));
 
+    let (bounds, storage) = test_owners();
+    let source_path = vec![PathSegment::Text("0".to_owned())];
     let nodes = [
-        NodeKey::new("other-package", source.path(), source.ordinal()).unwrap(),
-        NodeKey::new(
-            source.package(),
-            [
-                source.path(),
-                vec![filament_exact::PathSegment::Text("other".into())],
-            ]
-            .concat(),
+        fixture_node(
+            "other-package",
+            source_path.clone(),
             source.ordinal(),
-        )
-        .unwrap(),
-        NodeKey::new(source.package(), source.path(), source.ordinal() + 1000).unwrap(),
+            &bounds,
+            &storage,
+        ),
+        fixture_node(
+            source.package(),
+            vec![PathSegment::Text("other".to_owned())],
+            source.ordinal(),
+            &bounds,
+            &storage,
+        ),
+        fixture_node(
+            source.package(),
+            source_path,
+            source.ordinal() + 1000,
+            &bounds,
+            &storage,
+        ),
     ];
     for (member, changed_node) in nodes.into_iter().enumerate() {
         let (wire, mut changed, limits, _verified) = genuine_request(&fixture);
@@ -617,20 +668,23 @@ fn invented_membership_is_refused_before_identity_comparison() {
         "the reminted genuine claim is accepted"
     );
 
-    let literal = |claim: &mut OperatorClaim| match &mut claim.operation {
-        ScalarOperation::Add { right, .. } => right.clone(),
-        other => panic!("addition, got {other:?}"),
+    let ScalarOperation::Add { right, .. } = &claim.operation else {
+        panic!("addition")
     };
-    assert!(matches!(
-        literal(&mut claim).identity,
-        OperandIdentity::InlineLiteral
-    ));
+    assert!(matches!(&right.identity, OperandIdentity::InlineLiteral));
     for member in 0..4 {
         let (mut changed_wire, mut changed, limits, _verified) = genuine_request(&fixture);
         match member {
             0 => {
-                changed.occurrence =
-                    Origin::new(Role::new("expression"), changed.occurrence.ordinal() + 1)
+                let (bounds, storage) = test_owners();
+                changed.occurrence = Origin::construct(
+                    Role::construct("expression".to_owned(), &bounds, &storage)
+                        .expect("fixture role fits its owners"),
+                    changed.occurrence.ordinal() + 1,
+                    &bounds,
+                    &storage,
+                )
+                .expect("fixture origin fits its owners");
             }
             1 => {
                 let ScalarOperation::Add { left, .. } = &mut changed.operation else {
@@ -643,13 +697,27 @@ fn invented_membership_is_refused_before_identity_comparison() {
                     panic!("addition")
                 };
                 right.value = 4;
-                right.range = IntegerInterval::spanning(Integer::from(4_i64), Integer::from(4_i64));
+                let (bounds, storage) = test_owners();
+                right.range = IntegerInterval::construct(
+                    Integer::from(4_i64),
+                    Integer::from(4_i64),
+                    &bounds,
+                    &storage,
+                )
+                .expect("singleton range fits its owners");
             }
             3 => {
                 let ScalarOperation::Add { right, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
-                right.range = IntegerInterval::spanning(Integer::from(3_i64), Integer::from(4_i64));
+                let (bounds, storage) = test_owners();
+                right.range = IntegerInterval::construct(
+                    Integer::from(3_i64),
+                    Integer::from(4_i64),
+                    &bounds,
+                    &storage,
+                )
+                .expect("range fits its owners");
             }
             _ => unreachable!(),
         }
