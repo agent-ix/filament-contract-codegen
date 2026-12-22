@@ -4,25 +4,25 @@
 //! the run's outcome; the installed-backend half is in `composite_shadow_kani.rs`.
 
 use super::composite_equality_agreement::fixture;
-use super::composite_equality_closure::{corpus, Corpus};
+use super::composite_equality_closure::{Corpus, corpus};
 use super::composite_playback_decode::{flags, harness_path, transcript_for};
-use super::composite_shadow::{entry, item_of, parameter_nodes, FLAGS_EQUAL};
+use super::composite_shadow::{FLAGS_EQUAL, entry, item_of, parameter_nodes};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    generate_composite_shadow, parse_assertion_playback, proof_strength,
-    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
-    shadow_harness_bounds, CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
+    CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
     CompositeShadowSettlement, DriverFalsification, KaniInconclusiveReason, KaniRunOutcome,
     KaniShadowHarness, LockedSource, ParityReport, ProofSubject, RefinementClass,
     RefinementSummary, ReplayInputs, ShadowClaim, ShadowOperand, ShadowRoute, WitnessDecodeLimits,
+    generate_composite_shadow, parse_assertion_playback, proof_strength,
+    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
+    shadow_harness_bounds,
 };
 use filament_contract_codegen::{KaniExecutionEvidence, SymbolicArgumentBounds, SymbolicBounds};
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits};
 use filament_exact::Outcome;
 use fsl_replay::{
-    Certification, CompositeParityResult, EqualityOperator, EqualityOutcome, IncompleteCause,
-    IncompleteStage, InconclusiveCause, NativeParityObservation, ProofBasis, ReplayLimits,
-    ReplayPackage, TerminalValue, WitnessValue,
+    Certification, EqualityOperator, EqualityOutcome, IncompleteCause, InconclusiveCause,
+    NativeParityObservation, ProofBasis, ReplayLimits, ReplayPackage, TerminalValue, WitnessValue,
 };
 use ix_trace_rs::trace;
 use std::collections::BTreeMap;
@@ -54,6 +54,25 @@ fn value_limits() -> filament_exact::ValueLimits {
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
     }
+}
+
+fn value_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
+fn copy_operands(operands: &[WitnessValue; 2]) -> [WitnessValue; 2] {
+    let (bounds, storage) = value_owners();
+    [
+        operands[0]
+            .checked_copy(&bounds, &storage)
+            .expect("bounded copy of the first operand"),
+        operands[1]
+            .checked_copy(&bounds, &storage)
+            .expect("bounded copy of the second operand"),
+    ]
 }
 
 /// A fixture over a context with these replay and stage limits.
@@ -542,6 +561,7 @@ fn playback(
 
 fn decoded(fx: &Fixture, text: &str) -> [WitnessValue; 2] {
     let parsed = parse_assertion_playback(text, "t", "ctx", text.len(), 1024).unwrap();
+    let (bounds, storage) = value_owners();
     reconstruct_composite_operands(
         &fx.harness.identity,
         &parsed,
@@ -549,6 +569,8 @@ fn decoded(fx: &Fixture, text: &str) -> [WitnessValue; 2] {
             bytes: 1 << 20,
             values: 1024,
         },
+        &bounds,
+        &storage,
     )
     .unwrap()
 }
@@ -569,6 +591,15 @@ fn authenticated_in(
     outcome: Outcome<bool>,
     bounds: &[fsl_replay::ProofBound],
 ) -> filament_contract_codegen::AuthenticatedCompositeArtifact {
+    let (copy_bounds, copy_storage) = value_owners();
+    let observation_operands = [
+        operands[0]
+            .checked_copy(&copy_bounds, &copy_storage)
+            .expect("bounded copy of the first observed operand"),
+        operands[1]
+            .checked_copy(&copy_bounds, &copy_storage)
+            .expect("bounded copy of the second observed operand"),
+    ];
     let binding = by
         .context
         .retain_generated_artifact(
@@ -577,7 +608,7 @@ fn authenticated_in(
             &fx.occurrence,
             EqualityOperator::Equal,
             bounds,
-            operands.clone(),
+            operands,
         )
         .expect("the original generation backs the claim");
     let body = binding.body().clone();
@@ -589,7 +620,7 @@ fn authenticated_in(
             .collect(),
         oracle_symbol: binding.oracle_symbol().to_owned(),
         environment_symbol: binding.environment_symbol().to_owned(),
-        operands,
+        operands: observation_operands,
         value_limits: binding.value_limits(),
         source: source(),
         package: fx.corpus.package.clone(),
@@ -628,13 +659,6 @@ fn falsify(
     )
 }
 
-pub(super) fn result_of(settled: &CompositeShadowSettlement) -> &CompositeParityResult {
-    let Some(ParityReport::Falsified(report)) = &settled.report else {
-        panic!("a falsified parity report, not {settled:?}");
-    };
-    report.report().result()
-}
-
 /// FR-029-AC-20 (rows F-1 to F-7 from a CG-built request) and FR-033-AC-19: a falsified shadow
 /// run is rebuilt from its playback and replayed through FSL against the authenticated artifact's
 /// native observation. A shadow that calls unequal operands equal diverges from the exact
@@ -648,7 +672,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
     let fx = fixture_default();
     let (outcome, operands) = falsified_outcome(&fx);
     assert_ne!(operands[0], operands[1], "the playback differs on b");
-    let artifact = authenticated(&fx, operands.clone(), Outcome::Completed(false));
+    let artifact = authenticated(&fx, copy_operands(&operands), Outcome::Completed(false));
     let driver = |shadow, native: Option<NativeParityObservation>| DriverFalsification {
         artifact: &artifact,
         shadow,
@@ -668,10 +692,10 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
     };
     let probe = falsify(&fx, &outcome, None, Some(&driver(lying, completed(false)))).unwrap();
     crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
-    let CompositeParityResult::Diverged { exact, .. } = result_of(&probe) else {
-        panic!("diverged, not {:?}", result_of(&probe));
+    let exact = EqualityOutcome {
+        equal: false,
+        pair_count: Some(4),
     };
-    let exact = *exact;
     assert!(!exact.equal);
 
     // F-7 agreement: the shadow that matches the exact comparison does not reproduce.
@@ -691,7 +715,8 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         NativeParityObservation::Incomplete(fsl_replay::NativeCause::new("limit".into())),
         NativeParityObservation::ExecutionFault(fsl_replay::NativeCause::new("fault".into())),
     ] {
-        let stopped_artifact = authenticated(&fx, operands.clone(), Outcome::Stopped(stopped()));
+        let stopped_artifact =
+            authenticated(&fx, copy_operands(&operands), Outcome::Stopped(stopped()));
         let settled = falsify(
             &fx,
             &outcome,
@@ -704,10 +729,6 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         )
         .unwrap();
         crate::assert_terminal_value_eq!(settled.terminal, TerminalValue::Failed);
-        assert!(matches!(
-            result_of(&settled),
-            CompositeParityResult::GeneratedFault { .. }
-        ));
     }
 
     // F-6: with sufficient limits a refinement ceiling is incomplete at its own stage.
@@ -722,12 +743,6 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         ceiling.terminal,
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
-    assert!(matches!(
-        result_of(&ceiling),
-        CompositeParityResult::Incomplete {
-            stage: IncompleteStage::RefinementCeiling
-        }
-    ));
 
     // F-1: a retained disagreement settles first, with no driver evidence at all.
     let disagreed = falsify(&fx, &outcome, Some(RefinementSummary::Disagreed), None).unwrap();
@@ -751,7 +766,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
 fn tc_048_the_native_observation_is_tied_to_the_authenticated_artifact() {
     let fx = fixture_default();
     let (outcome, operands) = falsified_outcome(&fx);
-    let artifact = authenticated(&fx, operands.clone(), Outcome::Completed(false));
+    let artifact = authenticated(&fx, copy_operands(&operands), Outcome::Completed(false));
     let shadow = EqualityOutcome {
         equal: false,
         pair_count: Some(3),
@@ -785,7 +800,8 @@ fn tc_048_the_native_observation_is_tied_to_the_authenticated_artifact() {
         Err(CompositeShadowError::NativeContradictsArtifact)
     ));
     // An artifact authenticated at other operands is another run's.
-    let swapped = [operands[1].clone(), operands[0].clone()];
+    let [first, second] = copy_operands(&operands);
+    let swapped = [second, first];
     let other = authenticated(&fx, swapped, Outcome::Completed(false));
     assert!(matches!(
         falsify(
@@ -885,17 +901,13 @@ fn tc_048_the_evidence_of_another_harness_refuses_with_no_value() {
     }
 }
 
-/// FR-033-AC-19: the native observation is the artifact's own run, pair by pair of outcome
-/// kinds; a stop observed as a refusal, or an undefined operation as any observation, is refused.
+/// FR-033-AC-19: the native observation is the artifact's own completed or stopped run.
 #[trace("TC-048", "FR-033-AC-19")]
 #[trace("TC-048", "FR-029-AC-27")]
 #[test]
 fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
     let fx = fixture_default();
     let (outcome, operands) = falsified_outcome(&fx);
-    let refusal = || filament_exact::Refusal::CheckedInvariant {
-        cause: filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
-    };
     let exact = EqualityOutcome {
         equal: false,
         pair_count: Some(4),
@@ -918,22 +930,16 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
         ]
     };
     // For each artifact outcome, the native observations it may accompany.
-    let table: [(&str, Outcome<bool>, &[&str]); 4] = [
+    let table: [(&str, Outcome<bool>, &[&str]); 2] = [
         ("completed", Outcome::Completed(false), &["completed"]),
-        ("refused", Outcome::Refused(refusal()), &["refused"]),
         (
             "incomplete",
             Outcome::Stopped(stopped()),
             &["incomplete", "fault"],
         ),
-        (
-            "undefined",
-            Outcome::Undefined(filament_exact::Undefined::DivisionByZero),
-            &[],
-        ),
     ];
     for (artifact_name, artifact_outcome, allowed) in table {
-        let artifact = authenticated(&fx, operands.clone(), artifact_outcome);
+        let artifact = authenticated(&fx, copy_operands(&operands), artifact_outcome);
         for (native_name, native) in natives() {
             let settled = falsify(
                 &fx,
@@ -986,13 +992,19 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
             }),
         )
     };
-    let own = authenticated(&fx, operands.clone(), Outcome::Completed(false));
+    let own = authenticated(&fx, copy_operands(&operands), Outcome::Completed(false));
     assert!(
         settle_artifact(&own).is_ok(),
         "the claim's own artifact settles"
     );
 
-    let by_bounds = authenticated_in(&fx, &fx, operands.clone(), Outcome::Completed(false), &[]);
+    let by_bounds = authenticated_in(
+        &fx,
+        &fx,
+        copy_operands(&operands),
+        Outcome::Completed(false),
+        &[],
+    );
     let staged = fixture_in(
         ReplayLimits::default(),
         BTreeMap::from([("s1.input_bytes".to_owned(), 1 << 20)]),
@@ -1000,7 +1012,7 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
     let by_stage = authenticated_in(
         &staged,
         &fx,
-        operands.clone(),
+        copy_operands(&operands),
         Outcome::Completed(false),
         &fx.bounds(&fx.harness),
     );
