@@ -33,7 +33,7 @@ fn replayed(pre: (i64, i64), post: (i64, i64)) -> bool {
                 Err(_) => None,
             };
             assert_eq!(expected.is_some(), actual.is_some());
-            if let (Some(expected), Some(actual)) = (expected, actual) {
+            if let (Some(expected), Some(actual)) = (expected.as_ref(), actual.as_ref()) {
                 assert_eq!(expected.quantifier, actual.quantifier);
                 assert_eq!(expected.deciding_comparison, actual.deciding_comparison);
                 assert_eq!(expected.decision_path, actual.decision_path);
