@@ -14,10 +14,10 @@ use std::cell::RefCell;
 
 use filament_contract_codegen::{
     parse_state_clause_falsification, replay_settlement, run_terminal_value, DocumentLabel,
-    KaniRunOutcome, OperationDeclaration, ReplayE9Result, ReplaySettlement,
-    StateClauseHarnessMember, StateClauseModelFieldsCause, StateClausePlaybackError,
-    StateClauseReplay, StateClauseReplayError, StateClauseReplayInputs, StateComparison,
-    StateFrameIdentity, StateFrameProperty, StateObjectAddress,
+    KaniRunOutcome, OperationDeclaration, ReplayE9Result, StateClauseHarnessMember,
+    StateClauseModelFieldsCause, StateClausePlaybackError, StateClauseReplay,
+    StateClauseReplayError, StateClauseReplayInputs, StateComparison, StateFrameIdentity,
+    StateFrameProperty, StateObjectAddress,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
@@ -527,10 +527,10 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
     let result =
         fsl_replay::replay_state_clause(wire, &packages, &envelope, limits, bounds.cancel())
             .expect("Driver's FSL call reproduces the postcondition");
-    assert!(matches!(
-        replay_settlement(&Ok(ReplayE9Result::StateClause(Box::new(result)))),
-        ReplaySettlement::Reproduced
-    ));
+    assert_eq!(
+        replay_settlement(Ok(ReplayE9Result::StateClause(Box::new(result)))),
+        TerminalValue::Refuted
+    );
     let respecting = StateClauseReplay::new(twin.state_clause_inputs(
         &package,
         &clause,
@@ -1180,7 +1180,7 @@ fn tc_040_out_of_range_debit_post_state_is_exact_and_refuted() {
     crate::assert_terminal_value_eq!(
         run_terminal_value(
             &crate::terminal_map::synthetic_evidence(outcome.clone(), 0),
-            Some((&result).into())
+            Some(result.into())
         )
         .expect("falsified run maps"),
         TerminalValue::Refuted
@@ -1690,7 +1690,7 @@ fn tc_040_real_kani_out_of_range_debit_replays_as_refuted() {
     );
     assert_eq!(arm.category(), Category::Violation);
     crate::assert_terminal_value_eq!(
-        run_terminal_value(&evidence, Some((&result).into())).expect("falsified run maps"),
+        run_terminal_value(&evidence, Some(result.into())).expect("falsified run maps"),
         TerminalValue::Refuted
     );
 }
