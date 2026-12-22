@@ -774,7 +774,7 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
         expected.to_string(),
         "the replayed state is the counterexample"
     );
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
+    let fsl_replay::ReplaySource::Witness(witness) = replay.wire().source.as_ref() else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(

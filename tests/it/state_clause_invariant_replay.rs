@@ -506,7 +506,7 @@ fn through(replay: StateClauseReplay) -> (Value, String, StateClauseReplayResult
                 .filter(|document| document["format"] == "filament.state.snapshot/v1")
                 .collect::<Vec<_>>();
             assert_eq!(snapshots.len(), 1, "exactly one state document");
-            let fsl_replay::ReplaySource::Witness(witness) = &wire.source else {
+            let fsl_replay::ReplaySource::Witness(witness) = wire.source.as_ref() else {
                 panic!("the invariant envelope rides the witness arm");
             };
             *captured.borrow_mut() = Some((
@@ -1196,7 +1196,7 @@ fn tc_035_bank_invariant_mutants_settle_a_violation() {
     let replay = fixture.built(&twin, CLAUSE, &[0]);
     let payload = replay.packet().family_payload.as_ref().expect("a payload");
     assert!(payload.witness.is_none());
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
+    let fsl_replay::ReplaySource::Witness(witness) = replay.wire().source.as_ref() else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(
