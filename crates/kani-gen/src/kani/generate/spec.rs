@@ -673,10 +673,11 @@ impl HarnessSpec {
                             | Argument::Borrow(name)
                             | Argument::BorrowMut(name) => identifier(name)?,
                             Argument::BorrowTupleField { base, index } => {
-                                identifier(base)?;
+                                let base = identifier(base)?;
                                 if *index > 1 {
                                     return Err(HarnessSpecError::InvalidExpression);
                                 }
+                                base
                             }
                         }
                     }
