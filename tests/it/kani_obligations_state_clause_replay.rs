@@ -22,10 +22,10 @@ use filament_contract_codegen::{
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
     replay_state_clause, CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause,
-    DomainKey, DomainKind, EvaluatedValue, FiniteBound, Identifier, Integer, NoPayload,
-    ReplayRequestWire, ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers,
-    StateClauseReplayResult, TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal,
-    WitnessSettlement,
+    DomainKey, DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, Identifier, Integer,
+    NoPayload, ReplayRequestWire, ReplayResult, ReplayResultVerdict as Verdict,
+    ReplayTargetMembers, StateClauseReplayResult, TerminalValue, WitnessEnvelope, WitnessPacket,
+    WitnessRefusal, WitnessSettlement,
 };
 use serde_json::{json, Value};
 
@@ -64,6 +64,8 @@ fn fixture_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
 
 fn packet_for_admission(replay: &StateClauseReplay) -> WitnessPacket<NoPayload> {
     let packet = replay.packet();
+    // These tests exercise admission of required packet members, so a present empty domain list
+    // and input source are sufficient and avoid cloning their non-Clone payloads.
     WitnessPacket {
         obligation_identity: packet.obligation_identity.clone(),
         occurrence_key: packet.occurrence_key.clone(),
@@ -71,10 +73,10 @@ fn packet_for_admission(replay: &StateClauseReplay) -> WitnessPacket<NoPayload> 
         replay_target: packet.replay_target.clone(),
         profile_selections: packet.profile_selections.clone(),
         run_limits: packet.run_limits.clone(),
-        declared_domains: packet.declared_domains.clone(),
+        declared_domains: Some(Vec::new()),
         backend: packet.backend.clone(),
         trace_position: packet.trace_position.clone(),
-        source: packet.source.clone(),
+        source: Some(EnvelopeSource::Input(Vec::new())),
         family_payload: Some(NoPayload),
     }
 }
