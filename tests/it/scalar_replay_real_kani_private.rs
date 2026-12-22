@@ -18,12 +18,12 @@ use crate::kani::{
 };
 use filament_contract_codegen::{
     Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
-    CompletedScalarReplay, GenerationContexts, KaniGenerationContext, KindOutput, LockedSource,
-    NegotiationDescriptor, OriginalScalarContext, ProviderOrigin, ReplayInputs,
-    RoutedGenerationItem,
+    GenerationContexts, KaniGenerationContext, KindOutput, LockedSource, NegotiationDescriptor,
+    OriginalScalarContext, ProviderOrigin, ReplayInputs, RoutedGenerationItem,
     SCALAR_PLAYBACK_BYTES, ScalarDriverObservation, WitnessDecodeLimits, generate_routed_native,
     routed_contract_lowering_profile, scalar_run_terminal_value,
 };
+use filament_codegen_replay::replay::scalar_builder::CompletedScalarReplay;
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
