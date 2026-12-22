@@ -1011,12 +1011,12 @@ fn tc_029_ac20_byte_ceiling_has_failed_records_and_no_contract_package() {
             panic!("expected a typed Contract IR byte-ceiling refusal: {record:?}");
         };
         assert_eq!(node_id, expected_node);
-        assert_eq!(limit, ceiling);
+        assert_eq!(*limit, ceiling);
         assert!(
-            consumed > ceiling,
+            *consumed > ceiling,
             "{consumed} is above the ceiling {ceiling}"
         );
-        consumed_seen.insert(consumed);
+        consumed_seen.insert(*consumed);
     }
     assert_eq!(
         consumed_seen.len(),
@@ -1227,8 +1227,10 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nrecord FloatRecord { f: Float64; }\nrecord IntegerRecord { f: Integer; }\n";
     let compiled =
         super::admitted_composite_fixture::compile(source, &fsl_replay::DependencyInput::default());
+    let bounds = composite_bounds();
+    let storage = composite_storage();
     let owner_key = |name: &str| {
-        compiled
+        let actual = compiled
             .context()
             .composites()
             .find(|actual| {
@@ -1239,7 +1241,20 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
                     .eq([name])
             })
             .expect("real source declaration")
-            .key()
+            .node();
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find_map(|node| {
+                let key = compiled
+                    .context()
+                    .wire_graph()
+                    .key(&node.node_id, &bounds, &storage)
+                    .ok()?;
+                key.eq(actual).then_some(key)
+            })
+            .expect("actual declaration has an owner-authenticated wire identity")
     };
     // Reconstruct SEQ_R_FLOAT (a sequence of R_FLOAT { f: Float64 }) exactly
     // as the runtime environment sees it, and confirm the reader refusal
@@ -1267,11 +1282,16 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     )
     .expect("bounded float record environment");
     let record_type = ValueType::Composite(owner_key("FloatRecord"));
-    let sequence_type = ValueType::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        record_type.clone(),
-        Some(CardinalityBound::new(0, 8).unwrap()),
-    ));
+    let sequence_type = ValueType::collection(
+        CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Composite(owner_key("FloatRecord")),
+            Some(CardinalityBound::new(0, 8).unwrap()),
+        ),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded float sequence type");
     // The leaf itself: `ValueType::Float(_) => return true` is `contains_ieee`'s
     // base case, unasserted by the record/sequence checks above (both of those
     // pass by *reaching* an IEEE leaf through a composite, never by naming the
@@ -1306,11 +1326,16 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     )
     .expect("bounded integer record environment");
     let not_float_record_type = ValueType::Composite(owner_key("IntegerRecord"));
-    let not_float_sequence_type = ValueType::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        not_float_record_type.clone(),
-        Some(CardinalityBound::new(0, 8).unwrap()),
-    ));
+    let not_float_sequence_type = ValueType::collection(
+        CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Composite(owner_key("IntegerRecord")),
+            Some(CardinalityBound::new(0, 8).unwrap()),
+        ),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded integer sequence type");
     assert!(!not_ieee_environment.contains_ieee(&ValueType::Integer));
     assert!(!not_ieee_environment.contains_ieee(&not_float_record_type));
     assert!(!not_ieee_environment.contains_ieee(&not_float_sequence_type));
@@ -1916,6 +1941,8 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
             })
             .collect::<Vec<_>>();
         assert_eq!(declarations.len(), names.len());
+        let identity_bounds = composite_bounds();
+        let identity_storage = composite_storage();
         let mut wire = declarations
             .iter()
             .map(|actual| {
@@ -1927,7 +1954,7 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
                         compiled
                             .context()
                             .wire_graph()
-                            .key(&node.node_id)
+                            .key(&node.node_id, &identity_bounds, &identity_storage)
                             .ok()
                             .as_ref()
                             == Some(actual.node())
@@ -1944,7 +1971,13 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
                 declarations
                     .iter()
                     .find(|actual| {
-                        compiled.context().wire_graph().key(id).ok().as_ref() == Some(actual.node())
+                        compiled
+                            .context()
+                            .wire_graph()
+                            .key(id, &identity_bounds, &identity_storage)
+                            .ok()
+                            .as_ref()
+                            == Some(actual.node())
                     })
                     .expect("actual wire-to-kernel pairing")
                     .key()
