@@ -39,6 +39,7 @@ use crate::{
         generate_native_value_clause_oracle, interval_bits, V2ClauseOracle, V2ClauseRefusal,
     },
 };
+use filament_contract_model::CheckedCallableBoundedError;
 use filament_contract_model::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedBodyLocationOrigin, CheckedCallable,
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
@@ -233,7 +234,7 @@ impl<'a> PackageLookup<'a> {
                 continue;
             };
             for member in members {
-                context.charge(index, INDEX)?;
+                context.poll_cancellation(index, INDEX)?;
                 let CheckedTerm::Binding { name, value, .. } = member else {
                     continue;
                 };
@@ -274,7 +275,7 @@ impl<'a> PackageLookup<'a> {
         context: &mut GenerationContext<'_>,
         index: usize,
     ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, Stop> {
-        context.charge(index, WORK)?;
+        context.poll_cancellation(index, WORK)?;
         if let Err(refusal) = check_form(&self.view, root, &occurrence.role) {
             return Ok(Err(refusal));
         }
@@ -296,28 +297,28 @@ impl<'a> PackageLookup<'a> {
         index: usize,
     ) -> Result<Option<CheckedCallable>, Stop> {
         let root = &source.node_id;
-        context.charge(index, WORK)?;
+        context.poll_cancellation(index, WORK)?;
         let mut found = None;
         for declaration in self.declarations.get(root).into_iter().flatten() {
-            context.charge(index, WORK)?;
+            context.poll_cancellation(index, WORK)?;
             if contains_regions(declaration, source, context, index)?
                 && !agree_on_owner(&mut found, &declaration.node_id)
             {
                 return Ok(None);
             }
         }
-        context.charge(index, WORK)?;
+        context.poll_cancellation(index, WORK)?;
         let Some(entries) = self.sources.get(root) else {
             return Ok(None);
         };
         for ((role, ordinal), entry) in entries {
-            context.charge(index, WORK)?;
+            context.poll_cancellation(index, WORK)?;
             let is_selected = **role == source.role && *ordinal == source.ordinal;
             if !is_selected {
                 if **role != CheckedOccurrenceRole::Expression {
                     continue;
                 }
-                context.work(index, WORK)?;
+                context.poll_cancellation(index, WORK)?;
                 if entry.regions != source.regions {
                     continue;
                 }
@@ -328,7 +329,7 @@ impl<'a> PackageLookup<'a> {
                 .into_iter()
                 .flatten()
             {
-                context.charge(index, WORK)?;
+                context.poll_cancellation(index, WORK)?;
                 if !agree_on_owner(&mut found, owner) {
                     return Ok(None);
                 }
@@ -337,22 +338,17 @@ impl<'a> PackageLookup<'a> {
         let Some(found) = found else {
             return Ok(None);
         };
-        let work_limit = context
-            .budget
-            .visit_limit()
-            .saturating_sub(context.budget.visits());
-        match self.view.package().source_callable(found, work_limit) {
-            Ok(read) => {
-                context.work(index, WORK)?;
-                Ok(read
-                    .callable()
-                    .filter(|callable| callable.body == *root)
-                    .cloned())
-            }
-            Err(refusal) => {
-                context.work(index, WORK)?;
-                Ok(None)
-            }
+        match self.view.package().source_callable_bounded(
+            found,
+            context.bounds(),
+            context.budget.storage(),
+        ) {
+            Ok(read) => Ok(read
+                .callable()
+                .filter(|callable| callable.body == *root)
+                .cloned()),
+            Err(CheckedCallableBoundedError::Refused(_)) => Ok(None),
+            Err(CheckedCallableBoundedError::Stopped(stop)) => Err(stop),
         }
     }
 }
@@ -370,7 +366,7 @@ fn contains_regions(
     for body in &source.regions {
         let mut contains = false;
         for region in &declaration.regions {
-            context.charge(index, WORK)?;
+            context.poll_cancellation(index, WORK)?;
             if body.source == region.source && region.start <= body.start && body.end <= region.end
             {
                 contains = true;
@@ -653,11 +649,8 @@ pub(in crate::kani::generate) fn render_with_context(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredValueClause,
 ) -> Result<Result<KaniV2ClauseObligationHarness, UnsupportedObligation>, KaniObligationError> {
-    let units = lowered.plan.oracle.source.len().div_ceil(256)
-        + lowered.plan.oracle.descriptor.inputs.len()
-        + lowered.plan.arithmetic.len();
     context
-        .work(index, "render value-clause proof")
+        .poll_cancellation(index, "render value-clause proof")
         .map_err(KaniObligationError::Stopped)?;
     context.render(index, "render value-clause proof", || {
         render_proof(request, lowered)

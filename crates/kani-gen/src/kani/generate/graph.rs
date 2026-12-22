@@ -817,7 +817,7 @@ pub(super) fn render_graph_with_context(
     let mut pending = vec![&lowered.condition];
     while let Some(claim) = pending.pop() {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(super::outcome::KaniObligationError::Stopped)?;
         match claim {
             Claim::Reaches(..) => {}

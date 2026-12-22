@@ -373,7 +373,7 @@ fn admit_rule_terms(
     let mut seen = BTreeSet::new();
     while let Some(node) = pending.pop() {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         if !seen.insert(node) {
             continue;
@@ -520,7 +520,7 @@ fn negotiate_integer_policy(
         .enumerate()
         .map(|(index, item)| {
             context
-                .charge(index, "classify Kani obligation")
+                .poll_cancellation(index, "classify Kani obligation")
                 .map_err(KaniObligationError::Stopped)?;
             classify(
                 item,
@@ -568,7 +568,7 @@ fn negotiate_integer_policy(
     let mut scalar_source_authorities = BTreeMap::new();
     for (index, state) in states.into_iter().enumerate() {
         context
-            .charge(index, "settle Kani obligation")
+            .poll_cancellation(index, "settle Kani obligation")
             .map_err(KaniObligationError::Stopped)?;
         let mut checked_harness = None;
         let disposition = if rejected {
@@ -780,7 +780,7 @@ fn negotiate_integer_policy(
         });
     }
     context
-        .work(request.items.len() - 1, "finish Kani generation")
+        .poll_cancellation(request.items.len() - 1, "finish Kani generation")
         .map_err(KaniObligationError::Stopped)?;
     Ok(if rejected {
         KaniObligationOutcome::Rejected { records }
@@ -873,7 +873,7 @@ fn refuse_unrendered_postcondition_siblings(
             _ => continue,
         };
         context
-            .work(index, "read Kani sibling preconditions")
+            .poll_cancellation(index, "read Kani sibling preconditions")
             .map_err(KaniObligationError::Stopped)?;
         let mut missing = None;
         let mut unsupported = None;
@@ -1579,7 +1579,7 @@ fn lower_checked_rule<'a>(
         CheckedRuleInputs::Graph { .. } => "lower checked Kani graph",
     };
     context
-        .charge(index, operation)
+        .poll_cancellation(index, operation)
         .map_err(KaniObligationError::Stopped)?;
     let mut lower_clause =
         |lookup: &mut CheckedLookup<'a>, inputs: CheckedClauseInputs<'a>, generator| {
@@ -1755,17 +1755,19 @@ fn lower_invariant_checked_rule<'a>(
     } else {
         None
     };
-    let census = context
-        .model_operations(index, rule.package, context_node)
-        .map_err(KaniObligationError::Stopped)?;
-    let census = match census {
+    let census = match context.model_operations(index, rule.package, context_node) {
         Ok(census) => census,
-        Err(_) => return Ok(refuse_checked_rule(rule)),
+        Err(filament_contract_model::CheckedOperationReadBoundedError::Stopped(stop)) => {
+            return Err(KaniObligationError::Stopped(stop));
+        }
+        Err(filament_contract_model::CheckedOperationReadBoundedError::Refused { .. }) => {
+            return Ok(refuse_checked_rule(rule));
+        }
     };
     let mut by_name = BTreeMap::new();
     for entry in inputs.operations {
         context
-            .charge(index, "join Kani invariant operation link")
+            .poll_cancellation(index, "join Kani invariant operation link")
             .map_err(KaniObligationError::Stopped)?;
         let Some(name) = super::rule_function::operation_name(entry.link) else {
             return Ok(refuse_invariant_operation_link(
@@ -1958,7 +1960,7 @@ fn preservation_clauses<'a>(
     use crate::core::ir::checked_term::{bound_members, literal, reference};
     for node in &package.resolved_graph().nodes {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         let Some(CheckedTerm::Application {
             operation,
@@ -2146,7 +2148,7 @@ fn checked_occurrence_source<'a>(
     let locus = GenerationContext::locus(index, form);
     for source in package.source_map() {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         if source.role != occurrence.role || source.ordinal != occurrence.ordinal {
             continue;
@@ -2327,7 +2329,7 @@ fn classify_v2_clause<'a>(
                         result => result,
                     };
                     context
-                        .work(index, "lower Kani clause")
+                        .poll_cancellation(index, "lower Kani clause")
                         .map_err(KaniObligationError::Stopped)?;
                     match lowered {
                         Ok(lowered) => Outcome::LoweredV2Clause(Box::new(lowered)),
@@ -2557,7 +2559,7 @@ fn classify_graph(
     let package = lookup.package;
     admit_rule_terms(context, index, "traverse Kani graph", package, clause)?;
     let outcome = match lower_graph(package, clause, occurrence, path, |form| {
-        context.charge(index, form)
+        context.poll_cancellation(index, form)
     }) {
         Ok(lowered) => Outcome::LoweredGraph(Box::new(lowered)),
         Err(GraphRefusal::RequiresBound(bound)) => Outcome::RequiresBound(bound),
@@ -2856,7 +2858,7 @@ pub fn classify_value_clause_form<'a>(
     index: usize,
 ) -> Result<ScalarFormAssessment, Stop> {
     use std::collections::btree_map::Entry;
-    context.charge(index, "classify Kani value-clause form")?;
+    context.poll_cancellation(index, "classify Kani value-clause form")?;
     let lookup = match lookups.value.entry(std::ptr::from_ref(package)) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => entry.insert(value::PackageLookup::new(package, context, index)?),

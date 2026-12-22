@@ -120,3 +120,26 @@ pub(super) fn serialize_census<S: serde::Serializer>(
     record.serialize_field("limit", &error.limit.to_string())?;
     record.end()
 }
+
+pub(super) fn serialize_bounded_census<S: serde::Serializer>(
+    error: &filament_contract_model::CheckedOperationReadBoundedError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    let mut record = serializer.serialize_struct("CheckedOperationReadBoundedError", 4)?;
+    match error {
+        filament_contract_model::CheckedOperationReadBoundedError::Stopped(stop) => {
+            record.serialize_field("outcome", "stopped")?;
+            record.serialize_field("stop", &format!("{stop:?}"))?;
+            record.serialize_field("context", &Option::<String>::None)?;
+            record.serialize_field("code", &Option::<String>::None)?;
+        }
+        filament_contract_model::CheckedOperationReadBoundedError::Refused { code, context } => {
+            record.serialize_field("outcome", "refused")?;
+            record.serialize_field("stop", &Option::<String>::None)?;
+            record.serialize_field("context", context)?;
+            record.serialize_field("code", &format!("{code:?}"))?;
+        }
+    }
+    record.end()
+}

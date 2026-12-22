@@ -17,10 +17,10 @@ mod model;
 mod native_twin;
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
-    CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2,
-    CheckedTerm, CompositeTypeForm, ContractSourceV1, FunctionForm, LiteralKind, ScalarTypeForm,
-    Stop,
+    ApplicationOperator, CheckedMemberType, CheckedModelOperationsBounded, CheckedNodeId,
+    CheckedNodeKind, CheckedOperationMember, CheckedOperationParameter,
+    CheckedOperationReadBoundedError, CheckedPackageV2, CheckedTerm, CompositeTypeForm,
+    ContractSourceV1, FunctionForm, LiteralKind, ScalarTypeForm,
 };
 use filament_exact::Stop;
 use quote::ToTokens;
@@ -503,7 +503,7 @@ fn lower_with_census<'a>(
         &'a CheckedPackageV2,
         &CheckedNodeId,
     )
-        -> Result<Result<CheckedModelOperations<'a>, CheckedOperationReadError>, Stop>,
+        -> Result<CheckedModelOperationsBounded<'a>, CheckedOperationReadBoundedError>,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
     let package = view.package();
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -1664,8 +1664,8 @@ fn read_postcondition_signature<'a>(
         &'a CheckedPackageV2,
         &CheckedNodeId,
     ) -> Result<
-        Result<CheckedModelOperations<'a>, CheckedOperationReadError>,
-        Stop,
+        CheckedModelOperationsBounded<'a>,
+        CheckedOperationReadBoundedError,
     >,
 ) -> Result<ResultPostcondition, ClauseLoweringError> {
     let mismatch = || UnsupportedObligation::V2ClauseSignatureMismatch {
@@ -1695,12 +1695,19 @@ fn read_postcondition_signature<'a>(
         bound_members(&body.members, ["context", "operation", "frame"]).ok_or_else(mismatch)?;
     let context = reference(context).ok_or_else(mismatch)?;
     let operation_name = literal(operation_name, LiteralKind::Text).ok_or_else(mismatch)?;
-    let census = census_read(package, context)
-        .map_err(ClauseLoweringError::Stopped)?
-        .map_err(|source| UnsupportedObligation::V2ClauseOperationRead {
-            node_id: clause.clone(),
-            source,
-        })?;
+    let census = match census_read(package, context) {
+        Ok(census) => census,
+        Err(CheckedOperationReadBoundedError::Stopped(stop)) => {
+            return Err(ClauseLoweringError::Stopped(stop));
+        }
+        Err(source @ CheckedOperationReadBoundedError::Refused { .. }) => {
+            return Err(UnsupportedObligation::V2ClauseOperationRead {
+                node_id: clause.clone(),
+                source,
+            }
+            .into());
+        }
+    };
     let mut matches = census
         .operations()
         .iter()
@@ -3610,16 +3617,16 @@ pub(super) fn render_clause_with_context(
     let form = "render Kani clause";
     for _ in &lowered.oracle.descriptor.inputs {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(super::outcome::KaniObligationError::Stopped)?;
     }
     for _ in &lowered.arithmetic {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(super::outcome::KaniObligationError::Stopped)?;
     }
     context
-        .work(index, form)
+        .poll_cancellation(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
     let tuple_render_work = lowered
         .result_postcondition
@@ -3641,7 +3648,7 @@ pub(super) fn render_clause_with_context(
                 .map_or(0, link::LinkedClause::tuple_field_render_work),
         );
     context
-        .work(index, form)
+        .poll_cancellation(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
     context.render(index, form, || render_clause(request, lowered))
 }
@@ -6181,7 +6188,9 @@ mod unsupported_operator_tests {
 #[cfg(test)]
 mod postcondition_signature_tests {
     use super::*;
-    use filament_contract_model::CheckedOperationReadErrorCode;
+    use filament_contract_model::{
+        CheckedOperationReadBoundedError, CheckedOperationReadErrorCode,
+    };
     use ix_trace_rs::trace;
 
     #[trace("FR-015-AC-177", "TC-025")]
@@ -6235,11 +6244,14 @@ mod postcondition_signature_tests {
 
     #[trace("FR-025-AC-11", "TC-036")]
     #[test]
-    fn refused_complete_census_keeps_its_original_typed_work_record() {
+    fn bounded_census_propagates_visit_limit_stop() {
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
         let view = ClauseGraphView::new(&package);
-        let refusal = match lower_with_census(
+        let budget = filament_contract_model::NativeJoinBudget::new(0, 1_000_000);
+        let cancel = filament_exact::Cancel::new();
+        let bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel);
+        let result = lower_with_census(
             &view,
             &clause,
             ObligationKind::Postcondition,
@@ -6258,29 +6270,9 @@ mod postcondition_signature_tests {
             },
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
-            |p, c| Ok(p.model_operations(c, 0)),
-        ) {
-            Err(refusal) => refusal,
-            Ok(_) => panic!("a refused complete read cannot expose a lowerable harness"),
-        };
-        let ClauseLoweringError::Refused(UnsupportedObligation::V2ClauseOperationRead {
-            node_id,
-            source,
-        }) = refusal
-        else {
-            panic!("the original typed read refusal is retained: {refusal:?}");
-        };
-        assert_eq!(node_id, clause);
-        assert_eq!(source.code, CheckedOperationReadErrorCode::WorkLimit);
-        assert_eq!(source.limit, 0);
-        assert_eq!(source.work, 1);
-        let context = package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .find(|node| node.semantic_form.as_ref() == "object_type")
-            .expect("selected object context");
-        assert_eq!(source.context, context.node_id);
+            |p, c| p.model_operations_bounded(c, &bounds, budget.storage()),
+        );
+        assert!(matches!(result, Err(ClauseLoweringError::Stopped(_))));
     }
 
     #[trace("FR-025-AC-11", "TC-036")]
@@ -6305,16 +6297,13 @@ mod postcondition_signature_tests {
             CheckedOperationReadErrorCode::MissingDeclaringNode,
             CheckedOperationReadErrorCode::AmbiguousDeclaringNode,
             CheckedOperationReadErrorCode::UnavailableParameterName,
-            CheckedOperationReadErrorCode::WorkLimit,
         ] {
             let read_context = context.clone();
             let refusal = match read_postcondition_signature(&view, &clause, true, move |_, _| {
-                Ok(Err(filament_contract_model::CheckedOperationReadError {
+                Err(CheckedOperationReadBoundedError::Refused {
                     code,
                     context: read_context,
-                    work: 7,
-                    limit: 65_536,
-                }))
+                })
             }) {
                 Err(refusal) => refusal,
                 Ok(_) => panic!("{code:?} read exposed a signature"),
@@ -6327,10 +6316,13 @@ mod postcondition_signature_tests {
                 panic!("{code:?}: the typed read refusal is retained");
             };
             assert_eq!(node_id, clause);
-            assert_eq!(
-                (source.code, source.context, source.work, source.limit),
-                (code, context.clone(), 7, 65_536)
-            );
+            assert!(matches!(
+                source,
+                CheckedOperationReadBoundedError::Refused {
+                    code: source_code,
+                    context: source_context,
+                } if source_code == code && source_context == context
+            ));
         }
     }
 
@@ -6346,8 +6338,11 @@ mod postcondition_signature_tests {
             .iter()
             .find(|node| node.semantic_form.as_ref() == "object_type")
             .expect("selected object context");
+        let budget = filament_contract_model::NativeJoinBudget::new(65_536, 1_000_000);
+        let bounds =
+            filament_exact::Bounds::new(*budget.bounds().limits(), filament_exact::Cancel::new());
         let operations = package
-            .model_operations(&context.node_id, 65_536)
+            .model_operations_bounded(&context.node_id, &bounds, budget.storage())
             .expect("authentic complete signature");
         let operation = operations
             .operations()

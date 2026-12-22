@@ -395,12 +395,12 @@ pub(super) fn render_collection_operation_with_context(
     if let Some(operation) = &lowered.operation {
         for _ in &operation.spec.identity.fields {
             context
-                .charge(index, form)
+                .poll_cancellation(index, form)
                 .map_err(super::outcome::KaniObligationError::Stopped)?;
         }
         for _ in &operation.spec.identity.parameters {
             context
-                .charge(index, form)
+                .poll_cancellation(index, form)
                 .map_err(super::outcome::KaniObligationError::Stopped)?;
         }
     }

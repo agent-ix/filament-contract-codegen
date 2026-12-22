@@ -415,7 +415,7 @@ pub(super) fn generate_state_frame_role_with_context(
     };
     let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields);
     context
-        .work(index, "plan Kani state frame")
+        .poll_cancellation(index, "plan Kani state frame")
         .map_err(KaniObligationError::Stopped)?;
     let plan = match plan {
         Ok(plan) => plan,
@@ -432,12 +432,12 @@ pub(super) fn generate_state_frame_role_with_context(
     let form = "render Kani state frame";
     for _ in &plan.implementation.fields {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
     }
     let outcome = render_role(request, obligation, plan);
     context
-        .work(index, form)
+        .poll_cancellation(index, form)
         .map_err(KaniObligationError::Stopped)?;
     Ok(outcome)
 }
@@ -1306,7 +1306,7 @@ fn inherited_frame_owner(
 ) -> Result<bool, KaniObligationError> {
     for field in fields.fields() {
         context
-            .work(index, FRAME_OWNER)
+            .poll_cancellation(index, FRAME_OWNER)
             .map_err(KaniObligationError::Stopped)?;
         if field.name() == name {
             return compare_checked_node_ids(

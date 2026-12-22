@@ -3,8 +3,9 @@
 use super::outcome::{KaniObligationError, UnsupportedObligation};
 use filament_codegen_core::core::ir::traversal;
 use filament_contract_model::{
-    CheckedModelOperations, CheckedNativeTraversalBudget, CheckedNodeId, CheckedOperationReadError,
-    CheckedPackageV2, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
+    CheckedModelOperationsBounded, CheckedNativeTraversalBudget, CheckedNodeId,
+    CheckedOperationReadBoundedError, CheckedPackageV2, NativeJoinBudget, NativeJoinLocus,
+    NativeJoinLocusSource,
 };
 use filament_exact::{Bounds, Cancel, Stop};
 
@@ -33,12 +34,16 @@ impl<'a> GenerationContext<'a> {
         CheckedNativeTraversalBudget::new(&self.bounds, self.budget.storage())
     }
 
-    pub(crate) fn charge(&mut self, index: usize, form: &'static str) -> Result<(), Stop> {
-        self.work(index, form)
+    pub(super) fn bounds(&self) -> &Bounds {
+        &self.bounds
     }
 
-    /// Poll the caller's cancellation handle for one unit of generation work.
-    pub(super) fn work(&mut self, _index: usize, _form: &'static str) -> Result<(), Stop> {
+    /// Poll the caller's cancellation handle at a generation boundary.
+    pub(super) fn poll_cancellation(
+        &mut self,
+        _index: usize,
+        _form: &'static str,
+    ) -> Result<(), Stop> {
         traversal::poll(&self.traversal())
     }
 
@@ -48,7 +53,7 @@ impl<'a> GenerationContext<'a> {
         form: &'static str,
         owned_bytes: u128,
     ) -> Result<(), Stop> {
-        self.charge(index, form)?;
+        self.poll_cancellation(index, form)?;
         traversal::admit_bytes(&self.traversal(), owned_bytes)
     }
 
@@ -66,19 +71,11 @@ impl<'a> GenerationContext<'a> {
     /// the read as one charge. Cancellation is checked at both SDK boundaries.
     pub(super) fn model_operations<'p>(
         &mut self,
-        index: usize,
+        _index: usize,
         package: &'p CheckedPackageV2,
         object: &CheckedNodeId,
-    ) -> Result<Result<CheckedModelOperations<'p>, CheckedOperationReadError>, Stop> {
-        let form = "read Kani clause model operations";
-        self.work(index, form)?;
-        let remaining = self
-            .budget
-            .visit_limit()
-            .saturating_sub(self.budget.visits());
-        let census = package.model_operations(object, remaining);
-        self.work(index, form)?;
-        Ok(census)
+    ) -> Result<CheckedModelOperationsBounded<'p>, CheckedOperationReadBoundedError> {
+        package.model_operations_bounded(object, &self.bounds, self.budget.storage())
     }
 
     pub(super) fn render<T>(
@@ -87,10 +84,10 @@ impl<'a> GenerationContext<'a> {
         form: &'static str,
         generate: impl FnOnce() -> Result<T, UnsupportedObligation>,
     ) -> Result<Result<T, UnsupportedObligation>, KaniObligationError> {
-        self.charge(index, form)
+        self.poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         let outcome = generate();
-        self.work(index, form)
+        self.poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         Ok(outcome)
     }

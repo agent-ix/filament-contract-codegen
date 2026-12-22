@@ -1,8 +1,7 @@
 //! Bound operation preservation of one checked context invariant.
 
 use filament_contract_model::{
-    CheckedModelOperation, CheckedModelPopulationCatalogError,
-    CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
+    CheckedModelOperation, CheckedModelPopulationCatalogBoundedError, CheckedNodeId,
     CheckedOccurrence,
 };
 use filament_exact::Stop;
@@ -45,6 +44,17 @@ pub(super) struct Preservation {
     playback_inputs: Vec<InvariantPreservationInput>,
 }
 
+enum PreservationLoweringError {
+    Stopped(Stop),
+    Unsupported(UnsupportedObligation),
+}
+
+impl From<UnsupportedObligation> for PreservationLoweringError {
+    fn from(value: UnsupportedObligation) -> Self {
+        Self::Unsupported(value)
+    }
+}
+
 impl LoweredV2Clause {
     #[implements("FR-015-AC-178", "FR-015-AC-179", "FR-196-AC-8")]
     pub(in crate::kani::generate) fn preserve_operation(
@@ -60,9 +70,15 @@ impl LoweredV2Clause {
         context
             .index_entry(index, form, self.oracle.source.len() as u128)
             .map_err(KaniObligationError::Stopped)?;
-        let generated = lower(self, view, operation, entry, clauses, context, index);
+        let generated = match lower(self, view, operation, entry, clauses, context, index) {
+            Ok(generated) => Ok(generated),
+            Err(PreservationLoweringError::Stopped(stop)) => {
+                return Err(KaniObligationError::Stopped(stop));
+            }
+            Err(PreservationLoweringError::Unsupported(refusal)) => Err(refusal),
+        };
         context
-            .work(index, form)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         Ok(generated)
     }
@@ -76,7 +92,7 @@ fn lower(
     clauses: PreservationClauses<'_>,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<LoweredV2Clause, UnsupportedObligation> {
+) -> Result<LoweredV2Clause, PreservationLoweringError> {
     let package = view.package();
     let refuse = |node_id: &CheckedNodeId| UnsupportedObligation::InvariantOperationPredicate {
         operation: operation.name().to_owned(),
@@ -448,7 +464,7 @@ fn another_object_may_exist(
     operation: &str,
     context: &mut GenerationContext<'_>,
     index: usize,
-) -> Result<bool, UnsupportedObligation> {
+) -> Result<bool, PreservationLoweringError> {
     let refuse = |population: String| UnsupportedObligation::InvariantConstraintPopulation {
         operation: operation.to_owned(),
         node_id: constraint.clone(),
@@ -461,8 +477,8 @@ fn another_object_may_exist(
     let mut selected = None;
     for row in &mut rows {
         context
-            .work(index, "census state-constraint populations")
-            .map_err(|_| refuse("constraint population census".to_owned()))?;
+            .poll_cancellation(index, "census state-constraint populations")
+            .map_err(PreservationLoweringError::Stopped)?;
         if &row.clause == constraint && &row.occurrence == occurrence {
             if selected.is_some() {
                 return Err(refuse("duplicate constraint population census".to_owned()));
@@ -477,8 +493,8 @@ fn another_object_may_exist(
     let mut total = 0u8;
     for domain in &census.domains {
         context
-            .work(index, "sum state-constraint populations")
-            .map_err(|_| refuse(domain.population.to_string()))?;
+            .poll_cancellation(index, "sum state-constraint populations")
+            .map_err(PreservationLoweringError::Stopped)?;
         match domain.maximum.as_deref() {
             None => return Ok(true),
             Some(value) => {
@@ -494,59 +510,21 @@ fn another_object_may_exist(
     }
 
     // The census cannot decide below two unless every catalog population is represented. The
-    // existing catalog reader returns no partial value, so fund each bounded attempt in the
-    // caller's shared ledger before invoking it, doubling the exact limits until it completes.
-    let mut work_limit = 1_u64;
-    let mut entry_limit = 1_u64;
-    let catalog = loop {
-        let retained_bytes = catalog_storage_bound(work_limit, entry_limit);
-        context
-            .work(index, "read selected-model population catalog")
-            .map_err(|_| refuse("selected model population catalog".to_owned()))?;
-        context
-            .index_entry(
-                index,
-                "read selected-model population catalog",
-                retained_bytes,
-            )
-            .map_err(|_| refuse("selected model population catalog".to_owned()))?;
-        match package.selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
-            work: work_limit,
-            entries: entry_limit,
-        }) {
-            Ok(catalog) => break catalog,
-            Err(CheckedModelPopulationCatalogError::Limit { kind, locus, .. }) => {
-                let next_work = (work_limit.saturating_mul(2)).min(16_384);
-                let next_entries = (entry_limit.saturating_mul(2)).min(8_192);
-                let can_grow = match kind {
-                    CheckedModelPopulationCatalogLimitKind::Work => next_work > work_limit,
-                    CheckedModelPopulationCatalogLimitKind::Entries => next_entries > entry_limit,
-                };
-                if !can_grow {
-                    return Err(refuse(
-                        locus.population.unwrap_or(locus.model_identity).to_owned(),
-                    ));
-                }
-                work_limit = next_work;
-                entry_limit = next_entries;
+    // IR owner reads the complete catalog under this request's shared bounds and storage budget.
+    let catalog = package
+        .selected_model_population_catalog_bounded(context.bounds(), context.budget.storage())
+        .map_err(|error| match error {
+            CheckedModelPopulationCatalogBoundedError::Stopped(stop) => {
+                PreservationLoweringError::Stopped(stop)
             }
-            Err(error) => {
-                let population = match error {
-                    CheckedModelPopulationCatalogError::MissingMembers { locus }
-                    | CheckedModelPopulationCatalogError::UnresolvedMember { locus, .. } => {
-                        locus.population.unwrap_or(locus.model_identity).to_owned()
-                    }
-                    CheckedModelPopulationCatalogError::MissingRoot { model_identity } => {
-                        model_identity.to_owned()
-                    }
-                    CheckedModelPopulationCatalogError::Limit { .. } => {
-                        unreachable!("catalog limits are handled by the retry branch")
-                    }
-                };
-                return Err(refuse(population));
+            CheckedModelPopulationCatalogBoundedError::MissingRoot { model_identity } => {
+                refuse(model_identity.to_owned()).into()
             }
-        }
-    };
+            CheckedModelPopulationCatalogBoundedError::MissingMembers { locus }
+            | CheckedModelPopulationCatalogBoundedError::UnresolvedMember { locus, .. } => {
+                refuse(locus.population.unwrap_or(locus.model_identity).to_owned()).into()
+            }
+        })?;
 
     let mut domain_index = 0;
     for root in catalog.roots() {
@@ -555,8 +533,8 @@ fn another_object_may_exist(
             let mut covered = false;
             while let Some(domain) = census.domains.get(domain_index) {
                 context
-                    .work(index, "match state-constraint census population")
-                    .map_err(|_| refuse(population.original_identity().to_owned()))?;
+                    .poll_cancellation(index, "match state-constraint census population")
+                    .map_err(PreservationLoweringError::Stopped)?;
                 let domain_key = (domain.model.as_ref(), domain.population.as_ref());
                 match domain_key.cmp(&catalog_key) {
                     std::cmp::Ordering::Less => domain_index += 1,
@@ -574,28 +552,6 @@ fn another_object_may_exist(
         }
     }
     Ok(false)
-}
-
-fn catalog_storage_bound(work: u64, entries: u64) -> u128 {
-    let descriptor_bytes = [
-        std::mem::size_of::<filament_contract_model::CheckedSelectedModelPopulations>(),
-        std::mem::size_of::<filament_contract_model::CheckedModelPopulation>(),
-        std::mem::size_of::<filament_contract_model::CheckedModelPopulationMember>(),
-    ]
-    .into_iter()
-    .max()
-    .unwrap_or(0);
-    let work = u128::from(work);
-    let entries = u128::from(entries);
-    // Each of the catalog's descriptor vectors can start at four slots and grow by doubling.
-    // Four slots per charged entry covers the capacity across every nested vector.
-    let descriptors = entries.saturating_mul(4 * descriptor_bytes as u128);
-    // Catalog work pays for both copied identity strings and one key per member. The key's
-    // EffectiveId stores it in a fresh vector, so allow three more slots for each payable key.
-    let key_bytes = std::mem::size_of::<filament_exact::OriginalDeclarationKey>() as u128;
-    let keys = entries.min(work / key_bytes);
-    let spare_keys = keys.saturating_mul(3 * key_bytes);
-    descriptors.saturating_add(work).saturating_add(spare_keys)
 }
 
 fn canonical_population_maximum(value: &str) -> Option<u8> {
@@ -679,15 +635,15 @@ pub(super) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::another_object_may_exist;
+    use super::{another_object_may_exist, PreservationLoweringError};
     use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::{CheckedSelectedModelPopulations, NativeJoinBudget};
+    use filament_contract_model::NativeJoinBudget;
     use filament_exact::Cancel;
     use ix_trace_rs::trace;
 
     #[trace("FR-196-AC-8")]
     #[test]
-    fn singleton_population_catalog_admits_exactly_its_storage() {
+    fn singleton_population_catalog_obeys_storage_bound() {
         let twin = super::super::native_twin::Twin::with_preservation_contract("self.balance >= 0")
             .with_preservation_constraint("self.balance >= 1")
             .without_populations();
@@ -702,10 +658,7 @@ mod tests {
         assert!(census.domains.is_empty());
 
         let cancel = Cancel::new();
-        // One root, no child vectors or copied identity. The initial root vector reserves four
-        // descriptors and the catalog allowance includes one work unit.
-        let catalog_storage = 4 * std::mem::size_of::<CheckedSelectedModelPopulations>() as u64 + 1;
-        for storage_limit in [catalog_storage, catalog_storage - 1] {
+        for storage_limit in [1_000_000, 0] {
             let mut budget = NativeJoinBudget::new(64, storage_limit);
             let mut context = GenerationContext::new(&mut budget, &cancel);
             let result = another_object_may_exist(
@@ -716,10 +669,10 @@ mod tests {
                 &mut context,
                 1,
             );
-            if storage_limit == catalog_storage {
-                assert_eq!(result, Ok(false));
+            if storage_limit > 0 {
+                assert!(matches!(result, Ok(false)));
             } else {
-                assert!(result.is_err());
+                assert!(matches!(result, Err(PreservationLoweringError::Stopped(_))));
             }
         }
     }

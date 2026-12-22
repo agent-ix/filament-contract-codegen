@@ -552,9 +552,9 @@ pub enum UnsupportedObligation {
     V2ClauseOperationRead {
         /// Selected postcondition.
         node_id: CheckedNodeId,
-        /// Original typed census refusal with its code, context, work and limit.
-        #[serde(serialize_with = "constrained::serialize_census")]
-        source: filament_contract_model::CheckedOperationReadError,
+        /// Original bounded census result with its typed refusal or stop cause.
+        #[serde(serialize_with = "constrained::serialize_bounded_census")]
+        source: filament_contract_model::CheckedOperationReadBoundedError,
     },
     /// The clause's anchor or ordered binders disagree with its effective signature.
     V2ClauseSignatureMismatch {
