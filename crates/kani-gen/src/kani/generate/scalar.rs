@@ -1397,7 +1397,7 @@ mod {module} {{\n\
 #[cfg(test)]
 mod tests {
     use filament_contract_model::LiteralKind;
-    use filament_exact::{Cancel, ValueLimits};
+    use filament_exact::Cancel;
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -1407,7 +1407,7 @@ mod tests {
         bound: &CheckedSemanticNodeV2<Body>,
         term: Option<&CheckedTerm>,
     ) -> DerivedDomain {
-        let bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, Cancel::new());
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         super::derive_domain(bound, term, &bounds, &storage).expect("test owner remains available")
     }
@@ -1416,7 +1416,7 @@ mod tests {
         bound: &CheckedSemanticNodeV2<Body>,
         term: Option<&CheckedTerm>,
     ) -> Option<(String, String)> {
-        let bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, Cancel::new());
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         super::unsatisfiable(bound, term, &bounds, &storage).expect("test owner remains available")
     }
@@ -1707,7 +1707,7 @@ mod tests {
                 panic!("the domain does not fit i64, so no reachability is computed")
             }
             Err(ScalarLoweringRefusal::Stopped(stop)) => {
-                panic!("the small test request must admit these scalar bounds: {stop}")
+                panic!("the small test request must admit these scalar bounds: {stop:?}")
             }
             Err(
                 ScalarLoweringRefusal::GuardNotLowered(_)
