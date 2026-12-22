@@ -17,11 +17,11 @@ use filament_contract_model::{
     ContractSourceKeyV1,
 };
 use fsl_replay::{
-    compile_package, parity_obligation, DependencyInput, Domain, DomainKey, DomainKind,
-    EqualityOperator, FiniteBound, InconclusiveCause, Integer, NodeKey, OperandIdentity,
-    ParityBoundRefusal, ProofBound, Refinement, ReplayLimits, ReplayRefusal, ReplayRequest,
-    ReplayTarget, ScalarIdentityMismatch, SourceIdentity, StageLimits, SuppliedLibrary,
-    TerminalValue, VerifiedShadow, VerifiedShadowResult,
+    DependencyInput, Domain, DomainKey, DomainKind, EqualityOperator, FiniteBound,
+    InconclusiveCause, Integer, NodeKey, OperandIdentity, ParityBoundRefusal, PathSegment,
+    ProofBound, Refinement, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayTarget,
+    ScalarIdentityMismatch, SourceIdentity, StageLimits, SuppliedLibrary, TerminalValue,
+    VerifiedShadow, VerifiedShadowResult, compile_package, parity_obligation,
 };
 use ix_trace_rs::trace;
 
@@ -49,6 +49,17 @@ fn key_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
         filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
+}
+
+fn integer_bound(lower: i64, upper: i64) -> FiniteBound {
+    let (bounds, storage) = key_owners();
+    FiniteBound::integer_range(
+        Integer::from(lower),
+        Integer::from(upper),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded integer interval")
 }
 
 fn checked_operation_identity(body: &CheckedTerm) -> Option<&str> {
@@ -151,18 +162,26 @@ fn checked_with_dependencies(
 }
 
 fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::EmittedUnit {
-    compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", "original-eq.native"),
-            package_name: "original-eq".to_owned(),
-            path: "original-eq.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        dependencies,
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let (bounds, storage) = key_owners();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "original-eq.native"),
+                package_name: "original-eq".to_owned(),
+                path: "original-eq.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            dependencies,
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("fixture compiles through public FSL facade")
 }
 
@@ -329,7 +348,7 @@ pub(super) fn parameter_bounds(
                         path: vec![0],
                     },
                     Some(DomainKind::Integer),
-                    FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
+                    integer_bound(0, 9),
                 )
                 .unwrap(),
             ]
@@ -345,7 +364,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
     let package = checked(SOURCE);
     let (node, occurrence) = application(&package, "f");
     let bounds = parameter_bounds(&package, &node, &occurrence);
-    let mut supplied_bounds = bounds.clone();
+    let mut supplied_bounds = parameter_bounds(&package, &node, &occurrence);
     supplied_bounds.push(
         ProofBound::new(
             DomainKey::Population {
@@ -401,7 +420,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
     let report = request.settle_verified(verified).unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.sent().harness_bounds, bounds);
-    assert_eq!(report.sent().limits, ReplayLimits::default());
+    assert_eq!(report.sent().limits, value_limits());
     assert_eq!(report.report().claim(), report.sent());
     let settlement = report.settlement().unwrap();
     assert!(matches!(settlement.result(), VerifiedShadowResult::Tested));
@@ -433,7 +452,7 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
                         path: vec![0],
                     },
                     Some(DomainKind::Integer),
-                    FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
+                    integer_bound(0, 9),
                 )
                 .unwrap()
             })
@@ -771,15 +790,17 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
     let package = checked(SOURCE);
     let (node, occurrence) =
         application_with_operator(&package, "ne_same", "filament.op.structural.ne");
-    let bounds = vec![ProofBound::new(
-        DomainKey::Node {
-            node: node_key(&package, &first_child(&package, &node, &occurrence)),
-            path: vec![0],
-        },
-        Some(DomainKind::Integer),
-        FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
-    )
-    .unwrap()];
+    let bounds = vec![
+        ProofBound::new(
+            DomainKey::Node {
+                node: node_key(&package, &first_child(&package, &node, &occurrence)),
+                path: vec![0],
+            },
+            Some(DomainKind::Integer),
+            integer_bound(0, 9),
+        )
+        .unwrap(),
+    ];
     let mut bounds = bounds;
     bounds.push(
         ProofBound::new(
@@ -816,10 +837,12 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
             panic!("bounds")
         };
         assert_eq!(entries.entries().len(), 1);
-        assert!(entries
-            .entries()
-            .iter()
-            .all(|entry| matches!(entry.domain(), DomainKey::Node { .. })));
+        assert!(
+            entries
+                .entries()
+                .iter()
+                .all(|entry| matches!(entry.domain(), DomainKey::Node { .. }))
+        );
     }
     let report = request
         .settle_verified(VerifiedShadow {
@@ -1132,33 +1155,34 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     let packet = context
         .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the original checked claim supplies a packet");
+    let expected_packet = context
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
+        .expect("the original checked claim supplies an independent packet");
     let request = context
-        .request_from_packet(
-            packet.clone(),
-            &node,
-            &occurrence,
-            EqualityOperator::Equal,
-            &[],
-        )
+        .request_from_packet(packet, &node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the matching packet can build a request");
     assert_eq!(
         request.wire().replay_target.occurrence_key.as_ref(),
-        packet.occurrence_key.as_ref()
+        expected_packet.occurrence_key.as_ref()
     );
-    assert_eq!(request.wire().backend, packet.backend.as_deref().unwrap());
-    let readback = fsl_replay_certificate_check::request::decoder::decode(
-        request.wire().clone(),
-        ReplayLimits::default(),
-    )
-    .expect("the packet-backed request has a typed FSL readback");
+    assert_eq!(
+        request.wire().backend,
+        expected_packet.backend.as_deref().unwrap()
+    );
+    let (wire, _) = request.into_request();
+    let readback =
+        fsl_replay_certificate_check::request::decoder::decode(wire, ReplayLimits::default())
+            .expect("the packet-backed request has a typed FSL readback");
     assert_eq!(
         readback
             .replay_target()
             .and_then(ReplayTarget::occurrence_key),
-        packet.occurrence_key.as_ref()
+        expected_packet.occurrence_key.as_ref()
     );
 
-    let mut wrong_arm = packet.clone();
+    let mut wrong_arm = context
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
+        .expect("the checked claim supplies an independent packet");
     wrong_arm.source = Some(fsl_replay::EnvelopeSource::Witness(
         fsl_replay::Witness::parse("<<<assertion|h|c|>>>").expect("valid fixture witness"),
     ));
@@ -1172,11 +1196,14 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     let mut wrong_subject = context
         .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
+    let (bounds, storage) = key_owners();
     wrong_subject.clause_node = Some(
-        NodeKey::new(
-            "original-eq",
+        NodeKey::construct(
+            "original-eq".to_owned(),
             vec![PathSegment::Text("other".to_owned())],
             0,
+            &bounds,
+            &storage,
         )
         .unwrap(),
     );
@@ -1198,7 +1225,13 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         .expect("the checked claim supplies another packet");
     wrong_occurrence.occurrence_key = Some(fsl_replay::OccurrenceKey::new(
         node_key(&package, &node),
-        fsl_replay::Origin::new(fsl_replay::Role::new("expression"), u64::MAX),
+        fsl_replay::Origin::construct(
+            fsl_replay::Role::construct("expression".to_owned(), &bounds, &storage).unwrap(),
+            u64::MAX,
+            &bounds,
+            &storage,
+        )
+        .unwrap(),
     ));
     assert!(matches!(
         context.request_from_packet(
@@ -1218,7 +1251,8 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         .expect("the checked claim supplies another packet");
     wrong_target.replay_target = fsl_replay::ReplayTargetMembers::function(
         fsl_replay::QualifiedName::new(vec![
-            fsl_replay::Identifier::new("g").expect("valid function name")
+            fsl_replay::Identifier::construct("g".to_owned(), &bounds, &storage)
+                .expect("valid function name"),
         ])
         .expect("valid function selection"),
     );
@@ -1308,30 +1342,37 @@ fn tc_035_original_composite_packets_bind_distinct_real_occurrences() {
         .parity_packet(&node, &second, EqualityOperator::Equal, &[])
         .expect("the second checked occurrence produces a packet");
     assert_ne!(first_packet.occurrence_key, second_packet.occurrence_key);
-    for (packet, occurrence) in [(&first_packet, &first), (&second_packet, &second)] {
+    for occurrence in [&first, &second] {
+        let packet = context
+            .parity_packet(&node, occurrence, EqualityOperator::Equal, &[])
+            .expect("the checked occurrence produces an owned packet");
+        let expected_packet = context
+            .parity_packet(&node, occurrence, EqualityOperator::Equal, &[])
+            .expect("the checked occurrence produces an independent packet");
         let request = context
-            .request_from_packet(
-                packet.clone(),
-                &node,
-                occurrence,
-                EqualityOperator::Equal,
-                &[],
-            )
+            .request_from_packet(packet, &node, occurrence, EqualityOperator::Equal, &[])
             .expect("the matching independently produced packet is accepted");
-        let readback = fsl_replay_certificate_check::request::decoder::decode(
-            request.wire().clone(),
-            ReplayLimits::default(),
-        )
-        .expect("FSL reads the packet-backed occurrence");
+        let (wire, _) = request.into_request();
+        let readback =
+            fsl_replay_certificate_check::request::decoder::decode(wire, ReplayLimits::default())
+                .expect("FSL reads the packet-backed occurrence");
         assert_eq!(
             readback
                 .replay_target()
                 .and_then(ReplayTarget::occurrence_key),
-            packet.occurrence_key.as_ref()
+            expected_packet.occurrence_key.as_ref()
         );
     }
     assert!(matches!(
-        context.request_from_packet(second_packet, &node, &first, EqualityOperator::Equal, &[],),
+        context.request_from_packet(
+            context
+                .parity_packet(&node, &second, EqualityOperator::Equal, &[])
+                .expect("the second occurrence produces an independent packet"),
+            &node,
+            &first,
+            EqualityOperator::Equal,
+            &[],
+        ),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::Occurrence
         ))
@@ -1397,12 +1438,7 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
     let mut bounds = parameter_bounds(&package, &node, &occurrence);
     assert!(bounds.iter().all(|bound| bound.domain() != &key));
     bounds.push(
-        ProofBound::new(
-            key.clone(),
-            Some(DomainKind::Integer),
-            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
-        )
-        .unwrap(),
+        ProofBound::new(key.clone(), Some(DomainKind::Integer), integer_bound(0, 9)).unwrap(),
     );
     let request = context(package.clone(), "f")
         .request(&node, &occurrence, EqualityOperator::Equal, &bounds)
@@ -1458,7 +1494,12 @@ fn duplicate_positional_bound_refuses_without_an_obligation() {
     let package = checked(SOURCE);
     let (node, occurrence) = application(&package, "f");
     let mut bounds = parameter_bounds(&package, &node, &occurrence);
-    bounds.push(bounds[0].clone());
+    bounds.push(
+        parameter_bounds(&package, &node, &occurrence)
+            .into_iter()
+            .next()
+            .expect("one original parameter bound"),
+    );
     assert!(matches!(
         context(package.clone(), "f").request(&node, &occurrence, EqualityOperator::Equal, &bounds),
         Err(CompositeBuildError::Identity(
@@ -1479,18 +1520,26 @@ fn original_imported_context_refuses_before_invocation() {
             identity: "eq-library.native".to_owned(),
             bytes,
         };
-        let compiled = compile_package(fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "eq-library.native"),
-                package_name: "test/eq-library".to_owned(),
-                path: "eq-library.native",
-                bytes: &source.bytes,
-            },
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (bounds, storage) = key_owners();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+        );
+        let compiled = compile_package(
+            fsl_replay::CompileRequest::new(
+                fsl_replay::CompileUnit {
+                    source: SourceIdentity::new("test", "eq-library.native"),
+                    package_name: "test/eq-library".to_owned(),
+                    path: "eq-library.native",
+                    bytes: &source.bytes,
+                },
+                &crate::empty_model_packages(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .unwrap();
         let admitted = match CheckedPackageV2::read(
             compiled.package().bytes(),
