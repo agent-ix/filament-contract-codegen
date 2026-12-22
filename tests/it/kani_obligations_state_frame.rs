@@ -6356,7 +6356,7 @@ fn tc_035_a_changed_envelope_identity_refuses_before_frame_replay() {
         filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
     );
     let role = Role::construct(
-        original.origin().role().as_wire().to_owned(),
+        original.origin().role().as_str().to_owned(),
         &bounds,
         &storage,
     )
