@@ -772,6 +772,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                     cause: filament_exact::CancelCause::Requested
                 }))
             ));
+            assert_eq!(cancelled_exec.stop_record(None).steps, 1);
         }
     }
 
