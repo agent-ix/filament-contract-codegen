@@ -18,10 +18,11 @@ use filament_contract_model::{
 };
 use fsl_replay::{
     DependencyInput, Domain, DomainKey, DomainKind, EqualityOperator, FiniteBound,
-    InconclusiveCause, Integer, NodeKey, OperandIdentity, ParityBoundRefusal, PathSegment,
-    ProofBound, Refinement, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayTarget,
-    ScalarIdentityMismatch, SourceIdentity, StageLimits, SuppliedLibrary, TerminalValue,
-    VerifiedShadow, VerifiedShadowResult, compile_package, parity_obligation,
+    InconclusiveCause, Integer, NodeKey, OperandIdentity, Origin, ParityArgument,
+    ParityBoundRefusal, ParityPreimage, PathSegment, ProofBound, Refinement, ReplayLimits,
+    ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch, SourceIdentity,
+    StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow, VerifiedShadowResult,
+    compile_package, parity_obligation,
 };
 use ix_trace_rs::trace;
 
@@ -413,10 +414,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
     let source_body = request.preimage();
     let (copy_bounds, copy_storage) = key_owners();
     let changed_body = ParityPreimage {
-        node: source_body
-            .node
-            .checked_copy(&copy_bounds, &copy_storage)
-            .unwrap(),
+        node: source_body.node.try_clone().unwrap(),
         occurrence: Origin::construct(
             source_body.occurrence.role().clone(),
             source_body.occurrence.ordinal(),
@@ -430,9 +428,9 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
             .iter()
             .map(|argument| ParityArgument {
                 identity: match &argument.identity {
-                    OperandIdentity::GraphChild(node) => OperandIdentity::GraphChild(
-                        node.checked_copy(&copy_bounds, &copy_storage).unwrap(),
-                    ),
+                    OperandIdentity::GraphChild(node) => {
+                        OperandIdentity::GraphChild(node.try_clone().unwrap())
+                    }
                     OperandIdentity::InlineLiteral => OperandIdentity::InlineLiteral,
                 },
                 domain: match &argument.domain {
