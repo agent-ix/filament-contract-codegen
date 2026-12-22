@@ -5,18 +5,18 @@
 
 use crate::common::proof_ceilings::proof_ceilings;
 use filament_contract_codegen::{
-    decode_scalar_falsification, generate_routed, parse_assertion_playback,
-    routed_contract_lowering_profile, Candidate, ContractDriverResultSelection,
-    ContractRequestPosition, DecodeFailure, GenerationContexts, KaniGenerationContext,
-    KaniScalarObligationHarness, KindOutput, ProviderOrigin, RoutedGenerationItem,
-    ScalarObligationIdentity, ScalarOriginalLimitsError, SCALAR_PLAYBACK_BYTES,
+    Candidate, ContractDriverResultSelection, ContractRequestPosition, DecodeFailure,
+    GenerationContexts, KaniGenerationContext, KaniScalarObligationHarness, KindOutput,
+    ProviderOrigin, RoutedGenerationItem, SCALAR_PLAYBACK_BYTES, ScalarObligationIdentity,
+    ScalarOriginalLimitsError, decode_scalar_falsification, generate_routed,
+    parse_assertion_playback, routed_contract_lowering_profile,
 };
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
     ContractPackageReadResult, ContractPackageWireV1,
 };
-use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
+use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
 use ix_trace_rs::trace;
 
 fn decode_from_transcript(
@@ -87,21 +87,35 @@ pub(super) fn replay_fixture_guarded(
     extra: &str,
     guard: Option<(&str, bool)>,
 ) -> ReplayFixture {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+            "test.scalar_playback",
+        ),
+    );
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v({parameters}): {result} pure {{ {expression} }}\n{extra}"
     );
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", "scalar-playback.native"),
-            package_name: "scalar-playback".to_owned(),
-            path: "scalar-playback.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "scalar-playback.native"),
+                package_name: "scalar-playback".to_owned(),
+                path: "scalar-playback.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -185,7 +199,14 @@ pub(super) fn replay_fixture_guarded(
         });
         roots.push(guard_id.clone());
     }
-    let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+    let lowered = checked
+        .lower(
+            &roots,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            exec.storage().budget(),
+        )
+        .expect("bounded routed package lowering completes");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),
@@ -261,19 +282,33 @@ pub(super) fn replay_fixture_guarded(
 /// A routed Boolean `Implies` scalar harness: routed generation binds its artifact package like
 /// any scalar harness, but the family has no operator-parity route.
 pub(super) fn routed_implies_fixture() -> ReplayFixture {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+            "test.scalar_playback.implies",
+        ),
+    );
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v(p: Boolean, q: Boolean): Boolean pure { p implies q }\n".to_owned();
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", "scalar-playback.native"),
-            package_name: "scalar-playback".to_owned(),
-            path: "scalar-playback.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "scalar-playback.native"),
+                package_name: "scalar-playback".to_owned(),
+                path: "scalar-playback.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the authored source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -312,10 +347,14 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
         node_id: node_id.clone(),
         result_selection: selection.clone(),
     }];
-    let lowered = checked.lower(
-        std::slice::from_ref(&node_id),
-        &routed_contract_lowering_profile(),
-    );
+    let lowered = checked
+        .lower(
+            std::slice::from_ref(&node_id),
+            &routed_contract_lowering_profile(),
+            &bounds,
+            exec.storage().budget(),
+        )
+        .expect("bounded routed implication lowering completes");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),
@@ -767,14 +806,18 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
             value_occurrences: u64::MAX,
         }
     );
-    assert!(harness
-        .rust
-        .contents
-        .contains("let bounds = rt::Bounds::new(rt::ValueLimits {"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("rt::StorageBudget::new(rt::StorageClass::Workspace,"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("let bounds = rt::Bounds::new(rt::ValueLimits {")
+    );
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("rt::StorageBudget::new(rt::StorageClass::Workspace,")
+    );
     assert_eq!(
         harness
             .identity
@@ -784,10 +827,12 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
             .collect::<Vec<_>>(),
         [(0, 9), (1, 1)]
     );
-    assert!(harness
-        .rust
-        .contents
-        .contains("exact >= i128::from(0_i64) && exact <= i128::from(10_i64)"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("exact >= i128::from(0_i64) && exact <= i128::from(10_i64)")
+    );
 }
 
 #[trace("FR-032-AC-3")]
