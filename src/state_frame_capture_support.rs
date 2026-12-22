@@ -13,6 +13,6 @@ mod recipe;
 mod subject;
 
 pub use recipe::{
-    compiled_source, forbidden_harness, forbidden_pair, permitted_pair, playback_state,
-    subject_source, NativeFrameCaptureError, NativeFramePair,
+    NativeFrameCaptureError, NativeFramePair, compiled_source, forbidden_harness, forbidden_pair,
+    permitted_pair, playback_state, subject_source,
 };

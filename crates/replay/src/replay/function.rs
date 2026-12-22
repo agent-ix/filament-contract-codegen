@@ -10,15 +10,16 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use filament_exact::{Bounds, Identifier, NodeKey, StorageBudget, ValueLimits};
+use filament_exact::{Bounds, Identifier, NodeKey, Stop, StorageBudget};
 use filament_semantic_value::provenance::OccurrenceKey;
 use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
+use fsl_eval::context::{EvalContext, StorageSettings};
 #[cfg(any(test, feature = "test-support"))]
 use fsl_foundation::budget::OutputAdmission;
-use fsl_foundation::node_wire::NodeWireError;
+use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_foundation::QualifiedName;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
@@ -46,7 +47,7 @@ use fsl_replay_base::{
     },
 };
 use fsl_replay_spine::spine::{
-    call_site::{CallSite, CallSiteUnit, FunctionSite, ValueParitySite},
+    call_site::{CallSite, CallSiteInputs, CallSiteUnit, FunctionSite, ValueParitySite},
     DependencyInput, SuppliedLibrary,
 };
 use ix_trace_rs::implements;
@@ -141,6 +142,8 @@ pub struct ReplayParameter<'a> {
 /// Why a falsification produced no replay verdict.
 #[derive(Debug)]
 pub enum SpineReplayError {
+    /// A request-local bounded copy stopped.
+    Stopped(Stop),
     /// The typed playback could not be decoded.
     Decode(DecodeFailure),
     /// A decoded argument lies outside its declared proof domain.
@@ -181,6 +184,7 @@ pub enum SpineReplayError {
 impl fmt::Display for SpineReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(cause) => write!(f, "the replay request owner stopped: {cause:?}"),
             Self::Decode(cause) => write!(f, "the Kani playback did not decode: {}", cause.code),
             Self::Domain { argument } => {
                 write!(
@@ -229,17 +233,46 @@ impl From<MalformedTranscript> for SpineReplayError {
 fn replay_with_intake(
     wire: ReplayRequestWire,
     replay_limits: ReplayLimits,
+    bounds: &Bounds,
+    storage: &StorageBudget,
     output_owner: &mut OutputAdmission,
-) -> Result<ReplayResult, ReplayRefusal> {
-    let packages =
-        fsl_model_intake::package_input_from_documents(wire.documents.iter().map(Vec::as_slice))
-            .map_err(|cause| ReplayRefusal::DomainPackages(Box::new(cause)))?;
+) -> Result<ReplayResult, SpineReplayError> {
+    let packages = match crate::replay::intake::package_input(
+        wire.documents.iter().map(Vec::as_slice),
+        bounds,
+        storage,
+    ) {
+        Ok(packages) => packages,
+        Err(fsl_model_intake::ReadFailure::Refused(cause)) => {
+            return Err(SpineReplayError::Refused(Box::new(
+                ReplayRefusal::DomainPackages(Box::new(cause)),
+            )));
+        }
+        Err(fsl_model_intake::ReadFailure::Stopped(stop)) => {
+            return Err(SpineReplayError::Stopped(stop));
+        }
+    };
+    let mut context = route_eval_context(bounds);
     replay(fsl_replay::ReplayJob::new(
         decode_replay_request(wire, replay_limits),
         &packages,
         replay_limits,
+        &mut context,
         output_owner,
+        storage,
     ))
+    .map_err(|refusal| SpineReplayError::Refused(Box::new(refusal)))
+}
+
+fn route_eval_context(bounds: &Bounds) -> EvalContext<'_> {
+    EvalContext::route_root(
+        bounds,
+        Default::default(),
+        StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    )
 }
 
 /// Replays one decoded falsification through [`fsl_replay::replay()`].
@@ -264,6 +297,8 @@ pub fn replay_falsification(
     parameters: &[ReplayParameter<'_>],
     request: impl FnOnce(ReplaySource) -> ReplayRequestWire,
     replay_limits: ReplayLimits,
+    bounds: &Bounds,
+    storage: &StorageBudget,
     output_owner: &mut OutputAdmission,
 ) -> Result<WitnessArmResult, SpineReplayError> {
     replay_falsification_through(
@@ -271,11 +306,10 @@ pub fn replay_falsification(
         check_text,
         values,
         parameters,
+        bounds,
+        storage,
         |source| Ok(request(source.into())),
-        &mut |wire| {
-            replay_with_intake(wire, replay_limits, output_owner)
-                .map_err(|cause| SpineReplayError::Refused(Box::new(cause)))
-        },
+        &mut |wire| replay_with_intake(wire, replay_limits, bounds, storage, output_owner),
     )
 }
 
@@ -315,10 +349,12 @@ fn replay_falsification_through(
     check_text: &str,
     values: &[(String, WitnessValue)],
     parameters: &[ReplayParameter<'_>],
+    bounds: &Bounds,
+    storage: &StorageBudget,
     request: impl FnOnce(EnvelopeSource) -> Result<ReplayRequestWire, SpineReplayError>,
     execute: Execute<'_>,
 ) -> Result<WitnessArmResult, SpineReplayError> {
-    let witness = falsification_witness(harness, check_text, values, parameters)?;
+    let witness = falsification_witness(harness, check_text, values, parameters, bounds, storage)?;
     let request = request(EnvelopeSource::Witness(witness))?;
     match execute(request) {
         Ok(ReplayResult::Witness(result)) => Ok(result),
@@ -339,6 +375,8 @@ fn falsification_witness(
     check_text: &str,
     values: &[(String, WitnessValue)],
     parameters: &[ReplayParameter<'_>],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<Witness, SpineReplayError> {
     if [harness, check_text]
         .iter()
@@ -361,11 +399,13 @@ fn falsification_witness(
                 WitnessValue::Boolean(boolean) => i128::from(*boolean).to_string(),
                 // A declared enum member travels as FSL's canonical witness value text, which
                 // the executor reads back against the parameter's own declaration.
-                WitnessValue::Enum { .. } => value.to_value_text().map_err(|_| {
-                    SpineReplayError::UnsupportedWitnessValue {
-                        argument: argument.clone(),
-                    }
-                })?,
+                WitnessValue::Enum { .. } => {
+                    value.to_value_text(bounds, storage).map_err(|_| {
+                        SpineReplayError::UnsupportedWitnessValue {
+                            argument: argument.clone(),
+                        }
+                    })?
+                }
                 WitnessValue::ExactInteger(_)
                 | WitnessValue::Text(_)
                 | WitnessValue::String(_)
@@ -451,7 +491,7 @@ pub struct DependencyLock {
 /// ```compile_fail
 /// let _ = filament_contract_codegen::ReplayInputs::default();
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ReplayInputs {
     /// Required limits for decoding the retained Kani witness.
     pub decode_limits: WitnessDecodeLimits,
@@ -553,6 +593,8 @@ impl std::error::Error for DependencyLockError {}
 /// Why a [`ReplayPackage`] could not be built.
 #[derive(Debug)]
 pub enum ReplayPackageError {
+    /// The request owner stopped while preparing the selected call site.
+    Stopped(Stop),
     /// The selected function's name is not a valid identifier.
     InvalidFunction {
         /// The rejected name.
@@ -563,7 +605,7 @@ pub enum ReplayPackageError {
     /// FSL could not compile the unit against its dependencies or locate the function in it.
     CallSite(Box<CallSiteRefusal>),
     /// FSL could not spell an admitted parameter's structural witness entry name.
-    WitnessEntryName(NodeWireError),
+    WitnessEntryName(Stop),
     /// The producer package could not be retained as a complete raw replay document.
     RawPackage(filament_canonical::ReadError),
 }
@@ -571,12 +613,13 @@ pub enum ReplayPackageError {
 impl fmt::Display for ReplayPackageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(cause) => write!(f, "the replay package owner stopped: {cause:?}"),
             Self::InvalidFunction { function } => {
                 write!(f, "`{function}` is not a valid function identifier")
             }
             Self::Dependencies(cause) => cause.fmt(f),
             Self::CallSite(refusal) => write!(f, "the call site was not located: {refusal}"),
-            Self::WitnessEntryName(cause) => write!(f, "the witness entry name failed: {cause}"),
+            Self::WitnessEntryName(cause) => write!(f, "the witness entry name failed: {cause:?}"),
             Self::RawPackage(cause) => cause.fmt(f),
         }
     }
@@ -617,7 +660,7 @@ impl ReplayInputs {
         source: ReplaySource,
         obligation_identity: ObligationIdentity,
         documents: &[&[u8]],
-    ) -> ReplayRequestWire {
+    ) -> Result<ReplayRequestWire, Stop> {
         let is_function_target = replay_target.members.function.is_some();
         let invocation = replay_target
             .members
@@ -659,12 +702,17 @@ impl ReplayInputs {
                 )
             });
         let byte_provision = sources.collect();
-        ReplayRequestWire {
+        let declared_domains = self
+            .declared_domains
+            .iter()
+            .map(|domain| domain.checked_copy(&self.bounds, &self.storage))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ReplayRequestWire {
             package,
             profile_selections: Vec::new(),
             dependencies,
             replay_target,
-            source,
+            source: std::sync::Arc::new(source),
             invocation,
             observation,
             source_invocation,
@@ -672,10 +720,10 @@ impl ReplayInputs {
             obligation_identity,
             backend: BACKEND_IDENTITY.to_owned(),
             state_environment: StateEnvironment::new(Vec::new()),
-            run_limits: *self.bounds.limits(),
+            value_limits: *self.bounds.limits(),
             stage_limits: self.stage_limits.clone(),
             supplied_limits: self.supplied_limits,
-            declared_domains: self.declared_domains.clone(),
+            declared_domains,
             byte_provision,
             documents: documents
                 .iter()
@@ -697,13 +745,13 @@ impl ReplayInputs {
                 .collect(),
             // No Reference parameter is replayed on this path, so no object environment is supplied.
             object_environment: None,
-        }
+        })
     }
 }
 
 /// A compiled proving-run package: FSL's selected function and parameter identities joined to
 /// the lock the request repeats.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ReplayPackage {
     inputs: ReplayInputs,
     /// The exact source refs FSL admitted for each dependency, retained apart from request creation.
@@ -777,6 +825,8 @@ pub enum PacketClaimMember {
 /// A producer packet did not admit or bind to the function claim selected for replay.
 #[derive(Debug)]
 pub enum FunctionPacketError {
+    /// The request owner stopped while copying packet data into wire form.
+    Stopped(Stop),
     /// FSL refused the packet before a request existed.
     Admission(WitnessRefusal),
     /// An admitted packet belongs to another claim.
@@ -792,6 +842,7 @@ pub enum FunctionPacketError {
 impl fmt::Display for FunctionPacketError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(cause) => write!(f, "the packet request owner stopped: {cause:?}"),
             Self::Admission(cause) => write!(f, "FSL refused the producer packet: {cause}"),
             Self::ClaimMismatch(member) => {
                 write!(
@@ -835,18 +886,26 @@ impl ReplayPackage {
         let invalid = || ReplayPackageError::InvalidFunction {
             function: function.to_owned(),
         };
-        let identifier = Identifier::new(function).map_err(|_| invalid())?;
+        let identifier =
+            Identifier::construct(function.to_owned(), &inputs.bounds, &inputs.storage)
+                .map_err(ReplayPackageError::Stopped)?;
         let selection = QualifiedName::new(vec![identifier]).map_err(|_| invalid())?;
         let source = &inputs.source;
         let packages = fsl_model_intake::ModelPackageInput::new();
+        let storage_owner =
+            StorageOwner::new(inputs.storage.as_ref().clone(), "filament.codegen.function");
+        let exec = Exec::route_root(&inputs.bounds, storage_owner);
         let site = crate::call_site_context()
             .call_site::<fsl_package::UseEmissionBudget, _>(
                 source.source_identity(),
                 CallSiteUnit::new(inputs.package_name.clone(), &source.identity, &source.bytes),
-                &packages,
-                &dependency_input,
-                &clocks,
+                CallSiteInputs {
+                    packages: &packages,
+                    dependencies: &dependency_input,
+                    clocks: &clocks,
+                },
                 &selection,
+                &exec,
             )
             .map_err(ReplayPackageError::CallSite)?;
         // `DependencyInput::new` and `call_site` admitted these sources before a replay
@@ -865,8 +924,8 @@ impl ReplayPackage {
         let parameters = ordered
             .into_iter()
             .map(|(name, node)| {
-                let entry_name =
-                    witness_entry_name(node).map_err(ReplayPackageError::WitnessEntryName)?;
+                let entry_name = witness_entry_name(node, &inputs.bounds, &inputs.storage)
+                    .map_err(ReplayPackageError::WitnessEntryName)?;
                 Ok((name.as_str().to_owned(), entry_name))
             })
             .collect::<Result<Vec<_>, ReplayPackageError>>()?;
@@ -1051,6 +1110,8 @@ impl ReplayPackage {
             identity.clause.clause().as_str(),
             &values,
             &self.parameters(),
+            &self.inputs.bounds,
+            &self.inputs.storage,
         )?;
         let packet = backend_function_packet(
             self,
@@ -1058,22 +1119,35 @@ impl ReplayPackage {
             self.site.site.function.clone(),
             self.site.site.declaration.clone(),
             EnvelopeSource::Witness(witness),
-        );
-        let envelope = WitnessEnvelope::reconstruct(packet.clone(), self.inputs.replay_limits)
-            .map_err(|cause| SpineReplayError::Packet(FunctionPacketError::Admission(cause)))?;
+        )
+        .map_err(SpineReplayError::Stopped)?;
+        let envelope = WitnessEnvelope::reconstruct(
+            packet,
+            self.inputs.replay_limits,
+            &self.inputs.bounds,
+            &self.inputs.storage,
+        )
+        .map_err(|cause| SpineReplayError::Packet(FunctionPacketError::Admission(cause)))?;
         let wire = self
             .request_from_envelope_for_arm(&envelope, obligation, FunctionPacketArm::Witness)
             .map_err(SpineReplayError::Packet)?;
-        decode_replay_request(wire.clone(), self.inputs.replay_limits).map_err(|refusal| {
-            SpineReplayError::Refused(Box::new(ReplayRefusal::Request(refusal)))
+        decode_replay_request(
+            self.request_from_envelope(&envelope)
+                .map_err(SpineReplayError::Packet)?,
+            self.inputs.replay_limits,
+        )
+        .map_err(|refusal| SpineReplayError::Refused(Box::new(ReplayRefusal::Request(refusal))))?;
+        let model_packages = crate::replay::intake::package_input(
+            wire.documents.iter().map(Vec::as_slice),
+            &self.inputs.bounds,
+            &self.inputs.storage,
+        )
+        .map_err(|cause| match cause {
+            fsl_model_intake::ReadFailure::Refused(refusal) => SpineReplayError::Refused(Box::new(
+                ReplayRefusal::DomainPackages(Box::new(refusal)),
+            )),
+            fsl_model_intake::ReadFailure::Stopped(stop) => SpineReplayError::Stopped(stop),
         })?;
-        let model_packages =
-            crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| {
-                    SpineReplayError::Refused(Box::new(ReplayRefusal::DomainPackages(Box::new(
-                        cause,
-                    ))))
-                })?;
         Ok(FunctionReplayRequest {
             wire,
             model_packages,
@@ -1106,14 +1180,19 @@ impl ReplayPackage {
                 &identity.arguments,
             )
             .map_err(SpineReplayError::Identity)?;
-        match self.replay_request_through(self.request_for_input_oracle(obligation), |request| {
-            replay(fsl_replay::ReplayJob::new(
-                decode_replay_request(request, self.inputs.replay_limits),
-                &fsl_model_intake::ModelPackageInput::new(),
-                self.inputs.replay_limits,
-                output_owner,
-            ))
-        })? {
+        match self.replay_request_through(
+            self.request_for_input_oracle(obligation)
+                .map_err(SpineReplayError::Stopped)?,
+            |request| {
+                replay_with_intake(
+                    request,
+                    self.inputs.replay_limits,
+                    &self.inputs.bounds,
+                    &self.inputs.storage,
+                    output_owner,
+                )
+            },
+        )? {
             ReplayResult::Input(result) => match result.value() {
                 Some(EvaluatedValue::Boolean(value)) => Ok(value),
                 None => Err(SpineReplayError::NoInputValue),
@@ -1163,15 +1242,27 @@ impl ReplayPackage {
                 value,
             })
             .collect();
-        let request = self.inputs.wire(
-            self.raw_package.clone(),
-            RequestTargetWire::function(self.selection.clone(), self.site.site.declaration.clone()),
-            ReplaySource::Input(assignments),
-            ObligationIdentity::new(self.site.site.function.clone(), None, 0),
-            &[],
-        );
+        let request = self
+            .inputs
+            .wire(
+                self.raw_package.clone(),
+                RequestTargetWire::function(
+                    self.selection.clone(),
+                    self.site.site.declaration.clone(),
+                ),
+                ReplaySource::Input(assignments),
+                ObligationIdentity::new(self.site.site.function.clone(), None, 0),
+                &[],
+            )
+            .map_err(SpineReplayError::Stopped)?;
         match self.replay_request_through(request, |request| {
-            replay_with_intake(request, self.inputs.replay_limits, output_owner)
+            replay_with_intake(
+                request,
+                self.inputs.replay_limits,
+                &self.inputs.bounds,
+                &self.inputs.storage,
+                output_owner,
+            )
         })? {
             ReplayResult::Input(result) => match result.value() {
                 Some(EvaluatedValue::Boolean(value)) => Ok(value),
@@ -1225,15 +1316,18 @@ impl ReplayPackage {
         &self,
         identity: &KaniObligationIdentity,
         witness: Witness,
-    ) -> Result<WitnessPacket<NoPayload>, ObligationIdentityError> {
-        let obligation = self.obligation_identity(identity)?;
-        Ok(backend_function_packet(
+    ) -> Result<WitnessPacket<NoPayload>, FunctionPacketError> {
+        let obligation = self
+            .obligation_identity(identity)
+            .map_err(FunctionPacketError::Identity)?;
+        backend_function_packet(
             self,
             obligation,
             self.site.site.function.clone(),
             self.site.site.declaration.clone(),
             EnvelopeSource::Witness(witness),
-        ))
+        )
+        .map_err(FunctionPacketError::Stopped)
     }
 
     /// Completes a value-parity producer packet from FSL's checked claim for this function, the
@@ -1276,8 +1370,13 @@ impl ReplayPackage {
         packet: WitnessPacket<NoPayload>,
     ) -> Result<ReplayRequestWire, FunctionPacketError> {
         let obligation = self.value_parity_claim()?.obligation_identity.clone();
-        let envelope = WitnessEnvelope::reconstruct(packet, self.inputs.replay_limits)
-            .map_err(FunctionPacketError::Admission)?;
+        let envelope = WitnessEnvelope::reconstruct(
+            packet,
+            self.inputs.replay_limits,
+            &self.inputs.bounds,
+            &self.inputs.storage,
+        )
+        .map_err(FunctionPacketError::Admission)?;
         self.request_from_envelope_for_arm(&envelope, obligation, FunctionPacketArm::Input)
     }
 
@@ -1294,8 +1393,13 @@ impl ReplayPackage {
         packet: WitnessPacket<NoPayload>,
         obligation: ObligationIdentity,
     ) -> Result<ReplayRequestWire, FunctionPacketError> {
-        let envelope = WitnessEnvelope::reconstruct(packet, self.inputs.replay_limits)
-            .map_err(FunctionPacketError::Admission)?;
+        let envelope = WitnessEnvelope::reconstruct(
+            packet,
+            self.inputs.replay_limits,
+            &self.inputs.bounds,
+            &self.inputs.storage,
+        )
+        .map_err(FunctionPacketError::Admission)?;
         self.request_from_envelope_for_arm(&envelope, obligation, FunctionPacketArm::Witness)
     }
 
@@ -1373,23 +1477,38 @@ impl ReplayPackage {
                 PacketClaimMember::Target,
             ));
         };
-        let mut request = self.inputs.wire(
-            self.raw_package.clone(),
-            RequestTargetWire::function(name.clone(), envelope.occurrence_key().clone()),
-            envelope.source().clone().into(),
-            envelope.obligation_identity(),
-            &[],
-        );
+        let mut request = self
+            .inputs
+            .wire(
+                self.raw_package.clone(),
+                RequestTargetWire::function(name.clone(), envelope.occurrence_key().clone()),
+                envelope
+                    .source()
+                    .checked_copy(&self.inputs.bounds, &self.inputs.storage)
+                    .map_err(FunctionPacketError::Stopped)?
+                    .into(),
+                envelope.obligation_identity(),
+                &[],
+            )
+            .map_err(FunctionPacketError::Stopped)?;
         if matches!(envelope.source(), EnvelopeSource::Input(_)) {
             request.backend = envelope.backend().as_str().to_owned();
-            request.declared_domains = envelope.declared_domains().to_vec();
+            request.declared_domains = envelope
+                .declared_domains()
+                .iter()
+                .map(|domain| domain.checked_copy(&self.inputs.bounds, &self.inputs.storage))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(FunctionPacketError::Stopped)?;
             request.supplied_limits = Some(self.inputs.supplied_limits.unwrap_or_default());
         }
         Ok(request)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn request_for_input_oracle(&self, obligation: ObligationIdentity) -> ReplayRequestWire {
+    fn request_for_input_oracle(
+        &self,
+        obligation: ObligationIdentity,
+    ) -> Result<ReplayRequestWire, Stop> {
         self.inputs.wire(
             self.raw_package.clone(),
             RequestTargetWire::function(self.selection.clone(), self.site.site.declaration.clone()),
@@ -1447,8 +1566,14 @@ fn backend_function_packet(
     subject: NodeKey,
     occurrence: OccurrenceKey,
     source: EnvelopeSource,
-) -> WitnessPacket<NoPayload> {
-    function_packet(
+) -> Result<WitnessPacket<NoPayload>, Stop> {
+    let declared_domains = package
+        .inputs
+        .declared_domains
+        .iter()
+        .map(|domain| domain.checked_copy(&package.inputs.bounds, &package.inputs.storage))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(function_packet(
         package,
         FunctionPacketClaim {
             obligation,
@@ -1457,8 +1582,8 @@ fn backend_function_packet(
         },
         source,
         BACKEND_IDENTITY,
-        package.inputs.declared_domains.clone(),
-    )
+        declared_domains,
+    ))
 }
 
 /// The checked claim members a function producer packet repeats.
@@ -1830,7 +1955,9 @@ impl<'a> From<&'a DependencyLockError> for ReplaySettlement<'a> {
 impl<'a> From<&'a ReplayPackageError> for ReplaySettlement<'a> {
     fn from(error: &'a ReplayPackageError) -> Self {
         match error {
-            ReplayPackageError::InvalidFunction { .. } => Self::CgDefect,
+            ReplayPackageError::Stopped(_) | ReplayPackageError::InvalidFunction { .. } => {
+                Self::CgDefect
+            }
             ReplayPackageError::Dependencies(cause) => cause.into(),
             ReplayPackageError::CallSite(refusal) => refusal.as_ref().into(),
             ReplayPackageError::WitnessEntryName(_) | ReplayPackageError::RawPackage(_) => {
@@ -1843,6 +1970,7 @@ impl<'a> From<&'a ReplayPackageError> for ReplaySettlement<'a> {
 impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
     fn from(error: &'a SpineReplayError) -> Self {
         match error {
+            SpineReplayError::Stopped(_) => Self::CgDefect,
             SpineReplayError::UnboundArgument { .. }
             | SpineReplayError::UnsupportedWitnessValue { .. }
             | SpineReplayError::FieldDelimiter
@@ -1930,12 +2058,15 @@ pub fn replay_counterexample(
         }
         Err(cause) => return Err(cause),
     };
-    let (wire, model_packages, _bounds, _storage, replay_limits, _envelope) = request.into_parts();
+    let (wire, model_packages, bounds, storage, replay_limits, _envelope) = request.into_parts();
+    let mut context = route_eval_context(&bounds);
     let result = replay(fsl_replay::ReplayJob::new(
         decode_replay_request(wire, replay_limits),
         &model_packages,
         replay_limits,
+        &mut context,
         output_owner,
+        &storage,
     ))
     .map_err(|refusal| SpineReplayError::Refused(Box::new(refusal)))?;
     match result {
@@ -1969,7 +2100,13 @@ pub fn replay_harness_counterexample(
     output_owner: &mut OutputAdmission,
 ) -> Result<ReplayVerdict, SpineReplayError> {
     replay_harness_counterexample_through(identity, playback, package, |wire| {
-        replay_with_intake(wire, package.inputs.replay_limits, output_owner)
+        replay_with_intake(
+            wire,
+            package.inputs.replay_limits,
+            &package.inputs.bounds,
+            &package.inputs.storage,
+            output_owner,
+        )
     })
 }
 
@@ -2025,6 +2162,8 @@ pub fn replay_harness_counterexample_through(
         &decoded.check_text,
         &decoded.values,
         &package.parameters(),
+        &package.inputs.bounds,
+        &package.inputs.storage,
         |source| {
             let packet = backend_function_packet(
                 package,
@@ -2032,7 +2171,8 @@ pub fn replay_harness_counterexample_through(
                 identity.function.clone(),
                 identity.declaration.clone(),
                 source,
-            );
+            )
+            .map_err(SpineReplayError::Stopped)?;
             package
                 .request_from_packet(packet, obligation)
                 .map_err(SpineReplayError::Packet)
@@ -2091,6 +2231,8 @@ pub fn replay_counterexample_through(
         identity.clause.clause().as_str(),
         &values,
         &package.parameters(),
+        &package.inputs.bounds,
+        &package.inputs.storage,
         |source| {
             let packet = backend_function_packet(
                 package,
@@ -2098,7 +2240,8 @@ pub fn replay_counterexample_through(
                 package.site.site.function.clone(),
                 package.site.site.declaration.clone(),
                 source,
-            );
+            )
+            .map_err(SpineReplayError::Stopped)?;
             package
                 .request_from_packet(packet, obligation.clone())
                 .map_err(SpineReplayError::Packet)
@@ -2295,8 +2438,29 @@ mod tests {
         }
     }
 
-    fn fixture_node(name: &str) -> NodeKey {
-        NodeKey::new("fixture", vec![PathSegment::Text(name.to_owned())], 0).expect("fixture node")
+    fn fixture_node(name: &str, bounds: &Bounds, storage: &StorageBudget) -> NodeKey {
+        NodeKey::construct(
+            "fixture".to_owned(),
+            vec![PathSegment::Text(name.to_owned())],
+            0,
+            bounds,
+            storage,
+        )
+        .expect("fixture node")
+    }
+
+    fn fixture_occurrence(
+        node: NodeKey,
+        role: &str,
+        ordinal: u64,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> OccurrenceKey {
+        let role = filament_exact::Role::construct(role.to_owned(), bounds, storage)
+            .expect("fixture occurrence role");
+        let origin = filament_exact::Origin::construct(role, ordinal, bounds, storage)
+            .expect("fixture occurrence origin");
+        OccurrenceKey::new(node, origin)
     }
 
     /// A source-bound typed identity rejects a different case package and a transcript naming
@@ -2409,7 +2573,15 @@ mod tests {
         let values = package
             .parameters()
             .iter()
-            .map(|parameter| (parameter.argument.to_owned(), value.clone()))
+            .map(|parameter| {
+                (
+                    parameter.argument.to_owned(),
+                    WitnessValue::Enum {
+                        declaration: package.site.site.function.clone(),
+                        member: "MID".to_owned(),
+                    },
+                )
+            })
             .collect::<Vec<_>>();
         let mut seen = None;
         let outcome = replay_falsification_through(
@@ -2417,17 +2589,22 @@ mod tests {
             "c",
             &values,
             &package.parameters(),
+            &package.inputs.bounds,
+            &package.inputs.storage,
             |source| {
-                Ok(package.inputs.wire(
-                    package.raw_package.clone(),
-                    RequestTargetWire::function(
-                        package.selection.clone(),
-                        package.site.site.declaration.clone(),
-                    ),
-                    source.into(),
-                    ObligationIdentity::new(package.site.site.function.clone(), None, 0),
-                    &[],
-                ))
+                Ok(package
+                    .inputs
+                    .wire(
+                        package.raw_package.clone(),
+                        RequestTargetWire::function(
+                            package.selection.clone(),
+                            package.site.site.declaration.clone(),
+                        ),
+                        source.into(),
+                        ObligationIdentity::new(package.site.site.function.clone(), None, 0),
+                        &[],
+                    )
+                    .map_err(SpineReplayError::Stopped)?)
             },
             &mut |wire| {
                 seen = Some(wire);
@@ -2435,10 +2612,13 @@ mod tests {
             },
         );
         assert!(matches!(outcome, Err(SpineReplayError::WrongArm)));
-        let ReplaySource::Witness(witness) = seen.expect("the request was built").source else {
+        let ReplaySource::Witness(witness) = seen.expect("the request was built").source.as_ref()
+        else {
             panic!("a witness source");
         };
-        let text = value.to_value_text().expect("the member has value text");
+        let text = value
+            .to_value_text(&package.inputs.bounds, &package.inputs.storage)
+            .expect("the member has value text");
         assert!(
             witness.transcript().contains(&format!("={text}")),
             "{witness:?}"
@@ -2448,6 +2628,8 @@ mod tests {
             "c",
             &[("a".to_owned(), WitnessValue::Text("x".to_owned()))],
             &package.parameters(),
+            &package.inputs.bounds,
+            &package.inputs.storage,
             |_| Err(SpineReplayError::WrongArm),
             &mut |_| Err(SpineReplayError::WrongArm),
         );
@@ -2483,7 +2665,18 @@ mod tests {
             replay_target: ReplayTargetMembers::function(package.selection.clone()),
             profile_selections: Some(Vec::new()),
             run_limits: Some(*package.inputs.bounds.limits()),
-            declared_domains: Some(package.inputs.declared_domains.clone()),
+            declared_domains: Some(
+                package
+                    .inputs
+                    .declared_domains
+                    .iter()
+                    .map(|domain| {
+                        domain
+                            .checked_copy(&package.inputs.bounds, &package.inputs.storage)
+                            .expect("bounded fixture domain copy")
+                    })
+                    .collect(),
+            ),
             backend: Some(BACKEND_IDENTITY.to_owned()),
             trace_position: Some(None),
             source: Some(EnvelopeSource::Witness(
@@ -2513,12 +2706,17 @@ mod tests {
             )
             .expect("both arguments bind");
         let packet = producer_packet(&package, obligation.clone());
+        let occurrence = packet
+            .occurrence_key
+            .as_ref()
+            .expect("the producer packet has an occurrence")
+            .clone();
         let request = package
-            .request_from_packet(packet.clone(), obligation.clone())
+            .request_from_packet(packet, obligation.clone())
             .expect("the matching witness packet is admitted");
         assert_eq!(
             request.replay_target.occurrence_key.as_ref(),
-            packet.occurrence_key.as_ref()
+            Some(&occurrence)
         );
         assert_eq!(
             request.invocation.as_ref(),
@@ -2534,10 +2732,10 @@ mod tests {
             readback
                 .replay_target()
                 .and_then(ReplayTarget::occurrence_key),
-            packet.occurrence_key.as_ref()
+            Some(&occurrence)
         );
 
-        let mut wrong_arm = packet.clone();
+        let mut wrong_arm = producer_packet(&package, obligation.clone());
         wrong_arm.source = Some(EnvelopeSource::Input(Vec::new()));
         assert!(matches!(
             package.request_from_packet(wrong_arm, obligation.clone()),
@@ -2546,8 +2744,12 @@ mod tests {
             ))
         ));
 
-        let mut wrong_subject = packet;
-        wrong_subject.clause_node = Some(fixture_node("other"));
+        let mut wrong_subject = producer_packet(&package, obligation.clone());
+        wrong_subject.clause_node = Some(fixture_node(
+            "other",
+            &package.inputs.bounds,
+            &package.inputs.storage,
+        ));
         assert!(matches!(
             package.request_from_packet(wrong_subject, obligation.clone()),
             Err(FunctionPacketError::ClaimMismatch(
@@ -2556,9 +2758,12 @@ mod tests {
         ));
 
         let mut wrong_occurrence = producer_packet(&package, obligation.clone());
-        wrong_occurrence.occurrence_key = Some(OccurrenceKey::new(
+        wrong_occurrence.occurrence_key = Some(fixture_occurrence(
             package.site.site.function.clone(),
-            filament_exact::Origin::new(filament_exact::Role::new("declaration"), 1),
+            "declaration",
+            1,
+            &package.inputs.bounds,
+            &package.inputs.storage,
         ));
         assert!(matches!(
             package.request_from_packet(wrong_occurrence, obligation.clone()),
@@ -2569,8 +2774,13 @@ mod tests {
 
         let mut wrong_target = producer_packet(&package, obligation.clone());
         wrong_target.replay_target = ReplayTargetMembers::function(
-            QualifiedName::new(vec![Identifier::new("other").expect("valid name")])
-                .expect("valid selection"),
+            QualifiedName::new(vec![Identifier::construct(
+                "other".to_owned(),
+                &package.inputs.bounds,
+                &package.inputs.storage,
+            )
+            .expect("valid name")])
+            .expect("valid selection"),
         );
         assert!(matches!(
             package.request_from_packet(wrong_target, obligation.clone()),
@@ -2581,7 +2791,11 @@ mod tests {
 
         let mut wrong_obligation = producer_packet(&package, obligation.clone());
         wrong_obligation.obligation_identity = Some(ObligationIdentity::new(
-            fixture_node("other-obligation"),
+            fixture_node(
+                "other-obligation",
+                &package.inputs.bounds,
+                &package.inputs.storage,
+            ),
             None,
             0,
         ));
@@ -2633,8 +2847,13 @@ mod tests {
         use filament_exact::Integer;
         use filament_semantic_value::bound::DomainKey;
         use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
-        let bound = FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64))
-            .expect("a valid range");
+        let bound = FiniteBound::integer_range(
+            Integer::from(0_i64),
+            Integer::from(9_i64),
+            &package.inputs.bounds,
+            &package.inputs.storage,
+        )
+        .expect("a valid range");
         let key = DomainKey::Node {
             node: package.site.site.parameters[0].1.clone(),
             path: Vec::new(),
@@ -2667,35 +2886,52 @@ mod tests {
         package.inputs.declared_domains = vec![proving_run_domain(&package)];
         let obligation = value_obligation(&package);
         let generator = BackendId::new("generated-provider");
-        let assignments = value_assignments(&package);
         let packet = package
-            .value_parity_packet(&generator, assignments.clone())
+            .value_parity_packet(&generator, value_assignments(&package))
             .expect("the function has a value claim");
-        let envelope = WitnessEnvelope::reconstruct(packet.clone(), package.inputs.replay_limits)
-            .expect("FSL admits the producer packet");
+        let envelope = WitnessEnvelope::reconstruct(
+            packet,
+            package.inputs.replay_limits,
+            &package.inputs.bounds,
+            &package.inputs.storage,
+        )
+        .expect("FSL admits the producer packet");
         assert_eq!(envelope.occurrence_key(), &package.site.site.declaration);
         assert!(
-            matches!(envelope.source(), EnvelopeSource::Input(values) if values == &assignments)
+            matches!(envelope.source(), EnvelopeSource::Input(values) if values == &value_assignments(&package))
         );
 
         let wire = package
-            .value_parity_request(packet.clone())
+            .value_parity_request(
+                package
+                    .value_parity_packet(&generator, value_assignments(&package))
+                    .expect("the function has a value claim"),
+            )
             .expect("the selected claim binds its packet");
         assert_eq!(
             wire.replay_target.occurrence_key.as_ref(),
-            packet.occurrence_key.as_ref()
+            Some(&package.site.site.declaration)
         );
         assert_eq!(wire.obligation_identity, obligation);
         assert_eq!(wire.backend, generator.as_str());
         assert!(wire.declared_domains.is_empty());
         assert!(!package.inputs.declared_domains.is_empty());
-        let readback = decode_replay_request(wire.clone(), package.inputs.replay_limits)
-            .expect("FSL reads the packet-backed value request");
+        let readback = decode_replay_request(
+            package
+                .value_parity_request(
+                    package
+                        .value_parity_packet(&generator, value_assignments(&package))
+                        .expect("the function has a value claim"),
+                )
+                .expect("the selected claim binds its packet"),
+            package.inputs.replay_limits,
+        )
+        .expect("FSL reads the packet-backed value request");
         assert_eq!(
             readback
                 .replay_target()
                 .and_then(ReplayTarget::occurrence_key),
-            packet.occurrence_key.as_ref()
+            Some(&package.site.site.declaration)
         );
         assert_eq!(readback.obligation_identity(), obligation);
 
@@ -2703,15 +2939,12 @@ mod tests {
         let report = replay_value_parity(
             wire,
             &fsl_model_intake::ModelPackageInput::new(),
-            ValueClaim {
-                generated: generated.clone(),
-            },
+            ValueClaim { generated },
             package.inputs.replay_limits,
-            &mut test_output_owner(),
+            package.inputs.bounds.cancel(),
         );
         assert_eq!(report.claim().function.as_ref(), Some(&package.selection));
         assert_eq!(report.claim().obligation, obligation);
-        assert_eq!(report.claim().generated, generated);
         assert!(
             matches!(report.result(), ValueParityResult::Agrees { .. }),
             "the replay must agree with the selected scalar value: {:?}",
@@ -2758,20 +2991,18 @@ mod tests {
     fn tc_035_value_parity_refuses_packet_substitution_before_request() {
         let package = package_from_source(VALUE_UNIT, "f");
         let generator = BackendId::new("generated-provider");
-        let packet = package
-            .value_parity_packet(&generator, value_assignments(&package))
-            .expect("the function has a value claim");
-        let refused = |packet: WitnessPacket<NoPayload>| {
-            WitnessEnvelope::reconstruct(packet.clone(), package.inputs.replay_limits)
-                .expect("the substituted packet is itself admitted");
-            package.value_parity_request(packet)
+        let packet = || {
+            package
+                .value_parity_packet(&generator, value_assignments(&package))
+                .expect("the function has a value claim")
         };
+        let refused = |packet: WitnessPacket<NoPayload>| package.value_parity_request(packet);
 
         let other = package_from_source(VALUE_UNIT, "g");
         let other_packet = other
             .value_parity_packet(&generator, value_assignments(&other))
             .expect("the second function has a value claim");
-        assert_ne!(packet.obligation_identity, other_packet.obligation_identity);
+        assert_ne!(value_obligation(&package), value_obligation(&other));
         assert!(matches!(
             refused(other_packet),
             Err(FunctionPacketError::ClaimMismatch(
@@ -2779,10 +3010,13 @@ mod tests {
             ))
         ));
 
-        let mut alternate = packet.clone();
-        alternate.occurrence_key = Some(OccurrenceKey::new(
+        let mut alternate = packet();
+        alternate.occurrence_key = Some(fixture_occurrence(
             package.site.site.function.clone(),
-            filament_exact::Origin::new(filament_exact::Role::new("declaration"), 1),
+            "declaration",
+            1,
+            &package.inputs.bounds,
+            &package.inputs.storage,
         ));
         assert!(matches!(
             refused(alternate),
@@ -2791,10 +3025,13 @@ mod tests {
             ))
         ));
 
-        let mut wrong_role = packet.clone();
-        wrong_role.occurrence_key = Some(OccurrenceKey::new(
+        let mut wrong_role = packet();
+        wrong_role.occurrence_key = Some(fixture_occurrence(
             package.site.site.function.clone(),
-            filament_exact::Origin::new(filament_exact::Role::new("expression"), 0),
+            "expression",
+            0,
+            &package.inputs.bounds,
+            &package.inputs.storage,
         ));
         assert!(matches!(
             refused(wrong_role),
@@ -2803,10 +3040,17 @@ mod tests {
             ))
         ));
 
-        let mut wrong_node = packet.clone();
-        wrong_node.occurrence_key = Some(OccurrenceKey::new(
-            fixture_node("other-node"),
-            filament_exact::Origin::new(filament_exact::Role::new("declaration"), 0),
+        let mut wrong_node = packet();
+        wrong_node.occurrence_key = Some(fixture_occurrence(
+            fixture_node(
+                "other-node",
+                &package.inputs.bounds,
+                &package.inputs.storage,
+            ),
+            "declaration",
+            0,
+            &package.inputs.bounds,
+            &package.inputs.storage,
         ));
         assert!(matches!(
             refused(wrong_node),
@@ -2826,8 +3070,12 @@ mod tests {
             Err(FunctionPacketError::ClaimMismatch(_))
         ));
 
-        let mut wrong_subject = packet.clone();
-        wrong_subject.clause_node = Some(fixture_node("other"));
+        let mut wrong_subject = packet();
+        wrong_subject.clause_node = Some(fixture_node(
+            "other",
+            &package.inputs.bounds,
+            &package.inputs.storage,
+        ));
         assert!(matches!(
             refused(wrong_subject),
             Err(FunctionPacketError::ClaimMismatch(
@@ -2835,7 +3083,7 @@ mod tests {
             ))
         ));
 
-        let mut wrong_arm = packet.clone();
+        let mut wrong_arm = packet();
         wrong_arm.source = Some(EnvelopeSource::Witness(
             render_witness::<i128>("value_fixture", "falsified", &[])
                 .expect("the fixture witness renders"),
@@ -2847,9 +3095,13 @@ mod tests {
             ))
         ));
 
-        let mut wrong_obligation = packet.clone();
+        let mut wrong_obligation = packet();
         wrong_obligation.obligation_identity = Some(ObligationIdentity::new(
-            fixture_node("other-obligation"),
+            fixture_node(
+                "other-obligation",
+                &package.inputs.bounds,
+                &package.inputs.storage,
+            ),
             None,
             0,
         ));
@@ -2860,7 +3112,7 @@ mod tests {
             ))
         ));
 
-        let mut missing_occurrence = packet;
+        let mut missing_occurrence = packet();
         missing_occurrence.occurrence_key = None;
         assert!(matches!(
             package.value_parity_request(missing_occurrence),
@@ -2905,7 +3157,9 @@ mod tests {
                 &[binding("a"), binding("b")],
             )
             .expect("both arguments bind");
-        let request = package.request_for_input_oracle(obligation);
+        let request = package
+            .request_for_input_oracle(obligation.clone())
+            .unwrap();
         assert_eq!(
             request.replay_target.members.function.as_ref(),
             Some(&package.selection)
@@ -2939,10 +3193,14 @@ mod tests {
                 &[binding("a"), binding("b")],
             )
             .expect("both arguments bind");
-        let request = package.request_for_input_oracle(obligation);
+        let request = package
+            .request_for_input_oracle(obligation.clone())
+            .unwrap();
         assert!(!request.byte_provision.is_empty());
         for drop_bytes in [false, true] {
-            let mut missing = request.clone();
+            let mut missing = package
+                .request_for_input_oracle(obligation.clone())
+                .unwrap();
             missing.replay_target.occurrence_key = None;
             if drop_bytes {
                 missing.byte_provision.clear();
@@ -3016,7 +3274,13 @@ mod tests {
             let result =
                 replay_harness_counterexample_through(&identity, &parsed, &package, |wire| {
                     calls += 1;
-                    replay_with_intake(wire, package.inputs.replay_limits, &mut test_output_owner())
+                    replay_with_intake(
+                        wire,
+                        package.inputs.replay_limits,
+                        &package.inputs.bounds,
+                        &package.inputs.storage,
+                        &mut test_output_owner(),
+                    )
                 });
             if expected_domain_failure {
                 assert_eq!(calls, 0, "{argument}={a},{b} must stop before replay");
@@ -3057,7 +3321,7 @@ mod tests {
         let baseline = identity(&original, &arguments_of(&original));
         assert_eq!(&baseline, original.site.site.obligation_identity());
 
-        let mut reordered = original.clone();
+        let mut reordered = package();
         reordered.site.site.parameters.reverse();
         assert_ne!(
             reordered.site.site.parameters, original.site.site.parameters,

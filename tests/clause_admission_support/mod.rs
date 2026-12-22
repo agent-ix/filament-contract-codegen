@@ -8,8 +8,8 @@ use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult,
 };
-use fsl_replay::{ClauseName, DependencyInput, Identifier, SourceIdentity, call_site};
-use serde_json::{Value, json};
+use fsl_replay::{call_site, ClauseName, DependencyInput, Identifier, SourceIdentity};
+use serde_json::{json, Value};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";

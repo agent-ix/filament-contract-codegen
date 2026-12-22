@@ -81,7 +81,7 @@ pub struct GraphReplayAddress {
 }
 
 /// Everything one graph replay needs beyond the proved unit.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct GraphReplayInputs<'a> {
     /// The proving run's lock.
     pub run: ReplayInputs,
@@ -442,8 +442,17 @@ impl StateClauseReplay {
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
         let model_packages = crate::replay::intake::package_input(
             packages.iter().map(|package| package.bytes.as_slice()),
+            &run.bounds,
+            &run.storage,
         )
-        .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
+        .map_err(|failure| match failure {
+            fsl_semantics::model::intake::ReadFailure::Refused(cause) => {
+                StateClauseReplayError::ModelIntake(Box::new(cause))
+            }
+            fsl_semantics::model::intake::ReadFailure::Stopped(stop) => {
+                StateClauseReplayError::Stopped(stop)
+            }
+        })?;
         let located = crate::call_site_context()
             .call_site::<fsl_package::UseEmissionBudget, _>(
                 run.source.source_identity(),
@@ -452,10 +461,13 @@ impl StateClauseReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                &model_packages,
-                &dependencies,
-                &clocks,
+                super::CallSiteInputs {
+                    packages: &model_packages,
+                    dependencies: &dependencies,
+                    clocks: &clocks,
+                },
                 &clause,
+                &super::request_exec(&run.bounds, &run.storage),
             )
             .map_err(StateClauseReplayError::CallSite)?;
         let raw_package = ReplayPackage::read(&located.package, u64::MAX)
@@ -463,7 +475,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
+            .and_then(|id| fsl_package::wire_id::structural_key(id, &run.bounds, &run.storage).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -597,13 +609,15 @@ impl StateClauseReplay {
             .chain(std::iter::once(snapshot.bytes.as_slice()))
             .collect::<Vec<_>>();
         ensure_unique_documents(&documents)?;
-        let wire = run.wire(
-            raw_package,
-            RequestTargetWire::state_clause(selected.clone()),
-            ReplaySource::Witness(transcript.clone()),
-            obligation_identity.clone(),
-            &documents,
-        );
+        let wire = run
+            .wire(
+                raw_package,
+                RequestTargetWire::state_clause(selected.clone()),
+                ReplaySource::Witness(transcript.clone()),
+                obligation_identity.clone(),
+                &documents,
+            )
+            .map_err(StateClauseReplayError::Stopped)?;
         let packet = WitnessPacket {
             obligation_identity: Some(obligation_identity),
             occurrence_key: Some(site.occurrence),
@@ -621,6 +635,8 @@ impl StateClauseReplay {
             wire,
             model_packages,
             packet,
+            bounds: std::sync::Arc::clone(&run.bounds),
+            storage: std::sync::Arc::clone(&run.storage),
             replay_limits: run.replay_limits,
         })
     }

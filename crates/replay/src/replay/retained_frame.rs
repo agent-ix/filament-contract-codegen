@@ -1,6 +1,6 @@
 //! Admission of an independently selected retained frame request/envelope pair.
 
-use filament_exact::{Cancel, CancelCause, ValueLimits};
+use filament_exact::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
 use fsl_foundation::{Setting, SettingLimits};
 use fsl_model_intake::ModelPackageInput;
 #[cfg(any(test, feature = "test-support"))]
@@ -142,9 +142,11 @@ pub fn prepare_retained_frame(
     cancel: &Cancel,
 ) -> Result<RetainedFrameReplayRequest, RetainedFrameReplayError> {
     poll(cancel)?;
+    let bounds = Bounds::new(caller.value, cancel.clone());
+    let storage = StorageBudget::new(StorageClass::Workspace, caller.replay.input_bytes);
     let prepared = prepare_frame_replay_selection(&request, caller, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Preparation(Box::new(refusal)))?;
-    let envelope = WitnessEnvelope::reconstruct(packet, caller.replay)
+    let envelope = WitnessEnvelope::reconstruct(packet, caller.replay, &bounds, &storage)
         .map_err(RetainedFrameReplayError::Envelope)?;
     compare_pair(prepared.request(), &envelope, prepared.site(), cancel)?;
     admit_budgets(prepared.request(), caller, cancel)?;
@@ -173,7 +175,7 @@ pub fn replay_retained_frame(
     poll(cancel)?;
     #[cfg(test)]
     tests::record_dispatch();
-    fsl_replay::replay_frame(request, &models, &envelope, limits)
+    fsl_replay::replay_frame(request, &models, &envelope, limits, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
 }
 
@@ -292,7 +294,7 @@ fn compare_metadata_values(
 ) -> Result<(), RetainedFrameReplayError> {
     use RetainedFrameMember as M;
     poll(cancel)?;
-    same(value_limits == request.run_limits, M::ValueLimits)?;
+    same(value_limits == request.value_limits, M::ValueLimits)?;
     same(backend == request.backend, M::Backend)?;
     same_rows(
         &request.profile_selections,
@@ -301,7 +303,7 @@ fn compare_metadata_values(
         cancel,
     )?;
     same_rows(&request.declared_domains, Some(domains), M::Domains, cancel)?;
-    match (&request.source, source) {
+    match (request.source.as_ref(), source) {
         (ReplaySource::Witness(left), EnvelopeSource::Witness(right)) => {
             same(left.transcript() == right.transcript(), M::Source)?;
         }
@@ -348,15 +350,10 @@ fn admit_budgets(
             .ok_or_else(|| RetainedFrameReplayError::Setting(name.clone()))?;
         budget(name, *requested, granted)?;
     }
-    for (setting, requested) in request.run_limits.bounds() {
-        poll(cancel)?;
-        let granted = caller
-            .value
-            .bounds()
-            .iter()
-            .find_map(|(key, value)| (*key == setting).then_some(*value))
-            .ok_or_else(|| RetainedFrameReplayError::Setting(setting.name().to_owned()))?;
-        budget(setting.name(), requested, granted)?;
+    if request.value_limits != caller.value {
+        return Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::ValueLimits,
+        ));
     }
     // Native frame execution recompiles with the spine limits and admits observations with
     // the observation limits. Its reader ceiling comes directly from the caller.

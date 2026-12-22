@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Authentic record and tuple sources compiled only through the public replay root.
 use fsl_replay::{
-    AdmittedContext, CompileUnit, DependencyInput, EmittedUnit, ReplayLimits, SourceIdentity,
-    StageLimits, SuppliedLibrary, compile_admitted,
+    compile_admitted, AdmittedContext, CompileUnit, DependencyInput, EmittedUnit, ReplayLimits,
+    SourceIdentity, StageLimits, SuppliedLibrary,
 };
 
 pub const SOURCE: &str = r#"language "ix:native" edition "1-draft";

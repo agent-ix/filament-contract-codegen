@@ -6,8 +6,9 @@ use ix_trace_rs::trace;
 #[trace("TC-006", "FR-004-AC-10", "FR-011-AC-18")]
 fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
     use filament_contract_codegen::{
+        run_live_v2_numeric_coverage as run_live_v2_numeric_coverage_bounded,
         LiveBoundCoverageError, LiveBoundCoverageLimits, Population, V2NumericPolicy,
-        V2SelectedClaimKey, run_live_v2_numeric_coverage as run_live_v2_numeric_coverage_bounded,
+        V2SelectedClaimKey,
     };
     fn run_live_v2_numeric_coverage(
         package: &filament_contract_model::CheckedPackageV2,
@@ -28,8 +29,8 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
         )
     }
     use fsl_package::wire_id::WireGraph;
+    use fsl_replay::spine::{write_clause_run_result, ClauseDisposition, RunBinding};
     use fsl_replay::SettlementBasis;
-    use fsl_replay::spine::{ClauseDisposition, RunBinding, write_clause_run_result};
     use fsl_replay::{OccurrenceKey, Origin, Role};
     use fsl_replay_clause::spine::clause::ClauseRunReport;
 

@@ -14,6 +14,7 @@
 //! each seeded defect is falsified for the intended property, and regenerating the frame from a
 //! mutated package turns a green proof red.
 
+use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen as scalar_fixture_types;
 #[path = "../state_frame_support/capture.rs"]
 pub(crate) mod capture_recipe;
@@ -2059,9 +2060,8 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
         limits.values,
     )
     .expect("actual backend playback parses once");
-    let decoded =
-        filament_contract_codegen::decode_v2_clause_falsification(harness, &playback, limits)
-            .expect("actual playback joins the original sealed harness");
+    let decoded = decode_v2_clause_falsification(harness, &playback, limits)
+        .expect("actual playback joins the original sealed harness");
     let [.., (name, fsl_replay::WitnessValue::Integer(amount))] = decoded.as_slice() else {
         panic!("the linked receiver draws followed by the integer parameter: {decoded:?}");
     };
@@ -2146,7 +2146,7 @@ fn kani_concrete_playback_synthetic() {{\n\
             limits.values,
         )
         .expect("synthetic assertion parses once");
-        filament_contract_codegen::decode_v2_clause_falsification(harness, &playback, limits)
+        decode_v2_clause_falsification(harness, &playback, limits)
     };
     for value in [0_i64, 1000] {
         let decoded = decode(value).expect("inclusive endpoint decoded");

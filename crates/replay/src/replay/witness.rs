@@ -184,6 +184,7 @@ pub fn decode_v2_clause_falsification(
     harness: &KaniV2ClauseObligationHarness,
     playback: &Playback<'_>,
     limits: WitnessDecodeLimits,
+    exec: &fsl_foundation::exec::Exec<'_>,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
     let identity = &harness.identity;
     if !harness.has_valid_provenance() {
@@ -261,7 +262,7 @@ pub fn decode_v2_clause_falsification(
             ));
         }
     }
-    clause_arguments::group(identity, decoded)
+    clause_arguments::group(identity, decoded, exec.bounds(), exec.storage().budget())
 }
 
 /// Type a collection precondition's totality counterexample and settle the CG-owned
@@ -278,6 +279,7 @@ pub fn settle_v2_collection_precondition_falsification(
     harness: &KaniV2ClauseObligationHarness,
     playback: &Playback<'_>,
     limits: WitnessDecodeLimits,
+    exec: &fsl_foundation::exec::Exec<'_>,
 ) -> Result<(Vec<(String, WitnessValue)>, ReplaySettlement<'static>), DecodeFailure> {
     if harness.identity.collection_precondition.is_none() {
         return Err(DecodeFailure::new(
@@ -286,7 +288,7 @@ pub fn settle_v2_collection_precondition_falsification(
             harness.identity.module_symbol.as_str(),
         ));
     }
-    let witness = decode_v2_clause_falsification(harness, playback, limits)?;
+    let witness = decode_v2_clause_falsification(harness, playback, limits, exec)?;
     Ok((witness, ReplaySettlement::CgDefect))
 }
 

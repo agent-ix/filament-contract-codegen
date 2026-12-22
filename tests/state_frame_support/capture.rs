@@ -6,9 +6,9 @@ use super::{
     subject,
 };
 use filament_contract_codegen::{
-    generate_state_frame_obligations, parse_assertion_playback, FrameReplay, FrameReplayError,
-    PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity, StateFrameRefusal,
-    StateFrameRequest, WitnessDecodeLimits,
+    FrameReplay, FrameReplayError, PlaybackRefusal, ProofCeilings, StateFrameHarness,
+    StateFrameIdentity, StateFrameRefusal, StateFrameRequest, WitnessDecodeLimits,
+    generate_state_frame_obligations, parse_assertion_playback,
 };
 use ix_trace_rs::implements;
 

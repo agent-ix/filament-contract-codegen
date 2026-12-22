@@ -8,6 +8,7 @@
 
 #![allow(clippy::result_large_err)]
 
+use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
     generate_v2_clause_native_oracle, negotiate_kani_native_obligations, KaniObligationOutcome,
     KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition,

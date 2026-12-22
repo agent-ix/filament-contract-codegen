@@ -10,12 +10,13 @@
 
 use std::{path::PathBuf, time::Instant};
 
+use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
-    decode_v2_clause_falsification, execute_kani_obligation, negotiate_kani_native_obligations,
-    parse_assertion_playback, KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence,
-    KaniExecutionRequest, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
-    KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
-    ObligationKind, ProofCeilings, StateClauseHarness, StateClauseReplay, UnsupportedObligation,
+    execute_kani_obligation, negotiate_kani_native_obligations, parse_assertion_playback,
+    KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation,
+    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ObligationItem, ObligationKind, ProofCeilings, StateClauseHarness,
+    StateClauseReplay, UnsupportedObligation,
 };
 use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;

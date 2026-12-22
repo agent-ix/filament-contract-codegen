@@ -36,7 +36,7 @@ use filament_exact::{
     TextType,
 };
 use filament_semantic_value::declaration::EqualityOperator;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 #[path = "../checked_package_support/rekey.rs"]
 mod rekey;
@@ -3028,12 +3028,10 @@ fn corpus_package_with_expression_operand() -> PackageBuilder {
     alternate["body"]["target_unit_node_id"] = node_ref(&unit_type());
     let mut dependencies = [base_node_ids().dimension, unit_type()];
     dependencies.sort();
-    alternate["dependencies"] = json!(
-        dependencies
-            .iter()
-            .map(|key| node_ref(key))
-            .collect::<Vec<_>>()
-    );
+    alternate["dependencies"] = json!(dependencies
+        .iter()
+        .map(|key| node_ref(key))
+        .collect::<Vec<_>>());
     let alternate_key = "Example/other_pace".to_owned();
     alternate["node_id"] = node_ref(&alternate_key);
     builder.value["semantic_graph"]["nodes"]
@@ -5039,7 +5037,7 @@ pub fn corpus_cohorts() -> Vec<(CheckedPackageV2, Vec<ExactScalarItem>)> {
 
 #[cfg(test)]
 mod bound_tests {
-    use super::{Bound, DEC, INT, PackageBuilder, T_INTEGER, TEXT, aggregate, key};
+    use super::{aggregate, key, Bound, PackageBuilder, DEC, INT, TEXT, T_INTEGER};
     use filament_contract_model::CheckedPackageV2ReadResult;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -5229,11 +5227,9 @@ mod fixture_identity_tests {
         let raw_nodes = raw["semantic_graph"]["nodes"]
             .as_array()
             .expect("raw nodes");
-        assert!(
-            raw_nodes
-                .iter()
-                .any(|node| node["node_id"] == json!(provisional))
-        );
+        assert!(raw_nodes
+            .iter()
+            .any(|node| node["node_id"] == json!(provisional)));
         let dependent = code_id(DEPENDENT);
         let dependent_raw = raw_nodes
             .iter()
@@ -5267,13 +5263,11 @@ mod fixture_identity_tests {
         );
 
         let enum_id = id(&base_node_ids().enum_member);
-        assert!(
-            admitted
-                .resolved_graph()
-                .nodes
-                .iter()
-                .any(|node| node.node_id == enum_id)
-        );
+        assert!(admitted
+            .resolved_graph()
+            .nodes
+            .iter()
+            .any(|node| node.node_id == enum_id));
         assert_eq!(enum_id, id("Example/Phase/OPEN"));
         assert_ne!(enum_id, id("Example/Phase/SHUT"));
 
