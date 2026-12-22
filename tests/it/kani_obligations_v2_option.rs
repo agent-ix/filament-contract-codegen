@@ -208,11 +208,6 @@ pub(super) fn try_linked_harness_with_parameters(
         },
     )
     .unwrap();
-    if let [record] = result.records() {
-        if let ObligationDisposition::Unsupported { reason } = &record.disposition {
-            return Err(reason.clone());
-        }
-    }
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         records,
@@ -221,7 +216,16 @@ pub(super) fn try_linked_harness_with_parameters(
     else {
         panic!("linked request rejected: {:?}", result.records());
     };
-    assert_eq!(v2_clause_harnesses.len(), 1, "{records:?}");
+    let records_debug = format!("{records:?}");
+    if records.len() == 1 {
+        let mut records = records.into_iter();
+        if let Some(record) = records.next() {
+            if let ObligationDisposition::Unsupported { reason } = record.disposition {
+                return Err(reason);
+            }
+        }
+    }
+    assert_eq!(v2_clause_harnesses.len(), 1, "{records_debug}");
     Ok(v2_clause_harnesses.remove(0))
 }
 
@@ -342,12 +346,20 @@ fn fsl_boolean_tuple_projection(
     )
     .expect("the FSL tuple projection fixture parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the tuple projection unit builds");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
     let declarations = fsl_semantics::check::PackageDeclarations::assemble(
         parsed.source().reference().clone(),
         "ir-1683-tuple-projection".to_owned(),
         unit,
         fsl_semantics::model::intake::SelectedModels::default(),
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the tuple projection declarations assemble");
     let graph = declarations
@@ -372,7 +384,11 @@ fn fsl_boolean_tuple_projection(
             filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second)),
         ]
         .into_boxed_slice(),
-    );
+        &bounds,
+        &storage,
+    )
+    .completed()
+    .expect("the checked tuple is admitted");
     let exact_projection = match &tuple_value {
         filament_exact::Value::Composite(tuple) => {
             let [
@@ -390,12 +406,6 @@ fn fsl_boolean_tuple_projection(
         }
         other => panic!("the exact tuple is composite: {other:?}"),
     };
-    let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
     let input = if option_payload {
         filament_exact::OptionValue::construct(
             filament_exact::ValueType::Composite(tuple_type_key),
@@ -411,7 +421,7 @@ fn fsl_boolean_tuple_projection(
     let mut context = evaluation_context(&bounds);
     let evaluated = fsl_eval::value::CheckedPackageEvaluation::call(
         &package,
-        &fsl_foundation::QualifiedName::unqualified("tuple_projection")
+        &fsl_foundation::QualifiedName::unqualified("tuple_projection", &bounds, &storage)
             .expect("the checked function name is valid"),
         vec![input],
         &fsl_semantics::model::object_environment::ObjectEnvironment::default(),
@@ -449,12 +459,20 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
     )
     .expect("the tuple-field parity fixture parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the tuple-field unit builds");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
     let declarations = fsl_semantics::check::PackageDeclarations::assemble(
         parsed.source().reference().clone(),
         "ir-1683-tuple-field-projection".to_owned(),
         unit,
         fsl_semantics::model::intake::SelectedModels::default(),
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the tuple-field declarations assemble");
     let graph = declarations
@@ -484,7 +502,11 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
+            &bounds,
+            &storage,
         )
+        .completed()
+        .expect("the checked tuple is admitted")
     };
     let tuple_value = exact_tuple(values);
     let exact_integer = |value: &filament_exact::Value, position: usize| {
@@ -496,7 +518,7 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
         else {
             panic!("the selected tuple position is an admitted Exact integer")
         };
-        value.clone()
+        value
     };
     let (first, second) = (
         exact_integer(&tuple_value, 0),
@@ -507,14 +529,10 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
     } else {
         first >= second
     };
-    let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
     let mut context = evaluation_context(&bounds);
     let evaluated = fsl_eval::value::CheckedPackageEvaluation::call(
         &package,
-        &fsl_foundation::QualifiedName::unqualified("tuple_field_projection")
+        &fsl_foundation::QualifiedName::unqualified("tuple_field_projection", &bounds, &storage)
             .expect("the checked tuple-field function name is valid"),
         vec![tuple_value],
         &fsl_semantics::model::object_environment::ObjectEnvironment::default(),
@@ -964,9 +982,7 @@ fn tc_068_installed_composite_option_verifies() {
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
-    use filament_contract_codegen::{
-        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
-    };
+    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
     use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
     let harness = composite_harness();
     let scratch = ScratchCrate::new(
@@ -1006,9 +1022,7 @@ fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
 #[trace("FR-054-AC-19", "FR-054-AC-20", "TC-068")]
 #[test]
 fn tc_068_composite_playback_rebuilds_the_option_and_requires_canonical_absence() {
-    use filament_contract_codegen::{
-        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
-    };
+    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
     use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
     let harness = composite_harness();
     let identity = &harness.identity;
@@ -1278,9 +1292,7 @@ fn tc_068_qualified_primitive_tuple_option_links_with_canonical_abi_members() {
 #[trace("FR-054-AC-19", "FR-054-AC-20", "FR-054-AC-24", "TC-068")]
 #[test]
 fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_absence() {
-    use filament_contract_codegen::{
-        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
-    };
+    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
     use fsl_replay_base::witness::WitnessValue;
 
     let twin = tuple_twin(
@@ -2242,7 +2254,7 @@ fn tc_068_a_rewritten_option_operation_identity_is_refused_at_package_admission(
         super::kani_obligations_v2_control::rewrite_nodes(
             &twin,
             "BalanceNeverDrops",
-            |_, _, _, node| {
+            |_, _, _, node, _, _| {
                 if node["body"]["operation"]["identity"] == "filament.op.option.present" {
                     node["body"]["operation"]["identity"] =
                         serde_json::json!("filament.op.option.some");
