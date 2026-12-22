@@ -410,7 +410,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
             u32::try_from(occurrence.ordinal).expect("admitted occurrence ordinal fits"),
         )
     );
-    let mut changed_body = request.preimage().clone();
+    let mut changed_body = (*request.preimage()).clone();
     changed_body.obligation_kind = "other_kind".to_owned();
     assert_eq!(parity_obligation(&changed_body).unwrap(), obligation);
     let verified = VerifiedShadow {

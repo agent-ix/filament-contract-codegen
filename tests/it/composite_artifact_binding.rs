@@ -318,8 +318,9 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         fsl_replay::parity_obligation(changed_request.preimage()).unwrap(),
         "a distinct checked composite claim changes the admitted identity"
     );
+    let held_observation = observe(&package, &held, false);
     assert!(matches!(
-        held.complete(changed_request.preimage(), observe(&package, &held, false),),
+        held.complete(changed_request.preimage(), held_observation),
         Err(CompositeBuildError::RetainedBodyMismatch)
     ));
     for member in 0..6 {
@@ -368,19 +369,15 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     ));
     let context_binding = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
     let context_request = independent_body(&package, &compiled, "f");
+    let context_observation = observe(&package, &context_binding, false);
     let context_artifact = context_binding
-        .complete(
-            context_request.preimage(),
-            observe(&package, &context_binding, false),
-        )
+        .complete(context_request.preimage(), context_observation)
         .unwrap();
     let fresh_binding = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
     let fresh_request = independent_body(&package, &compiled, "f");
+    let fresh_observation = observe(&package, &fresh_binding, false);
     let fresh_artifact = fresh_binding
-        .complete(
-            fresh_request.preimage(),
-            observe(&package, &fresh_binding, false),
-        )
+        .complete(fresh_request.preimage(), fresh_observation)
         .unwrap();
     let (mut changed_wire, _, fresh_limits) = fresh_artifact.request();
     changed_wire.byte_provision[0].2.push(b' ');
