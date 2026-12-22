@@ -554,7 +554,7 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     use filament_exact::{
         Bounds, Cancel, CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeValue,
         IeeeWidth, Outcome, RoundingMode, StorageBudget, StorageClass, Value, ValueLimits,
-        ValueType, from_admitted, member_equal, planned_equality,
+        ValueType, form_collection, member_equal, planned_equality,
     };
     let ty = CollectionType::new(
         CollectionKind::Sequence,
@@ -564,12 +564,6 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
         )),
         Some(CardinalityBound::new(1, 1).unwrap()),
     );
-    let Value::Collection(source) =
-        from_admitted(ty, vec![Value::Float(IeeeValue::binary32(0x0000_0000))])
-    else {
-        panic!("the admitted source is a collection")
-    };
-    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
     let limits = ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
@@ -582,12 +576,19 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     };
     let bounds = Bounds::new(limits, Cancel::new());
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    let Outcome::Completed(Value::Collection(source)) = form_collection(
+        &ty,
+        vec![Value::Float(IeeeValue::binary32(0x0000_0000))],
+        &bounds,
+        &storage,
+    ) else {
+        panic!("the bounded source is an admitted collection")
+    };
+    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
     assert!(matches!(
         member_equal(&probe, &source.elements()[0], &bounds, &storage),
         Outcome::Completed(false)
     ));
-    let bounds = Bounds::new(limits, Cancel::new());
-    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     assert!(matches!(
         planned_equality(&probe, &source.elements()[0], &bounds, &storage),
         Outcome::Completed(true)
