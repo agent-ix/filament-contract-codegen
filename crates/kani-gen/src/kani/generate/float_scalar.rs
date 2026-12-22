@@ -35,6 +35,10 @@ use crate::{
 
 /// One float operation to prove.
 pub struct FloatScalarRequest<'a> {
+    /// The caller-owned execution bounds for this operation.
+    pub bounds: &'a filament_exact::Bounds,
+    /// The storage owner paired with `bounds`.
+    pub storage: &'a filament_exact::StorageBudget,
     /// The original checked package the operation node belongs to.
     pub source: &'a CheckedPackageV2,
     /// The `filament.op.ieee.*` application node.
@@ -58,6 +62,8 @@ pub enum FloatScalarOutcome {
     Supported(Box<FloatScalarHarness>),
     /// The item is refused with no harness.
     Refused(FloatScalarRefusal),
+    /// The caller-owned bounds stopped graph preparation.
+    Stopped(filament_exact::Stop),
 }
 
 /// A generated float scalar harness and the crate manifest it builds under.
@@ -72,6 +78,10 @@ pub struct FloatScalarHarness {
 /// Why a float operation has no harness.
 #[derive(Debug, Eq, PartialEq)]
 pub enum FloatScalarRefusal {
+    /// The caller-owned graph traversal stopped.
+    Stopped(filament_exact::Stop),
+    /// The admitted source could not produce its structural graph frame.
+    GraphRefused,
     /// The node is not a float operation of this row; its family keeps its own disposition.
     NotFloatOperation,
     /// An operand's type reaches no `float_rounding` bound (FR-053-AC-3): `requires-bound`,
@@ -279,6 +289,7 @@ fn arithmetic_detail(capability: FloatCapability, rounding: Option<&str>) -> Str
 pub fn generate_float_scalar_harness(request: &FloatScalarRequest<'_>) -> FloatScalarOutcome {
     match settle(request) {
         Ok(harness) => FloatScalarOutcome::Supported(Box::new(harness)),
+        Err(FloatScalarRefusal::Stopped(stop)) => FloatScalarOutcome::Stopped(stop),
         Err(refusal) => FloatScalarOutcome::Refused(refusal),
     }
 }
@@ -303,7 +314,15 @@ struct Operand {
 }
 
 fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatScalarRefusal> {
-    let graph = CheckedGraph::from_checked(request.source);
+    let graph = CheckedGraph::from_checked(request.source, request.bounds, request.storage)
+        .map_err(|error| match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                FloatScalarRefusal::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                FloatScalarRefusal::GraphRefused
+            }
+        })?;
     let Some(
         term @ CheckedTerm::Application {
             operation,
@@ -489,10 +508,13 @@ fn render_harness(
         });
     }
     body.push(Statement::Let(LetBinding {
-        name: "bounds".to_owned(),
+        name: "execution_owner".to_owned(),
         ty: None,
         mutable: false,
-        init: Init::ScalarBounds(SCALAR_HARNESS_LIMITS),
+        init: Init::ExecutionOwner {
+            limits: SCALAR_HARNESS_LIMITS,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
     }));
     body.push(Statement::Let(LetBinding {
         name: "comparison".to_owned(),
@@ -507,7 +529,8 @@ fn render_harness(
             Argument::Value("comparison".to_owned()),
             Argument::Value("left_carrier".to_owned()),
             Argument::Value("right_carrier".to_owned()),
-            Argument::Borrow("bounds".to_owned()),
+            Argument::Borrow("execution_owner.0".to_owned()),
+            Argument::Borrow("execution_owner.1".to_owned()),
         ],
     });
     // The expected side reads the operand bit patterns directly: a classification by exponent and

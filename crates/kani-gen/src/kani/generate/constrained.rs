@@ -139,19 +139,29 @@ fn prepare_condition(
     view: &crate::core::ir::clause::ClauseGraphView<'_>,
     id: &CheckedNodeId,
     native_only: bool,
-) -> Result<ConstrainedConditionSpec, ConstrainedMethodRefusal> {
-    let inputs = crate::core::ir::clause::read_clause(id, view)
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<ConstrainedConditionSpec, ConstrainedLoweringError> {
+    let inputs = crate::core::ir::clause::read_clause(id, view, bounds, storage)
+        .map_err(ConstrainedLoweringError::Stopped)?
         .ok_or(ConstrainedMethodRefusal::Condition)?
         .inputs;
-    let oracle = generate_v2_clause_native_oracle_with_view(id, view)
+    let oracle = generate_v2_clause_native_oracle_with_view(id, view, bounds, storage)
         .or_else(|error| {
             if native_only {
                 Err(error)
             } else {
-                generate_v2_clause_oracle_with_view(id, view)
+                generate_v2_clause_oracle_with_view(id, view, bounds, storage)
             }
         })
-        .map_err(|_| ConstrainedMethodRefusal::Condition)?;
+        .map_err(|error| match error {
+            crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                ConstrainedLoweringError::Stopped(stop)
+            }
+            crate::oracle::clause::V2ClauseError::Refused(_) => {
+                ConstrainedMethodRefusal::Condition.into()
+            }
+        })?;
     Ok(ConstrainedConditionSpec { oracle, inputs })
 }
 
@@ -300,7 +310,8 @@ pub(super) fn lower_with_budget(
             if body.execution_point.is_some() {
                 return Err(R::Condition.into());
             }
-            let oracle = prepare_condition(package, view, &node.node_id, native_only)?;
+            let oracle =
+                prepare_condition(package, view, &node.node_id, native_only, bounds, storage)?;
             precondition_nodes[index].push(node.node_id.clone());
             preconditions[index].push(oracle);
         }
@@ -514,10 +525,26 @@ pub(super) fn lower_with_budget(
         });
     }
     let prepared = ConstrainedConditionsSpec {
-        safety: prepare_condition(package, view, request.safety.clause, native_only)?,
+        safety: prepare_condition(
+            package,
+            view,
+            request.safety.clause,
+            native_only,
+            bounds,
+            storage,
+        )?,
         constraint: request
             .constraint
-            .map(|selection| prepare_condition(package, view, selection.clause, native_only))
+            .map(|selection| {
+                prepare_condition(
+                    package,
+                    view,
+                    selection.clause,
+                    native_only,
+                    bounds,
+                    storage,
+                )
+            })
             .transpose()?,
         preconditions,
         type_invariants,

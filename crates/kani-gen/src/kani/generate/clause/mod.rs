@@ -488,6 +488,8 @@ pub(super) fn lower(
         route,
         decider,
         |package, object| generation.model_operations(index, package, object),
+        generation.bounds(),
+        generation.storage(),
     )
 }
 
@@ -504,6 +506,8 @@ fn lower_with_census<'a>(
         &CheckedNodeId,
     )
         -> Result<CheckedModelOperationsBounded<'a>, CheckedOperationReadBoundedError>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
     let package = view.package();
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
@@ -563,7 +567,9 @@ fn lower_with_census<'a>(
         }
         None => {}
     }
-    let condition = read_clause(clause, view).ok_or_else(refusal)?;
+    let condition = read_clause(clause, view, bounds, storage)
+        .map_err(ClauseLoweringError::Stopped)?
+        .ok_or_else(refusal)?;
     if let Some(operation_identity) = unsupported_clause_operator(&condition.term) {
         return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: clause.clone(),
@@ -644,20 +650,24 @@ fn lower_with_census<'a>(
         }
         None
     };
-    let oracle =
-        generate_v2_clause_oracle_with_view(clause, view).map_err(
-            |refusal_kind| match refusal_kind {
+    let oracle = generate_v2_clause_oracle_with_view(clause, view, bounds, storage).map_err(
+        |refusal_kind| match refusal_kind {
+            crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                ClauseLoweringError::Stopped(stop)
+            }
+            crate::oracle::clause::V2ClauseError::Refused(
                 crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
                     function_name,
                     ..
-                } => UnsupportedObligation::V2ClauseFunctionNotSupported {
-                    node_id: clause.clone(),
-                    function_name,
-                    reason: V2ClauseFunctionRefusalReason::Recursive,
                 },
-                _ => refusal(),
+            ) => UnsupportedObligation::V2ClauseFunctionNotSupported {
+                node_id: clause.clone(),
+                function_name,
+                reason: V2ClauseFunctionRefusalReason::Recursive,
             },
-        )?;
+            _ => refusal(),
+        },
+    )?;
     // An option operand is drawn as a presence and its payload leaves only for a Boolean-result
     // postcondition (FR-054); a precondition, invariant or state postcondition reading one is
     // not rendered.
@@ -696,6 +706,8 @@ fn lower_with_census<'a>(
                 signature,
                 (&argument_groups, result_union.as_ref()),
                 &mut function_helpers,
+                bounds,
+                storage,
             )?;
             (Some(state), Some(expectation), arithmetic)
         }
@@ -871,7 +883,7 @@ fn lower_with_census<'a>(
     } else {
         (None, Vec::new(), None)
     };
-    refuse_if_not_tractable(view, clause, &oracle, route, decider)?;
+    refuse_if_not_tractable(view, clause, &oracle, route, decider, bounds, storage)?;
     // Kani includes the module in generated filenames. Use the full admitted pair so two
     // revisions of one declaration cannot collide on a readable clause name.
     let package_identity = ContractSourceV1 {
@@ -931,9 +943,15 @@ fn refuse_if_not_tractable(
     oracle: &V2ClauseOracle,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-) -> Result<(), UnsupportedObligation> {
-    let Ok(widths) = clause_operation_features(clause, view) else {
-        return Ok(());
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(), ClauseLoweringError> {
+    let widths = match clause_operation_features(clause, view, bounds, storage) {
+        Ok(widths) => widths,
+        Err(crate::oracle::clause::V2ClauseError::Stopped(stop)) => {
+            return Err(ClauseLoweringError::Stopped(stop));
+        }
+        Err(crate::oracle::clause::V2ClauseError::Refused(_)) => return Ok(()),
     };
     refuse_clause_features(
         clause,
@@ -1185,7 +1203,9 @@ fn read_state_postcondition(
     signature: &ResultPostcondition,
     (union_parameters, union_result): (&[V2ClauseArgumentGroup], Option<&V2ClauseArgumentGroup>),
     helpers: &mut FunctionHelpers,
-) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), UnsupportedObligation> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), ClauseLoweringError> {
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
     };
@@ -1286,7 +1306,9 @@ fn read_state_postcondition(
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let read = read_clause(precondition, view).ok_or_else(not_rendered)?;
+        let read = read_clause(precondition, view, bounds, storage)
+            .map_err(ClauseLoweringError::Stopped)?
+            .ok_or_else(not_rendered)?;
         for input in &read.inputs {
             if input.side == ClauseInputSide::Pre {
                 return Err(not_rendered());
@@ -1433,9 +1455,17 @@ fn read_state_postcondition(
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let sibling = read_clause(&precondition, view).ok_or_else(not_rendered)?;
-        let sibling_oracle = generate_v2_clause_native_oracle_with_view(&precondition, view)
-            .map_err(|_| not_rendered())?;
+        let sibling = read_clause(&precondition, view, bounds, storage)
+            .map_err(ClauseLoweringError::Stopped)?
+            .ok_or_else(not_rendered)?;
+        let sibling_oracle =
+            generate_v2_clause_native_oracle_with_view(&precondition, view, bounds, storage)
+                .map_err(|error| match error {
+                    crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                        ClauseLoweringError::Stopped(stop)
+                    }
+                    crate::oracle::clause::V2ClauseError::Refused(_) => not_rendered().into(),
+                })?;
         if sibling_oracle
             .descriptor
             .operation_identities
@@ -3496,13 +3526,15 @@ impl LoweredV2Clause {
     pub(in crate::kani::generate) fn select_native_integer(
         &mut self,
         view: &ClauseGraphView<'_>,
-    ) -> Result<(), UnsupportedObligation> {
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<(), ClauseLoweringError> {
         if self.native_expectation.is_none() {
-            let condition = read_clause(&self.node_id, view).ok_or_else(|| {
-                UnsupportedObligation::V2ClauseConditionNotRendered {
+            let condition = read_clause(&self.node_id, view, bounds, storage)
+                .map_err(ClauseLoweringError::Stopped)?
+                .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
                     node_id: self.node_id.clone(),
-                }
-            })?;
+                })?;
             let bindings = condition
                 .inputs
                 .iter()
@@ -3551,19 +3583,28 @@ impl LoweredV2Clause {
             self.arithmetic = arithmetic;
         }
         let oracle =
-            generate_v2_clause_native_oracle_with_view(&self.node_id, view).map_err(|refusal| {
-                match refusal {
-                    crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
-                        function_name,
-                        ..
-                    } => UnsupportedObligation::V2ClauseFunctionNotSupported {
-                        node_id: self.node_id.clone(),
-                        function_name,
-                        reason: V2ClauseFunctionRefusalReason::Recursive,
-                    },
-                    refusal => UnsupportedObligation::NativeV2ClauseCapability { refusal },
-                }
-            })?;
+            generate_v2_clause_native_oracle_with_view(&self.node_id, view, bounds, storage)
+                .map_err(|error| {
+                    match error {
+                        crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                            ClauseLoweringError::Stopped(stop)
+                        }
+                        crate::oracle::clause::V2ClauseError::Refused(
+                            crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
+                                function_name,
+                                ..
+                            },
+                        ) => UnsupportedObligation::V2ClauseFunctionNotSupported {
+                            node_id: self.node_id.clone(),
+                            function_name,
+                            reason: V2ClauseFunctionRefusalReason::Recursive,
+                        },
+                        crate::oracle::clause::V2ClauseError::Refused(refusal) => {
+                            UnsupportedObligation::NativeV2ClauseCapability { refusal }
+                        }
+                    }
+                    .into()
+                })?;
         let selection = oracle
             .native_integer_selection
             .as_ref()
@@ -3883,17 +3924,16 @@ pub(in crate::kani::generate) fn render_clause(
                 }
             })
             .collect::<Vec<_>>();
-        if !direct_boolean {
-            body.push(Statement::Let(LetBinding {
-                name: "bounds".to_owned(),
-                ty: None,
-                mutable: false,
-                init: Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            }));
-            body.push(binding("storage", Init::ScalarStorage, false));
-            oracle_arguments.push(Argument::Borrow("bounds".to_owned()));
-            oracle_arguments.push(Argument::Borrow("storage".to_owned()));
-        }
+        body.push(binding(
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
+        ));
+        oracle_arguments.push(Argument::Borrow("execution_owner.0".to_owned()));
+        oracle_arguments.push(Argument::Borrow("execution_owner.1".to_owned()));
         body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
@@ -4081,7 +4121,7 @@ fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation
 /// outcome hold symbolic-discriminant sum types whose drop glue the proof would otherwise
 /// execute. The native oracle's `Result<bool, ClauseStop>` is `Copy` and has none.
 fn forget_fat_values(native: bool) -> Vec<Statement> {
-    let names = vec!["bounds", "storage", "outcome"];
+    let names = vec!["outcome"];
     let _ = native;
     names
         .into_iter()
@@ -4286,14 +4326,14 @@ fn render_result_postcondition(
         return Err(refusal());
     }
     let direct_boolean = lowered.oracle.descriptor.operation_identities.is_empty();
-    if !direct_boolean {
-        body.push(binding(
-            "bounds",
-            Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            false,
-        ));
-        body.push(binding("storage", Init::ScalarStorage, false));
-    }
+    body.push(binding(
+        "execution_owner",
+        Init::ExecutionOwner {
+            limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
+        false,
+    ));
     if let Some((minimum, maximum)) = result_domain {
         body.push(Statement::ProducedResultDomainAssert {
             condition: expression(format!(
@@ -4317,10 +4357,8 @@ fn render_result_postcondition(
             }
         })
         .collect::<Vec<_>>();
-    if !direct_boolean {
-        oracle_arguments.push(Argument::Borrow("bounds".to_owned()));
-        oracle_arguments.push(Argument::Borrow("storage".to_owned()));
-    }
+    oracle_arguments.push(Argument::Borrow("execution_owner.0".to_owned()));
+    oracle_arguments.push(Argument::Borrow("execution_owner.1".to_owned()));
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: "oracle_clause".to_owned(),
@@ -4688,14 +4726,20 @@ fn render_state_postcondition(
             maximum: state_parameter.maximum,
         });
     }
-    let mut sibling_meters = Vec::new();
+    body.push(binding(
+        "execution_owner",
+        Init::ExecutionOwner {
+            limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
+        false,
+    ));
     for (index, require) in state.requires.iter().enumerate() {
         match &require.lowering {
             StateRequireLowering::Native(expectation) => body.push(Statement::Assume {
                 condition: expression(expectation.clone())?,
             }),
             StateRequireLowering::Oracle { oracle, inputs } => {
-                let direct = oracle.descriptor.operation_identities.is_empty();
                 let mut call_arguments = Vec::new();
                 for (name, source) in inputs {
                     let local = format!("requires_{index}_{name}");
@@ -4708,19 +4752,8 @@ fn render_state_postcondition(
                     ));
                     call_arguments.push(format!("&{local}"));
                 }
-                if !direct {
-                    let bounds = format!("requires_{index}_bounds");
-                    let storage = format!("requires_{index}_storage");
-                    body.push(binding(
-                        &bounds,
-                        Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-                        false,
-                    ));
-                    body.push(binding(&storage, Init::ScalarStorage, false));
-                    call_arguments.push(format!("&{bounds}"));
-                    call_arguments.push(format!("&{storage}"));
-                    sibling_meters.extend([bounds, storage]);
-                }
+                call_arguments.push("&execution_owner.0".to_owned());
+                call_arguments.push("&execution_owner.1".to_owned());
                 let outcome = format!("requires_{index}_outcome");
                 body.push(binding(
                     &outcome,
@@ -4799,7 +4832,6 @@ fn render_state_postcondition(
             message: message.to_owned(),
         },
     ]);
-    body.extend(sibling_meters.into_iter().map(Statement::Forget));
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
         condition: expression(if linked.has_type_invariants() {
@@ -5022,18 +5054,20 @@ fn render_postcondition(
     linked.assert_type_invariants(&mut body)?;
     if !lowered.native_integer {
         body.push(binding(
-            "bounds",
-            Init::ScalarBounds(crate::kani::abi::SCALAR_HARNESS_LIMITS),
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
             false,
         ));
-        body.push(binding("storage", Init::ScalarStorage, false));
         body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: vec![
                 Argument::Borrow(input.name.clone()),
-                Argument::Borrow("bounds".to_owned()),
-                Argument::Borrow("storage".to_owned()),
+                Argument::Borrow("execution_owner.0".to_owned()),
+                Argument::Borrow("execution_owner.1".to_owned()),
             ],
         });
     }
@@ -5610,8 +5644,9 @@ mod machine_integer_exact_agreement_tests {
             0,
         )
         .expect("the native precondition lowers");
+        let generation = crate::generation_context::generation_context!();
         lowered
-            .select_native_integer(&view)
+            .select_native_integer(&view, generation.bounds(), generation.storage())
             .expect("the checked expression has a native selection");
         adjust(&mut lowered);
 
@@ -6927,7 +6962,15 @@ mod tuple_option_budget_tests {
             },
         };
         let read_view = ClauseGraphView::new(&package);
-        let read = read_clause(&clause, &read_view).expect("the late tuple reads are lowered");
+        let generation = test_context(Cancel::new(), 1_000_000);
+        let read = read_clause(
+            &clause,
+            &read_view,
+            generation.bounds(),
+            generation.storage(),
+        )
+        .expect("the reader continues")
+        .expect("the late tuple reads are lowered");
         let late_path = position.to_string();
         assert!(read.inputs.iter().any(|input| matches!(
             &input.leaf,

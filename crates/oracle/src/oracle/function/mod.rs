@@ -2047,6 +2047,7 @@ mod ir988_admitted_generation_tests {
                     item_positions,
                     items,
                 } = admitted_case(requests, functions);
+                let (bounds, storage) = test_owner();
                 IR988_SOURCE_GRAPH_VISITS.with(|visits| visits.set(0));
                 let output = generate_exact_function_oracles(
                     &source,
@@ -2056,6 +2057,8 @@ mod ir988_admitted_generation_tests {
                     &declarations,
                     &item_positions,
                     &items,
+                    &bounds,
+                    &storage,
                 )
                 .expect("admitted function generation");
                 let visits = IR988_SOURCE_GRAPH_VISITS.with(std::cell::Cell::get);
@@ -2083,6 +2086,8 @@ mod ir988_admitted_generation_tests {
                     &declarations,
                     &item_positions,
                     &items,
+                    &bounds,
+                    &storage,
                 )
                 .expect("repeat generation from the same admitted package");
                 assert_eq!(
@@ -2197,6 +2202,8 @@ pub fn checked_integer_function_application_is_supported_with_graph(
     call_node_id: &CheckedNodeId,
     argument_node_ids: &[CheckedNodeId],
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<bool, FunctionPackageReadFailure> {
     if !graph
         .checked
@@ -2350,7 +2357,7 @@ pub fn checked_integer_function_application_is_supported_with_graph(
         };
     let declarations = [declaration];
     let items = [item];
-    let Ok(oracles) = generate_exact_function_oracles(
+    let oracles = match generate_exact_function_oracles(
         checked,
         contract,
         positions,
@@ -2358,8 +2365,14 @@ pub fn checked_integer_function_application_is_supported_with_graph(
         &declarations,
         &item_position,
         &items,
-    ) else {
-        return Ok(false);
+        bounds,
+        storage,
+    ) {
+        Ok(oracles) => oracles,
+        Err(OracleGenerationError::PackageRequest(PackageRequestError::Stopped(stop))) => {
+            return Err(FunctionPackageReadFailure::Stopped(stop));
+        }
+        Err(_) => return Ok(false),
     };
     Ok(matches!(
         oracles.claim_map.items.first().map(|claim| &claim.result),
@@ -2932,8 +2945,10 @@ pub fn generate_exact_function_oracles(
     functions: &[ExactFunctionDeclaration],
     item_positions: &[usize],
     items: &[ExactFunctionItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactFunctionOracles, OracleGenerationError> {
-    let accounting = PackageItems::new(source, package, requested)
+    let accounting = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(OracleGenerationError::PackageRequest)?;
     for (positions, count) in [
         (function_positions, functions.len()),
@@ -3800,6 +3815,16 @@ impl SourceBuilder {
 
 #[cfg(test)]
 mod tests {
+    fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+        )
+    }
+
     use super::*;
     type Graph<'a> = crate::oracle::checked_graph::CheckedGraph<'a, CheckedTerm>;
     use crate::oracle::failed_records::{failed_record, unrecognised_kinds};
@@ -3928,8 +3953,9 @@ mod tests {
             node_id: call_id.clone(),
             result_selection: ContractDriverResultSelection::NotApplicable,
         }];
-        let accounting =
-            PackageItems::new(&checked, &admitted, &requests).expect("exact real request");
+        let (bounds, storage) = test_owner();
+        let accounting = PackageItems::new(&checked, &admitted, &requests, &bounds, &storage)
+            .expect("exact real request");
         let item = accounting.at(0, &call_id).expect("selected call closure");
         let PackageItem::Lowered { closure, .. } = &item else {
             return Err("selected call must lower".to_owned());

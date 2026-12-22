@@ -36,23 +36,24 @@ fn binding(source: &mut String, binding: &LetBinding) {
     };
     let init = match &binding.init {
         Init::Expression(expression) => expression.as_str().to_owned(),
-        Init::ScalarBounds(limits) => {
-            let mut text = "rt::Bounds::new(rt::ValueLimits {\n".to_owned();
+        Init::ExecutionOwner {
+            limits,
+            storage_bytes,
+        } => {
+            let mut value_limits = "rt::ValueLimits {\n".to_owned();
             for (name, value) in scalar_limit_fields(limits) {
                 let literal = if value == u64::MAX {
                     "u64::MAX".to_owned()
                 } else {
                     value.to_string()
                 };
-                text.push_str(&format!("{name}: {literal},\n"));
+                value_limits.push_str(&format!("{name}: {literal},\n"));
             }
-            text.push_str("}, rt::Cancel::new())");
-            text
+            value_limits.push('}');
+            format!(
+                "(rt::Bounds::new({value_limits}, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes}))"
+            )
         }
-        Init::ScalarStorage => format!(
-            "rt::StorageBudget::new(rt::StorageClass::Workspace, {})",
-            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
-        ),
     };
     line(
         source,
@@ -512,22 +513,30 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn scalar_bounds_render_every_typed_limit() {
+    fn execution_owner_renders_one_bounds_storage_pair() {
         let limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
         let mut source = String::new();
         binding(
             &mut source,
             &LetBinding {
-                name: "bounds".into(),
+                name: "execution_owner".into(),
                 ty: None,
                 mutable: false,
-                init: Init::ScalarBounds(limits),
+                init: Init::ExecutionOwner {
+                    limits,
+                    storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+                },
             },
         );
 
         let fields = source
-            .strip_prefix("let bounds = rt::Bounds::new(rt::ValueLimits {\n")
-            .and_then(|literal| literal.strip_suffix("}, rt::Cancel::new());\n"))
+            .strip_prefix("let execution_owner = (rt::Bounds::new(rt::ValueLimits {\n")
+            .and_then(|literal| {
+                literal.strip_suffix(&format!(
+                    "}, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, {}));\n",
+                    crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
+                ))
+            })
             .expect("bounds declaration");
         let expected: Vec<_> = scalar_limit_fields(&limits)
             .map(|(name, value)| format!("{name}: {value},"))

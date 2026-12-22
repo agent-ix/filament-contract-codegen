@@ -58,7 +58,6 @@ const HARNESS: &str = "prove_value_clause";
 pub(in crate::kani::generate) struct ValueClausePlan {
     declaration: CheckedNodeId,
     oracle: V2ClauseOracle,
-    metered: bool,
     machine_expression: Option<String>,
     arithmetic: Vec<ArithmeticProbe>,
     union_members: BTreeMap<String, Vec<String>>,
@@ -498,12 +497,25 @@ fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> Unsupported
 }
 
 #[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+enum ValueClauseReadError {
+    Stopped(filament_exact::Stop),
+    Unsupported(UnsupportedObligation),
+}
+
+impl From<UnsupportedObligation> for ValueClauseReadError {
+    fn from(value: UnsupportedObligation) -> Self {
+        Self::Unsupported(value)
+    }
+}
+
 fn plan(
     view: &ClauseGraphView<'_>,
     declaration: &CheckedNodeId,
     root: &CheckedNodeId,
     parameters: &[CheckedNodeId],
-) -> Result<ValueClausePlan, UnsupportedObligation> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ValueClausePlan, ValueClauseReadError> {
     let term = view
         .package()
         .term(root)
@@ -517,14 +529,15 @@ fn plan(
         .iter()
         .map(|parameter| parameter_input(view, root, parameter, &mut union_members))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut condition =
-        read_value_clause(root, view, parameters).ok_or_else(|| not_rendered(root))?;
+    let mut condition = read_value_clause(root, view, parameters, bounds, storage)
+        .map_err(ValueClauseReadError::Stopped)?
+        .ok_or_else(|| not_rendered(root))?;
     if condition.inputs.iter().any(|read| !inputs.contains(read)) {
         return Err(not_rendered(root));
     }
     condition.inputs = inputs;
     let expression_term = condition.term.clone();
-    let (oracle, metered) =
+    let oracle =
         generate_native_value_clause_oracle(root, condition).map_err(|refusal| match refusal {
             V2ClauseRefusal::NativeCapability { .. } => {
                 UnsupportedObligation::NativeV2ClauseCapability { refusal }
@@ -554,7 +567,6 @@ fn plan(
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
         oracle,
-        metered,
         machine_expression,
         arithmetic,
         union_members,
@@ -576,7 +588,18 @@ pub(in crate::kani::generate) fn preflight(
     else {
         return Ok(Err(not_rendered(root)));
     };
-    Ok(plan(&lookup.view, &declaration, root, &callable.parameters).map(|_| ()))
+    match plan(
+        &lookup.view,
+        &declaration,
+        root,
+        &callable.parameters,
+        context.bounds(),
+        context.storage(),
+    ) {
+        Ok(_) => Ok(Ok(())),
+        Err(ValueClauseReadError::Stopped(stop)) => Err(stop),
+        Err(ValueClauseReadError::Unsupported(refusal)) => Ok(Err(refusal)),
+    }
 }
 
 pub(in crate::kani::generate) fn lower(
@@ -603,20 +626,32 @@ pub(in crate::kani::generate) fn lower(
             InvalidObligationItem::ValueClauseCallableMismatch,
         )));
     }
-    Ok(plan(&lookup.view, &declaration, root, &callable.parameters)
-        .and_then(|plan| {
-            let operations =
-                selected_operation_widths(plan.oracle.native_integer_selection.as_ref());
-            refuse_clause_features(
-                root,
-                &plan.oracle,
-                operations,
-                IntegerRoute::Native,
-                decider,
-            )?;
-            Ok(plan)
-        })
-        .map_err(ValueClauseRefusal::Unsupported))
+    let plan = match plan(
+        &lookup.view,
+        &declaration,
+        root,
+        &callable.parameters,
+        context.bounds(),
+        context.storage(),
+    ) {
+        Ok(plan) => plan,
+        Err(ValueClauseReadError::Stopped(stop)) => {
+            return Err(KaniObligationError::Stopped(stop));
+        }
+        Err(ValueClauseReadError::Unsupported(refusal)) => {
+            return Ok(Err(ValueClauseRefusal::Unsupported(refusal)));
+        }
+    };
+    let operations = selected_operation_widths(plan.oracle.native_integer_selection.as_ref());
+    Ok(refuse_clause_features(
+        root,
+        &plan.oracle,
+        operations,
+        IntegerRoute::Native,
+        decider,
+    )
+    .map(|()| plan)
+    .map_err(ValueClauseRefusal::Unsupported))
 }
 
 impl ValueClausePlan {
@@ -751,29 +786,22 @@ fn render_proof(
         ));
         "clause_holds"
     } else {
-        if plan.metered {
-            body.push(binding(
-                "bounds",
-                Init::ScalarBounds(SCALAR_HARNESS_LIMITS),
-                false,
-            ));
-            body.push(binding("storage", Init::ScalarStorage, false));
-            oracle_arguments.push(Argument::Borrow("bounds".to_owned()));
-            oracle_arguments.push(Argument::Borrow("storage".to_owned()));
-        }
+        body.push(binding(
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
+        ));
+        oracle_arguments.push(Argument::Borrow("execution_owner.0".to_owned()));
+        oracle_arguments.push(Argument::Borrow("execution_owner.1".to_owned()));
         body.push(Statement::Call {
             result: "clause_outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: oracle_arguments,
         });
-        if plan.metered {
-            body.extend(["bounds", "storage"].map(|name| Statement::Forget(name.to_owned())));
-        }
-        if plan.metered {
-            "matches!(clause_outcome, Ok(true))"
-        } else {
-            "clause_outcome"
-        }
+        "matches!(clause_outcome, Ok(true))"
     };
     body.push(Statement::Assert {
         condition: expression(condition)?,

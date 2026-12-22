@@ -1049,13 +1049,17 @@ pub(super) fn build_contract_scalar_oracles(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     positions: &[usize],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
     mode: ScalarBuildMode,
 ) -> Result<(ExactScalarOracles, Vec<usize>), ContractScalarError> {
     let super::lower::ContractScalarPlan {
         mut claims,
         mut pending,
         selected_keys,
-    } = super::lower::plan_contract_scalar_oracles(source, package, requested, positions)?;
+    } = super::lower::plan_contract_scalar_oracles(
+        source, package, requested, positions, bounds, storage,
+    )?;
     let mut source = SourceBuilder::default();
     // Emit in selected-occurrence order, including two requests over one
     // expression node. Request permutation cannot rename or reorder source.

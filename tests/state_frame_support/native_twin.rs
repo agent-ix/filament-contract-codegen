@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
-    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
-    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
-    StateObjectAddress,
+    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
+    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
+    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
+    parse_assertion_playback,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    call_site, compile_package, AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite,
-    CompileRequest, CompileUnit, DependencyInput, DocumentRef, FrameReplayResult, Identifier,
-    OccurrenceKey, OperationName, OperationSite, ReplayLimits, ReplayRefusal, ScalarLimits,
-    SelectedAnchor, SelectedObject, SourceIdentity, StageLimits, WitnessEnvelope,
-    DEFAULT_REPLAY_INPUT_BYTES,
+    AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite, CompileRequest,
+    CompileUnit, DEFAULT_REPLAY_INPUT_BYTES, DependencyInput, DocumentRef, FrameReplayResult,
+    Identifier, OccurrenceKey, OperationName, OperationSite, ReplayLimits, ReplayRefusal,
+    ScalarLimits, SelectedAnchor, SelectedObject, SourceIdentity, StageLimits, WitnessEnvelope,
+    call_site, compile_package,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -2879,6 +2879,14 @@ impl Twin {
             &mut selected_package,
         );
         FrameReplay::new(FrameReplayInputs {
+            bounds: filament_exact::Bounds::new(
+                filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            ),
+            storage: filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                4096,
+            ),
             run: inputs,
             packages: self.packages(),
             state_documents: invocation

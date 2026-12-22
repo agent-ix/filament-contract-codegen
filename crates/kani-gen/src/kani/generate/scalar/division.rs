@@ -112,24 +112,21 @@ pub(super) fn render(
     let rendered_guards = lowered.rendered_guards()?;
     body.extend(super::guard_statements(&rendered_guards)?);
     body.push(Statement::Let(LetBinding {
-        name: "bounds".to_owned(),
+        name: "execution_owner".to_owned(),
         ty: None,
         mutable: false,
-        init: Init::ScalarBounds(scalar_limits),
-    }));
-    body.push(Statement::Let(LetBinding {
-        name: "storage".to_owned(),
-        ty: None,
-        mutable: false,
-        init: Init::ScalarStorage,
+        init: Init::ExecutionOwner {
+            limits: scalar_limits,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
     }));
     let mut args = operation
         .operand_names()
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::Borrow("bounds".to_owned()));
-    args.push(Argument::Borrow("storage".to_owned()));
+    args.push(Argument::Borrow("execution_owner.0".to_owned()));
+    args.push(Argument::Borrow("execution_owner.1".to_owned()));
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: lowered.oracle_symbol.clone(),

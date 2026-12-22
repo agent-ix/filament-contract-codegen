@@ -117,7 +117,9 @@ fn diagnostic(code: CoverageErrorCode, message: impl Into<String>) -> CoverageDi
 pub fn analyze_v2_llvm_coverage(
     package: &CheckedPackageV2,
     inputs: &[V2ClauseCoverageInput<'_>],
-) -> V2CoverageAnalysis {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2CoverageAnalysis, filament_exact::Stop> {
     let mut body = AnalysisBody {
         format: V2_COVERAGE_FORMAT,
         state: BoundAnalysisState::InvalidInput,
@@ -125,7 +127,11 @@ pub fn analyze_v2_llvm_coverage(
         clauses: Vec::new(),
         diagnostics: Vec::new(),
     };
-    if let Err(error) = analyze_inner(package, inputs, &mut body) {
+    if let Err(error) = analyze_inner(package, inputs, &mut body, bounds, storage) {
+        let error = match error {
+            AnalysisError::Stopped(stop) => return Err(stop),
+            AnalysisError::Diagnostic(error) => error,
+        };
         body.state = match error.code {
             CoverageErrorCode::UnsupportedProfile | CoverageErrorCode::ResourceLimitExceeded => {
                 BoundAnalysisState::Unsupported
@@ -146,14 +152,27 @@ pub fn analyze_v2_llvm_coverage(
             "analysis output exceeds 16 MiB; no observations classified",
         ));
     }
-    V2CoverageAnalysis(body)
+    Ok(V2CoverageAnalysis(body))
+}
+
+enum AnalysisError {
+    Stopped(filament_exact::Stop),
+    Diagnostic(CoverageDiagnostic),
+}
+
+impl From<CoverageDiagnostic> for AnalysisError {
+    fn from(value: CoverageDiagnostic) -> Self {
+        Self::Diagnostic(value)
+    }
 }
 
 fn analyze_inner(
     package: &CheckedPackageV2,
     inputs: &[V2ClauseCoverageInput<'_>],
     body: &mut AnalysisBody,
-) -> Result<(), CoverageDiagnostic> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(), AnalysisError> {
     let clauses: Vec<_> = package
         .resolved_graph()
         .nodes
@@ -240,19 +259,26 @@ fn analyze_inner(
                 "source root must be an absolute package directory",
             ));
         }
-        let descriptor =
-            derive_v2_clause_descriptor_with_view(node_id, &view).map_err(|error| {
-                diagnostic(
-                    CoverageErrorCode::PopulationMismatch,
-                    format!("checked clause {node_id:?} could not be described: {error:?}"),
-                )
+        let descriptor = derive_v2_clause_descriptor_with_view(node_id, &view, bounds, storage)
+            .map_err(|error| match error {
+                crate::oracle::clause::V2ClauseError::Stopped(stop) => AnalysisError::Stopped(stop),
+                crate::oracle::clause::V2ClauseError::Refused(_) => {
+                    AnalysisError::Diagnostic(diagnostic(
+                        CoverageErrorCode::PopulationMismatch,
+                        format!("checked clause {node_id:?} could not be described"),
+                    ))
+                }
             })?;
-        let generated = generate_v2_clause_oracle_with_view(node_id, &view).map_err(|error| {
-            diagnostic(
-                CoverageErrorCode::PopulationMismatch,
-                format!("checked clause {node_id:?} could not be generated: {error:?}"),
-            )
-        })?;
+        let generated = generate_v2_clause_oracle_with_view(node_id, &view, bounds, storage)
+            .map_err(|error| match error {
+                crate::oracle::clause::V2ClauseError::Stopped(stop) => AnalysisError::Stopped(stop),
+                crate::oracle::clause::V2ClauseError::Refused(_) => {
+                    AnalysisError::Diagnostic(diagnostic(
+                        CoverageErrorCode::PopulationMismatch,
+                        format!("checked clause {node_id:?} could not be generated"),
+                    ))
+                }
+            })?;
         if input.source != generated.source.as_bytes() {
             return Err(diagnostic(
                 CoverageErrorCode::ArtifactMismatch,
@@ -426,6 +452,16 @@ mod request_view_tests {
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
 
+    fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+        )
+    }
+
     std::thread_local! {
         static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     }
@@ -486,13 +522,15 @@ mod request_view_tests {
     }
 
     fn artifacts(package: &CheckedPackageV2) -> Vec<ArtifactInput> {
+        let (bounds, storage) = test_owner();
         package
             .resolved_graph()
             .nodes
             .iter()
             .filter(|node| &*node.node_tag == "state" && &*node.semantic_form == "state_clause")
             .map(|node| {
-                let oracle = generate_v2_clause_oracle(package, &node.node_id).unwrap();
+                let oracle =
+                    generate_v2_clause_oracle(package, &node.node_id, &bounds, &storage).unwrap();
                 ArtifactInput {
                     node: node.node_id.clone(),
                     source: oracle.source.into_bytes(),
@@ -503,8 +541,10 @@ mod request_view_tests {
     }
 
     fn report(package: &CheckedPackageV2, inputs: &[V2ClauseCoverageInput<'_>]) -> Value {
+        let (bounds, storage) = test_owner();
         serde_json::from_slice(
-            &analyze_v2_llvm_coverage(package, inputs)
+            &analyze_v2_llvm_coverage(package, inputs, &bounds, &storage)
+                .unwrap()
                 .to_json_bytes()
                 .unwrap(),
         )
@@ -523,7 +563,9 @@ mod request_view_tests {
             "four semantically distinct authored clauses"
         );
         let mut inputs = owned.iter().map(ArtifactInput::input).collect::<Vec<_>>();
-        let expected = analyze_v2_llvm_coverage(&package, &inputs)
+        let (bounds, storage) = test_owner();
+        let expected = analyze_v2_llvm_coverage(&package, &inputs, &bounds, &storage)
+            .unwrap()
             .to_json_bytes()
             .unwrap();
         if let Some(directory) = std::env::var_os("IR276_ARTIFACT_OUTPUT") {
@@ -582,7 +624,8 @@ mod request_view_tests {
         for _ in 0..inputs.len() {
             inputs.rotate_left(1);
             assert_eq!(
-                analyze_v2_llvm_coverage(&package, &inputs)
+                analyze_v2_llvm_coverage(&package, &inputs, &bounds, &storage)
+                    .unwrap()
                     .to_json_bytes()
                     .unwrap(),
                 expected,
@@ -591,7 +634,8 @@ mod request_view_tests {
         }
         inputs.reverse();
         assert_eq!(
-            analyze_v2_llvm_coverage(&package, &inputs)
+            analyze_v2_llvm_coverage(&package, &inputs, &bounds, &storage)
+                .unwrap()
                 .to_json_bytes()
                 .unwrap(),
             expected

@@ -1295,6 +1295,9 @@ struct Reader<'a, 'view> {
     next_binder: usize,
     current_node_id: Option<CheckedNodeId>,
     active_function: Option<ActiveFunction>,
+    bounds: &'view Bounds,
+    storage: &'view StorageBudget,
+    stopped: Option<Stop>,
 }
 
 #[derive(Clone)]
@@ -1517,11 +1520,25 @@ impl Reader<'_, '_> {
                         } else {
                             imported_function_helper_name(&function_package_id, function_node_id)
                         };
-                        let callable = function_package
-                            .source_callable(function_node_id, MAX_CONDITION_TERMS as u64)
-                            .ok()?
-                            .callable()?
-                            .clone();
+                        let callable_read = match function_package.source_callable_bounded(
+                            function_node_id,
+                            self.bounds,
+                            self.storage,
+                        ) {
+                            Ok(read) => read,
+                            Err(filament_contract_model::CheckedCallableBoundedError::Refused(
+                                _,
+                            )) => {
+                                return None;
+                            }
+                            Err(filament_contract_model::CheckedCallableBoundedError::Stopped(
+                                stop,
+                            )) => {
+                                self.stopped = Some(stop);
+                                return None;
+                            }
+                        };
+                        let callable = callable_read.callable()?.clone();
                         let recursion = if recursive {
                             Some(function_recursion_measure(
                                 function_package,
@@ -1551,17 +1568,24 @@ impl Reader<'_, '_> {
                                     recursion,
                                 })
                                 .or_else(|| self.active_function.clone());
-                            Some(Box::new(
-                                read_value_clause_in_identity_with_active(
-                                    &callable.body,
-                                    &function_package_id,
-                                    function_package,
-                                    self.nodes,
-                                    &callable.parameters,
-                                    next_active,
-                                )?
-                                .term,
-                            ))
+                            let body = match read_value_clause_in_identity_with_active(
+                                &callable.body,
+                                &function_package_id,
+                                function_package,
+                                self.nodes,
+                                &callable.parameters,
+                                next_active,
+                                self.bounds,
+                                self.storage,
+                            ) {
+                                Ok(Some(condition)) => condition,
+                                Ok(None) => return None,
+                                Err(stop) => {
+                                    self.stopped = Some(stop);
+                                    return None;
+                                }
+                            };
+                            Some(Box::new(body.term))
                         };
                         let parameters = callable
                             .parameters
@@ -2313,38 +2337,55 @@ pub fn union_payload_scalar(
     }
 }
 
-pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<ClauseCondition> {
+pub fn read_clause(
+    id: &CheckedNodeId,
+    nodes: &ClauseGraphView<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<ClauseCondition>, Stop> {
     let package = nodes.package();
-    let clause = nodes.node(id)?;
+    let Some(clause) = nodes.node(id) else {
+        return Ok(None);
+    };
     if &*clause.node_tag != "state" || &*clause.semantic_form != "state_clause" {
-        return None;
+        return Ok(None);
     }
-    let [parameters, _anchor, condition] = application(
-        package.term(id)?,
+    let Some(term) = package.term(id) else {
+        return Ok(None);
+    };
+    let Some([parameters, _anchor, condition]) = application(
+        term,
         ApplicationOperator::StateClause,
         "filament.op.state.clause",
-    )?
-    else {
-        return None;
+    ) else {
+        return Ok(None);
     };
     let CheckedTerm::Aggregate {
         members: declared, ..
     } = parameters
     else {
-        return None;
+        return Ok(None);
     };
-    let self_id = declared.first().and_then(reference)?.clone();
-    if package.parameter_declaration(&self_id).ok()?.name.as_ref() != "self" {
-        return None;
+    let Some(self_id) = declared.first().and_then(reference).cloned() else {
+        return Ok(None);
+    };
+    let Ok(self_declaration) = package.parameter_declaration(&self_id) else {
+        return Ok(None);
+    };
+    if self_declaration.name.as_ref() != "self" {
+        return Ok(None);
     }
     let result_id = declared.get(1).and_then(reference).and_then(|id| {
         (package.parameter_declaration(id).ok()?.name.as_ref() == "result").then(|| id.clone())
     });
-    let allowed_parameters = declared
+    let Some(allowed_parameters) = declared
         .iter()
         .skip(if result_id.is_some() { 2 } else { 1 })
         .map(|term| reference(term).cloned())
-        .collect::<Option<_>>()?;
+        .collect::<Option<_>>()
+    else {
+        return Ok(None);
+    };
     read_condition(
         package,
         package.name(),
@@ -2354,6 +2395,8 @@ pub fn read_clause(id: &CheckedNodeId, nodes: &ClauseGraphView<'_>) -> Option<Cl
         result_id,
         allowed_parameters,
         None,
+        bounds,
+        storage,
     )
 }
 
@@ -2363,8 +2406,10 @@ pub fn read_value_clause(
     root: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
-) -> Option<ClauseCondition> {
-    read_value_clause_in(root, nodes.package(), nodes, parameters)
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<ClauseCondition>, Stop> {
+    read_value_clause_in(root, nodes.package(), nodes, parameters, bounds, storage)
 }
 
 /// Read a Boolean body from a function's exact admitted package.
@@ -2373,8 +2418,18 @@ pub fn read_value_clause_in(
     package: &CheckedPackageV2,
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
-) -> Option<ClauseCondition> {
-    read_value_clause_in_identity(root, package.name(), package, nodes, parameters)
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<ClauseCondition>, Stop> {
+    read_value_clause_in_identity(
+        root,
+        package.name(),
+        package,
+        nodes,
+        parameters,
+        bounds,
+        storage,
+    )
 }
 
 /// Read a Boolean body with the exact lock identity by which its package was selected.
@@ -2384,7 +2439,9 @@ fn read_value_clause_in_identity(
     package: &CheckedPackageV2,
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
-) -> Option<ClauseCondition> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<ClauseCondition>, Stop> {
     read_value_clause_in_identity_with_active(
         root,
         package_identity,
@@ -2392,6 +2449,8 @@ fn read_value_clause_in_identity(
         nodes,
         parameters,
         None,
+        bounds,
+        storage,
     )
 }
 
@@ -2403,7 +2462,9 @@ fn read_value_clause_in_identity_with_active(
     nodes: &ClauseGraphView<'_>,
     parameters: &[CheckedNodeId],
     active_function: Option<ActiveFunction>,
-) -> Option<ClauseCondition> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<ClauseCondition>, Stop> {
     let condition = CheckedTerm::Reference {
         target: root.clone(),
     };
@@ -2416,6 +2477,8 @@ fn read_value_clause_in_identity_with_active(
         None,
         parameters.iter().cloned().collect(),
         active_function,
+        bounds,
+        storage,
     )
 }
 
@@ -2428,7 +2491,9 @@ fn read_condition(
     result_id: Option<CheckedNodeId>,
     allowed_parameters: BTreeSet<CheckedNodeId>,
     active_function: Option<ActiveFunction>,
-) -> Option<ClauseCondition> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<ClauseCondition>, Stop> {
     let mut reader = Reader {
         package,
         package_identity: package_identity.to_owned(),
@@ -2443,13 +2508,21 @@ fn read_condition(
         next_binder: 0,
         current_node_id: None,
         active_function,
+        bounds,
+        storage,
+        stopped: None,
     };
-    let term = reader.term(condition, ClauseInputSide::Current)?;
-    Some(ClauseCondition {
+    let Some(term) = reader.term(condition, ClauseInputSide::Current) else {
+        return match reader.stopped {
+            Some(stop) => Err(stop),
+            None => Ok(None),
+        };
+    };
+    Ok(Some(ClauseCondition {
         term,
         inputs: reader.inputs.into_iter().collect(),
         condition_node_id: reference(condition).cloned(),
-    })
+    }))
 }
 
 fn function_bound(

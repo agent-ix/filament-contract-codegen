@@ -70,7 +70,6 @@ use crate::{
 };
 
 /// Work budget for lowering one clause and its closure.
-const LOWERING_WORK_LIMIT: u64 = 65_536;
 
 /// Every tag a postcondition clause's dependency closure holds: the clause, its anchor and frame
 /// (`state`), the framed object (`model`), its reference type (`composite_type`), the field and
@@ -793,7 +792,6 @@ fn lower_clause(request: &StateFrameRequest<'_>) -> Result<(), StateFrameRefusal
         required_source_selections: Vec::new(),
         supported_tags: BTreeSet::from(STATE_FRAME_LOWERING_TAGS),
         require_bounds: true,
-        work_limit: LOWERING_WORK_LIMIT,
     };
     let result = request
         .package

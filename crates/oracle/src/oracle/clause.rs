@@ -157,6 +157,21 @@ pub enum V2ClauseRefusal {
     },
 }
 
+/// A clause generation failure, retaining owner stops outside per-item refusals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum V2ClauseError {
+    /// The checked clause is outside the generator's supported vocabulary.
+    Refused(V2ClauseRefusal),
+    /// The caller-owned execution bounds stopped checked callable resolution.
+    Stopped(filament_exact::Stop),
+}
+
+impl From<V2ClauseRefusal> for V2ClauseError {
+    fn from(value: V2ClauseRefusal) -> Self {
+        Self::Refused(value)
+    }
+}
+
 /// Why an admitted clause cannot use the native integer route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,16 +188,20 @@ pub enum NativeClauseCapabilityReason {
 pub fn derive_v2_clause_descriptor(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<V2ClauseDescriptor, V2ClauseRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseDescriptor, V2ClauseError> {
     let nodes = ClauseGraphView::new(package);
-    derive_v2_clause_descriptor_with_view(node_id, &nodes)
+    derive_v2_clause_descriptor_with_view(node_id, &nodes, bounds, storage)
 }
 
 pub fn derive_v2_clause_descriptor_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<V2ClauseDescriptor, V2ClauseRefusal> {
-    Ok(plan_clause(node_id, nodes)?.descriptor)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseDescriptor, V2ClauseError> {
+    Ok(plan_clause(node_id, nodes, bounds, storage)?.descriptor)
 }
 
 /// The width of each operation of a clause after range propagation (FR-056-AC-2): the largest
@@ -199,8 +218,10 @@ pub fn derive_v2_clause_descriptor_with_view(
 pub fn derive_v2_clause_operation_widths(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
-    clause_operation_widths(node_id, &ClauseGraphView::new(package))
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>)>, V2ClauseError> {
+    clause_operation_widths(node_id, &ClauseGraphView::new(package), bounds, storage)
 }
 
 /// The propagated width and divisor shape of each clause operation, in descriptor order.
@@ -209,8 +230,10 @@ pub fn derive_v2_clause_operation_widths(
 pub fn derive_v2_clause_operation_features(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
-    clause_operation_features(node_id, &ClauseGraphView::new(package))
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseError> {
+    clause_operation_features(node_id, &ClauseGraphView::new(package), bounds, storage)
 }
 
 /// The smallest bit count `n` such that every value of `[lower, upper]` is representable in `n`
@@ -240,8 +263,10 @@ type Interval = (i128, i128);
 pub fn clause_operation_widths(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
-    Ok(clause_operation_features(node_id, nodes)?
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>)>, V2ClauseError> {
+    Ok(clause_operation_features(node_id, nodes, bounds, storage)?
         .into_iter()
         .map(|(identity, width, _, _)| (identity, width))
         .collect())
@@ -250,8 +275,10 @@ pub fn clause_operation_widths(
 pub fn clause_operation_features(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
-    let prepared = plan_clause(node_id, nodes)?;
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseError> {
+    let prepared = plan_clause(node_id, nodes, bounds, storage)?;
     let mut ranges: Vec<Option<Interval>> = Vec::with_capacity(prepared.plan.len());
     let mut widths = Vec::new();
     for step in &prepared.plan {
@@ -415,12 +442,15 @@ fn clip(capacity: Interval, domain: &filament_exact::IntegerDomain) -> Interval 
 pub fn generate_v2_clause_claim_map(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> ClaimMap<V2ClauseClaim> {
-    let result = match generate_v2_clause_oracle(package, node_id) {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ClaimMap<V2ClauseClaim>, V2ClauseError> {
+    let result = match generate_v2_clause_oracle(package, node_id, bounds, storage) {
         Ok(generated) => ClaimDisposition::Generated(Box::new(generated)),
-        Err(refusal) => ClaimDisposition::Refused { refusal },
+        Err(V2ClauseError::Refused(refusal)) => ClaimDisposition::Refused { refusal },
+        Err(V2ClauseError::Stopped(stop)) => return Err(V2ClauseError::Stopped(stop)),
     };
-    ClaimMap {
+    Ok(ClaimMap {
         source: filament_contract_model::ContractSourceV1 {
             name: package.name().into(),
             lock: package.lock().clone(),
@@ -430,7 +460,7 @@ pub fn generate_v2_clause_claim_map(
             node_id: node_id.clone(),
             result,
         }],
-    }
+    })
 }
 
 struct PreparedClause {
@@ -443,12 +473,16 @@ struct PreparedClause {
 fn plan_clause(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<PreparedClause, V2ClauseRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<PreparedClause, V2ClauseError> {
     let clause = nodes.node(node_id).ok_or(V2ClauseRefusal::NotClause)?;
     if &*clause.node_tag != "state" || &*clause.semantic_form != "state_clause" {
         return Err(V2ClauseRefusal::NotClause);
     }
-    let condition = read_clause(node_id, nodes).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+    let condition = read_clause(node_id, nodes, bounds, storage)
+        .map_err(V2ClauseError::Stopped)?
+        .ok_or(V2ClauseRefusal::UnsupportedCondition)?;
     plan_condition(node_id, condition).map_err(|refusal| match refusal {
         V2ClauseRefusal::OperatorNotSupported { .. } => V2ClauseRefusal::UnsupportedCondition,
         other => other,
@@ -553,9 +587,11 @@ fn plan_condition(
 pub fn generate_v2_clause_oracle(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
     let nodes = ClauseGraphView::new(package);
-    generate_v2_clause_oracle_with_view(node_id, &nodes)
+    generate_v2_clause_oracle_with_view(node_id, &nodes, bounds, storage)
 }
 
 /// Select kernel-admitted native integers for every supported intermediate.
@@ -565,16 +601,20 @@ pub fn generate_v2_clause_oracle(
 pub fn generate_v2_clause_native_oracle(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
     let nodes = ClauseGraphView::new(package);
-    generate_v2_clause_native_oracle_with_view(node_id, &nodes)
+    generate_v2_clause_native_oracle_with_view(node_id, &nodes, bounds, storage)
 }
 
 pub fn generate_v2_clause_native_oracle_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    generate_clause_oracle_with_view(node_id, nodes, IntegerRenderPolicy::Native)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    generate_clause_oracle_with_view(node_id, nodes, IntegerRenderPolicy::Native, bounds, storage)
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -593,26 +633,36 @@ impl IntegerRenderPolicy {
 pub fn generate_v2_clause_oracle_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    generate_clause_oracle_with_view(node_id, nodes, IntegerRenderPolicy::General)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    generate_clause_oracle_with_view(
+        node_id,
+        nodes,
+        IntegerRenderPolicy::General,
+        bounds,
+        storage,
+    )
 }
 
 fn generate_clause_oracle_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
     policy: IntegerRenderPolicy,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    let prepared = plan_clause(node_id, nodes)?;
-    render_condition(node_id, prepared, policy, false).map(|(oracle, _)| oracle)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    let prepared = plan_clause(node_id, nodes, bounds, storage)?;
+    render_condition(node_id, prepared, policy, false).map_err(V2ClauseError::Refused)
 }
 
 /// Lower and render a value clause using the same checked plan and native kernel as state clauses.
-/// The second result records whether the oracle takes the evaluation meter and returns a stop.
+/// Returns an oracle that polls the caller's bounds and preserves typed stops.
 #[implements("FR-019-AC-55")]
 pub fn generate_native_value_clause_oracle(
     node_id: &CheckedNodeId,
     condition: ClauseCondition,
-) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
+) -> Result<V2ClauseOracle, V2ClauseRefusal> {
     render_condition(
         node_id,
         plan_condition(node_id, condition)?,
@@ -625,22 +675,14 @@ fn render_condition(
     node_id: &CheckedNodeId,
     prepared: PreparedClause,
     policy: IntegerRenderPolicy,
-    allow_control_only: bool,
-) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
+    value_clause: bool,
+) -> Result<V2ClauseOracle, V2ClauseRefusal> {
     let PreparedClause {
         descriptor,
         names,
         plan,
         root,
     } = prepared;
-    let metered = if allow_control_only {
-        !matches!(
-            plan.get(root).ok_or(V2ClauseRefusal::Render)?.term,
-            StepTerm::Boolean(_) | StepTerm::Input(_)
-        )
-    } else {
-        !descriptor.operation_identities.is_empty()
-    };
     let operations = plan
         .iter()
         .enumerate()
@@ -654,7 +696,7 @@ fn render_condition(
         })
         .collect::<Vec<_>>();
     let (mut source, native_integer_selection) = if policy.is_native() {
-        let (source, selected) = native::helpers(&plan, node_id, allow_control_only)?;
+        let (source, selected) = native::helpers(&plan, node_id, value_clause)?;
         (source, Some(selected))
     } else {
         (
@@ -667,13 +709,7 @@ fn render_condition(
     } else {
         STOP_TYPE
     });
-    if metered {
-        source.push_str(if policy.is_native() {
-            THIN_MEASURED_HELPER
-        } else {
-            MEASURED_HELPER
-        });
-    }
+    source.push_str(STOP_OUTCOME_HELPER);
     let integer_type = if policy.is_native() {
         "nx::NativeInteger"
     } else {
@@ -696,50 +732,34 @@ fn render_condition(
         .iter()
         .map(|input| format!("{}, ", input.name))
         .collect::<String>();
-    if !metered {
-        // A literal or Boolean read has no accounted operation. Keep this one entry
-        // free of a meter allocation; no owner operation or charge is skipped.
-        let value = match &plan.get(root).ok_or(V2ClauseRefusal::Render)?.term {
-            StepTerm::Boolean(value) => value.to_string(),
-            StepTerm::Input(input) if input.boolean => {
-                names.get(input).ok_or(V2ClauseRefusal::Render)?.clone()
-            }
-            _ => return Err(V2ClauseRefusal::UnsupportedCondition),
-        };
-        source.push_str(&format!("\n/// The admitted V2 clause condition, without accounted operations.\npub fn oracle_clause({parameters}) -> bool {{\n    {value}\n}}\n"));
+    for (index, step) in plan.iter().enumerate() {
+        render_step(
+            &mut source,
+            &plan,
+            index,
+            step,
+            &names,
+            &parameters,
+            &arguments,
+            policy,
+        )?;
+    }
+    if policy.is_native() {
+        source.push_str(&format!("\n/// The admitted V2 clause condition; a stop retains its typed cause.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<bool, ClauseStop> {{\n    value_{root}({arguments}bounds, storage)\n}}\n"));
     } else {
-        for (index, step) in plan.iter().enumerate() {
-            render_step(
-                &mut source,
-                &plan,
-                index,
-                step,
-                &names,
-                &parameters,
-                &arguments,
-                policy,
-            )?;
-        }
-        if policy.is_native() {
-            source.push_str(&format!("\n/// The admitted V2 clause condition; a stop retains its typed cause.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<bool, ClauseStop> {{\n    value_{root}({arguments}bounds, storage)\n}}\n"));
-        } else {
-            source.push_str(&format!("\n/// The admitted V2 clause condition.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, ClauseStop> {{\n    match value_{root}({arguments}bounds, storage) {{\n        Ok(value) => Ok(rt::Outcome::Completed(value)),\n        Err(ClauseStop::Runtime(stop)) => Ok(rt::Outcome::Stopped(stop)),\n        Err(other) => Err(other),\n    }}\n}}\n"));
-        }
+        source.push_str(&format!("\n/// The admitted V2 clause condition.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, ClauseStop> {{\n    match value_{root}({arguments}bounds, storage) {{\n        Ok(value) => Ok(rt::Outcome::Completed(value)),\n        Err(ClauseStop::Runtime(stop)) => Ok(rt::Outcome::Stopped(stop)),\n        Err(other) => Err(other),\n    }}\n}}\n"));
     }
     if source.len() > MAX_GENERATED_SOURCE_BYTES {
         return Err(V2ClauseRefusal::Render);
     }
     let source_map = coverage_regions(&source, node_id, &plan)?;
-    Ok((
-        V2ClauseOracle {
-            native_integer_selection,
-            provenance: OperationProvenance::IrConfirmed,
-            source,
-            descriptor,
-            source_map,
-        },
-        metered,
-    ))
+    Ok(V2ClauseOracle {
+        native_integer_selection,
+        provenance: OperationProvenance::IrConfirmed,
+        source,
+        descriptor,
+        source_map,
+    })
 }
 
 fn coverage_regions(
@@ -1655,10 +1675,8 @@ pub enum ClauseStop {
 }
 "#;
 
-const THIN_MEASURED_HELPER: &str = MEASURED_HELPER;
-
-const MEASURED_HELPER: &str = r#"
-fn measured<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
+const STOP_OUTCOME_HELPER: &str = r#"
+fn propagate_stop<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
     match outcome {
         rt::Outcome::Completed(value) => Ok(value),
         rt::Outcome::Stopped(stop) => Err(ClauseStop::Runtime(stop)),
@@ -1936,7 +1954,7 @@ fn render_step(
             };
             source.push_str("    ");
             source.push_str(&call);
-            source.push_str("\n    measured(outcome)\n");
+            source.push_str("\n    propagate_stop(outcome)\n");
         }
     }
     source.push_str("}\n");

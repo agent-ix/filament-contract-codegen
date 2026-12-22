@@ -16,13 +16,14 @@
 //! back to the driver's request index and pairs each harness with its record by `harness_symbol`.
 
 use std::{
-    collections::{btree_map::Entry, BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     io::{self, Read, Write},
 };
 
 use filament_contract_model::{CheckedNodeId, CheckedTerm, ContractPackageV1, ContractSourceV1};
 use ix_trace_rs::implements;
-use serde::{ser::SerializeStruct, Serialize, Serializer};
+use filament_exact::Stop;
+use serde::{Serialize, Serializer, ser::SerializeStruct};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -44,11 +45,11 @@ use crate::{
     kani::identity::KaniScalarObligationHarness,
     oracle::claim::ClaimMap,
     oracle::scalar::{
-        generate_contract_scalar_oracles, ContractScalarError, ExactScalarClaim, ExactScalarOracles,
+        ContractScalarError, ExactScalarClaim, ExactScalarOracles, generate_contract_scalar_oracles,
     },
     routed::{
         capability::BackendKind,
-        vocabulary::{serialize_candidate, Candidate, NegotiationDescriptor},
+        vocabulary::{Candidate, NegotiationDescriptor, serialize_candidate},
     },
 };
 
@@ -587,6 +588,8 @@ impl Write for BoundedJsonWriter {
 /// A whole-call refusal; nothing is generated.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RoutedGenerationError {
+    /// The caller's request owner stopped bounded scalar preparation.
+    Stopped(Stop),
     /// A Kani claim needs an operation view that was not authenticated against its V2 source.
     UnauthenticatedOperationView {
         /// The routed driver's request index.
@@ -786,8 +789,14 @@ fn generate_routed_with_integer_policy(
         ))
     });
     refuse_inconsistent_routing(&ordered, contexts)?;
-    let package_items =
-        PackageItems::new(source, package, positions).map_err(RoutedGenerationError::Package)?;
+    let package_items = PackageItems::new(
+        source,
+        package,
+        positions,
+        generation.bounds(),
+        generation.storage(),
+    )
+    .map_err(RoutedGenerationError::Package)?;
 
     for item in &ordered {
         if let Some(node_id) = package_items.excluded_node(item.request_index) {
@@ -1224,16 +1233,26 @@ fn generate_kani(
             mut scalar_harnesses,
             ..
         } => {
-            settle_float_items(source, context, group, &mut records, &mut scalar_harnesses);
+            settle_float_items(
+                source,
+                context,
+                group,
+                generation.bounds(),
+                generation.storage(),
+                &mut records,
+                &mut scalar_harnesses,
+            )?;
             if let Some(admitted) = admitted_context {
                 settle_enum_items(
                     source,
                     admitted,
                     context,
                     group,
+                    generation.bounds(),
+                    generation.storage(),
                     &mut records,
                     &mut scalar_harnesses,
-                );
+                )?;
             }
             if native {
                 let mut selections = BTreeMap::new();
@@ -1284,13 +1303,15 @@ fn settle_float_items(
     source: &filament_contract_model::CheckedPackageV2,
     context: KaniGenerationContext<'_>,
     group: &[&RoutedGenerationItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
     records: &mut [ObligationRecord],
     harnesses: &mut Vec<KaniScalarObligationHarness>,
-) {
+) -> Result<(), RoutedGenerationError> {
     use crate::kani::generate::{
         float_scalar::{
-            generate_float_scalar_harness, is_float_row_identity, FloatScalarOutcome,
-            FloatScalarRequest,
+            FloatScalarOutcome, FloatScalarRequest, generate_float_scalar_harness,
+            is_float_row_identity,
         },
         outcome::UnsupportedObligation,
     };
@@ -1310,6 +1331,8 @@ fn settle_float_items(
         }
         let outcome = generate_float_scalar_harness(&FloatScalarRequest {
             source,
+            bounds,
+            storage,
             node_id: &item.node_id,
             ceilings: context.ceilings,
             unwind: context.unwind,
@@ -1331,8 +1354,10 @@ fn settle_float_items(
             FloatScalarOutcome::Refused(refusal) => {
                 record.disposition = refusal.into_disposition();
             }
+            FloatScalarOutcome::Stopped(stop) => return Err(RoutedGenerationError::Stopped(stop)),
         }
     }
+    Ok(())
 }
 
 /// Replaces the `OperationNotRendered` record of each enum comparison item with its FR-049
@@ -1343,11 +1368,13 @@ fn settle_enum_items(
     admitted: &crate::replay::AdmittedContext,
     context: KaniGenerationContext<'_>,
     group: &[&RoutedGenerationItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
     records: &mut [ObligationRecord],
     harnesses: &mut Vec<KaniScalarObligationHarness>,
-) {
+) -> Result<(), RoutedGenerationError> {
     use crate::kani::generate::{
-        enum_scalar::{generate_enum_scalar_harness, EnumScalarOutcome, EnumScalarRequest},
+        enum_scalar::{EnumScalarOutcome, EnumScalarRequest, generate_enum_scalar_harness},
         outcome::UnsupportedObligation,
     };
     let mut ordinal = 0;
@@ -1367,6 +1394,8 @@ fn settle_enum_items(
         let outcome = generate_enum_scalar_harness(&EnumScalarRequest {
             source,
             context: Some(admitted),
+            bounds,
+            storage,
             node_id: &item.node_id,
             ceilings: context.ceilings,
             unwind: context.unwind,
@@ -1390,8 +1419,10 @@ fn settle_enum_items(
                     reason: refusal.into_unsupported(),
                 };
             }
+            EnumScalarOutcome::Stopped(stop) => return Err(RoutedGenerationError::Stopped(stop)),
         }
     }
+    Ok(())
 }
 
 /// Pairs FR-015's records with `group`, rewrites every record's positions into the driver's
@@ -1469,8 +1500,8 @@ fn pair_records<'g>(
 #[cfg(test)]
 mod tests {
     use super::{
-        index_harnesses, pair_records, rewrite_duplicate_position, route_records,
-        RoutedGenerationError, RoutedGenerationItem,
+        RoutedGenerationError, RoutedGenerationItem, index_harnesses, pair_records,
+        rewrite_duplicate_position, route_records,
     };
     use crate::{
         core::artifact::Artifact,

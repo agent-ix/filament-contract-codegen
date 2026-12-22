@@ -811,6 +811,8 @@ pub fn generate_composite_equality_oracles(
     positions: &[usize],
     items: &[CompositeEqualityItem],
     limits: CompositeEqualityLimits,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<CompositeEqualityOracles, OracleGenerationError> {
     if limits.max_type_nodes == u64::MAX {
         return Err(OracleGenerationError::InvalidTypeSearchBound);
@@ -843,7 +845,7 @@ pub fn generate_composite_equality_oracles(
         }
     }
     let source = original.ok_or(OracleGenerationError::MissingOriginalCheckedPackage)?;
-    let accounting = PackageItems::new(source, package, requested)
+    let accounting = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(OracleGenerationError::PackageRequest)?;
     if positions.len() != items.len() {
         return Err(OracleGenerationError::PackageRequest(
@@ -860,8 +862,15 @@ pub fn generate_composite_equality_oracles(
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        bounds,
+        storage,
     )
-    .map_err(|_| OracleGenerationError::InvalidPlanState)?;
+    .map_err(|error| match error {
+        fsl_package::wire_id::WireIdError::Stopped(stop) => {
+            OracleGenerationError::PackageRequest(PackageRequestError::Stopped(stop))
+        }
+        _ => OracleGenerationError::InvalidPlanState,
+    })?;
     let source_keys = source_frame
         .keys()
         .iter()

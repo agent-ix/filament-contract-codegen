@@ -63,6 +63,10 @@ pub enum StateClauseHarness<'a> {
 /// Everything one invariant replay needs beyond the proved unit.
 #[derive(Clone, Debug)]
 pub struct InvariantReplayInputs<'a> {
+    /// The one owner governing checked clause reads during replay construction.
+    pub bounds: &'a filament_exact::Bounds,
+    /// The storage owner paired with `bounds` for checked clause reads.
+    pub storage: &'a filament_exact::StorageBudget,
     /// The proving run's lock.
     pub run: ReplayInputs,
     /// The domain package documents the unit's `model` declarations select.
@@ -233,11 +237,15 @@ fn ensure_declaring_object(
     clause_node: &CheckedNodeId,
     object_node: &CheckedNodeId,
     object_type: &str,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<String>, StateClauseReplayError> {
     let mismatch = || StateClauseReplayError::HarnessMismatch {
         member: StateClauseHarnessMember::Object,
     };
-    let condition = read_clause(clause_node, graph).ok_or_else(mismatch)?;
+    let condition = read_clause(clause_node, graph, bounds, storage)
+        .map_err(StateClauseReplayError::Stopped)?
+        .ok_or_else(mismatch)?;
     if condition.inputs.iter().any(|input| {
         input
             .declaring_node_id
@@ -352,6 +360,8 @@ impl StateClauseReplay {
         inputs: InvariantReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {
         let InvariantReplayInputs {
+            bounds,
+            storage,
             run,
             packages,
             package,
@@ -399,7 +409,14 @@ impl StateClauseReplay {
         }
 
         let graph = ClauseGraphView::new(package);
-        let read = ensure_declaring_object(&graph, clause_node, object_node, &object.object_type)?;
+        let read = ensure_declaring_object(
+            &graph,
+            clause_node,
+            object_node,
+            &object.object_type,
+            bounds,
+            storage,
+        )?;
         let fields = state_fields(&graph, object_node, &requested)?;
         let drawn = bind(&fields, &playback, Side::Playback)?;
         let values = complete_snapshot(&graph, object_node, &drawn, &read, &unread_values)?;

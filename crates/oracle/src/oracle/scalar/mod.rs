@@ -938,12 +938,16 @@ pub fn generate_contract_scalar_oracles(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     positions: &[usize],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(ExactScalarOracles, Vec<usize>), ContractScalarError> {
     render::build_contract_scalar_oracles(
         source,
         package,
         requested,
         positions,
+        bounds,
+        storage,
         render::ScalarBuildMode::Render,
     )
 }
@@ -954,12 +958,16 @@ pub fn preflight_contract_scalar_claim(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     request_index: usize,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarClaim, ContractScalarError> {
     let (oracles, indexes) = render::build_contract_scalar_oracles(
         source,
         package,
         requested,
         &[request_index],
+        bounds,
+        storage,
         render::ScalarBuildMode::Preflight,
     )?;
     indexes

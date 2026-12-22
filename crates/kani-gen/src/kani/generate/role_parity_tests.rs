@@ -234,11 +234,19 @@ fn clause_node_index_preserves_first_node_and_reuses_one_walk() {
 
     let (package, clause) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let view = ClauseGraphView::new(&package);
-    let generated = generate_v2_clause_oracle_with_view(&clause, &view).unwrap();
+    let generation = crate::generation_context::generation_context!();
+    let generated = generate_v2_clause_oracle_with_view(
+        &clause,
+        &view,
+        generation.bounds(),
+        generation.storage(),
+    )
+    .unwrap();
     assert_eq!(generated.descriptor.node_id, clause);
     assert_eq!(
         generated,
-        generate_v2_clause_oracle(&package, &clause).unwrap()
+        generate_v2_clause_oracle(&package, &clause, generation.bounds(), generation.storage(),)
+            .unwrap()
     );
 }
 
@@ -260,11 +268,19 @@ fn clause_planning_and_reading_share_one_graph_walk() {
 
     let (package, clause) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let view = ClauseGraphView::new(&package);
-    let descriptor = derive_v2_clause_descriptor_with_view(&clause, &view).unwrap();
+    let generation = crate::generation_context::generation_context!();
+    let descriptor = derive_v2_clause_descriptor_with_view(
+        &clause,
+        &view,
+        generation.bounds(),
+        generation.storage(),
+    )
+    .unwrap();
     assert_eq!(descriptor.node_id, clause);
     assert_eq!(
         descriptor,
-        derive_v2_clause_descriptor(&package, &clause).unwrap()
+        derive_v2_clause_descriptor(&package, &clause, generation.bounds(), generation.storage(),)
+            .unwrap()
     );
     let non_clause = package
         .resolved_graph()
@@ -273,8 +289,15 @@ fn clause_planning_and_reading_share_one_graph_walk() {
         .find(|node| node.node_tag.as_ref() == "expression")
         .unwrap();
     assert_eq!(
-        generate_v2_clause_oracle_with_view(&non_clause.node_id, &view),
-        Err(V2ClauseRefusal::NotClause)
+        generate_v2_clause_oracle_with_view(
+            &non_clause.node_id,
+            &view,
+            generation.bounds(),
+            generation.storage(),
+        ),
+        Err(crate::oracle::clause::V2ClauseError::Refused(
+            V2ClauseRefusal::NotClause
+        ))
     );
 }
 

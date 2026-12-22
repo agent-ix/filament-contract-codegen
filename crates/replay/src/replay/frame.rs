@@ -20,12 +20,13 @@ use std::{collections::BTreeMap, fmt};
 
 use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSourceV1};
 use filament_exact::NodeKey;
+use filament_exact::{Bounds, Stop, StorageBudget};
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
-use fsl_replay::{decode_replay_request, ReplayRefusal, ReplayRequestWire};
+use fsl_replay::{ReplayRefusal, ReplayRequestWire, decode_replay_request};
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
@@ -50,10 +51,10 @@ use crate::{
     },
     replay::{
         e9::FrameReplayRequest,
-        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
-        obligation::{frame_identity, frame_kind, ObligationIdentityError},
+        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
+        obligation::{ObligationIdentityError, frame_identity, frame_kind},
         state_clause::{IntegerValue, ObjectRef, SnapshotLink, SnapshotPopulation},
-        witness::{decode_playback, DecodeFailure},
+        witness::{DecodeFailure, decode_playback},
     },
 };
 
@@ -61,6 +62,10 @@ use crate::{
 /// witness transcript: the former must come from FSL, while the latter uses parsed playback.
 #[derive(Clone, Debug)]
 pub struct FrameReplayInputs<'a> {
+    /// The caller's bounds shared by frame identity reconstruction and replay admission.
+    pub bounds: Bounds,
+    /// The caller's live storage owner shared by frame identity reconstruction and replay admission.
+    pub storage: StorageBudget,
     /// The proving run's lock. A frame replay selects by the operation, so no function is named.
     pub run: ReplayInputs,
     /// The domain package documents the unit's `model` declarations select.
@@ -318,6 +323,8 @@ impl fmt::Display for PreStateFault {
 /// Why a frame replay produced no result.
 #[derive(Debug)]
 pub enum FrameReplayError {
+    /// The caller's request owner stopped frame identity reconstruction.
+    Stopped(Stop),
     /// The original emitted package could not be retained for replay.
     RawPackage(filament_canonical::ReadError),
     /// The selected frame target does not bind to the admitted CG item and located FSL site.
@@ -582,7 +589,7 @@ fn decoded_state(
                         "kani_witness_unsupported_value",
                         harness.harness_symbol.as_str(),
                         &field,
-                    )))
+                    )));
                 }
             };
             Ok((field, integer))
@@ -753,6 +760,8 @@ impl FrameReplay {
     /// not admitted.
     pub fn new(inputs: FrameReplayInputs<'_>) -> Result<Self, FrameReplayError> {
         let FrameReplayInputs {
+            bounds,
+            storage,
             run,
             packages,
             state_documents,
@@ -799,7 +808,9 @@ impl FrameReplay {
                 &operation,
             )
             .map_err(FrameReplayError::CallSite)?;
-        let keys = crate::core::ir::node_key::producer_node_keys(&located.package);
+        let keys =
+            crate::core::ir::node_key::producer_node_keys(&located.package, &bounds, &storage)
+                .map_err(FrameReplayError::Stopped)?;
         let located_identity: LocatedPackageIdentity = serde_json::from_slice(&located.package)
             .map_err(|_| FrameReplayError::SelectedTarget(SelectedTargetMember::Package))?;
         let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)

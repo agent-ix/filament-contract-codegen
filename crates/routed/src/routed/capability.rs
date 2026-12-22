@@ -58,7 +58,7 @@ mod exact_scalar_fixture;
 
 #[cfg(test)]
 mod scalar_cache_tests {
-    use super::{exact_scalar_fixture, CapabilityLookups, KaniFormFamily};
+    use super::{CapabilityLookups, KaniFormFamily, exact_scalar_fixture};
     use ix_trace_rs::trace;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,7 +67,7 @@ mod scalar_cache_tests {
     #[test]
     fn two_scalar_families_share_one_package_walk_without_swapping_identity() {
         use exact_scalar_fixture::{
-            code_id, derivation_package, DERIVE_BOOLEAN_AND, DERIVE_INTEGER_GT,
+            DERIVE_BOOLEAN_AND, DERIVE_INTEGER_GT, code_id, derivation_package,
         };
 
         let (package, ids) = derivation_package().admit_resolved();
@@ -612,6 +612,8 @@ impl KaniForm {
                     *request_index,
                     node_id,
                     &mut lookups.scalar,
+                    context.bounds(),
+                    context.storage(),
                 ) {
                     ScalarFormAssessment::Supported => Ok(KaniFormPreflightOutcome::Ready),
                     ScalarFormAssessment::RequiresBound => {
@@ -652,7 +654,7 @@ impl KaniForm {
                     Err(stop) => {
                         return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
                             EnvelopeRefusal::ValueClausePreflightStopped { stop },
-                        ))
+                        ));
                     }
                 };
                 match assessment {
@@ -1206,9 +1208,10 @@ impl BackendKind {
 // FR-019 requires the typed projection by value in the public refusal.
 #[allow(clippy::result_large_err)]
 pub fn negotiate_backend_provider(
+    context: &mut GenerationContext,
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
-    with_default_context(|context| negotiate_backend_provider_with_context(context, envelope))
+    negotiate_backend_provider_with_context(context, envelope)
 }
 
 /// Settle an envelope with the caller's cumulative value-clause allowance and cancellation.
@@ -1218,27 +1221,6 @@ pub fn negotiate_backend_provider_with_context(
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
     negotiate_backend_provider_with_package(envelope, None, context)
-}
-
-fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext) -> T) -> T {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        },
-        filament_exact::Cancel::new(),
-    );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        64 * 1024 * 1024,
-    );
-    settle(&mut GenerationContext::new(bounds, storage))
 }
 
 // FR-019 requires the typed projection by value in the public refusal.
@@ -1351,10 +1333,17 @@ pub fn negotiate_contract_package(
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
+    context: &mut GenerationContext,
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ContractItemSettlement>, ContractNegotiationError> {
-    let items =
-        PackageItems::new(source, package, positions).map_err(ContractNegotiationError::Package)?;
+    let items = PackageItems::new(
+        source,
+        package,
+        positions,
+        context.bounds(),
+        context.storage(),
+    )
+    .map_err(ContractNegotiationError::Package)?;
     validate_backend_provider_envelope(envelope).map_err(ContractNegotiationError::Envelope)?;
     if envelope.items.len() != items.bound_count() {
         return Err(ContractNegotiationError::EnvelopeItemCount {
@@ -1362,13 +1351,11 @@ pub fn negotiate_contract_package(
             supplied: envelope.items.len(),
         });
     }
-    let backend = with_default_context(|context| {
-        negotiate_backend_provider_with_package(
-            envelope,
-            Some((package, positions, items.bound_driver_indices())),
-            context,
-        )
-    })
+    let backend = negotiate_backend_provider_with_package(
+        envelope,
+        Some((package, positions, items.bound_driver_indices())),
+        context,
+    )
     .map_err(ContractNegotiationError::Envelope)?;
     backend
         .into_iter()
@@ -1416,13 +1403,12 @@ pub fn negotiate_contract_package(
 // Implements: FR-711
 // The refusal is boxed: it carries FR-019's typed projection by value.
 pub fn negotiate_item(
+    context: &mut GenerationContext,
     manifest: &[NegotiationDescriptor],
     item: &RequestItem,
 ) -> Result<SettlementDisposition, Box<EnvelopeRefusal>> {
     let mut lookups = CapabilityLookups::new(std::slice::from_ref(item));
-    with_default_context(|context| {
-        negotiate_item_in(manifest, item, None, &mut lookups, context, 0).map_err(Box::new)
-    })
+    negotiate_item_in(manifest, item, None, &mut lookups, context, 0).map_err(Box::new)
 }
 
 /// Settle one item, evaluating FR-290's rules in order; the first match settles.
@@ -1440,14 +1426,14 @@ fn negotiate_item_in<'a>(
         RequestedKind::Absent => {
             return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::AbsentKind,
-            })
+            });
         }
         RequestedKind::Unknown(received) => {
             return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::UnknownKind {
                     received: received.clone(),
                 },
-            })
+            });
         }
         RequestedKind::Known(kind) => *kind,
     };
@@ -1462,7 +1448,7 @@ fn negotiate_item_in<'a>(
                 cause: Cause::UnknownBackend {
                     backend: backend.clone(),
                 },
-            })
+            });
         }
         Candidates::Set(candidates) => candidates.as_slice(),
     };
@@ -1653,7 +1639,7 @@ fn negotiate_kani<'a>(
         Ok(readiness) => readiness,
         Err(cause) => match *cause {
             cause @ Cause::KaniFormInvalid { .. } => {
-                return Ok(SettlementDisposition::InvalidRequest { cause })
+                return Ok(SettlementDisposition::InvalidRequest { cause });
             }
             cause => return Ok(SettlementDisposition::Unsupported { cause }),
         },

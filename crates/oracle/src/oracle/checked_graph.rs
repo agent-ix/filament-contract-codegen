@@ -68,6 +68,15 @@ pub struct CheckedGraph<'a, Body: GraphBody = CheckedJson> {
     keys: std::sync::Arc<std::collections::BTreeMap<CheckedNodeId, filament_exact::NodeKey>>,
 }
 
+/// Failure while building a structural frame for one admitted graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckedGraphError {
+    /// The caller-owned execution bounds stopped frame construction.
+    Stopped(filament_exact::Stop),
+    /// The admitted graph could not produce a structural frame.
+    Refused,
+}
+
 enum Package<'a, Body: GraphBody> {
     Owner(&'a Body::Owner),
     #[cfg(test)]
@@ -76,54 +85,79 @@ enum Package<'a, Body: GraphBody> {
 
 impl<'a> CheckedGraph<'a, CheckedJson> {
     /// Borrow the admitted package and order its node references once.
-    pub fn new(package: &'a ContractPackageV1) -> Self {
+    pub fn new(
+        package: &'a ContractPackageV1,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, CheckedGraphError> {
         let mut ordered: Vec<_> = CheckedJson::nodes(package).iter().collect();
         ordered.sort_unstable_by(|left, right| left.node_id.cmp(&right.node_id));
-        Self {
+        Ok(Self {
             package: Package::Owner(package),
-            keys: frame_keys(CheckedJson::nodes(package).iter().map(|node| &node.node_id)),
+            keys: frame_keys(
+                CheckedJson::nodes(package).iter().map(|node| &node.node_id),
+                bounds,
+                storage,
+            )?,
             ordered,
-        }
+        })
     }
 
     /// Borrow an original admitted source for generators that inspect its full graph.
     /// The source exposes keyed terms but no public keyed-node accessor, so the
     /// same ordered references also support binary node lookup in this case.
-    pub fn from_checked(package: &'a CheckedPackageV2) -> CheckedGraph<'a, CheckedTerm> {
-        Self::from_checked_with_node_visit(package, || {})
+    pub fn from_checked(
+        package: &'a CheckedPackageV2,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<CheckedGraph<'a, CheckedTerm>, CheckedGraphError> {
+        Self::from_checked_with_node_visit(package, bounds, storage, || {})
     }
 
     /// Keep a caller's test observer attached to each actual source-node visit.
     pub fn from_checked_with_node_visit(
         package: &'a CheckedPackageV2,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
         mut visit: impl FnMut(),
-    ) -> CheckedGraph<'a, CheckedTerm> {
+    ) -> Result<CheckedGraph<'a, CheckedTerm>, CheckedGraphError> {
         let mut ordered: Vec<_> = CheckedTerm::nodes(package)
             .iter()
             .inspect(|_| visit())
             .collect();
         ordered.sort_unstable_by(|left, right| left.node_id.cmp(&right.node_id));
-        CheckedGraph {
+        Ok(CheckedGraph {
             package: Package::Owner(package),
-            keys: frame_keys(CheckedTerm::nodes(package).iter().map(|node| &node.node_id)),
+            keys: frame_keys(
+                CheckedTerm::nodes(package).iter().map(|node| &node.node_id),
+                bounds,
+                storage,
+            )?,
             ordered,
-        }
+        })
     }
 }
 
 fn frame_keys<'a>(
     ids: impl Iterator<Item = &'a CheckedNodeId>,
-) -> std::sync::Arc<std::collections::BTreeMap<CheckedNodeId, filament_exact::NodeKey>> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<
+    std::sync::Arc<std::collections::BTreeMap<CheckedNodeId, filament_exact::NodeKey>>,
+    CheckedGraphError,
+> {
     let ids = ids.collect::<Vec<_>>();
-    let keys = match fsl_package::wire_id::WireGraph::new(ids.iter().copied()) {
-        Ok(graph) => ids
-            .into_iter()
-            .cloned()
-            .zip(graph.keys().iter().cloned())
-            .collect(),
-        Err(_) => std::collections::BTreeMap::new(),
-    };
-    std::sync::Arc::new(keys)
+    let graph = fsl_package::wire_id::WireGraph::new(ids.iter().copied(), bounds, storage)
+        .map_err(|error| match error {
+            fsl_package::wire_id::WireIdError::Stopped(stop) => CheckedGraphError::Stopped(stop),
+            _ => CheckedGraphError::Refused,
+        })?;
+    let keys = ids
+        .into_iter()
+        .cloned()
+        .zip(graph.keys().iter().cloned())
+        .collect();
+    Ok(std::sync::Arc::new(keys))
 }
 
 impl<'a, Body: GraphBody> CheckedGraph<'a, Body> {

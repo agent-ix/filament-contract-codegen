@@ -905,16 +905,13 @@ pub(super) fn render_scalar(
     let rendered_guards = lowered.rendered_guards()?;
     body.extend(guard_statements(&rendered_guards)?);
     body.push(Statement::Let(LetBinding {
-        name: "bounds".to_owned(),
+        name: "execution_owner".to_owned(),
         ty: None,
         mutable: false,
-        init: Init::ScalarBounds(scalar_limits),
-    }));
-    body.push(Statement::Let(LetBinding {
-        name: "storage".to_owned(),
-        ty: None,
-        mutable: false,
-        init: Init::ScalarStorage,
+        init: Init::ExecutionOwner {
+            limits: scalar_limits,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
     }));
     let mut args = lowered
         .operation
@@ -922,8 +919,8 @@ pub(super) fn render_scalar(
         .iter()
         .map(|name| Argument::Borrow((*name).to_owned()))
         .collect::<Vec<_>>();
-    args.push(Argument::Borrow("bounds".to_owned()));
-    args.push(Argument::Borrow("storage".to_owned()));
+    args.push(Argument::Borrow("execution_owner.0".to_owned()));
+    args.push(Argument::Borrow("execution_owner.1".to_owned()));
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: lowered.oracle_symbol.clone(),
@@ -1050,16 +1047,13 @@ fn render_boolean_implies(
     body.extend(guard_statements(&rendered_guards)?);
     body.extend([
         Statement::Let(LetBinding {
-            name: "bounds".to_owned(),
+            name: "execution_owner".to_owned(),
             ty: None,
             mutable: false,
-            init: Init::ScalarBounds(scalar_limits),
-        }),
-        Statement::Let(LetBinding {
-            name: "storage".to_owned(),
-            ty: None,
-            mutable: false,
-            init: Init::ScalarStorage,
+            init: Init::ExecutionOwner {
+                limits: scalar_limits,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
         }),
         Statement::Call {
             result: "outcome".to_owned(),
@@ -1071,8 +1065,8 @@ fn render_boolean_implies(
                 } else {
                     Argument::Value("right".to_owned())
                 },
-                Argument::Borrow("bounds".to_owned()),
-                Argument::Borrow("storage".to_owned()),
+                Argument::Borrow("execution_owner.0".to_owned()),
+                Argument::Borrow("execution_owner.1".to_owned()),
             ],
         },
         Statement::Let(LetBinding {

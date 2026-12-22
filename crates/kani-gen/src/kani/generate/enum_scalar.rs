@@ -35,6 +35,10 @@ use crate::{
 
 /// One enum comparison to prove.
 pub struct EnumScalarRequest<'a> {
+    /// The caller-owned execution bounds for this comparison.
+    pub bounds: &'a filament_exact::Bounds,
+    /// The storage owner paired with `bounds`.
+    pub storage: &'a filament_exact::StorageBudget,
     /// The original checked package the comparison node belongs to.
     pub source: &'a CheckedPackageV2,
     /// The owner route's admitted context for that package, when one accompanies the request.
@@ -60,6 +64,8 @@ pub enum EnumScalarOutcome {
     Supported(Box<EnumScalarHarness>),
     /// The item is refused with no harness.
     Refused(EnumScalarRefusal),
+    /// The caller-owned bounds stopped graph preparation.
+    Stopped(filament_exact::Stop),
 }
 
 /// A generated enum scalar harness and the crate manifest it builds under.
@@ -74,6 +80,10 @@ pub struct EnumScalarHarness {
 /// Why an enum comparison has no harness.
 #[derive(Debug)]
 pub enum EnumScalarRefusal {
+    /// The caller-owned graph traversal stopped.
+    Stopped(filament_exact::Stop),
+    /// The admitted source could not produce its structural graph frame.
+    GraphRefused,
     /// The node is not an enum comparison; its family keeps its own disposition.
     NotEnumComparison,
     /// The comparison is ill-typed; the cause is filament-exact's own.
@@ -100,6 +110,8 @@ impl EnumScalarRefusal {
     /// The unsupported disposition of a refused enum comparison, retaining its typed cause.
     pub fn into_unsupported(self) -> UnsupportedObligation {
         let (cause, enum_name, detail) = match self {
+            Self::Stopped(_) => ("stopped".to_owned(), String::new(), String::new()),
+            Self::GraphRefused => ("graph_refused".to_owned(), String::new(), String::new()),
             Self::NotEnumComparison => (
                 "not_enum_comparison".to_owned(),
                 String::new(),
@@ -176,6 +188,7 @@ const OPERATORS: [(&str, ComparisonOperator, &str); 6] = [
 pub fn generate_enum_scalar_harness(request: &EnumScalarRequest<'_>) -> EnumScalarOutcome {
     match settle(request) {
         Ok(harness) => EnumScalarOutcome::Supported(Box::new(harness)),
+        Err(EnumScalarRefusal::Stopped(stop)) => EnumScalarOutcome::Stopped(stop),
         Err(refusal) => EnumScalarOutcome::Refused(refusal),
     }
 }
@@ -220,7 +233,15 @@ fn settle_with(
     request: &EnumScalarRequest<'_>,
     mint: impl Fn(&OwnerEnum) -> (EnumShape, Vec<EnumMember>),
 ) -> Result<EnumScalarHarness, EnumScalarRefusal> {
-    let graph = CheckedGraph::from_checked(request.source);
+    let graph = CheckedGraph::from_checked(request.source, request.bounds, request.storage)
+        .map_err(|error| match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                EnumScalarRefusal::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                EnumScalarRefusal::GraphRefused
+            }
+        })?;
     let Some(CheckedTerm::Application {
         operation,
         arguments,
@@ -440,10 +461,13 @@ fn render_text(
         });
     }
     body.push(Statement::Let(LetBinding {
-        name: "bounds".to_owned(),
+        name: "execution_owner".to_owned(),
         ty: None,
         mutable: false,
-        init: Init::ScalarBounds(SCALAR_HARNESS_LIMITS),
+        init: Init::ExecutionOwner {
+            limits: SCALAR_HARNESS_LIMITS,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
     }));
     body.push(Statement::Let(LetBinding {
         name: "operator".to_owned(),
@@ -458,7 +482,8 @@ fn render_text(
             Argument::Value("operator".to_owned()),
             Argument::Borrow("left_carrier".to_owned()),
             Argument::Borrow("right_carrier".to_owned()),
-            Argument::Borrow("bounds".to_owned()),
+            Argument::Borrow("execution_owner.0".to_owned()),
+            Argument::Borrow("execution_owner.1".to_owned()),
         ],
     });
     body.push(Statement::Let(LetBinding {
@@ -596,6 +621,15 @@ fn render_text(
 
 #[cfg(test)]
 mod tests {
+    fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+        )
+    }
     use super::*;
     use filament_codegen_core::core::fsl_replay::compile_admitted;
     use filament_contract_model::{
@@ -639,7 +673,8 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         ) else {
             panic!("IR admits the source");
         };
-        let graph = CheckedGraph::from_checked(&package);
+        let (bounds, storage) = test_owner();
+        let graph = CheckedGraph::from_checked(&package, &bounds, &storage).unwrap();
         let context = compiled.context();
         let resolve = |name: &str| {
             let admitted = context
@@ -825,8 +860,12 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         package: &'a CheckedPackageV2,
         context: Option<&'a AdmittedContext>,
         node_id: &'a CheckedNodeId,
+        bounds: &'a filament_exact::Bounds,
+        storage: &'a filament_exact::StorageBudget,
     ) -> EnumScalarRequest<'a> {
         EnumScalarRequest {
+            bounds,
+            storage,
             source: package,
             context,
             node_id,
@@ -848,7 +887,8 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     fn a_generator_that_mints_a_key_in_shape_and_members_is_refused_end_to_end() {
         let (package, compiled) = corpus();
         let node = comparison(&package, "filament.op.enum.lt");
-        let request = request(&package, Some(compiled.context()), &node);
+        let (bounds, storage) = test_owner();
+        let request = request(&package, Some(compiled.context()), &node, &bounds, &storage);
         assert!(matches!(
             generate_with_mint(&request, |owner| (
                 owner.shape.clone(),
@@ -911,7 +951,8 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
     #[test]
     fn a_declaration_the_owner_does_not_admit_is_unsupported_with_a_named_capability() {
         let (package, compiled) = corpus();
-        let graph = CheckedGraph::from_checked(&package);
+        let (bounds, storage) = test_owner();
+        let graph = CheckedGraph::from_checked(&package, &bounds, &storage).unwrap();
         let integer = package
             .resolved_graph()
             .nodes
@@ -931,7 +972,13 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         let (_, foreign) = compile(SOURCE, "other");
         let node = comparison(&package, "filament.op.enum.lt");
         let EnumScalarOutcome::Refused(EnumScalarRefusal::Unsupported { capability, .. }) =
-            generate_enum_scalar_harness(&request(&package, Some(foreign.context()), &node))
+            generate_enum_scalar_harness(&request(
+                &package,
+                Some(foreign.context()),
+                &node,
+                &bounds,
+                &storage,
+            ))
         else {
             panic!("a foreign context is refused");
         };

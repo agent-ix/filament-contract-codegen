@@ -26,6 +26,16 @@ use fsl_replay_spine::spine::{
 };
 use ix_trace_rs::trace;
 
+fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
 fn application_identity(node: &CheckedSemanticNodeV2) -> Option<&str> {
     let CheckedTerm::Application { operation, .. } = &node.body else {
         return None;
@@ -230,7 +240,8 @@ fn ir_1299_selected_scalar_key_uses_the_admitted_occurrence_frame() {
         ContractPackageReadResult::Admitted(package) => package,
         other => panic!("selected siblings admit: {other:?}"),
     };
-    let items = PackageItems::new(&checked, &admitted, &positions)
+    let (bounds, storage) = test_owner();
+    let items = PackageItems::new(&checked, &admitted, &positions, &bounds, &storage)
         .expect("selected request keys correspond to admitted accounting");
     for request_index in [0, 2] {
         let node_id = items.driver_node(request_index).expect("selected driver");
@@ -245,9 +256,15 @@ fn ir_1299_selected_scalar_key_uses_the_admitted_occurrence_frame() {
             "FSL-selected application remains valid after independent sibling omission: {node_id:?}"
         );
     }
-    let (generated, indexes) =
-        generate_contract_scalar_oracles(&checked, &admitted, &positions, &[0, 2])
-            .expect("two selected FSL scalar siblings generate");
+    let (generated, indexes) = generate_contract_scalar_oracles(
+        &checked,
+        &admitted,
+        &positions,
+        &[0, 2],
+        &bounds,
+        &storage,
+    )
+    .expect("two selected FSL scalar siblings generate");
     assert_eq!(indexes.len(), 2);
     for index in indexes {
         assert!(matches!(
@@ -267,9 +284,10 @@ fn ir_988_scalar_source_selections_use_retained_occurrences() {
             let (source, admitted, positions) = admitted_case(requests, unrelated);
             let selected = (0..requests).collect::<Vec<_>>();
             source_selection_work::take();
-            let (generated, indexes) =
-                generate_contract_scalar_oracles(&source, &admitted, &positions, &selected)
-                    .expect("genuine selected scalar generation");
+            let (generated, indexes) = generate_contract_scalar_oracles(
+                &source, &admitted, &positions, &selected, &bounds, &storage,
+            )
+            .expect("genuine selected scalar generation");
             let work = source_selection_work::take();
             assert_eq!(indexes.len(), requests);
             assert_eq!(generated.claim_map.items.len(), requests);

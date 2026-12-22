@@ -130,8 +130,13 @@ struct ContractLookup<'a> {
 }
 
 impl<'a> ContractLookup<'a> {
-    fn new(source: &'a CheckedPackageV2, package: &'a ContractPackageV1) -> Self {
-        let graph = CheckedGraph::new(package);
+    fn new(
+        source: &'a CheckedPackageV2,
+        package: &'a ContractPackageV1,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, crate::oracle::checked_graph::CheckedGraphError> {
+        let graph = CheckedGraph::new(package, bounds, storage)?;
         let mut sources = BTreeMap::<_, Vec<_>>::new();
         for entry in source.source_map() {
             sources.entry(&entry.node_id).or_default().push(entry);
@@ -142,25 +147,27 @@ impl<'a> ContractLookup<'a> {
                 .nodes
                 .iter()
                 .map(|node| &node.node_id),
+            bounds,
+            storage,
         )
-        .ok();
+        .map_err(|error| match error {
+            fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                crate::oracle::checked_graph::CheckedGraphError::Stopped(stop)
+            }
+            _ => crate::oracle::checked_graph::CheckedGraphError::Refused,
+        })?;
         let source_by_key = source_frame
-            .as_ref()
-            .map(|frame| {
-                frame
-                    .keys()
+            .keys()
+            .iter()
+            .cloned()
+            .zip(
+                source
+                    .resolved_graph()
+                    .nodes
                     .iter()
-                    .cloned()
-                    .zip(
-                        source
-                            .resolved_graph()
-                            .nodes
-                            .iter()
-                            .map(|node| &node.node_id),
-                    )
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
+                    .map(|node| &node.node_id),
+            )
+            .collect::<BTreeMap<_, _>>();
         let output_keys = graph.node_keys();
         let mut represented_nodes = BTreeMap::new();
         let mut original_nodes = BTreeMap::new();
@@ -174,14 +181,14 @@ impl<'a> ContractLookup<'a> {
                 original_nodes.insert(node.node_id.clone(), Some(original));
             }
         }
-        Self {
+        Ok(Self {
             source,
             package,
             graph,
             sources,
             represented_nodes,
             original_nodes,
-        }
+        })
     }
 
     fn admitted_node(&self, id: &CheckedNodeId) -> Option<&'a CheckedNodeId> {
@@ -409,10 +416,15 @@ impl<'a> ScalarFormLookups<'a> {
         &mut self,
         source: &'a CheckedPackageV2,
         package: &'a ContractPackageV1,
-    ) -> &ContractLookup<'a> {
-        self.contract
-            .entry((std::ptr::from_ref(source), std::ptr::from_ref(package)))
-            .or_insert_with(|| ContractLookup::new(source, package))
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<&ContractLookup<'a>, crate::oracle::checked_graph::CheckedGraphError> {
+        let key = (std::ptr::from_ref(source), std::ptr::from_ref(package));
+        if !self.contract.contains_key(&key) {
+            self.contract
+                .insert(key, ContractLookup::new(source, package, bounds, storage)?);
+        }
+        Ok(self.contract.get(&key).expect("inserted contract lookup"))
     }
 }
 
@@ -1306,9 +1318,21 @@ fn classify<'a>(
             path_condition,
             requirement_occurrence,
         } => {
-            let lookup = scalar_lookups
-                .entry((std::ptr::from_ref(source), std::ptr::from_ref(package)))
-                .or_insert_with(|| ContractLookup::new(source, package));
+            let key = (std::ptr::from_ref(source), std::ptr::from_ref(package));
+            if !scalar_lookups.contains_key(&key) {
+                let lookup =
+                    ContractLookup::new(source, package, context.bounds(), context.storage())
+                        .map_err(|error| match error {
+                            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                                KaniObligationError::Stopped(stop)
+                            }
+                            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                                KaniObligationError::CheckedGraphRefused
+                            }
+                        })?;
+                scalar_lookups.insert(key, lookup);
+            }
+            let lookup = scalar_lookups.get(&key).expect("contract lookup inserted");
             classify_node(
                 package,
                 lookup,
@@ -2747,14 +2771,17 @@ pub fn classify_scalar_form<'a>(
     request_index: usize,
     node_id: &CheckedNodeId,
     lookups: &mut ScalarFormLookups<'a>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> ScalarFormAssessment {
     if contract.wire().package.source.name.as_ref() != package.name()
         || contract.wire().package.source.lock != *package.lock()
     {
         return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarSourceMismatch);
     }
-    let items = match crate::core::contract_package::PackageItems::new(package, contract, positions)
-    {
+    let items = match crate::core::contract_package::PackageItems::new(
+        package, contract, positions, bounds, storage,
+    ) {
         Ok(items) => items,
         Err(_) => {
             return ScalarFormAssessment::Invalid(InvalidObligationItem::ScalarPositionMismatch);
@@ -2795,8 +2822,21 @@ pub fn classify_scalar_form<'a>(
         contract,
         positions,
         request_index,
+        bounds,
+        storage,
     ) {
-        Ok(claim) => classify_claim(lookups.contract(package, contract), &claim, &[]),
+        Ok(claim) => match lookups.contract(package, contract, bounds, storage) {
+            Ok(lookup) => classify_claim(lookup, &claim, &[]),
+            Err(crate::oracle::checked_graph::CheckedGraphError::Stopped(stop)) => {
+                return ScalarFormAssessment::Stopped(stop);
+            }
+            Err(crate::oracle::checked_graph::CheckedGraphError::Refused) => {
+                Outcome::Invalid(InvalidObligationItem::ScalarDerivationFailed)
+            }
+        },
+        Err(crate::oracle::scalar::ContractScalarError::Request(
+            crate::core::contract_package::PackageRequestError::Stopped(stop),
+        )) => return ScalarFormAssessment::Stopped(stop),
         Err(_) => Outcome::Invalid(InvalidObligationItem::ScalarDerivationFailed),
     };
     let graph_node = lookups.checked_node(package, node_id);
@@ -2854,6 +2894,7 @@ pub enum ScalarFormAssessment {
     RequiresBound,
     Unsupported(UnsupportedObligation),
     Invalid(InvalidObligationItem),
+    Stopped(filament_exact::Stop),
 }
 
 /// Guards [`Outcome::LoweredScalar`] against a node whose graph entry does not match the one
@@ -3098,7 +3139,6 @@ fn classify_claim(
             | ExactScalarRefusal::UnitlessLiteralOperand { .. }
             | ExactScalarRefusal::InvalidBody { .. }
             | ExactScalarRefusal::BodyIncomplete { .. }
-            | ExactScalarRefusal::LoweringWorkExhausted { .. }
             | ExactScalarRefusal::LoweringByteLimitExceeded { .. }
             | ExactScalarRefusal::LoweringLimitUnrecognised { .. }
             | ExactScalarRefusal::NotExpression { .. }
@@ -3690,7 +3730,14 @@ abstraction Bindings using link {
         else {
             panic!("supported precondition")
         };
-        let oracle = crate::oracle::clause::generate_v2_clause_oracle(&package, &clause).unwrap();
+        let generation = crate::generation_context::generation_context!();
+        let oracle = crate::oracle::clause::generate_v2_clause_oracle(
+            &package,
+            &clause,
+            generation.bounds(),
+            generation.storage(),
+        )
+        .unwrap();
         assert_eq!(expected.len(), 1);
         assert!(expected[0].rust.contents.contains(&oracle.source));
         for items in [[good, refused], [refused, good]] {

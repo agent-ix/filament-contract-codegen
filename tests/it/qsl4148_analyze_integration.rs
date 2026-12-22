@@ -4,12 +4,12 @@
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
+    AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines, analyze_items, value_item,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{
-    budget::{OutputAdmission, OutputAdmissionLimits},
     BackendId, RequestIndex, SourceIdentity,
+    budget::{OutputAdmission, OutputAdmissionLimits},
 };
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
@@ -17,9 +17,23 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
+
+fn negotiate_item(
+    manifest: &[cg::NegotiationDescriptor],
+    item: &cg::RequestItem,
+) -> Result<cg::SettlementDisposition, Box<cg::EnvelopeRefusal>> {
+    let mut context = cg::kani::generate::context::GenerationContext::new(
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
+    );
+    cg::negotiate_item(&mut context, manifest, item)
+}
 
 const BACKEND: &str = "qsl4148-kani";
 
@@ -171,7 +185,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use filament_exact::{Cancel, ScalarLimits};
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
+        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -300,10 +314,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(settlement
-        .queries
-        .iter()
-        .all(|query| query.process().started));
+    assert!(
+        settlement
+            .queries
+            .iter()
+            .all(|query| query.process().started)
+    );
 }
 
 fn descriptor() -> BackendDescriptor {
@@ -420,7 +436,7 @@ fn codegen_requires_bound_settles_in_fsl_without_running_the_value_arm() {
         kani_input: None,
         requirements: cg::ItemRequirements::default(),
     };
-    let disposition = cg::negotiate_item(&[codegen_descriptor(&descriptor)], &request)
+    let disposition = negotiate_item(&[codegen_descriptor(&descriptor)], &request)
         .expect("the actual Codegen negotiator accepts the request");
     let fsl_disposition = match disposition {
         cg::SettlementDisposition::Supported { backend } => {
@@ -515,7 +531,7 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
     let [candidate] = candidates.candidates() else {
         panic!("one candidate owns this request");
     };
-    let disposition = cg::negotiate_item(
+    let disposition = negotiate_item(
         &[codegen_descriptor(&descriptor)],
         &cg::RequestItem {
             kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
@@ -657,7 +673,7 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
             kani_input: None,
             requirements: cg::ItemRequirements::default(),
         };
-        let disposition = cg::negotiate_item(std::slice::from_ref(&self.descriptor), &request)
+        let disposition = negotiate_item(std::slice::from_ref(&self.descriptor), &request)
             .expect("the public Codegen negotiation API returns a disposition");
         let disposition = match disposition {
             cg::SettlementDisposition::Supported { backend } => {

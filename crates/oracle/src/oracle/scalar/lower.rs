@@ -24,6 +24,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2, ContractOccurrenceKeyV1, ContractPackageV1, ContractResultContextV1,
     ContractResultViewV1, ContractSourceKeyV1,
 };
+use filament_exact::{Bounds, StorageBudget};
 use filament_exact::{
     ComparisonOperator, IeeeComparison, IeeeWidth, IntegerDomain, IntegerInterval,
     OrderingOperator, RoundingMode,
@@ -2725,8 +2726,10 @@ pub(super) fn plan_contract_scalar_oracles(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     positions: &[usize],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<ContractScalarPlan, super::ContractScalarError> {
-    let items = PackageItems::new(source, package, requested)
+    let items = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(super::ContractScalarError::Request)?;
     let graph = Graph::new(package);
     let source_id =

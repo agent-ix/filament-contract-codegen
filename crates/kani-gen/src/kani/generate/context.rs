@@ -27,11 +27,11 @@ impl GenerationContext {
         CheckedNativeTraversalBudget::new(&self.bounds, &self.storage)
     }
 
-    pub(super) fn bounds(&self) -> &Bounds {
+    pub fn bounds(&self) -> &Bounds {
         &self.bounds
     }
 
-    pub(super) fn storage(&self) -> &StorageBudget {
+    pub fn storage(&self) -> &StorageBudget {
         &self.storage
     }
 

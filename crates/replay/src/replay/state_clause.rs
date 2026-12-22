@@ -257,6 +257,8 @@ impl fmt::Display for StateClauseHarnessMember {
 /// Why a state-clause replay produced no result.
 #[derive(Debug)]
 pub enum StateClauseReplayError {
+    /// The caller-owned bounds stopped checked clause reading.
+    Stopped(filament_exact::Stop),
     /// The original emitted package could not be retained for replay.
     RawPackage(ReadError),
     /// The supplied harness is not an operation-contract postcondition harness.

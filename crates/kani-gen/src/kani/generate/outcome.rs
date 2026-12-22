@@ -239,6 +239,8 @@ pub struct KaniObligationRequest<'a> {
 pub enum KaniObligationError {
     /// Generation stopped at the caller's original traversal denial or cancellation.
     Stopped(Stop),
+    /// The admitted package could not produce its structural graph frame.
+    CheckedGraphRefused,
     /// The exact checked-node comparison could not allocate its traversal stack.
     CheckedSelectionAllocation {
         /// Bytes in the failed allocation request.

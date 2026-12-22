@@ -229,7 +229,9 @@ fn lower(
         }
     };
     let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
-        let condition = read_clause(node, view).ok_or_else(|| refuse(node))?;
+        let condition = read_clause(node, view, context.bounds(), context.storage())
+            .map_err(PreservationLoweringError::Stopped)?
+            .ok_or_else(|| refuse(node))?;
         let mut slots = Vec::new();
         for input in &condition.inputs {
             // A selected state constraint is pointwise over each object. A field read that is

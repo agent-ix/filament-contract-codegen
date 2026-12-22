@@ -7,16 +7,30 @@
 use std::collections::BTreeSet;
 
 use filament_contract_codegen::{
-    negotiate_item, BackendProfile, Candidate, Candidates, CapabilityKind, Cause, Dynamics,
-    EvidenceKind, ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements,
-    KaniRequestInput, Mode, NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction,
-    RequestItem, RequestedEvidence, RequestedKind, Requirement, SettlementDisposition,
-    StateGraphForm,
+    BackendProfile, Candidate, Candidates, CapabilityKind, Cause, Dynamics, EvidenceKind,
+    ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements, KaniRequestInput, Mode,
+    NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction, RequestItem,
+    RequestedEvidence, RequestedKind, Requirement, SettlementDisposition, StateGraphForm,
+    negotiate_item as negotiate_item_bounded,
 };
 use filament_exact::PathSegment;
 use fsl_replay::{DomainKey, DomainKind, NodeKey};
 use fsl_route::routing::RouteDisposition;
 use ix_trace_rs::trace;
+
+fn negotiate_item(
+    manifest: &[NegotiationDescriptor],
+    item: &RequestItem,
+) -> Result<SettlementDisposition, Box<filament_contract_codegen::EnvelopeRefusal>> {
+    let mut context = filament_contract_codegen::kani::generate::context::GenerationContext::new(
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
+    );
+    negotiate_item_bounded(&mut context, manifest, item)
+}
 
 const KIND: CapabilityKind = CapabilityKind::TemporalSatisfaction;
 

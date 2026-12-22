@@ -24,7 +24,7 @@ use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[path = "../checked_package_support/rekey.rs"]
 mod rekey;
@@ -1821,7 +1821,7 @@ pub fn recursive_items_package_from_wire(
 /// replay facade and extend the admitted package with equality items.
 pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedNodeId) {
     use fsl_replay::{
-        compile_package, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+        CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package,
     };
 
     let source = include_bytes!("recursive.native");
@@ -2347,11 +2347,13 @@ mod fixture_identity_tests {
             serde_json::to_value(&changed.body).unwrap()["value"],
             json!("SHUT")
         );
-        assert!(admitted
-            .resolved_graph()
-            .nodes
-            .iter()
-            .all(|node| node.node_id != open));
+        assert!(
+            admitted
+                .resolved_graph()
+                .nodes
+                .iter()
+                .all(|node| node.node_id != open)
+        );
     }
 
     #[trace("FR-037-AC-9", "TC-052")]
@@ -2399,15 +2401,19 @@ mod fixture_identity_tests {
         else {
             panic!("a consistent unused ordinal does not cause a reader refusal")
         };
-        assert!(changed
-            .resolved_graph()
-            .nodes
-            .iter()
-            .any(|node| node.node_id == alternate));
-        assert!(changed
-            .resolved_graph()
-            .nodes
-            .iter()
-            .all(|node| node.node_id != unused));
+        assert!(
+            changed
+                .resolved_graph()
+                .nodes
+                .iter()
+                .any(|node| node.node_id == alternate)
+        );
+        assert!(
+            changed
+                .resolved_graph()
+                .nodes
+                .iter()
+                .all(|node| node.node_id != unused)
+        );
     }
 }

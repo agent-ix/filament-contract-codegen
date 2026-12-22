@@ -14,6 +14,16 @@ use filament_contract_model::{
 use ix_trace_rs::trace;
 use std::{fs, path::PathBuf, ptr};
 
+fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
 // The published-fixture evidence helpers, mounted here as this module's own instance.
 #[allow(clippy::duplicate_mod)] // each tests module holds its own instance of the shared helper
 #[path = "../../../../../tests/checked_package_support/evidence.rs"]
@@ -111,7 +121,8 @@ fn source_framed_value(
 }
 
 fn assert_associations(source: &CheckedPackageV2, package: &ContractPackageV1) {
-    let graph = CheckedGraph::new(package);
+    let (bounds, storage) = test_owner();
+    let graph = CheckedGraph::new(package, &bounds, &storage).unwrap();
     let source_by_key = source
         .resolved_graph()
         .nodes
@@ -215,7 +226,10 @@ fn published_source_associations_survive_lowering() {
     ] {
         let source = published_package(fixture);
         let mut visited = 0;
-        let source_graph = CheckedGraph::from_checked_with_node_visit(&source, || visited += 1);
+        let (bounds, storage) = test_owner();
+        let source_graph =
+            CheckedGraph::from_checked_with_node_visit(&source, &bounds, &storage, || visited += 1)
+                .unwrap();
         assert_eq!(visited, source.resolved_graph().nodes.len());
         assert_eq!(source_graph.len(), source.resolved_graph().nodes.len());
         for node in &source.resolved_graph().nodes {
@@ -258,8 +272,9 @@ fn reversed_and_duplicate_requests_keep_keyed_node_and_term_associations() {
         );
         for package in [lowered.package.wire().expect("reordered producer"), &reader] {
             assert_associations(&source, package);
-            let graph = CheckedGraph::new(package);
-            let baseline_graph = CheckedGraph::new(baseline_package);
+            let (bounds, storage) = test_owner();
+            let graph = CheckedGraph::new(package, &bounds, &storage).unwrap();
+            let baseline_graph = CheckedGraph::new(baseline_package, &bounds, &storage).unwrap();
             assert_eq!(
                 graph.nodes().collect::<Vec<_>>(),
                 baseline_graph.nodes().collect::<Vec<_>>()
@@ -298,8 +313,9 @@ fn genuine_other_owner_and_unrepresented_source_keys_do_not_cross_package_author
     ] {
         assert_associations(&source_a, package_a);
         assert_associations(&source_b, package_b);
-        let graph_a = CheckedGraph::new(package_a);
-        let graph_b = CheckedGraph::new(package_b);
+        let (bounds, storage) = test_owner();
+        let graph_a = CheckedGraph::new(package_a, &bounds, &storage).unwrap();
+        let graph_b = CheckedGraph::new(package_b, &bounds, &storage).unwrap();
         let foreign = source_b
             .resolved_graph()
             .nodes
@@ -347,7 +363,8 @@ fn genuine_other_owner_and_unrepresented_source_keys_do_not_cross_package_author
         &subset_reader,
     ] {
         assert_associations(&source_a, package);
-        let graph = CheckedGraph::new(package);
+        let (bounds, storage) = test_owner();
+        let graph = CheckedGraph::new(package, &bounds, &storage).unwrap();
         let absent = source_a
             .resolved_graph()
             .nodes

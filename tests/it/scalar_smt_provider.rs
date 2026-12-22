@@ -13,7 +13,7 @@ use fsl_foundation::{BackendId, RequestIndex, SourceIdentity};
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
 use fsl_route::{
-    NegotiationDescriptor, Candidate, ManifestMembers, ProviderOrigin, descriptor_from_manifest,
+    Candidate, ManifestMembers, NegotiationDescriptor, ProviderOrigin, descriptor_from_manifest,
     routing::SettlementDisposition,
 };
 use ix_trace_rs::trace;
@@ -28,6 +28,20 @@ use std::{
     },
     time::Duration,
 };
+
+fn negotiate_item(
+    manifest: &[cg::NegotiationDescriptor],
+    item: &cg::RequestItem,
+) -> Result<cg::SettlementDisposition, Box<cg::EnvelopeRefusal>> {
+    let mut context = cg::kani::generate::context::GenerationContext::new(
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
+    );
+    cg::negotiate_item(&mut context, manifest, item)
+}
 
 fn checked_division_source(
     package: &str,
@@ -288,7 +302,7 @@ fn negotiate_scalar_disposition(
     occurrence: &filament_semantic_value::provenance::OccurrenceKey,
 ) -> SettlementDisposition {
     let request = scalar_request(package, occurrence);
-    match cg::negotiate_item(&[scalar_codegen_descriptor(cg::Mode::Unbounded)], &request)
+    match negotiate_item(&[scalar_codegen_descriptor(cg::Mode::Unbounded)], &request)
         .expect("the exact source-backed request is negotiated")
     {
         cg::SettlementDisposition::Supported { backend } => {
@@ -445,7 +459,7 @@ fn div14_without_a_registered_scalar_provider_stays_unsupported() {
         "if b != 0 then a div b else 0",
     );
     let target = selected_target(&package, "quotient", &occurrence);
-    let disposition = cg::negotiate_item(
+    let disposition = negotiate_item(
         &[],
         &cg::RequestItem {
             kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
@@ -499,7 +513,7 @@ fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
     let (package, occurrence) =
         checked_division_source("qsl-3125-bounded-only", "if b != 0 then a div b else 0");
     assert!(matches!(
-        cg::negotiate_item(
+        negotiate_item(
             &[scalar_codegen_descriptor(cg::Mode::Bounded)],
             &scalar_request(&package, &occurrence)
         )
