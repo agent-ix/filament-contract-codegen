@@ -92,7 +92,7 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             "independent arithmetic oracle: {expression}"
         );
         let completed = original.complete(observation).unwrap();
-        let (wire, claim, limits) = completed.request();
+        let (wire, claim, limits, _verified) = completed.request();
         let sent = ScalarSentRequest {
             wire: wire.clone(),
             claim: claim.clone(),
@@ -174,8 +174,8 @@ fn source_span_changes_preserve_identity_but_native_results_remain_independently
         second_observation.outcome,
         NativeOutcome::Completed(Integer::from(4_i64))
     );
-    let (_, first_claim, _) = original.complete(first_observation).unwrap().request();
-    let (_, second_claim, _) = changed_values
+    let (_, first_claim, _, _) = original.complete(first_observation).unwrap().request();
+    let (_, second_claim, _, _) = changed_values
         .complete(second_observation)
         .unwrap()
         .request();

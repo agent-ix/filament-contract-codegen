@@ -16,8 +16,8 @@ use std::{
 use filament_codegen_core::publication::publish::write_bundle_atomic;
 use filament_codegen_strategy::strategy::{
     numeric::{
-        V2NumericBundle, V2NumericIdentity, V2NumericPolicy, V2NumericRequest,
-        generate_v2_numeric_strategy,
+        generate_v2_numeric_strategy, V2NumericBundle, V2NumericIdentity, V2NumericPolicy,
+        V2NumericRequest,
     },
     population::Population,
     selected_claim::V2SelectedClaimKey,
@@ -25,7 +25,7 @@ use filament_codegen_strategy::strategy::{
 use filament_contract_model::CheckedPackageV2;
 use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_replay_spine::spine::native_result::{
-    NativeRunLimits, NativeRunReadError, NativeRunResult, read_native_run_result_bounded,
+    read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
 };
 use ix_trace_rs::implements;
 use serde_json::Value;
@@ -234,11 +234,17 @@ fn validate_v2_run_identity(
             "checked package graph cannot resolve FSL structural identities",
         ),
     })?;
-    let expected_node = graph.key(&expected.clause).map_err(|_| {
-        LiveBoundCoverageError::V2IdentityMismatch(
-            "selected checked clause cannot resolve to an FSL structural identity",
-        )
-    })?;
+    let expected_node =
+        graph
+            .key(&expected.clause, bounds, storage)
+            .map_err(|error| match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    LiveBoundCoverageError::Stopped(stop)
+                }
+                _ => LiveBoundCoverageError::V2IdentityMismatch(
+                    "selected checked clause cannot resolve to an FSL structural identity",
+                ),
+            })?;
     if claim.node() != &expected_node {
         return Err(LiveBoundCoverageError::V2IdentityMismatch(
             "claim node differs from selected checked clause",

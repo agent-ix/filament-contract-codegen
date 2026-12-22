@@ -10,8 +10,7 @@
 //! no `proof_category` function exists here.
 
 use filament_codegen_core::core::fsl_replay::{
-    FrameReplayResult, OperatorParityResult, Refinement, ReplayRefusal, StateClauseReplayResult,
-    Std001Code,
+    FrameReplayResult, Refinement, ReplayRefusal, StateClauseReplayResult, Std001Code,
 };
 use filament_contract_ir::kani::{
     KaniCancellationSource, KaniOutcome, KaniOutcomeError, KaniOutcomeKind,
@@ -25,7 +24,7 @@ use fsl_replay_base::{
         Certification, DeclineCode, InconclusiveCause, ProofBasis, ProofRefusalCause,
         TerminalValue, UnavailabilityCause,
     },
-    result::{terminal_data::IncompleteCause, DisagreementCause, ReplayResult, WitnessSettlement},
+    result::{DisagreementCause, ReplayResult, WitnessSettlement, terminal_data::IncompleteCause},
 };
 use ix_trace_rs::implements;
 
@@ -61,6 +60,13 @@ pub enum ReplaySettlement<'a> {
     /// None is a FSL data refusal,
     /// so none is `Incomplete` or `Inconclusive(ReplayRefused)`.
     CgDefect,
+}
+
+impl ReplaySettlement<'_> {
+    /// Consume the classified replay settlement into the terminal value used by Kani and IR maps.
+    pub fn into_terminal_value(self) -> TerminalValue {
+        settled(self)
+    }
 }
 
 impl<'a> From<&'a CallSiteRefusal> for ReplaySettlement<'a> {
@@ -349,33 +355,6 @@ pub fn ir_outcome_terminal_value(
     })
 }
 
-/// The settlement of a routed scalar counterexample's operator-level replay (FR-032-AC-20).
-///
-/// A distinct input of the scalar pair functions, not a variant of [`ReplaySettlement`]: the
-/// scalar route proves lowering parity, never a source refutation, so `Reproduced` and
-/// `Inconclusive(ReplayParity)` are unrepresentable here. `replay/` builds the value. Neither
-/// scalar pair function checks that a settlement belongs to the paired obligation: the driver
-/// is the trusted pairing authority.
-#[derive(Debug)]
-pub enum ScalarSettlement {
-    /// The genuine FSL operator-parity result of the driver's replay.
-    Parity(OperatorParityResult),
-    /// A failure CG raised on a supported scalar family (FR-032-AC-24): read as `Failed`.
-    CgDefect,
-}
-
-/// The value of a scalar settlement: FSL owns every `Parity` value (FR-032-AC-21).
-#[deny(
-    clippy::wildcard_enum_match_arm,
-    clippy::match_wildcard_for_single_variants
-)]
-fn scalar_settled(settlement: ScalarSettlement) -> TerminalValue {
-    match settlement {
-        ScalarSettlement::Parity(result) => result.into_terminal_value(),
-        ScalarSettlement::CgDefect => TerminalValue::Failed,
-    }
-}
-
 /// [`run_terminal_value`] for a routed scalar run (FR-032-AC-22): a `Falsified` run with a
 /// settlement reads as the settlement's value; any other outcome with a settlement is refused,
 /// and an outcome with none gives the ordinary entry point's value.
@@ -388,12 +367,12 @@ fn scalar_settled(settlement: ScalarSettlement) -> TerminalValue {
 /// [`TerminalPairError`] when a falsified run has no settlement, or another outcome has one.
 pub fn scalar_run_terminal_value(
     evidence: &KaniExecutionEvidence,
-    settlement: Option<ScalarSettlement>,
+    settlement: Option<TerminalValue>,
 ) -> Result<TerminalValue, TerminalPairError> {
     match settlement {
         None => run_terminal_value(evidence, None),
         Some(settlement) => match evidence.outcome {
-            KaniRunOutcome::Falsified { .. } => Ok(scalar_settled(settlement)),
+            KaniRunOutcome::Falsified { .. } => Ok(settlement),
             KaniRunOutcome::Verified
             | KaniRunOutcome::CoverUnsatisfied { .. }
             | KaniRunOutcome::Inconclusive { .. }
@@ -414,12 +393,12 @@ pub fn scalar_run_terminal_value(
 /// the ordinary entry point refuses.
 pub fn scalar_ir_outcome_terminal_value(
     outcome: &KaniOutcome,
-    settlement: Option<ScalarSettlement>,
+    settlement: Option<TerminalValue>,
 ) -> Result<TerminalValue, TerminalPairError> {
     match settlement {
         None => ir_outcome_terminal_value(outcome, None),
         Some(settlement) => match outcome.kind() {
-            KaniOutcomeKind::Counterexample => Ok(scalar_settled(settlement)),
+            KaniOutcomeKind::Counterexample => Ok(settlement),
             KaniOutcomeKind::Proved
             | KaniOutcomeKind::Refused
             | KaniOutcomeKind::InvalidInput

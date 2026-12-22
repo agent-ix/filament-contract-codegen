@@ -7,7 +7,8 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CheckedTerm, StateClauseKind,
 };
 use fsl_replay::{
-    call_site, ClauseName, DependencyInput, Identifier, SnapshotValue, SourceIdentity,
+    call_site, CallSiteInputs, ClauseName, DependencyInput, Identifier, SnapshotValue,
+    SourceIdentity,
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
@@ -73,7 +74,9 @@ pub(super) struct Fixture {
     links: std::cell::OnceCell<Vec<OwnedRuleFunctionLink>>,
 }
 fn clause_source(safety: &str, constraints: &[&str]) -> String {
-    let mut source=format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ {safety} }}\n");
+    let mut source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ {safety} }}\n"
+    );
     for (index, body) in constraints.iter().enumerate() {
         source.push_str(&format!(
             "constraint Limit{index} using v on M::Node at current {{ {body} }}\n"
@@ -95,28 +98,64 @@ pub(super) fn compile_refusal(
 ) -> Box<fsl_replay::CallSiteRefusal> {
     let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
     let source = clause_source(safety, constraints);
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let packages = fsl_model_intake::package_input([bytes.as_slice()], &bounds, &storage)
+        .expect("the constrained domain is a valid package input");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let identifier = Identifier::construct("Safe".to_owned(), &bounds, &storage)
+        .expect("the clause identifier is valid");
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.constrained.compile"),
+    );
     call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", format!("{name}.native")),
         fsl_replay::CallSiteUnit::new(name.to_owned(), "constrained.native", source.as_bytes()),
-        &fsl_model_intake::package_input([bytes.as_slice()])
-            .expect("the constrained domain is a valid package input"),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new("Safe").unwrap()),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &ClauseName(identifier),
+        &exec,
     )
     .expect_err("FSL refuses the clause source")
 }
 pub(super) fn fixture_source(bytes: Vec<u8>, name: &str, source: String) -> Fixture {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let packages = fsl_model_intake::package_input([bytes.as_slice()], &bounds, &storage)
+        .expect("the constrained domain is a valid package input");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let identifier = Identifier::construct("Safe".to_owned(), &bounds, &storage)
+        .expect("the clause identifier is valid");
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.constrained.fixture"),
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", format!("{name}.native")),
         fsl_replay::CallSiteUnit::new(name.to_owned(), "constrained.native", source.as_bytes()),
-        &fsl_model_intake::package_input([bytes.as_slice()])
-            .expect("the constrained domain is a valid package input"),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new("Safe").unwrap()),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &ClauseName(identifier),
+        &exec,
     )
     .expect("authentic FSL clause emission");
     let mut evidence = CheckedPackageEvidence::new();
@@ -234,7 +273,7 @@ pub(super) fn request<'a>(
         initial,
         operations: bindings,
         maximum_steps: 3,
-        evaluator_limits: filament_exact::ScalarLimits {
+        evaluator_limits: filament_exact::ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -243,9 +282,6 @@ pub(super) fn request<'a>(
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         },
     }
 }
@@ -294,7 +330,7 @@ pub(super) fn emit_method_with_policy(
                 assert!(constrained_harnesses.is_empty());
                 Ok(harness)
             } else {
-                match records[0].disposition.clone() {
+                match records.into_iter().next().expect("one record").disposition {
                     ObligationDisposition::Unsupported {
                         reason: UnsupportedObligation::ConstrainedMethod { reason },
                     } => Err(reason),
@@ -302,12 +338,14 @@ pub(super) fn emit_method_with_policy(
                 }
             }
         }
-        KaniObligationOutcome::Rejected { records } => match records[0].disposition.clone() {
-            ObligationDisposition::InvalidRequest {
-                reason: InvalidObligationItem::ConstrainedMethod { reason },
-            } => Err(reason),
-            other => panic!("exact method selection refusal: {other:?}"),
-        },
+        KaniObligationOutcome::Rejected { records } => {
+            match records.into_iter().next().expect("one record").disposition {
+                ObligationDisposition::InvalidRequest {
+                    reason: InvalidObligationItem::ConstrainedMethod { reason },
+                } => Err(reason),
+                other => panic!("exact method selection refusal: {other:?}"),
+            }
+        }
     }
 }
 
@@ -317,7 +355,7 @@ pub(super) fn owner_evaluation(
     n: i64,
     flag: bool,
     aux: i64,
-    accounting: filament_exact::ScalarLimits,
+    accounting: filament_exact::ValueLimits,
 ) -> fsl_replay::ClauseEvaluation {
     let population = format!("ix://{MODEL}/nodes");
     let fields = BTreeMap::from([
@@ -338,12 +376,16 @@ pub(super) fn owner_evaluation(
         "anchor":{"kind":"handler","name":"control"},
         "populations":[{"population":population,"complete":true,"objects":[{"key":"self","type":OBJECT,"fields":fields}]}]
     });
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(accounting, cancel.clone());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     fsl_replay::evaluate_clause(fsl_replay::ClauseEvaluationRequest {
         source: SourceIdentity::new("agent-ix", format!("{}.native", f.name)),
         package_name: f.name.clone(),
         path: "constrained.native".into(),
         bytes: f.source.as_bytes().to_vec(),
-        packages: fsl_model_intake::package_input([f.document.as_slice()])
+        packages: fsl_model_intake::package_input([f.document.as_slice()], &bounds, &storage)
             .expect("the constrained domain is a valid package input"),
         dependencies: DependencyInput::default(),
         clause: clause.into(),
@@ -359,6 +401,7 @@ pub(super) fn owner_evaluation(
             }),
         },
         limits: fsl_replay::SpineLimits::default(),
+        cancel,
         observation_limits: fsl_replay::ObservationLimits::default(),
         accounting,
     })

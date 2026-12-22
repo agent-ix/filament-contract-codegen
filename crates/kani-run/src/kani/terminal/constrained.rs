@@ -141,8 +141,8 @@ pub fn classify_constrained_method<'a>(
     evidence: &'a ConstrainedBackendEvidence,
     owner: &'a ConstrainedOwnerObservation<'a>,
 ) -> Result<ConstrainedMethodResult<'a>, ConstrainedBindingRefusal> {
-    use filament_codegen_core::core::fsl_replay::ClauseEvaluation as O;
     use ConstrainedMethodStatus as S;
+    use filament_codegen_core::core::fsl_replay::ClauseEvaluation as O;
     if &evidence.method != owner.method {
         return Err(ConstrainedBindingRefusal::Method);
     }
@@ -306,7 +306,7 @@ pub fn constrained_terminal_value(
     );
     match replay {
         Some(replay) if replay.method != result.evidence.method() => {
-            return Err(ConstrainedBindingRefusal::Method)
+            return Err(ConstrainedBindingRefusal::Method);
         }
         Some(_) if !needs_replay => return Err(ConstrainedBindingRefusal::UnexpectedReplay),
         None if needs_replay => return Err(ConstrainedBindingRefusal::MissingReplay),

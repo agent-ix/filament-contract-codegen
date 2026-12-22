@@ -658,7 +658,14 @@ mod tests {
     #[trace("TC-025", "FR-015-AC-107")]
     #[test]
     fn an_origin_names_an_occurrence_only_by_role_and_ordinal() {
-        let origin = Origin::new(Role::new("claim"), 1);
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let role = Role::construct("claim".to_owned(), &bounds, &storage).expect("role");
+        let origin = Origin::construct(role, 1, &bounds, &storage).expect("origin");
         assert!(names_occurrence(&origin, &claim(1)));
         assert!(!names_occurrence(&origin, &claim(0)));
         let declaration = CheckedOccurrence {

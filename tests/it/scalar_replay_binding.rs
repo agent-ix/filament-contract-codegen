@@ -1,10 +1,10 @@
 //! Driver-owned native scalar controls: no Kani proof or backend falsification credit.
 use super::scalar_playback::{
-    replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript, ReplayFixture,
+    ReplayFixture, replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript,
 };
 use filament_contract_codegen::{
-    LockedSource, OriginalScalarContext, ReplayInputs, ScalarBuildError, ScalarDriverObservation,
-    ScalarReplayPlan, ScalarSentRequest, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
+    LockedSource, OriginalScalarContext, ReplayInputs, SCALAR_PLAYBACK_BYTES, ScalarBuildError,
+    ScalarDriverObservation, ScalarReplayPlan, ScalarSentRequest, WitnessDecodeLimits,
 };
 use filament_contract_model::CheckedPackageReadLimits;
 use filament_exact::{Bounds, Cancel, Integer, IntegerInterval, StorageBudget, StorageClass};
@@ -159,7 +159,11 @@ pub(super) fn observe(
         .map(|value| format!("&rt::Integer::from({value}_i64)"))
         .collect::<Vec<_>>()
         .join(", ");
-    let main = format!("#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nfn main() {{ let bounds = rt::Bounds::new({:?}, rt::Cancel::new()); let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n let outcome = generated::{}({arguments}, &bounds, &storage);\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Stopped(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}", plan.value_limits(), fixture.harness.identity.oracle_symbol);
+    let main = format!(
+        "#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nfn main() {{ let bounds = rt::Bounds::new({:?}, rt::Cancel::new()); let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n let outcome = generated::{}({arguments}, &bounds, &storage);\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Stopped(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}",
+        plan.value_limits(),
+        fixture.harness.identity.oracle_symbol
+    );
     fs::write(scratch.0.join("driver.rs"), main).unwrap();
     let binary = scratch.0.join("driver");
     let mut compiler = Command::new("rustc");
@@ -267,7 +271,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         NativeOutcome::Completed(Integer::from(6_i64))
     );
     let completed = original.complete(observation).unwrap();
-    let (wire, claim, limits) = completed.request();
+    let (wire, claim, limits, _verified) = completed.request();
     let sent = ScalarSentRequest {
         wire: wire.clone(),
         claim: claim.clone(),
@@ -377,7 +381,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     let original = plan(&fixture, &[2, 4]);
     let observation = observe(&fixture, &original, false);
     let completed = original.complete(observation.clone()).unwrap();
-    let (wire, claim, limits) = completed.request();
+    let (wire, claim, limits, _verified) = completed.request();
     let invocation = crate::test_invocation_ref();
     let source_observation = crate::function_source_observation(
         &invocation,
@@ -439,7 +443,11 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         limits,
         &mut crate::test_output_owner(),
     );
-    assert_eq!(other_report.claim(), report.claim(), "the actual equal-claim/different-function report exposes why claim equality is insufficient");
+    assert_eq!(
+        other_report.claim(),
+        report.claim(),
+        "the actual equal-claim/different-function report exposes why claim equality is insufficient"
+    );
     assert!(matches!(
         completed.settlement(&other_sent, Some(&other_report),),
         Err(ScalarBuildError::SentContext)

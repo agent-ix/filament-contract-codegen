@@ -5,12 +5,12 @@
 //! Native controls only: no Kani proof or backend falsification.
 
 use super::kani_obligations::boolean_implies_scalar;
-use super::scalar_playback::{replay_fixture, routed_implies_fixture, transcript, ReplayFixture};
+use super::scalar_playback::{ReplayFixture, replay_fixture, routed_implies_fixture, transcript};
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    scalar_run_terminal_value, CompletedScalarReplay, KaniRunOutcome, ScalarAuthorityError,
-    ScalarBuildError, ScalarSentRequest, TerminalPairError, SCALAR_PLAYBACK_BYTES,
+    CompletedScalarReplay, KaniRunOutcome, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
+    ScalarBuildError, ScalarSentRequest, TerminalPairError, scalar_run_terminal_value,
 };
 use filament_exact::{Integer, IntegerInterval};
 use fsl_replay::{
@@ -37,7 +37,14 @@ fn completed_sum(fixture: &ReplayFixture) -> CompletedScalarReplay {
 }
 
 /// The genuine request that plan sends to the FSL facade.
-fn genuine_request(fixture: &ReplayFixture) -> (ReplayRequestWire, OperatorClaim, ReplayLimits) {
+fn genuine_request(
+    fixture: &ReplayFixture,
+) -> (
+    ReplayRequestWire,
+    OperatorClaim,
+    ReplayLimits,
+    filament_contract_codegen::VerifiedScalarSend,
+) {
     completed_sum(fixture).request()
 }
 
@@ -289,7 +296,7 @@ fn rename_implies(
 #[test]
 fn each_single_retained_member_change_refuses_the_genuine_report() {
     let fixture = sum_fixture();
-    let (wire, claim, limits) = genuine_request(&fixture);
+    let (wire, claim, limits, verified) = genuine_request(&fixture);
     let sent = ScalarSentRequest {
         wire: wire.clone(),
         claim: claim.clone(),
@@ -303,9 +310,11 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
         limits,
         &mut crate::test_output_owner(),
     );
-    assert!(completed
-        .settlement(&sent, Some(&genuine), &mut crate::test_output_owner())
-        .is_ok());
+    assert!(
+        completed
+            .settlement(&sent, Some(&genuine), &mut crate::test_output_owner())
+            .is_ok()
+    );
 
     let node = |package: &str| {
         NodeKey::new(
@@ -368,7 +377,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
 #[test]
 fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     let fixture = sum_fixture();
-    let (wire, claim, limits) = genuine_request(&fixture);
+    let (wire, claim, limits, _verified) = genuine_request(&fixture);
     let control = fsl_replay::replay_operator_parity(
         wire.clone(),
         &crate::empty_model_packages(),
@@ -568,7 +577,7 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
         observation.outcome,
         fsl_replay::NativeOutcome::Completed(Integer::from(-12_i64))
     );
-    let (wire, claim, limits) = original.complete(observation).unwrap().request();
+    let (wire, claim, limits, _verified) = original.complete(observation).unwrap().request();
     let ScalarOperation::Subtract { left, right } = &claim.operation else {
         panic!("subtraction")
     };
@@ -600,7 +609,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
     );
     let original = plan(&fixture, &[2, 3]);
     let observation = observe(&fixture, &original, false);
-    let (wire, claim, limits) = original.complete(observation).unwrap().request();
+    let (wire, claim, limits, _verified) = original.complete(observation).unwrap().request();
     let mut control_wire = wire.clone();
     remint(&mut control_wire, &claim);
     assert!(

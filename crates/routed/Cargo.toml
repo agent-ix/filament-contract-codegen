@@ -21,6 +21,7 @@ fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spe
 fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 fsl-package = { version = "0.3.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "8374e2d44548ef2bfb0132a535cdc437f8d05519" }
 fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }

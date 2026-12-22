@@ -6,9 +6,9 @@ use super::{
     subject,
 };
 use filament_contract_codegen::{
-    FrameReplay, FrameReplayError, PlaybackRefusal, ProofCeilings, StateFrameHarness,
-    StateFrameIdentity, StateFrameRefusal, StateFrameRequest, WitnessDecodeLimits,
-    generate_state_frame_obligations, parse_assertion_playback,
+    generate_state_frame_obligations, parse_assertion_playback, FrameReplay, FrameReplayError,
+    PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity, StateFrameRefusal,
+    StateFrameRequest, WitnessDecodeLimits,
 };
 use ix_trace_rs::implements;
 
@@ -73,7 +73,9 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
-    .map(|obligations| obligations.frame)
+    .expect("state-frame generation completes")
+    .expect("the native fixture produces both roles")
+    .frame
 }
 
 /// Check the requested frame fixture's link against the same Rust module used by Kani.

@@ -679,6 +679,11 @@ impl KaniForm {
                             backend: backend.identity().to_owned(),
                         }))
                     }
+                    ScalarFormAssessment::Stopped(stop) => {
+                        Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ))
+                    }
                 }
             }
             Self::V2ValueClause {
@@ -721,6 +726,11 @@ impl KaniForm {
                     ScalarFormAssessment::Supported => Ok(KaniFormPreflightOutcome::Ready),
                     ScalarFormAssessment::RequiresBound => {
                         Ok(KaniFormPreflightOutcome::RequiresBound)
+                    }
+                    ScalarFormAssessment::Stopped(stop) => {
+                        Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ))
                     }
                 }
             }
@@ -775,10 +785,25 @@ impl KaniForm {
                     context.bounds(),
                     context.storage(),
                 ) {
-                    Ok(()) => Ok(KaniFormPreflightOutcome::Ready),
-                    Err(refusal) => Err(Box::new(Cause::KaniStateFrameRefused {
+                    Ok(Ok(())) => Ok(KaniFormPreflightOutcome::Ready),
+                    Ok(Err(refusal)) => Err(Box::new(Cause::KaniStateFrameRefused {
                         form: identity,
                         refusal,
+                        backend: backend.identity().to_owned(),
+                    })),
+                    Err(crate::kani::generate::outcome::KaniObligationError::Stopped(stop)) => {
+                        Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ))
+                    }
+                    Err(
+                        crate::kani::generate::outcome::KaniObligationError::CheckedGraphRefused,
+                    ) => Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                        EnvelopeRefusal::ScalarGraphRefused,
+                    )),
+                    Err(_) => Err(Box::new(Cause::KaniFormInvalid {
+                        form: identity,
+                        refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
                         backend: backend.identity().to_owned(),
                     })),
                 }
@@ -812,6 +837,8 @@ impl KaniForm {
                         call_node_id,
                         argument_node_ids,
                         admitted,
+                        context.bounds(),
+                        context.storage(),
                     ) {
                         Ok(supported) => supported,
                         Err(crate::oracle::function::FunctionPackageReadFailure::CatalogUnavailable(cause)) => {
@@ -923,7 +950,7 @@ pub enum KaniRequestInput {
 }
 
 /// One request item.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct RequestItem {
     /// The one FR-290 kind this item requires.
     pub kind: RequestedKind,
@@ -940,7 +967,7 @@ pub struct RequestItem {
 }
 
 /// The FR-331 backend provider envelope, as far as settlement reads it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct BackendProviderEnvelope {
     /// Exactly [`BACKEND_PROVIDER_CONTRACT`].
     pub contract_version: String,
@@ -1112,7 +1139,7 @@ pub fn project_contract_package_incomplete(
 }
 
 /// One item's settlement, in request order.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct ItemSettlement {
     /// The item's index in the request.
     pub request_index: usize,
@@ -1370,7 +1397,7 @@ fn validate_backend_provider_envelope(
 }
 
 /// The decision for one exact FR-330 request position.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct ContractItemSettlement {
     /// Original driver index; excluded positions count and context roots do not.
     pub request_index: usize,

@@ -8,20 +8,21 @@
 //! entry only for a leaf that is drawn. The identity's leaf bindings are checked first; no
 //! playback is read through a schema that fails the check.
 
+use filament_exact::{Bounds, StorageBudget};
 use fsl_replay_base::witness::WitnessValue;
 
 use crate::{
     kani::{
         identity::{
             leaf_binding::{
-                check_leaf_bindings, expected_leaves, leaves_of, rebuild_operands,
-                LeafBindingRefusal,
+                LeafBindingRefusal, check_leaf_bindings, expected_leaves, leaves_of,
+                rebuild_operands,
             },
             shadow::{LeafKind, ShadowIdentity},
         },
         output::playback::{Playback, WitnessDecodeLimits},
     },
-    replay::witness::{check_bytes, check_values_and_harness, read_entry, DecodeFailure},
+    replay::witness::{DecodeFailure, check_bytes, check_values_and_harness, read_entry},
 };
 
 /// The leaf values one playback drew, per parameter node, in the identity's leaf order. A leaf
@@ -129,7 +130,7 @@ pub fn decode_composite_falsification(
                         "cg_witness_type_mismatch",
                         playback.harness,
                         &leaf.name,
-                    ))
+                    ));
                 }
             };
             if value < want.bound.0 || value > want.bound.1 {
@@ -165,10 +166,23 @@ pub fn decode_composite_falsification(
 pub fn rebuild_composite_operands(
     identity: &ShadowIdentity,
     decoded: &DecodedCompositeLeaves,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<[WitnessValue; 2], DecodeFailure> {
-    rebuild_operands(identity, &decoded.parameters).map_err(|failure| {
-        DecodeFailure::new(failure.code, &identity.harness_symbol, &failure.context)
-    })
+    rebuild_operands(identity, &decoded.parameters, bounds, storage).map_err(
+        |failure| match failure {
+            crate::kani::identity::leaf_binding::RebuildFailure::Refused { code, context } => {
+                DecodeFailure::new(code, &identity.harness_symbol, &context)
+            }
+            crate::kani::identity::leaf_binding::RebuildFailure::Stopped(stop) => {
+                DecodeFailure::new(
+                    "cg_composite_leaf_stopped",
+                    &identity.harness_symbol,
+                    &format!("{stop:?}"),
+                )
+            }
+        },
+    )
 }
 
 /// Decodes `playback` through the identity's leaf bindings and rebuilds the two operands it drew.
@@ -180,7 +194,9 @@ pub fn reconstruct_composite_operands(
     identity: &ShadowIdentity,
     playback: &Playback<'_>,
     limits: WitnessDecodeLimits,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<[WitnessValue; 2], DecodeFailure> {
     let decoded = decode_composite_falsification(identity, playback, limits)?;
-    rebuild_composite_operands(identity, &decoded)
+    rebuild_composite_operands(identity, &decoded, bounds, storage)
 }

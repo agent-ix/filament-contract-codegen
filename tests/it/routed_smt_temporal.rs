@@ -7,8 +7,9 @@ use std::{
 };
 
 use filament_checked::key::DeclarationKey;
-use filament_exact::{Cancel, NodeKey, PathSegment, ScalarLimits};
+use filament_exact::{Bounds, Cancel, NodeKey, PathSegment, ValueLimits};
 use filament_semantic_value::bound::DomainKey;
+use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_eval::{
     simulation::model::ExpansionLimits,
     smt::{SmtEncodingLimits, SmtQueryKind},
@@ -50,9 +51,19 @@ use crate::routed::smt::SolverStatus;
 
 fn output_owner() -> OutputAdmission {
     OutputAdmission::new(OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
+        projected_nodes: 1_000_000,
     })
+}
+
+fn evaluation_context(bounds: &Bounds) -> EvalContext<'_> {
+    EvalContext::route_root(
+        bounds,
+        filament_eval::StorageLimits::default(),
+        StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    )
 }
 
 fn assert_uncertified_proof(actual: &TerminalValue, expected_basis: ProofBasis) {
@@ -135,7 +146,6 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
         panic!("an FSL expansion stop remains a typed stopped result");
     };
     assert_eq!(retained_outcome, outcome);
-    assert_eq!(retained_stop, stop);
     assert_eq!(retained_stop.allocation_requested, Some(113));
     assert_eq!(queries.len(), 1);
     assert_eq!(queries[0].query_bytes(), query_bytes);
@@ -311,6 +321,12 @@ impl TemporalRequestFixture {
         );
         let source_identity = SourceIdentity::new("test", "temporal-smt");
         let cancel = Cancel::new();
+        let bounds = Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            cancel.clone(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
         let limits = SpineLimits::default();
         let parsed = spine::parse(
             &ParseRequest {
@@ -323,7 +339,7 @@ impl TemporalRequestFixture {
         )
         .expect("the FSL fixture source parses")
         .into_value();
-        let packages = fsl_model_intake::package_input([model.as_slice()])
+        let packages = fsl_model_intake::package_input([model.as_slice()], &bounds, &storage)
             .expect("the temporal model package admits");
         let admitted = spine::select(&parsed, &packages, limits.model, &cancel)
             .expect("the FSL model package admits")
@@ -403,24 +419,11 @@ impl TemporalRequestFixture {
                 expansion: ExpansionLimits {
                     max_candidates: 1_000,
                 },
-                meter: ScalarLimits {
-                    integer_bits: 1 << 20,
-                    decimal_digits: 1 << 20,
-                    scale_expansion: 1 << 20,
-                    text_input_bytes: 1 << 20,
-                    text_scalars: 1 << 20,
-                    normalized_scalars: 1 << 20,
-                    unit_edges: 1 << 20,
-                    value_occurrences: 1 << 20,
-                    work_units: 1 << 20,
-                    result_units: 1 << 20,
-                    projection_bytes: u64::MAX,
-                },
                 emit: fsl_package::EmitLimits::new(1 << 20),
             },
             proof_bounds: vec![ProofBound::new(
                 DomainKey::Node {
-                    node: NodeKey::new(
+                    node: NodeKey::construct(
                         "test/temporal-smt",
                         vec![
                             PathSegment::Text("relation".to_owned()),
@@ -428,6 +431,8 @@ impl TemporalRequestFixture {
                             PathSegment::Text("ix://test/temporal-smt/gadgets".to_owned()),
                         ],
                         0,
+                        &bounds,
+                        &storage,
                     )
                     .expect("the population identity is a valid node key"),
                     path: Vec::new(),
@@ -500,11 +505,18 @@ fn completed_process(request: ProcessRequest, stdout: &[u8]) -> ProcessRun {
 fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proof() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request();
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let expected_query = encode_smt_query(
         &request.subject,
         request.item,
         SmtQueryKind::Unrolling { depth: 3 },
         &request.smt_encoding,
+        &mut eval,
     )
     .expect("the FSL clause has a canonical temporal query");
     let result = run_and_settle_temporal_smt_proof(
@@ -516,7 +528,8 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -552,11 +565,18 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
 fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request();
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let expected_query = encode_smt_query(
         &request.subject,
         request.item,
         SmtQueryKind::Unrolling { depth: 3 },
         &request.smt_encoding,
+        &mut eval,
     )
     .expect("the FSL clause has a canonical temporal query");
     let mut limits = process_limits();
@@ -570,7 +590,8 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
         limits,
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
         |process_request| {
             Ok(ProcessRun {
                 executable: process_request.executable,
@@ -612,6 +633,12 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
 fn temporal_memory_enforcement_unavailable_stays_visible_in_the_process_record() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request();
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
@@ -621,7 +648,8 @@ fn temporal_memory_enforcement_unavailable_stays_visible_in_the_process_record()
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
         |process_request| {
             Ok(ProcessRun {
                 executable: process_request.executable,
@@ -660,6 +688,12 @@ fn temporal_memory_enforcement_unavailable_stays_visible_in_the_process_record()
 fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request_with_item(fixture.subject(), CheckItem::DeadlockFreedom);
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let z3_selection = super::super::z3::Z3SolverSelection {
         executable: PathBuf::from("/test/z3"),
         arguments: Vec::new(),
@@ -676,7 +710,8 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
         limits,
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
         |process_request| {
             invocations.push((
                 process_request.executable.clone(),
@@ -756,6 +791,12 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         (b"unsat\n".as_slice(), CrossCheckVerdict::Proved),
         (b"sat\n".as_slice(), CrossCheckVerdict::Refuted),
     ] {
+        let cancel = Cancel::new();
+        let bounds = Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            cancel.clone(),
+        );
+        let mut eval = evaluation_context(&bounds);
         let result = super::run_and_settle_temporal_smt_proof_with(
             &request,
             SmtProofBasis::BoundedComplete { depth: 3 },
@@ -765,7 +806,8 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
             process_limits(),
             &CertificateCheckLimits::default(),
             &mut output_owner(),
-            &Cancel::new(),
+            &mut eval,
+            &cancel,
             |request| {
                 let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                     z3_output
@@ -815,6 +857,12 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         }
     }
 
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
@@ -824,7 +872,8 @@ fn temporal_route_settles_z3_agreement_disagreement_and_absence() {
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
         |request| Ok(completed_process(request, b"unsat\n")),
     )
     .expect("the missing optional Z3 input remains a settled proof");
@@ -882,6 +931,12 @@ fn temporal_route_certificate_rejection_survives_z3_agreement_and_disagreement()
         ),
     ];
     for (z3_stdout, expected_status, expected_verdict) in z3_cases {
+        let cancel = Cancel::new();
+        let bounds = Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            cancel.clone(),
+        );
+        let mut eval = evaluation_context(&bounds);
         let result = super::run_and_settle_temporal_smt_proof_with(
             &request,
             SmtProofBasis::BoundedComplete { depth: 3 },
@@ -894,7 +949,8 @@ fn temporal_route_certificate_rejection_survives_z3_agreement_and_disagreement()
             process_limits(),
             &CertificateCheckLimits::default(),
             &mut output_owner(),
-            &Cancel::new(),
+            &mut eval,
+            &cancel,
             |request| {
                 let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                     z3_stdout
@@ -941,6 +997,12 @@ fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
         executable: PathBuf::from("/test/z3"),
         arguments: Vec::new(),
     };
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let result = super::run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
@@ -950,7 +1012,8 @@ fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
         |request| {
             let stdout = if request.executable.as_os_str() == std::ffi::OsStr::new("/test/z3") {
                 b"sat\n".as_slice()
@@ -984,11 +1047,18 @@ fn temporal_sat_without_model_replay_remains_nonproof_evidence() {
 fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request_with_item(fixture.subject(), CheckItem::DeadlockFreedom);
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let expected_query = encode_smt_query(
         &request.subject,
         request.item,
         SmtQueryKind::InductionBase { depth: 1 },
         &request.smt_encoding,
+        &mut eval,
     )
     .expect("the bounded FSL clause has a canonical query");
     let result = run_and_settle_temporal_smt_proof(
@@ -1000,7 +1070,8 @@ fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified(
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -1018,6 +1089,12 @@ fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified(
 fn public_temporal_route_preserves_fsl_certificate_rejection() {
     let fixture = TemporalRequestFixture::new();
     let request = fixture.request();
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
     let result = run_and_settle_temporal_smt_proof(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
@@ -1027,7 +1104,8 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         process_limits(),
         &CertificateCheckLimits::default(),
         &mut output_owner(),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {

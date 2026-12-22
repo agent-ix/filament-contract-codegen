@@ -2,9 +2,9 @@
 //! Contract IR, routed through `generate_routed`.
 
 use filament_contract_codegen::{
-    decode_float_falsification, generate_float_scalar_harness, parse_assertion_playback,
     FloatCapability, FloatScalarHarness, FloatScalarOutcome, FloatScalarRefusal,
     FloatScalarRequest, KaniRunOutcome, ObligationDisposition, UnsupportedObligation,
+    decode_float_falsification, generate_float_scalar_harness, parse_assertion_playback,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -46,21 +46,36 @@ function not_float using v(a: Int[0, 9], b: Int[0, 9]): Boolean pure { a < b }\n
 
 struct Corpus {
     package: CheckedPackageV2,
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
 }
 
 fn compiled_bytes() -> Vec<u8> {
-    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "float-row.native"),
-            package_name: "float-row".to_owned(),
-            path: "float-row.native",
-            bytes: SOURCE.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "float-row.native"),
+                package_name: "float-row".to_owned(),
+                path: "float-row.native",
+                bytes: SOURCE.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL admits the float source")
     .package()
     .bytes()
@@ -79,6 +94,14 @@ fn read_package(bytes: &[u8]) -> Option<CheckedPackageV2> {
 fn corpus() -> Corpus {
     Corpus {
         package: read_package(&compiled_bytes()).expect("Contract IR admits the FSL float source"),
+        bounds: filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        ),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
     }
 }
 
@@ -130,6 +153,8 @@ impl Corpus {
 
     fn request<'a>(&'a self, node: &'a CheckedNodeId, guarded: bool) -> FloatScalarRequest<'a> {
         FloatScalarRequest {
+            bounds: &self.bounds,
+            storage: &self.storage,
             source: &self.package,
             node_id: node,
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
@@ -149,6 +174,7 @@ impl Corpus {
         match self.outcome(function, identity) {
             FloatScalarOutcome::Supported(harness) => *harness,
             FloatScalarOutcome::Refused(refusal) => panic!("{function} refused: {refusal:?}"),
+            FloatScalarOutcome::Stopped(stop) => panic!("{function} stopped: {stop:?}"),
         }
     }
 
@@ -868,7 +894,20 @@ fn corpus_with_unpinned_operands(retype: bool, bogus_rounding: bool) -> (Corpus,
         .expect("scalar node")
         .node_id
         .clone();
-    (Corpus { package }, scalar_id)
+    (
+        Corpus {
+            package,
+            bounds: filament_exact::Bounds::new(
+                filament_exact::ValueLimits::default(),
+                filament_exact::Cancel::new(),
+            ),
+            storage: filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                1 << 24,
+            ),
+        },
+        scalar_id,
+    )
 }
 
 /// An operand whose type reaches no `float_rounding` bound is `requires-bound` naming that type,
@@ -1209,8 +1248,8 @@ fn limits_with(kind: filament_exact::LimitKind, value: u64) -> filament_exact::S
 #[test]
 fn the_native_comparisons_equal_the_owner_with_charges_and_budgets_at_every_limit() {
     use filament_exact::{
-        compare_ieee, compare_native_float, ChargePoint, IeeeComparison, IeeeWidth, LimitKind,
-        Meter, NativeFloat, Outcome,
+        ChargePoint, IeeeComparison, IeeeWidth, LimitKind, Meter, NativeFloat, Outcome,
+        compare_ieee, compare_native_float,
     };
     for (wide, width) in [(true, IeeeWidth::Binary64), (false, IeeeWidth::Binary32)] {
         let bits = u64::from(width.bits());
@@ -1364,7 +1403,7 @@ fn native_arithmetic(
     rounding: filament_exact::RoundingMode,
     meter: &mut filament_exact::Meter,
 ) -> ArithmeticView {
-    use filament_exact::{evaluate_native_float, NativeFloat, NativeFloatOperation as Op, Outcome};
+    use filament_exact::{NativeFloat, NativeFloatOperation as Op, Outcome, evaluate_native_float};
     let carrier = |bits| NativeFloat::new(width, bits).expect("a pattern of the width");
     let (left, right) = (carrier(a), carrier(b));
     let operation = match operation {
@@ -1385,7 +1424,7 @@ fn owner_arithmetic(
     rounding: filament_exact::RoundingMode,
     meter: &mut filament_exact::Meter,
 ) -> ArithmeticView {
-    use filament_exact::{evaluate_ieee, IeeeOperation as Op, NativeFloat, Outcome};
+    use filament_exact::{IeeeOperation as Op, NativeFloat, Outcome, evaluate_ieee};
     let value = |bits| {
         NativeFloat::new(width, bits)
             .expect("a pattern of the width")
@@ -1709,9 +1748,7 @@ fn mutants() -> Vec<Mutant> {
             site: "let native = a == b;",
             with: "let native = (if a_nan { 0x7FF8_0000_0000_0000_u64 } else { a }) == (if b_nan { 0x7FF8_0000_0000_0000_u64 } else { b });",
             point: (QN1, QN2),
-            model: |a, b| {
-                (if nan64(a) { QN0 } else { a }) == (if nan64(b) { QN0 } else { b })
-            },
+            model: |a, b| (if nan64(a) { QN0 } else { a }) == (if nan64(b) { QN0 } else { b }),
         },
         Mutant {
             id: "f total_order as signed integer comparison of the raw bits",

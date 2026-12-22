@@ -16,14 +16,14 @@
 //! back to the driver's request index and pairs each harness with its record by `harness_symbol`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     io::{self, Read, Write},
 };
 
 use filament_contract_model::{CheckedNodeId, CheckedTerm, ContractPackageV1, ContractSourceV1};
-use ix_trace_rs::implements;
 use filament_exact::Stop;
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use ix_trace_rs::implements;
+use serde::{ser::SerializeStruct, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -45,11 +45,11 @@ use crate::{
     kani::identity::KaniScalarObligationHarness,
     oracle::claim::ClaimMap,
     oracle::scalar::{
-        ContractScalarError, ExactScalarClaim, ExactScalarOracles, generate_contract_scalar_oracles,
+        generate_contract_scalar_oracles, ContractScalarError, ExactScalarClaim, ExactScalarOracles,
     },
     routed::{
         capability::BackendKind,
-        vocabulary::{Candidate, NegotiationDescriptor, serialize_candidate},
+        vocabulary::{serialize_candidate, Candidate, NegotiationDescriptor},
     },
 };
 
@@ -170,7 +170,7 @@ impl GenerationContexts<'_> {
 }
 
 /// A backend kind's output for one routed item.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[implements("FR-022-AC-39")]
 pub enum KindOutput {
@@ -188,7 +188,7 @@ pub enum KindOutput {
 }
 
 /// The output for one routed item.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[implements("FR-022-AC-39")]
 pub struct RoutedItemOutput {
@@ -204,7 +204,7 @@ pub struct RoutedItemOutput {
 }
 
 /// The output of one call.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq)]
 #[implements("FR-022-AC-39")]
 pub struct RoutedGeneration {
     /// One entry per routed item, in ascending request index.
@@ -344,7 +344,7 @@ impl RoutedGeneration {
     #[implements("FR-022-AC-39")]
     pub fn from_persisted_json(
         record: &str,
-        authority: Option<&Self>,
+        authority: Option<Self>,
         package: &ContractPackageV1,
     ) -> Result<Self, RoutedGenerationReadError> {
         if record.len() > MAX_PERSISTED_ROUTED_GENERATION_BYTES {
@@ -364,7 +364,7 @@ impl RoutedGeneration {
         if record.as_bytes() != expected.as_bytes() {
             return Err(RoutedGenerationReadError::RecordMismatch);
         }
-        authority.restore_authority_clone()
+        authority.restore_authority_owned()
     }
 
     /// Read a bounded persisted record while retaining the source's original I/O error.
@@ -375,7 +375,7 @@ impl RoutedGeneration {
     #[implements("FR-022-AC-39")]
     pub fn read_persisted_json<R: Read>(
         mut reader: R,
-        authority: Option<&Self>,
+        authority: Option<Self>,
         package: &ContractPackageV1,
     ) -> Result<Self, RoutedGenerationSourceError> {
         let mut bytes = Vec::new();
@@ -476,27 +476,20 @@ impl RoutedGeneration {
     }
 
     #[implements("FR-022-AC-39")]
-    fn restore_authority_clone(&self) -> Result<Self, RoutedGenerationReadError> {
+    fn restore_authority_owned(mut self) -> Result<Self, RoutedGenerationReadError> {
         self.validate_restore_authority()?;
-        let mut restored = self.clone();
-        for (original, copied) in self.items.iter().zip(&mut restored.items) {
-            if let (
-                KindOutput::Kani {
-                    harness: Some(original),
-                    ..
-                },
-                KindOutput::Kani {
-                    harness: Some(copied),
-                    ..
-                },
-            ) = (&original.output, &mut copied.output)
+        for item in &mut self.items {
+            if let KindOutput::Kani {
+                harness: Some(harness),
+                ..
+            } = &mut item.output
             {
-                **copied = original
+                **harness = harness
                     .restore_persisted_authority()
                     .ok_or(RoutedGenerationReadError::AuthorityUnavailable)?;
             }
         }
-        Ok(restored)
+        Ok(self)
     }
 }
 
@@ -1167,6 +1160,8 @@ fn generate_kani(
             .iter()
             .map(|item| item.request_index)
             .collect::<Vec<_>>(),
+        generation.bounds(),
+        generation.storage(),
     )
     .map_err(|error| RoutedGenerationError::ContractScalar(Box::new(error)))?;
     let driver_selections = positions
@@ -1310,8 +1305,8 @@ fn settle_float_items(
 ) -> Result<(), RoutedGenerationError> {
     use crate::kani::generate::{
         float_scalar::{
-            FloatScalarOutcome, FloatScalarRequest, generate_float_scalar_harness,
-            is_float_row_identity,
+            generate_float_scalar_harness, is_float_row_identity, FloatScalarOutcome,
+            FloatScalarRequest,
         },
         outcome::UnsupportedObligation,
     };
@@ -1374,7 +1369,7 @@ fn settle_enum_items(
     harnesses: &mut Vec<KaniScalarObligationHarness>,
 ) -> Result<(), RoutedGenerationError> {
     use crate::kani::generate::{
-        enum_scalar::{EnumScalarOutcome, EnumScalarRequest, generate_enum_scalar_harness},
+        enum_scalar::{generate_enum_scalar_harness, EnumScalarOutcome, EnumScalarRequest},
         outcome::UnsupportedObligation,
     };
     let mut ordinal = 0;
@@ -1500,8 +1495,8 @@ fn pair_records<'g>(
 #[cfg(test)]
 mod tests {
     use super::{
-        RoutedGenerationError, RoutedGenerationItem, index_harnesses, pair_records,
-        rewrite_duplicate_position, route_records,
+        index_harnesses, pair_records, rewrite_duplicate_position, route_records,
+        RoutedGenerationError, RoutedGenerationItem,
     };
     use crate::{
         core::artifact::Artifact,

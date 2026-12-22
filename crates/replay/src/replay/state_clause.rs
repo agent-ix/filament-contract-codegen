@@ -911,8 +911,8 @@ impl StateClauseReplay {
     /// Test-only executor retained for integration fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
-        self.replay_through(move |wire, packages, envelope, replay_limits| {
-            replay_state_clause(wire, packages, envelope, replay_limits)
+        self.replay_through(move |wire, packages, envelope, replay_limits, cancel| {
+            replay_state_clause(wire, packages, envelope, replay_limits, cancel)
         })
     }
 
@@ -925,6 +925,7 @@ impl StateClauseReplay {
             &ModelPackageInput,
             &WitnessEnvelope<StateClauseCounterexample>,
             fsl_replay_base::bounds::ReplayLimits,
+            &filament_exact::Cancel,
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let preparation = self.prepare_e9()?;
@@ -934,10 +935,11 @@ impl StateClauseReplay {
             packages,
             envelope,
             limits,
+            _bounds.cancel(),
         );
         let request = preparation.with_derived_witness(derived)?;
-        let (wire, packages, envelope, _bounds, _storage, limits) = request.into_parts();
-        executor(wire, &packages, &envelope, limits)
+        let (wire, packages, envelope, bounds, _storage, limits) = request.into_parts();
+        executor(wire, &packages, &envelope, limits, bounds.cancel())
             .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
 }

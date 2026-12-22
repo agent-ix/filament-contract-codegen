@@ -223,6 +223,12 @@ impl fmt::Display for SpineReplayError {
 
 impl std::error::Error for SpineReplayError {}
 
+impl From<ReplayRefusal> for SpineReplayError {
+    fn from(refusal: ReplayRefusal) -> Self {
+        Self::Refused(Box::new(refusal))
+    }
+}
+
 impl From<MalformedTranscript> for SpineReplayError {
     fn from(cause: MalformedTranscript) -> Self {
         Self::Transcript(cause)
@@ -982,14 +988,17 @@ impl ReplayPackage {
     /// [`SpineReplayError::Refused`] if the executor refuses the admitted request.
     // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
     #[allow(clippy::result_large_err)]
-    pub fn replay_request_through(
+    pub fn replay_request_through<E>(
         &self,
         request: ReplayRequestWire,
-        mut execute: impl FnMut(ReplayRequestWire) -> Result<ReplayResult, ReplayRefusal>,
-    ) -> Result<ReplayResult, SpineReplayError> {
+        mut execute: impl FnMut(ReplayRequestWire) -> Result<ReplayResult, E>,
+    ) -> Result<ReplayResult, SpineReplayError>
+    where
+        E: Into<SpineReplayError>,
+    {
         self.check_dependency_selection(&request)
             .map_err(SpineReplayError::DependencySelectionMismatch)?;
-        execute(request).map_err(|cause| SpineReplayError::Refused(Box::new(cause)))
+        execute(request).map_err(Into::into)
     }
 
     /// Retains the independent Kani proving-run identity beside this selected FSL twin before
@@ -2115,12 +2124,15 @@ pub fn replay_harness_counterexample(
 // Retain complete dependency mismatch fields inline; boxing adds a fallible allocation.
 #[allow(clippy::result_large_err)]
 #[cfg(any(test, feature = "test-support"))]
-pub fn replay_harness_counterexample_through(
+pub fn replay_harness_counterexample_through<E>(
     identity: &ReplayHarnessIdentity,
     playback: &Playback<'_>,
     package: &ReplayPackage,
-    mut execute: impl FnMut(ReplayRequestWire) -> Result<ReplayResult, ReplayRefusal>,
-) -> Result<ReplayVerdict, SpineReplayError> {
+    mut execute: impl FnMut(ReplayRequestWire) -> Result<ReplayResult, E>,
+) -> Result<ReplayVerdict, SpineReplayError>
+where
+    E: Into<SpineReplayError>,
+{
     if !identity.matches_package(package) {
         return Ok(ReplayVerdict::EvidenceFailure(
             EvidenceFailureCause::PackageIdentity,
@@ -2612,8 +2624,8 @@ mod tests {
             },
         );
         assert!(matches!(outcome, Err(SpineReplayError::WrongArm)));
-        let ReplaySource::Witness(witness) = seen.expect("the request was built").source.as_ref()
-        else {
+        let seen_request = seen.expect("the request was built");
+        let ReplaySource::Witness(witness) = seen_request.source.as_ref() else {
             panic!("a witness source");
         };
         let text = value

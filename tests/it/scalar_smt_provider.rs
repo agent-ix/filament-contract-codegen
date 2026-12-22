@@ -1,7 +1,7 @@
 //! Source-backed scalar SMT provider integration fixtures for FR-058.
 
 use filament_contract_codegen as cg;
-use filament_exact::Cancel;
+use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
     AnalyzeLimits, BackendTool, DeadlineSupply, DispositionKind, Engine, Engines, Settlement,
@@ -41,6 +41,16 @@ fn negotiate_item(
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
     );
     cg::negotiate_item(&mut context, manifest, item)
+}
+
+fn scalar_provider_owners(cancel: &Cancel) -> (Arc<Bounds>, Arc<StorageBudget>) {
+    (
+        Arc::new(Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            cancel.clone(),
+        )),
+        Arc::new(StorageBudget::new(StorageClass::Builder, 256 * 1024 * 1024)),
+    )
 }
 
 fn checked_division_source(

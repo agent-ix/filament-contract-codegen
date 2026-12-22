@@ -15,7 +15,9 @@ use crate::common::panic_scan::{comments_stripped, non_test_code, panic_tokens_i
 use crate::scratch_crate::{seed_lock, TemporaryDirectory};
 use filament_contract_codegen::oracle::operator_catalog::IntegerOperator;
 use filament_contract_codegen::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, plan_exact_scalar_oracles, BoundForm,
+    derive_exact_scalar_items as derive_exact_scalar_items_owned,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_owned,
+    plan_exact_scalar_oracles as plan_exact_scalar_oracles_owned, BoundForm,
     ClaimDerivationRefusal, ClaimDisposition, DecimalOperator, ExactScalarItem,
     ExactScalarOperation, ExactScalarOracles, ExactScalarRefusal, GeneratedScalarClaim,
     OperationProvenance, OracleGenerationError, RationalOperator, ScalarForm, UpstreamBlocker,
@@ -48,6 +50,41 @@ fn function_schedule_owners() -> (filament_exact::Bounds, filament_exact::Storag
         ),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
+}
+
+fn scalar_test_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
+fn derive_exact_scalar_items(
+    package: &CheckedPackageV2,
+    node_ids: &[CheckedNodeId],
+) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
+    let (bounds, storage) = scalar_test_owners();
+    derive_exact_scalar_items_owned(package, node_ids, &bounds, &storage)
+        .expect("bounded scalar test derivation")
+}
+
+fn generate_exact_scalar_oracles(
+    package: &CheckedPackageV2,
+    items: &[ExactScalarItem],
+) -> Result<ExactScalarOracles, OracleGenerationError> {
+    let (bounds, storage) = scalar_test_owners();
+    generate_exact_scalar_oracles_owned(package, items, &bounds, &storage)
+}
+
+fn plan_exact_scalar_oracles(
+    package: &CheckedPackageV2,
+    items: &[ExactScalarItem],
+) -> Result<filament_contract_codegen::ExactScalarPlan, OracleGenerationError> {
+    let (bounds, storage) = scalar_test_owners();
+    plan_exact_scalar_oracles_owned(package, items, &bounds, &storage)
 }
 
 fn function_schedule_request(

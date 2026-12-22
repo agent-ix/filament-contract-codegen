@@ -63,8 +63,13 @@ fn bounded_five_member_batch_keeps_classifications_and_agrees_on_timeouts() {
             .iter()
             .map(|member| run_terminal_value(member, None).unwrap())
             .collect::<Vec<_>>();
-        let [proved, failed_first, timeout_first, timeout_second, failed_second] =
-            projected.as_slice()
+        let [
+            proved,
+            failed_first,
+            timeout_first,
+            timeout_second,
+            failed_second,
+        ] = projected.as_slice()
         else {
             panic!("expected five terminal projections");
         };

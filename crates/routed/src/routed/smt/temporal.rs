@@ -11,6 +11,7 @@ use std::{
 
 use filament_exact::Cancel;
 use filament_process_runner::process::ProcessError;
+use fsl_eval::context::EvalContext;
 use fsl_eval::smt::SmtQueryKind;
 use fsl_foundation::budget::OutputAdmission;
 use fsl_replay_base::{
@@ -203,6 +204,7 @@ pub fn run_and_settle_temporal_smt_proof(
     process_limits: ProcessLimits,
     certificate_limits: &CertificateCheckLimits,
     output_owner: &mut OutputAdmission,
+    eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
     run_and_settle_temporal_smt_proof_with(
@@ -214,6 +216,7 @@ pub fn run_and_settle_temporal_smt_proof(
         process_limits,
         certificate_limits,
         output_owner,
+        eval,
         cancel,
         super::run_bounded_process,
     )
@@ -230,6 +233,7 @@ fn run_and_settle_temporal_smt_proof_with(
     process_limits: ProcessLimits,
     certificate_limits: &CertificateCheckLimits,
     output_owner: &mut OutputAdmission,
+    eval: &mut EvalContext<'_>,
     cancel: &Cancel,
     mut invoke: impl FnMut(ProcessRequest) -> Result<ProcessRun, ProcessError>,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
@@ -241,6 +245,7 @@ fn run_and_settle_temporal_smt_proof_with(
             request.item,
             kind,
             &request.smt_encoding,
+            eval,
         )
         .map_err(|refusal| TemporalSmtProofError::Encoding { kind, refusal })?;
         encoded_queries.push((kind, query_bytes));
@@ -292,7 +297,7 @@ fn run_and_settle_temporal_smt_proof_with(
         Some(cross_check.run.clone()),
         certificate_limits,
         output_owner,
-        cancel,
+        eval,
     );
     project_fsl_settlement(outcome, queries, cross_check, fsl_settlement)
 }

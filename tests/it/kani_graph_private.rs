@@ -24,20 +24,21 @@
 //! run them; run them with the command above inside the flock and the memory scope.
 
 use crate::{
+    DocumentLabel, GraphReplayAddress, GraphReplayInputs, KaniObligationOutcome,
+    KaniObligationRequest, LockedSource, ObligationItem, ProvidedDocument, ReplayInputs,
+    StateClauseReplay, WitnessDecodeLimits,
     core::artifact::Artifact,
     kani::{
         classify::KaniRunOutcome,
         identity::KaniGraphObligationHarness,
         output::playback::parse_assertion_playback,
         run::{
-            execute::{execute_kani_obligation, KaniExecutionRequest},
+            execute::{KaniExecutionRequest, execute_kani_obligation},
             tool::KaniInstallation,
         },
         test_support::proof_ceilings::proof_ceilings_with_wall_clock,
     },
-    negotiate_kani_obligations, DocumentLabel, GraphReplayAddress, GraphReplayInputs,
-    KaniObligationOutcome, KaniObligationRequest, LockedSource, ObligationItem, ProvidedDocument,
-    ReplayInputs, StateClauseReplay, WitnessDecodeLimits,
+    negotiate_kani_obligations,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -45,12 +46,12 @@ use filament_contract_model::{
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
-    call_site, AnchorKind, ClauseName, DependencyInput, DisagreementCause, Identifier,
-    ReplayLimits, ReplayResult, ScalarLimits, SelectedAnchor, SourceIdentity, WitnessSettlement,
-    DEFAULT_REPLAY_INPUT_BYTES,
+    AnchorKind, ClauseName, DEFAULT_REPLAY_INPUT_BYTES, DependencyInput, DisagreementCause,
+    Identifier, ReplayLimits, ReplayResult, ScalarLimits, SelectedAnchor, SourceIdentity,
+    WitnessSettlement, call_site,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
 
 pub(crate) const DOMAIN: &str = "ir268.test/domain";
@@ -825,7 +826,9 @@ fn real_kani_healthy_controls_verify_on_the_slice_b_fixture() {
 /// on every graph, whatever the edge draw, so `Verified` evidences the harness closure and the
 /// claim's lowering, not the `{0,3}` degree and target draws.
 pub(crate) fn transitivity(end: &str) -> String {
-    format!("forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(a, c, {end}))))")
+    format!(
+        "forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(a, c, {end}))))"
+    )
 }
 
 /// `reaches(a, c)`: the conclusion application, by argument path through the three binders.
@@ -833,7 +836,9 @@ pub(crate) const CONCLUSION: [usize; 4] = [1, 1, 1, 1];
 
 /// The conclusion reversed, `reaches(c, a)`: a claim mutant that a chain graph violates.
 pub(crate) fn reversed(end: &str) -> String {
-    format!("forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(c, a, {end}))))")
+    format!(
+        "forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(c, a, {end}))))"
+    )
 }
 
 pub(crate) const CLOSURE_STEP: &str =

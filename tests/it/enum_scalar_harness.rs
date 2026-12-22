@@ -1,9 +1,9 @@
 //! FR-049 enum scalar comparison harnesses over a genuine FSL source admitted through Contract IR.
 
 use filament_contract_codegen::{
-    decode_enum_falsification, generate_enum_scalar_harness, parse_assertion_playback,
     EnumCapability, EnumScalarHarness, EnumScalarOutcome, EnumScalarRefusal, EnumScalarRequest,
-    KaniRunOutcome,
+    KaniRunOutcome, decode_enum_falsification, generate_enum_scalar_harness,
+    parse_assertion_playback,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use ix_trace_rs::trace;
@@ -43,12 +43,25 @@ function seq_eq using v(a: Sequence<Int[0, 9]>[0, 3], b: Sequence<Int[0, 9]>[0, 
 struct Corpus {
     compiled: fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
     package: CheckedPackageV2,
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
 }
 
 fn corpus() -> Corpus {
     let compiled = compile(SOURCE);
     let package = checked(&compiled, &[]);
-    Corpus { compiled, package }
+    Corpus {
+        compiled,
+        package,
+        bounds: filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        ),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
+    }
 }
 
 impl Corpus {
@@ -71,6 +84,8 @@ impl Corpus {
         ceilings: filament_contract_codegen::ProofCeilings,
     ) -> EnumScalarOutcome {
         generate_enum_scalar_harness(&EnumScalarRequest {
+            bounds: &self.bounds,
+            storage: &self.storage,
             source: &self.package,
             context: with_context.then(|| self.compiled.context()),
             node_id: &self.node(function),
@@ -265,6 +280,7 @@ impl Corpus {
         match self.outcome(function, true) {
             EnumScalarOutcome::Supported(harness) => *harness,
             EnumScalarOutcome::Refused(refusal) => panic!("{function} refused: {refusal:?}"),
+            EnumScalarOutcome::Stopped(stop) => panic!("{function} stopped: {stop:?}"),
         }
     }
 }
@@ -284,6 +300,16 @@ fn sibling_corpus(with_division: bool) -> Corpus {
     );
     let packages = crate::empty_model_packages();
     let dependencies = fsl_replay::DependencyInput::default();
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
     let unit = fsl_replay::CompileUnit {
         source: fsl_replay::SourceIdentity::new("test", "ir854-sibling-identity.native"),
         package_name: "ir854-sibling-identity".to_owned(),
@@ -296,29 +322,46 @@ fn sibling_corpus(with_division: bool) -> Corpus {
             None,
         )
         .expect("FSL admits the floor division law");
-        fsl_replay::compile_admitted(fsl_replay::CompileRequest {
-            unit,
-            packages: &packages,
-            dependencies: &dependencies,
-            execution_points: None,
-            temporal_selections: &[],
-            integer_division: Some(&selection),
-            limits: fsl_replay::StageLimits::default(),
-            replay_limits: fsl_replay::ReplayLimits::default(),
-        })
+        fsl_replay::compile_admitted(
+            fsl_replay::CompileRequest {
+                unit,
+                packages: &packages,
+                dependencies: &dependencies,
+                execution_points: None,
+                temporal_selections: &[],
+                integer_division: Some(&selection),
+                limits: fsl_replay::StageLimits::default(),
+                replay_limits: fsl_replay::ReplayLimits::default(),
+            },
+            &exec,
+        )
         .expect("FSL compiles the comparison siblings and division claim")
     } else {
-        fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-            unit,
-            &packages,
-            &dependencies,
-            fsl_replay::StageLimits::default(),
-            fsl_replay::ReplayLimits::default(),
-        ))
+        fsl_replay::compile_admitted(
+            fsl_replay::CompileRequest::new(
+                unit,
+                &packages,
+                &dependencies,
+                fsl_replay::StageLimits::default(),
+                fsl_replay::ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("FSL compiles the comparison siblings without division")
     };
     let package = checked(&compiled, &[]);
-    Corpus { compiled, package }
+    Corpus {
+        compiled,
+        package,
+        bounds: filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        ),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
+    }
 }
 
 /// A division claim does not change the routed harness bytes of the other scalar comparison
@@ -608,11 +651,13 @@ fn the_record_retains_declaration_operator_encoding_unwind_and_options() {
         identity["options"].as_array().unwrap().len(),
         generated.harness.identity.options.len()
     );
-    assert!(generated
-        .harness
-        .identity
-        .options
-        .contains(&"--unwind".to_owned()));
+    assert!(
+        generated
+            .harness
+            .identity
+            .options
+            .contains(&"--unwind".to_owned())
+    );
 }
 
 // ---- witness decode (FR-049-AC-10) ----
@@ -1352,7 +1397,7 @@ fn the_classifier_reads_the_enum_harness_cover_as_unsatisfied_missing_or_unwound
 #[cfg(unix)]
 #[test]
 fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
-    use filament_contract_codegen::{run_terminal_value, KaniInconclusiveReason};
+    use filament_contract_codegen::{KaniInconclusiveReason, run_terminal_value};
     let timed = run_with_launcher(
         "enum-timeout",
         "exec sleep 30\n",

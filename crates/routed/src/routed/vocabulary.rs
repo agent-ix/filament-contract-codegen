@@ -166,7 +166,7 @@ impl serde::Serialize for CapabilityKind {
 ///
 /// `filament-spec-language#222` owns the representation, the classification and
 /// the finite-bound predicate; this module reads all three and computes none.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct ExtentClassification {
     /// The classification itself.
     pub extent: Mode,
@@ -408,7 +408,7 @@ impl KaniFormName {
 }
 
 /// Why an item settled as something other than `supported`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 // FR-290 spells every item-level cause in kebab-case (`absent-kind`,
 // `unknown-backend`, `inconsistent-candidates`) while the codes that type them
 // are snake (`invalid_capability`, `unsupported_projection`). A consumer
@@ -555,7 +555,7 @@ impl Cause {
 /// The four dispositions are FR-331's. `RequiresBound` is a negotiation
 /// disposition and never a verification result; nothing in this module converts
 /// one into the other.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "disposition")]
 pub enum SettlementDisposition {
     /// The single candidate's arm discharges the claim as requested.

@@ -86,7 +86,7 @@ impl OriginalCompositeEqContext {
 
 /// Actual driver observation, independently captured after executing the emitted oracle bytes.
 /// Honest execution is the declared driver trust boundary; this is not an unforgeable Kani receipt.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CompositeDriverObservation {
     /// Every original generated path and its actual staged bytes, read back after execution.
     pub staged_entries: Vec<(String, Vec<u8>)>,
@@ -195,10 +195,10 @@ impl AuthenticatedCompositeArtifact {
         &self.outcome
     }
     /// Original request for a driver's independent genuine facade call.
-    pub fn request(&self) -> (ReplayRequestWire, CompositeParityClaim, ReplayLimits) {
+    pub fn request(&self) -> (&ReplayRequestWire, &CompositeParityClaim, ReplayLimits) {
         (
-            self.request.wire().clone(),
-            self.request.claim().clone(),
+            self.request.wire(),
+            self.request.claim(),
             self.replay_limits,
         )
     }

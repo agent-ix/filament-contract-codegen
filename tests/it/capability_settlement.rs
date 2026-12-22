@@ -3,13 +3,12 @@
 //! Each test walks one row of FR-290's ordered rules.
 
 use filament_contract_codegen::{
-    BACKEND_PROVIDER_CONTRACT, BackendKind, BackendProviderEnvelope, CAPABILITY_VOCABULARY,
-    Candidate, Candidates, CapabilityKind, Cause, ContractDriverResultSelection,
-    ContractRequestPosition, EnvelopeRefusal, ExtentClassification, ExtentDomain,
-    InvalidObligationItem, ItemSettlement, KaniForm, KaniRequestInput, Mode, NegotiationDescriptor,
-    ProviderOrigin, RequestItem, RequestedKind, SettlementDisposition, UnsupportedObligation,
     negotiate_backend_provider as negotiate_backend_provider_bounded,
-    routed_contract_lowering_profile,
+    routed_contract_lowering_profile, BackendKind, BackendProviderEnvelope, Candidate, Candidates,
+    CapabilityKind, Cause, ContractDriverResultSelection, ContractRequestPosition, EnvelopeRefusal,
+    ExtentClassification, ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm,
+    KaniRequestInput, Mode, NegotiationDescriptor, ProviderOrigin, RequestItem, RequestedKind,
+    SettlementDisposition, UnsupportedObligation, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -18,8 +17,8 @@ use filament_contract_model::{
 };
 use filament_exact::PathSegment;
 use fsl_replay::{
-    DependencyInput, DomainKey, DomainKind, FiniteBound, Integer, NodeKey, ProofBound,
-    ReplayLimits, SourceIdentity, StageLimits, compile_package,
+    compile_package, DependencyInput, DomainKey, DomainKind, FiniteBound, Integer, NodeKey,
+    ProofBound, ReplayLimits, SourceIdentity, StageLimits,
 };
 use ix_trace_rs::trace;
 use std::{
@@ -195,7 +194,7 @@ fn named_refusal_adapter_preserves_unknown_version() {
 #[trace("TC-030", "FR-019-AC-54")]
 #[test]
 fn refusal_adapter_preserves_selected_document_pointer() {
-    use exact_function_fixture::{PackageBuilder, source_bound_call_package};
+    use exact_function_fixture::{source_bound_call_package, PackageBuilder};
     use filament_contract_model::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
     let wire = source_bound_call_package().wire();
     let (_, resolved, _) = PackageBuilder::from_wire(wire).read_resolved();
@@ -235,7 +234,7 @@ fn refusal_adapter_preserves_selected_document_pointer() {
 #[trace("TC-030", "FR-019-AC-54")]
 #[test]
 fn refusal_adapter_preserves_reader_node_locus() {
-    use exact_function_fixture::{PackageBuilder, source_bound_call_package};
+    use exact_function_fixture::{source_bound_call_package, PackageBuilder};
     let mut wire = source_bound_call_package().raw_wire();
     let mut functions = wire["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -258,7 +257,7 @@ fn refusal_adapter_preserves_reader_node_locus() {
 #[trace("TC-030", "FR-019-AC-49")]
 #[test]
 fn incomplete_adapter_preserves_present_count_limit_path() {
-    use exact_function_fixture::{SOURCE_CALL, code_id, source_bound_call_package};
+    use exact_function_fixture::{code_id, source_bound_call_package, SOURCE_CALL};
     let (checked, ids) = source_bound_call_package().admit_resolved();
     let lowered = checked.lower(
         &[ids.resolve(&code_id(SOURCE_CALL))],
@@ -314,8 +313,8 @@ fn reader_incomplete_projection_preserves_the_exhausted_limit() {
 #[test]
 fn admitted_function_read_keeps_supported_settlement() {
     use exact_function_fixture::{
-        SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
-        source_bound_call_package,
+        code_id, source_bound_call_package, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A,
+        SOURCE_PARAM_B,
     };
     let (package, ids) = source_bound_call_package().admit_resolved();
     let mut request = item(
@@ -349,8 +348,8 @@ fn admitted_function_read_keeps_supported_settlement() {
 #[test]
 fn oversized_admitted_function_read_stops_the_envelope() {
     use exact_function_fixture::{
-        SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
-        oversized_source_bound_call_package,
+        code_id, oversized_source_bound_call_package, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A,
+        SOURCE_PARAM_B,
     };
     let (package, ids) = oversized_source_bound_call_package();
     let body_id = &package
@@ -411,8 +410,9 @@ fn oversized_admitted_function_read_stops_the_envelope() {
 #[test]
 fn genuine_function_backend_refusals_stay_item_level() {
     use exact_function_fixture::{
-        SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
-        source_bound_call_package_with_name_len, source_bound_call_package_with_name_segments,
+        code_id, source_bound_call_package_with_name_len,
+        source_bound_call_package_with_name_segments, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A,
+        SOURCE_PARAM_B,
     };
     let request_for = |package, ids: exact_function_fixture::FixtureIds| {
         let mut request = item(
@@ -2096,8 +2096,8 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
 #[test]
 fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
     use exact_function_fixture::{
-        SOURCE_CALL, SOURCE_FUNCTION, SOURCE_OTHER_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B,
-        code_id, source_bound_call_package,
+        code_id, source_bound_call_package, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_OTHER_FUNCTION,
+        SOURCE_PARAM_A, SOURCE_PARAM_B,
     };
     let (package, ids) = source_bound_call_package().admit_resolved();
     let function = ids.resolve(&code_id(SOURCE_FUNCTION));
@@ -2190,7 +2190,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
 
 fn source_derived_division_disposition() -> filament_contract_codegen::ObligationDisposition {
     use filament_contract_codegen::{
-        KaniObligationOutcome, KaniObligationRequest, ObligationItem, negotiate_kani_obligations,
+        negotiate_kani_obligations, KaniObligationOutcome, KaniObligationRequest, ObligationItem,
     };
     use std::time::Duration;
 
@@ -2412,11 +2412,9 @@ fn kani_selected_division_settles_and_renders() {
     let filament_contract_codegen::ClaimDisposition::Generated(oracle) = &claim.result else {
         panic!("source-backed division must generate its oracle: {claim:?}");
     };
-    assert!(
-        oracle
-            .oracle_source
-            .contains("rt::DivisionProfile::Truncating")
-    );
+    assert!(oracle
+        .oracle_source
+        .contains("rt::DivisionProfile::Truncating"));
     let filament_contract_codegen::KindOutput::Kani { record, harness } =
         &generated.items[0].output
     else {
@@ -2746,7 +2744,7 @@ fn kani_state_frame_refusal_identity_keeps_operation_and_contract_frame_role() {
 #[test]
 fn kani_routed_preflight_requires_selected_result_occurrences() {
     use filament_contract_codegen::{
-        KaniObligationOutcome, KaniObligationRequest, ObligationItem, negotiate_kani_obligations,
+        negotiate_kani_obligations, KaniObligationOutcome, KaniObligationRequest, ObligationItem,
     };
     use std::time::Duration;
 

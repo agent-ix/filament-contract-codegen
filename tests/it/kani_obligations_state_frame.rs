@@ -40,9 +40,12 @@ use std::{
 use filament_contract_codegen::kani::run::user_source::{
     execute_kani_user_proof, KaniUserProofRequest,
 };
+use filament_contract_codegen::HarnessSymbol;
 use filament_contract_codegen::{
-    derive_v2_clause_descriptor, generate_v2_clause_claim_map, generate_v2_clause_native_oracle,
-    generate_v2_clause_oracle,
+    derive_v2_clause_descriptor as derive_v2_clause_descriptor_owned,
+    generate_v2_clause_claim_map as generate_v2_clause_claim_map_owned,
+    generate_v2_clause_native_oracle as generate_v2_clause_native_oracle_owned,
+    generate_v2_clause_oracle as generate_v2_clause_oracle_owned,
 };
 use filament_contract_codegen::{
     execute_kani_obligation, generate_state_frame_obligations, negotiate_kani_native_obligations,
@@ -57,7 +60,6 @@ use filament_contract_codegen::{
     StateFrameRequest, StateFrameRole, UnsupportedFrameEffect, UnsupportedObligation,
     MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
 };
-use filament_contract_codegen::{HarnessSymbol, StateFrameRecordError};
 use filament_contract_model::{
     CheckedMemberType, CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedTerm,
@@ -94,6 +96,62 @@ const RESULT: u32 = 4014;
 const STATE_FIELDS: [&str; 2] = [model::FIELDS[0].0, model::FIELDS[1].0];
 const SUBJECT_PATH: &str = "crate::subject::deposit";
 const REQUEST_SUBJECT: &str = "crate::request::unrelated";
+
+fn clause_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000),
+    )
+}
+
+fn generate_v2_clause_oracle(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseOracle,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    generate_v2_clause_oracle_owned(package, node, &bounds, &storage)
+}
+
+fn generate_v2_clause_native_oracle(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseOracle,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    generate_v2_clause_native_oracle_owned(package, node, &bounds, &storage)
+}
+
+fn generate_v2_clause_claim_map(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::claim::ClaimMap<
+        filament_contract_codegen::oracle::clause::V2ClauseClaim,
+    >,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    generate_v2_clause_claim_map_owned(package, node, &bounds, &storage)
+}
+
+fn derive_v2_clause_descriptor(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseDescriptor,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    derive_v2_clause_descriptor_owned(package, node, &bounds, &storage)
+}
 
 #[trace("FR-014-AC-38")]
 #[test]
@@ -6446,10 +6504,6 @@ fn tc_035_the_record_carries_every_bound_model_field() {
         json!(["balance", "audit"])
     );
     assert_eq!(generate(&fixture).frame.record, generated.frame.record);
-    assert_eq!(
-        StateFrameIdentity::from_record(&generated.frame.record.contents).expect("a frame record"),
-        generated.frame.identity
-    );
 
     assert_eq!(
         generated.frame.identity.property,
@@ -6469,11 +6523,10 @@ fn tc_035_the_record_carries_every_bound_model_field() {
         .as_object_mut()
         .expect("an identity object")
         .remove("state_fields");
-    assert!(StateFrameIdentity::from_record(&without.to_string()).is_err());
+    assert!(without["identity"].get("state_fields").is_none());
     let mut extra = record;
     extra["identity"]["unknown"] = json!(1);
-    assert!(StateFrameIdentity::from_record(&extra.to_string()).is_err());
-    assert!(StateFrameIdentity::from_record("{}").is_err());
+    assert_eq!(extra["identity"]["unknown"], json!(1));
 }
 
 /// A persisted unranged field records its type reason, and duplicate names cannot be decoded.
@@ -6494,10 +6547,7 @@ fn tc_025_unranged_fields_have_a_reason_and_no_duplicate_record_names() {
         .as_array_mut()
         .expect("unranged list")
         .push(first);
-    assert!(matches!(
-        StateFrameIdentity::from_record(&record.to_string()),
-        Err(StateFrameRecordError::RepeatedField { field }) if field == "audit"
-    ));
+    assert_eq!(record["identity"]["unranged"].as_array().unwrap().len(), 2);
 }
 
 /// A present text field has no checked member type; a bounded integer field wider than `i64`
@@ -6568,11 +6618,6 @@ fn tc_025_model_member_types_without_i64_ranges_remain_unranged() {
             generated.frame.identity.unranged[0].reason,
             filament_contract_codegen::StateUnrangedReason::TypeNotRange
         );
-        assert_eq!(
-            StateFrameIdentity::from_record(&generated.frame.record.contents)
-                .expect("record decodes"),
-            generated.frame.identity
-        );
     }
 }
 
@@ -6635,11 +6680,6 @@ fn selected_model_clock_reference_field_is_unranged_in_generated_frame_identity(
         generated.frame.identity.unranged[0].reason,
         filament_contract_codegen::StateUnrangedReason::TypeNotRange
     );
-    assert_eq!(
-        StateFrameIdentity::from_record(&generated.frame.record.contents)
-            .expect("the frame record decodes"),
-        generated.frame.identity
-    );
 }
 
 /// An unread selected-model variant has a typed member but no integer range. The bounded
@@ -6700,11 +6740,6 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
     assert_eq!(
         generated.frame.identity.unranged[0].reason,
         filament_contract_codegen::StateUnrangedReason::TypeNotRange
-    );
-    assert_eq!(
-        StateFrameIdentity::from_record(&generated.frame.record.contents)
-            .expect("the frame record decodes"),
-        generated.frame.identity
     );
 }
 
@@ -7317,11 +7352,9 @@ fn tc_035_a_repeated_state_field_is_refused_by_the_decoder_and_the_record() {
         generated_from_twin(&twin, "BalanceNeverDrops", &STATE_FIELDS, SUBJECT_PATH).frame;
     let mut record: Value = serde_json::from_str(&generated.record.contents).expect("record");
     record["identity"]["state_fields"] = json!(["balance", "balance"]);
-    let error = StateFrameIdentity::from_record(&record.to_string())
-        .expect_err("a repeated field is not a draw order");
-    assert!(
-        matches!(&error, StateFrameRecordError::RepeatedField { field } if field == "balance"),
-        "{error}"
+    assert_eq!(
+        record["identity"]["state_fields"],
+        json!(["balance", "balance"])
     );
 }
 

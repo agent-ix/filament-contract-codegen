@@ -4,32 +4,51 @@
 //! Genuine producer forms at the strict-reader and native scalar seams.
 
 use filament_contract_codegen::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, ClaimDisposition, ExactScalarOracles,
-    OperationProvenance,
+    ClaimDisposition, ExactScalarOracles, OperationProvenance, derive_exact_scalar_items,
+    generate_exact_scalar_oracles,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
     CheckedTerm,
 };
+use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_replay::{
-    compile_package, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    CompileRequest, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    compile_package,
 };
 use ix_trace_rs::trace;
 
+fn scalar_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
 pub(crate) fn emitted(declarations: &str) -> Vec<u8> {
-    let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}\n");
-    let emitted = compile_package(fsl_replay::CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "scalar-source-forms.native"),
-            package_name: "scalar-source-forms".to_owned(),
-            path: "scalar-source-forms.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}\n"
+    );
+    let (bounds, storage) = scalar_owners();
+    let exec = Exec::route_root(&bounds, StorageOwner::new(storage, "storage.builder_bytes"));
+    let emitted = compile_package(
+        CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "scalar-source-forms.native"),
+                package_name: "scalar-source-forms".to_owned(),
+                path: "scalar-source-forms.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("public FSL facade emits the authored source");
     emitted.package().bytes().to_vec()
 }
@@ -135,12 +154,19 @@ pub(crate) fn generated(
             );
         }
     }
-    let items = derive_exact_scalar_items(package, std::slice::from_ref(&node.node_id))
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("derive genuine source operation");
-    let oracles =
-        generate_exact_scalar_oracles(package, &items).expect("generate genuine source operation");
+    let (bounds, storage) = scalar_owners();
+    let items = derive_exact_scalar_items(
+        package,
+        std::slice::from_ref(&node.node_id),
+        &bounds,
+        &storage,
+    )
+    .expect("derive source operation")
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("derive genuine source operation");
+    let oracles = generate_exact_scalar_oracles(package, &items, &bounds, &storage)
+        .expect("generate genuine source operation");
     let [claim] = oracles.claim_map.items.as_slice() else {
         panic!("one selected source claim");
     };
@@ -168,7 +194,9 @@ fn genuine_ieee_equality_and_intrinsics_generate() {
         ("filament::value::ieee::bitIdentical(a, b)", "bit_identical"),
     ] {
         for width in ["Float32", "Float64"] {
-            let package = compiled(&format!("function subject using v(a: {width}[nearest-even], b: {width}[nearest-even]): Boolean pure {{ {expression} }}"));
+            let package = compiled(&format!(
+                "function subject using v(a: {width}[nearest-even], b: {width}[nearest-even]): Boolean pure {{ {expression} }}"
+            ));
             let identity = format!("filament.op.ieee.{identity}");
             let (oracles, symbol) = generated(&package, &identity);
             manifest = oracles
@@ -204,7 +232,9 @@ fn genuine_ieee_equality_and_intrinsics_generate() {
 #[trace("TC-024", "FR-014-AC-66", "FR-014-AC-69")]
 #[test]
 fn genuine_carried_quantity_u01_conversion_generates() {
-    let package = compiled("dimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }");
+    let package = compiled(
+        "dimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }",
+    );
     let (oracles, symbol) = generated(&package, "filament.op.quantity.convert");
     let manifest = &oracles
         .artifacts
@@ -241,7 +271,10 @@ pub(crate) fn run_native(label: &str, manifest: &str, source: &str, dependencies
     let scratch = crate::scratch_crate::TemporaryDirectory::new(label);
     fs::create_dir_all(scratch.path.join("src")).unwrap();
     let manifest = crate::scratch_crate::per_label_package(manifest, label);
-    let manifest = format!("{manifest}\n[dev-dependencies]\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n{dependencies}", filament_contract_codegen::EXACT_DEPENDENCY_SOURCE);
+    let manifest = format!(
+        "{manifest}\n[dev-dependencies]\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n{dependencies}",
+        filament_contract_codegen::EXACT_DEPENDENCY_SOURCE
+    );
     fs::write(scratch.path.join("Cargo.toml"), manifest).unwrap();
     fs::write(scratch.path.join("src/lib.rs"), source).unwrap();
     crate::scratch_crate::resolve_seeded_lock(&scratch.path);
@@ -331,7 +364,9 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
         ExactScalarItem, ExactScalarOperation, ExactScalarRefusal, ScalarForm,
     };
     use filament_exact::{IeeeComparison, IeeeWidth};
-    let bytes = emitted("function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }\nfunction sibling using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { filament::value::ieee::totalOrder(a, b) }");
+    let bytes = emitted(
+        "function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }\nfunction sibling using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { filament::value::ieee::totalOrder(a, b) }",
+    );
     let original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     for form in ["binary", "unary", "conversion"] {
         let mut wire = original.clone();
@@ -372,7 +407,8 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
                 width: IeeeWidth::Binary64,
             },
         };
-        let output = generate_exact_scalar_oracles(&package, &[item]).unwrap();
+        let (bounds, storage) = scalar_owners();
+        let output = generate_exact_scalar_oracles(&package, &[item], &bounds, &storage).unwrap();
         let [claim] = output.claim_map.items.as_slice() else {
             panic!("one claim");
         };
@@ -435,10 +471,17 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
     let package = admit(&bytes);
     let node = package.resolved_graph().nodes.iter().find(|node| matches!(&node.body, CheckedTerm::Application { operation, .. } if operation.identity() == Some("filament.op.ieee.numeric_equal"))).unwrap();
     let sibling = package.resolved_graph().nodes.iter().find(|node| matches!(&node.body, CheckedTerm::Application { operation, .. } if operation.identity() == Some("filament.op.ieee.total_order"))).unwrap();
-    let good = derive_exact_scalar_items(&package, std::slice::from_ref(&sibling.node_id))
-        .pop()
-        .unwrap()
-        .unwrap();
+    let (bounds, storage) = scalar_owners();
+    let good = derive_exact_scalar_items(
+        &package,
+        std::slice::from_ref(&sibling.node_id),
+        &bounds,
+        &storage,
+    )
+    .unwrap()
+    .pop()
+    .unwrap()
+    .unwrap();
     let output = generate_exact_scalar_oracles(
         &package,
         &[
@@ -451,6 +494,8 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
             },
             good,
         ],
+        &bounds,
+        &storage,
     )
     .unwrap();
     assert!(matches!(
@@ -586,7 +631,10 @@ fn ieee_call_extension_does_not_admit_integer_calls() {
 fn same_shape_ieee_descriptor_mismatch_retains_caller_declared_generation() {
     use filament_contract_codegen::{ExactScalarItem, ExactScalarOperation};
     use filament_exact::{IeeeComparison, IeeeWidth};
-    let package = compiled("function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }");
+    let (bounds, storage) = scalar_owners();
+    let package = compiled(
+        "function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }",
+    );
     let node = package.resolved_graph().nodes.iter().find(|node| matches!(&node.body, CheckedTerm::Application { operation, .. } if operation.identity() == Some("filament.op.ieee.numeric_equal"))).unwrap();
     let output = generate_exact_scalar_oracles(
         &package,
@@ -597,6 +645,8 @@ fn same_shape_ieee_descriptor_mismatch_retains_caller_declared_generation() {
                 width: IeeeWidth::Binary64,
             },
         }],
+        &bounds,
+        &storage,
     )
     .unwrap();
     let [claim] = output.claim_map.items.as_slice() else {

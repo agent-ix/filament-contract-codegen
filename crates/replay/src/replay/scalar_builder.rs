@@ -4,21 +4,15 @@ use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedScalarOperandChild,
 };
 use filament_exact::{Bounds, Integer, IntegerInterval, StorageBudget, ValueLimits};
-use fsl_package::ObligationIdentity;
 use fsl_replay::{
     Domain, NativeOutcome, OperandIdentity, OperatorClaim, OperatorIdentity, OperatorParityReport,
     ParityArgument, ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
 };
-use fsl_replay_base::{
-    bounds::ReplayLimits,
-    result::ReplaySource,
-    target::RequestTargetWire,
-    witness::{QuantityMagnitude, WitnessSlot},
-};
+use fsl_replay_base::{bounds::ReplayLimits, result::ReplaySource, target::RequestTargetWire};
 use ix_trace_rs::implements;
 
 use super::{
-    composite_builder::{origin, wire_node, CompositeBuildError, OriginalReplayContext},
+    composite_builder::{CompositeBuildError, OriginalReplayContext, origin, wire_node},
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
     witness::DecodeFailure,
@@ -28,7 +22,7 @@ use crate::core::{
     scalar_authority::{ScalarAuthorityError, ScalarReplayBody},
 };
 use crate::kani::identity::{KaniScalarObligationHarness, ScalarObligationIdentity};
-use crate::kani::terminal::ScalarSettlement;
+use fsl_replay_base::proof_result::TerminalValue;
 
 /// A typed pre-dispatch or report-binding refusal; this never fabricates a FSL settlement.
 #[derive(Debug)]
@@ -163,21 +157,43 @@ impl OriginalScalarContext {
             .scalar_original_package()
             .map_err(ScalarBuildError::Authority)?;
         let context_error = |cause| ScalarBuildError::Context(Box::new(cause));
-        let node = wire_node(original_package, &body.node).map_err(context_error)?;
-        let occurrence = origin(&body.occurrence);
+        let node = wire_node(
+            original_package,
+            &body.node,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )
+        .map_err(context_error)?;
+        let occurrence = origin(
+            &body.occurrence,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )
+        .map_err(ScalarBuildError::Stopped)?;
         let operands = body
             .operands
             .iter()
             .zip(&values)
             .map(|(operand, value)| {
-                let range = IntegerInterval::spanning(
+                let range = IntegerInterval::construct(
                     Integer::from(operand.range.lower),
                     Integer::from(operand.range.upper),
-                );
-                let identity = match &operand.child {
-                    CheckedScalarOperandChild::GraphChild(child) => OperandIdentity::GraphChild(
-                        wire_node(original_package, child).map_err(context_error)?,
-                    ),
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )
+                .map_err(ScalarBuildError::Stopped)?;
+                let value = *value;
+                Ok(match &operand.child {
+                    CheckedScalarOperandChild::GraphChild(child) => {
+                        let child = wire_node(
+                            original_package,
+                            child,
+                            &self.context.inputs.bounds,
+                            &self.context.inputs.storage,
+                        )
+                        .map_err(context_error)?;
+                        ScalarOperand::graph_child(value, range, child)
+                    }
                     CheckedScalarOperandChild::InlineLiteral {
                         application,
                         occurrence,
@@ -189,31 +205,59 @@ impl OriginalScalarContext {
                         {
                             return Err(ScalarBuildError::BodyMismatch);
                         }
-                        OperandIdentity::InlineLiteral
+                        ScalarOperand::literal(
+                            value,
+                            &self.context.inputs.bounds,
+                            &self.context.inputs.storage,
+                        )
+                        .map_err(ScalarBuildError::Stopped)?
                     }
-                };
-                Ok(ScalarOperand {
-                    value: *value,
-                    range,
-                    identity,
                 })
             })
             .collect::<Result<Vec<_>, ScalarBuildError>>()?;
         let operation = match (identity.operation_identity.as_str(), operands.as_slice()) {
             ("filament.op.integer.add", [left, right]) => ScalarOperation::Add {
-                left: left.clone(),
-                right: right.clone(),
+                left: copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
+                right: copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             ("filament.op.integer.sub", [left, right]) => ScalarOperation::Subtract {
-                left: left.clone(),
-                right: right.clone(),
+                left: copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
+                right: copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             ("filament.op.integer.mul", [left, right]) => ScalarOperation::Multiply {
-                left: left.clone(),
-                right: right.clone(),
+                left: copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
+                right: copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             ("filament.op.integer.negate", [operand]) => ScalarOperation::Negate {
-                operand: operand.clone(),
+                operand: copy_scalar_operand(
+                    operand,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             _ => return Err(ScalarBuildError::Operation),
         };
@@ -223,27 +267,36 @@ impl OriginalScalarContext {
             obligation_kind: body.kind.as_str().to_owned(),
             arguments: operands
                 .iter()
-                .map(|operand| ParityArgument {
-                    identity: operand.identity.clone(),
-                    domain: Domain::Range(operand.range.clone()),
+                .map(|operand| {
+                    let copied = operand
+                        .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+                        .map_err(ScalarBuildError::Stopped)?;
+                    Ok(ParityArgument {
+                        identity: copied.identity,
+                        domain: Domain::Range(copied.range),
+                    })
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, ScalarBuildError>>()?,
         };
         let obligation =
             fsl_replay::parity_obligation(&preimage).map_err(ScalarBuildError::Identity)?;
-        let wire = self.context.inputs.wire(
-            self.context.raw_package.clone(),
-            RequestTargetWire::function(
-                self.context.selection.clone(),
-                filament_semantic_value::provenance::OccurrenceKey::new(
-                    node.clone(),
-                    occurrence.clone(),
+        let wire = self
+            .context
+            .inputs
+            .wire(
+                self.context.raw_package.clone(),
+                RequestTargetWire::function(
+                    self.context.selection.clone(),
+                    filament_semantic_value::provenance::OccurrenceKey::new(
+                        node.clone(),
+                        occurrence.clone(),
+                    ),
                 ),
-            ),
-            ReplaySource::Input(Vec::new()),
-            obligation,
-            &[],
-        );
+                ReplaySource::Input(Vec::new()),
+                obligation,
+                &[],
+            )
+            .map_err(ScalarBuildError::Stopped)?;
         self.context
             .check_recompiled_context(&wire)
             .map_err(context_error)?;
@@ -261,10 +314,13 @@ impl OriginalScalarContext {
             occurrence,
             kind: body.kind.as_str().to_owned(),
             operation,
-            result_range: IntegerInterval::spanning(
+            result_range: IntegerInterval::construct(
                 Integer::from(body.result_range.lower),
                 Integer::from(body.result_range.upper),
-            ),
+                &self.context.inputs.bounds,
+                &self.context.inputs.storage,
+            )
+            .map_err(ScalarBuildError::Stopped)?,
             value_limits,
             replay_limits: self.context.inputs.replay_limits,
             staged_entries,
@@ -278,10 +334,20 @@ impl OriginalScalarContext {
     }
 }
 
+fn copy_scalar_operand(
+    operand: &ScalarOperand,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<ScalarOperand, ScalarBuildError> {
+    operand
+        .checked_copy(bounds, storage)
+        .map_err(ScalarBuildError::Stopped)
+}
+
 /// Driver-owned execution assertion, supplied independently after executing the actual staged
 /// artifact. The driver is trusted to execute honestly: these fields are checked ties, not
 /// cryptographic or language-level proof of execution. This is not a Kani receipt or backend proof.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ScalarDriverObservation {
     /// The complete staged artifact path/byte set actually executed, including harness and record.
     pub staged_entries: Vec<(String, Vec<u8>)>,
@@ -370,7 +436,13 @@ impl ScalarReplayPlan {
             limits: self.value_limits,
             generated: observed.outcome,
         };
-        let sent = claim.identity(self.wire.obligation_identity.clone());
+        let sent = claim
+            .identity(
+                self.wire.obligation_identity.clone(),
+                &self.original_inputs.bounds,
+                &self.original_inputs.storage,
+            )
+            .map_err(ScalarBuildError::Stopped)?;
         Ok(CompletedScalarReplay {
             wire: self.wire,
             claim,
@@ -394,19 +466,31 @@ pub struct CompletedScalarReplay {
 }
 impl CompletedScalarReplay {
     /// Exact operator-level facade request; no call is performed inside CG.
-    pub fn request(&self) -> (ReplayRequestWire, OperatorClaim, ReplayLimits) {
-        (self.wire.clone(), self.claim.clone(), self.replay_limits)
+    pub fn request(
+        self,
+    ) -> (
+        ReplayRequestWire,
+        OperatorClaim,
+        ReplayLimits,
+        VerifiedScalarSend,
+    ) {
+        let verified = VerifiedScalarSend {
+            identity: self.sent,
+            replay_limits: self.replay_limits,
+        };
+        (self.wire, self.claim, self.replay_limits, verified)
     }
-    /// Compare the entire genuine report claim before reading any terminal outcome, then return
-    /// the report's result as the scalar settlement (FR-032-AC-20).
+    /// Validate the actual facade arguments while their wire is still available.
+    ///
+    /// The returned token retains only the checked identity and replay limits; it does not keep
+    /// another copy of the potentially large request wire alive while the facade runs.
     /// # Errors
     /// Another actual-sent claim, including different native evidence or context, refuses.
     #[implements("FR-032-AC-20")]
-    pub fn settlement<'r>(
+    pub fn verify_sent(
         &self,
         actual_sent: &ScalarSentRequest,
-        report: Option<&'r OperatorParityReport>,
-    ) -> Result<ScalarSettlement<'r>, ScalarBuildError> {
+    ) -> Result<VerifiedScalarSend, ScalarBuildError> {
         if actual_sent.replay_limits != self.replay_limits {
             return Err(ScalarBuildError::SentContext);
         }
@@ -417,13 +501,40 @@ impl CompletedScalarReplay {
         }
         let actual_claim = actual_sent
             .claim
-            .identity(actual_sent.wire.obligation_identity.clone());
-        let report = report.ok_or(ScalarBuildError::Report)?;
-        if actual_claim != self.sent || report.claim() != &actual_claim {
+            .identity(
+                actual_sent.wire.obligation_identity.clone(),
+                &self.bounds,
+                &self.storage,
+            )
+            .map_err(ScalarBuildError::Stopped)?;
+        if actual_claim != self.sent {
             return Err(ScalarBuildError::Report);
         }
-        Ok(ScalarSettlement::Parity(report.result()))
+        Ok(VerifiedScalarSend {
+            identity: actual_claim,
+            replay_limits: actual_sent.replay_limits,
+        })
     }
+
+    /// Consume a previously verified send and its genuine report into the terminal result.
+    /// The token carries no request wire or document storage.
+    #[implements("FR-032-AC-20")]
+    pub fn settlement(
+        verified: VerifiedScalarSend,
+        report: Option<OperatorParityReport>,
+    ) -> Result<TerminalValue, ScalarBuildError> {
+        let report = report.ok_or(ScalarBuildError::Report)?;
+        if report.claim() != &verified.identity {
+            return Err(ScalarBuildError::Report);
+        }
+        Ok(report.into_terminal_value())
+    }
+}
+
+/// Small proof that the actual wire and claim passed `CompletedScalarReplay::verify_sent`.
+pub struct VerifiedScalarSend {
+    identity: OperatorIdentity,
+    replay_limits: ReplayLimits,
 }
 
 impl ScalarBuildError {
@@ -435,21 +546,19 @@ impl ScalarBuildError {
         clippy::wildcard_enum_match_arm,
         clippy::match_wildcard_for_single_variants
     )]
-    pub fn setup_settlement(&self) -> Option<ScalarSettlement<'static>> {
+    pub fn setup_settlement(&self) -> Option<TerminalValue> {
         match self {
             Self::Authority(cause) => match cause {
                 ScalarAuthorityError::Operation
                 | ScalarAuthorityError::Ranges
-                | ScalarAuthorityError::Record => Some(ScalarSettlement::CgDefect),
+                | ScalarAuthorityError::Record => Some(TerminalValue::Failed),
                 ScalarAuthorityError::Unavailable
                 | ScalarAuthorityError::Occurrence
                 | ScalarAuthorityError::Operands(_)
                 | ScalarAuthorityError::GeneratedArtifactChanged => None,
             },
             Self::UnavailableFamily(_) => None,
-            Self::Playback(_) | Self::Staging | Self::Identity(_) => {
-                Some(ScalarSettlement::CgDefect)
-            }
+            Self::Playback(_) | Self::Staging | Self::Identity(_) => Some(TerminalValue::Failed),
             Self::BodyMismatch
             | Self::Context(_)
             | Self::Artifacts
@@ -490,9 +599,9 @@ impl std::error::Error for ScalarBuildError {}
 /// This record is an honest-driver assertion, not an unforgeable execution receipt.
 pub struct ScalarSentRequest {
     /// Actual wire passed to the public operator facade.
-    pub wire: ReplayRequestWire,
+    pub wire: std::sync::Arc<ReplayRequestWire>,
     /// Actual scalar claim passed to the facade.
-    pub claim: OperatorClaim,
+    pub claim: std::sync::Arc<OperatorClaim>,
     /// Actual final facade replay budget (not part of OperatorIdentity).
     pub replay_limits: ReplayLimits,
 }
@@ -523,7 +632,7 @@ pub fn same_wire(
         obligation_identity,
         backend,
         state_environment,
-        run_limits,
+        value_limits,
         stage_limits,
         supplied_limits,
         object_environment,
@@ -542,7 +651,7 @@ pub fn same_wire(
         && obligation_identity == &right.obligation_identity
         && backend == &right.backend
         && state_environment == &right.state_environment
-        && run_limits == &right.run_limits
+        && value_limits == &right.value_limits
         && stage_limits == &right.stage_limits
         && supplied_limits == &right.supplied_limits
         && object_environment == &right.object_environment
@@ -556,7 +665,7 @@ pub fn same_wire(
 fn poll_comparison(bounds: &filament_exact::Bounds) -> Result<(), filament_exact::Stop> {
     bounds.cancel().poll();
     match bounds.cancel().cause() {
-        Some(cause) => Err(filament_exact::Stop::Cancelled(cause)),
+        Some(cause) => Err(filament_exact::Stop::Cancelled { cause }),
         None => Ok(()),
     }
 }

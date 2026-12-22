@@ -4,15 +4,15 @@
 
 use super::kani_obligations::boolean_implies_scalar;
 use super::scalar_playback::{
-    replay_fixture, replay_fixture_with_extra, transcript, ReplayFixture,
+    ReplayFixture, replay_fixture, replay_fixture_with_extra, transcript,
 };
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
     CompletedScalarReplay, KaniInconclusiveReason, KaniRunOutcome, LockedSource,
-    OriginalScalarContext, ReplayInputs, ScalarAuthorityError, ScalarBuildError, ScalarSentRequest,
-    ScalarSettlement, TerminalPairError, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
+    OriginalScalarContext, ReplayInputs, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
+    ScalarBuildError, ScalarSentRequest, TerminalPairError, WitnessDecodeLimits,
+    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
@@ -30,11 +30,11 @@ fn falsified() -> KaniRunOutcome {
     }
 }
 
-fn run_pair(settlement: Option<ScalarSettlement<'_>>) -> Result<TerminalValue, TerminalPairError> {
+fn run_pair(settlement: Option<TerminalValue>) -> Result<TerminalValue, TerminalPairError> {
     scalar_run_terminal_value(&synthetic_evidence(falsified(), 0), settlement)
 }
 
-fn ir_pair(settlement: Option<ScalarSettlement<'_>>) -> Result<TerminalValue, TerminalPairError> {
+fn ir_pair(settlement: Option<TerminalValue>) -> Result<TerminalValue, TerminalPairError> {
     scalar_ir_outcome_terminal_value(
         &KaniOutcome::counterexample("source", "context"),
         settlement,
@@ -42,12 +42,21 @@ fn ir_pair(settlement: Option<ScalarSettlement<'_>>) -> Result<TerminalValue, Te
 }
 
 fn sent_of(completed: &CompletedScalarReplay) -> ScalarSentRequest {
-    let (wire, claim, replay_limits) = completed.request();
+    let (wire, claim, replay_limits, _verified) = completed.request();
     ScalarSentRequest {
         wire,
         claim,
         replay_limits,
     }
+}
+
+fn settle(
+    completed: &CompletedScalarReplay,
+    sent: &ScalarSentRequest,
+    report: Option<OperatorParityReport>,
+) -> Result<TerminalValue, ScalarBuildError> {
+    let verified = completed.verify_sent(sent)?;
+    completed.settlement(verified, report)
 }
 
 /// A completed `x + x` plan over `[2, 4]` and its genuine native observation.
@@ -112,23 +121,13 @@ fn reachable_reports(
 fn step_10_settlement_wraps_the_genuine_report_result_and_reads_the_fr032_table() {
     let fixture = sum_fixture();
     for (label, completed, sent, report) in reachable_reports(&fixture) {
-        let settlement = completed.settlement(&sent, Some(&report)).unwrap();
-        assert!(
-            matches!(&settlement, ScalarSettlement::Parity(result) if std::ptr::eq(*result, report.result())),
-            "{label}: Parity borrows the report's own result"
-        );
-        let value = run_pair(Some(settlement)).unwrap();
-        crate::assert_terminal_value_eq!(value, report.terminal_value(), "{label}");
-        match (label, report.result(), &value) {
-            ("agrees", OperatorParityResult::Agrees { .. }, TerminalValue::Inconclusive(cause)) => {
+        let value = run_pair(Some(settle(&completed, &sent, Some(report)).unwrap())).unwrap();
+        match (label, &value) {
+            ("agrees", TerminalValue::Inconclusive(cause)) => {
                 assert!(matches!(cause, InconclusiveCause::ScalarAgrees(_)))
             }
-            ("diverged", OperatorParityResult::Diverged { .. }, TerminalValue::Failed)
-            | (
-                "incomplete" | "fault",
-                OperatorParityResult::GeneratedFault(_),
-                TerminalValue::Failed,
-            ) => {}
+            ("diverged" | "fault", TerminalValue::Failed) => {}
+            ("incomplete", TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)) => {}
             other => panic!("{label}: unexpected class {other:?}"),
         }
     }
@@ -160,7 +159,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         OperatorParityResult::RefusedInput(_)
     ));
     crate::assert_terminal_value_eq!(
-        run_pair(Some(ScalarSettlement::Parity(refused_input.result()))).unwrap(),
+        run_pair(Some(refused_input.into_terminal_value())).unwrap(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::InvalidRuntimeInput))
     );
 
@@ -178,7 +177,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         OperatorParityResult::Incomplete(_)
     ));
     crate::assert_terminal_value_eq!(
-        run_pair(Some(ScalarSettlement::Parity(incomplete.result()))).unwrap(),
+        run_pair(Some(incomplete.into_terminal_value())).unwrap(),
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
 
@@ -206,16 +205,9 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         "a non-fault refusal keeps its catalog code: {expected:?}"
     );
     crate::assert_terminal_value_eq!(
-        run_pair(Some(ScalarSettlement::Parity(refused.result()))).unwrap(),
+        run_pair(Some(refused.into_terminal_value())).unwrap(),
         expected
     );
-    crate::assert_terminal_value_eq!(expected, refused.terminal_value());
-    // The converter refuses these claims against the retained original: they are reachable only
-    // as genuine facade reports, never as a completed plan's settlement.
-    assert!(matches!(
-        completed.settlement(&sent, Some(&refused)),
-        Err(ScalarBuildError::Report)
-    ));
 }
 
 #[trace("TC-047", "FR-032-AC-20")]
@@ -230,7 +222,8 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
         sent.replay_limits,
         &mut crate::test_output_owner(),
     );
-    assert!(completed.settlement(&sent, Some(&report)).is_ok());
+    let verified = completed.verify_sent(&sent).unwrap();
+    assert!(completed.settlement(verified, Some(report)).is_ok());
     let smaller = sent
         .replay_limits
         .with_input_bytes(sent.replay_limits.input_bytes - 1);
@@ -247,11 +240,13 @@ fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report(
         &mut crate::test_output_owner(),
     );
     assert!(matches!(
-        completed.settlement(&changed, Some(&changed_report),),
+        completed.verify_sent(&changed),
         Err(ScalarBuildError::SentContext)
     ));
     assert!(matches!(
-        completed.settlement(&sent, None),
+        completed
+            .verify_sent(&sent)
+            .and_then(|verified| completed.settlement(verified, None)),
         Err(ScalarBuildError::Report)
     ));
 }
@@ -272,7 +267,7 @@ fn settlement_binds_actual_wire_and_preserves_cancellation() {
     let mut changed_wire = sent.clone_for_test();
     changed_wire.wire.certificate = Some(serde_json::json!({"sent": "different"}));
     assert!(matches!(
-        completed.settlement(&changed_wire, Some(&report),),
+        completed.verify_sent(&changed_wire),
         Err(ScalarBuildError::SentContext)
     ));
 
@@ -290,7 +285,7 @@ fn settlement_binds_actual_wire_and_preserves_cancellation() {
         "the package-first refusal needs genuinely different emitted packages"
     );
     assert!(matches!(
-        completed.settlement(&package_mismatch, Some(&report)),
+        completed.verify_sent(&package_mismatch),
         Err(ScalarBuildError::SentContext)
     ));
 
@@ -301,7 +296,7 @@ fn settlement_binds_actual_wire_and_preserves_cancellation() {
     let mut deep_wire = sent.clone_for_test();
     deep_wire.wire.certificate = Some(nested);
     assert!(matches!(
-        completed.settlement(&deep_wire, Some(&report)),
+        completed.verify_sent(&deep_wire),
         Err(ScalarBuildError::SentContext)
     ));
 
@@ -328,7 +323,9 @@ fn settlement_binds_actual_wire_and_preserves_cancellation() {
     );
     cancel.cancel(filament_exact::CancelCause::Requested);
     assert!(matches!(
-        completed.settlement(&sent, Some(&report)),
+        completed
+            .verify_sent(&sent)
+            .and_then(|verified| completed.settlement(verified, Some(report))),
         Err(ScalarBuildError::Stopped(filament_exact::Stop::Cancelled(
             filament_exact::CancelCause::Requested
         )))
@@ -358,7 +355,7 @@ fn denies_wildcards(function: &syn::ItemFn) -> bool {
 #[trace("TC-047", "FR-032-AC-21", "FR-032-AC-24")]
 #[test]
 fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value() {
-    use syn::{visit::Visit, Expr, ExprMatch, ExprMethodCall, Item};
+    use syn::{Expr, ExprMatch, ExprMethodCall, Item, visit::Visit};
     #[derive(Default)]
     struct Scan {
         matches: usize,
@@ -476,10 +473,9 @@ fn step_11_pairing_requires_a_falsified_run_and_never_refutes() {
     let fixture = sum_fixture();
     let reports = reachable_reports(&fixture);
     let mut values = Vec::new();
-    for (_label, completed, sent, report) in &reports {
-        let settlement = completed.settlement(sent, Some(report)).unwrap();
-        let by_run = run_pair(Some(settlement)).unwrap();
-        let settlement = completed.settlement(sent, Some(report)).unwrap();
+    for (_label, completed, sent, report) in reports {
+        let settlement = settle(&completed, &sent, Some(report)).unwrap();
+        let by_run = run_pair(Some(settlement.clone())).unwrap();
         let by_ir = ir_pair(Some(settlement)).unwrap();
         crate::assert_terminal_value(&by_run, &by_ir);
         values.push(by_run);
@@ -625,10 +621,16 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
 
     let fixture = sum_fixture();
     let (completed, sent) = completed_sum(&fixture);
-    let absent = completed.settlement(&sent, None).ok();
+    let absent = completed
+        .verify_sent(&sent)
+        .and_then(|verified| completed.settlement(verified, None))
+        .ok();
     assert!(absent.is_none());
     crate::assert_terminal_result_eq!(run_pair(absent), Err(TerminalPairError::MissingSettlement));
-    let absent = completed.settlement(&sent, None).ok();
+    let absent = completed
+        .verify_sent(&sent)
+        .and_then(|verified| completed.settlement(verified, None))
+        .ok();
     crate::assert_terminal_result_eq!(ir_pair(absent), Err(TerminalPairError::MissingSettlement));
 
     // Another run's report: a genuine report over a claim with a different native outcome.
@@ -645,13 +647,13 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
         other_report.result(),
         OperatorParityResult::Diverged { .. }
     ));
-    let other_run = completed.settlement(&other, Some(&other_report)).ok();
+    let other_run = completed.verify_sent(&other).ok();
     assert!(other_run.is_none());
     crate::assert_terminal_result_eq!(
         run_pair(other_run),
         Err(TerminalPairError::MissingSettlement)
     );
-    let other_run = completed.settlement(&other, Some(&other_report)).ok();
+    let other_run = completed.verify_sent(&other).ok();
     crate::assert_terminal_result_eq!(
         ir_pair(other_run),
         Err(TerminalPairError::MissingSettlement)
@@ -1084,7 +1086,7 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         .unwrap();
     let observation = observe(&fixture, &original, false);
     let completed = original.complete(observation).unwrap();
-    let (wire, claim, limits) = completed.request();
+    let (wire, claim, limits, _verified) = completed.request();
     let sent = ScalarSentRequest {
         wire: wire.clone(),
         claim: claim.clone(),
@@ -1146,8 +1148,11 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
                         let mut segments = vec![ident.unraw().to_string()];
                         let mut start = at;
                         while start >= 3 {
-                            let [TokenTree::Ident(prefix), TokenTree::Punct(first), TokenTree::Punct(second)] =
-                                &tokens[start - 3..start]
+                            let [
+                                TokenTree::Ident(prefix),
+                                TokenTree::Punct(first),
+                                TokenTree::Punct(second),
+                            ] = &tokens[start - 3..start]
                             else {
                                 break;
                             };

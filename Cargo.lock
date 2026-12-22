@@ -1000,6 +1000,7 @@ dependencies = [
  "filament-codegen-strategy",
  "filament-contract-ir",
  "filament-contract-model",
+ "filament-eval",
  "filament-exact",
  "filament-process-runner",
  "filament-semantic-value",
