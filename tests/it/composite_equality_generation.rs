@@ -15,12 +15,12 @@ use ix_trace_rs::trace;
 use std::{collections::BTreeSet, fs, ops::Deref, path::PathBuf, process::Command};
 
 use crate::common::panic_scan::{non_test_code, panic_tokens_in};
-use crate::scratch_crate::{runtime_dependency, TemporaryDirectory};
+use crate::scratch_crate::{TemporaryDirectory, runtime_dependency};
 use filament_contract_codegen::{
-    generate_composite_equality_oracles, ClaimDisposition, CompositeEqualityClaim,
-    CompositeEqualityItem, CompositeEqualityOracles, CompositeEqualityRefusal,
-    ContractRequestPosition, EqualityOperandDescriptor, EqualityOperatorKind, RecordedSchedule,
-    UpstreamBlocker, COMPOSITE_EQUALITY_CRATE_NAME,
+    COMPOSITE_EQUALITY_CRATE_NAME, ClaimDisposition, CompositeEqualityClaim, CompositeEqualityItem,
+    CompositeEqualityOracles, CompositeEqualityRefusal, ContractRequestPosition,
+    EqualityOperandDescriptor, EqualityOperatorKind, RecordedSchedule, UpstreamBlocker,
+    generate_composite_equality_oracles,
 };
 use filament_contract_model::{
     CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause,
@@ -84,14 +84,24 @@ fn tc_029_ac50_a_top_level_float_pair_is_reader_ineligible_and_records_the_float
     );
 
     let float = || ValueType::Float(filament_exact::FloatType::exact(IeeeWidth::Binary64));
-    let environment =
-        TypeEnvironment::new(Vec::new(), core::iter::empty::<ObjectTypeDeclaration>()).unwrap();
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let environment = TypeEnvironment::bounded(
+        Vec::new(),
+        core::iter::empty::<ObjectTypeDeclaration>(),
+        Default::default(),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded empty type environment");
     let checked = environment
         .check_equality(
             EqualityOperator::Equal,
             EqualityOperand::typed(float()),
             EqualityOperand::typed(float()),
             &EnumMemberIndex::default(),
+            &bounds,
+            &storage,
         )
         .expect("the owner admits a same-width float pair");
     assert_eq!(checked.schedule(), EqualitySchedule::Float);
@@ -308,7 +318,12 @@ fn generate_with_context(
         .chain(&context_roots)
         .cloned()
         .collect::<Vec<_>>();
-    let lowered = package.checked.lower(&lowering_roots, &admitted_profile());
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let lowered = package
+        .checked
+        .lower(&lowering_roots, &admitted_profile(), &bounds, &storage)
+        .expect("bounded composite lowering");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -358,6 +373,8 @@ fn generate_with_context(
         &positions,
         &items,
         Default::default(),
+        &bounds,
+        &storage,
     )
     .expect("generation succeeds");
     FixtureOracles {
@@ -445,6 +462,17 @@ fn admitted_profile() -> CompleteLoweringProfileV2 {
     }
 }
 
+fn composite_bounds() -> filament_exact::Bounds {
+    filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    )
+}
+
+fn composite_storage() -> filament_exact::StorageBudget {
+    filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24)
+}
+
 /// The direct case keeps its claim identity and typed cause, schedules no source/location, and leaves a healthy equality sibling byte-identical.
 #[trace("FR-018-AC-32", "TC-029")]
 #[test]
@@ -461,12 +489,14 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
             .expect("read authoritative FSpec fixture"),
     )
     .expect("FSpec fixture JSON");
-    let frame =
-        fsl_package::wire_id::WireGraph::of_package_value(&wire).expect("FSpec wire context");
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire, &bounds, &storage)
+        .expect("FSpec wire context");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
     let document_id = |position: usize| {
         frame
-            .document_value(&nodes[position]["node_id"])
+            .document_value_bounded(&nodes[position]["node_id"], &bounds, &storage)
             .expect("document-held identity from the original holding row")
     };
     let case_position = nodes
@@ -486,7 +516,10 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
         .filter(|(_position, node)| {
             node["node_tag"] == "value"
                 && node["semantic_form"] == "literal"
-                && frame.document_value(&node["semantic_type"]).unwrap() == integer_type
+                && frame
+                    .document_value_bounded(&node["semantic_type"], &bounds, &storage)
+                    .unwrap()
+                    == integer_type
         })
         .take(2)
         .map(|(position, _)| document_id(position))
@@ -538,26 +571,32 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
     let case_id = ids.resolve(&case_id);
     let equality_id = ids.resolve(&code_id(EQUALITY));
     let integer_id = ids.resolve(&serde_json::from_value(integer_type).expect("integer type id"));
-    let lowered = package.lower(
-        &[case_id.clone(), equality_id.clone()],
-        &CompleteLoweringProfileV2 {
-            reference: LoweringProfileRef {
-                authority: "agent-ix".into(),
-                identity: "filament.codegen.composite-equality/v1".into(),
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let lowered = package
+        .lower(
+            &[case_id.clone(), equality_id.clone()],
+            &CompleteLoweringProfileV2 {
+                reference: LoweringProfileRef {
+                    authority: "agent-ix".into(),
+                    identity: "filament.codegen.composite-equality/v1".into(),
+                },
+                required_source_selections: Vec::new(),
+                supported_tags: BTreeSet::from([
+                    CheckedNodeTag::ScalarType,
+                    CheckedNodeTag::CompositeType,
+                    CheckedNodeTag::BoundedDomain,
+                    CheckedNodeTag::Value,
+                    CheckedNodeTag::Expression,
+                    CheckedNodeTag::Claim,
+                    CheckedNodeTag::Correspondence,
+                ]),
+                require_bounds: false,
             },
-            required_source_selections: Vec::new(),
-            supported_tags: BTreeSet::from([
-                CheckedNodeTag::ScalarType,
-                CheckedNodeTag::CompositeType,
-                CheckedNodeTag::BoundedDomain,
-                CheckedNodeTag::Value,
-                CheckedNodeTag::Expression,
-                CheckedNodeTag::Claim,
-                CheckedNodeTag::Correspondence,
-            ]),
-            require_bounds: false,
-        },
-    );
+            &bounds,
+            &storage,
+        )
+        .expect("bounded fixture lowering");
     let contract = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),
@@ -592,6 +631,8 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
         &[0, 1],
         &[case_item, equality_item.clone()],
         Default::default(),
+        &bounds,
+        &storage,
     )
     .unwrap();
     let equality_only = generate_composite_equality_oracles(
@@ -602,6 +643,8 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
         &[1],
         &[equality_item],
         Default::default(),
+        &bounds,
+        &storage,
     )
     .unwrap();
 
@@ -730,7 +773,14 @@ fn tc_029_ac24_recursive_list_and_tree_items_emit_one_oracle_each() {
             .unwrap();
         assert_eq!(
             claim.declaration_runtime_keys,
-            vec![actual.key().to_string()]
+            vec![
+                actual
+                    .key()
+                    .to_identity_text(&composite_bounds(), &composite_storage())
+                    .expect("bounded declaration identity")
+                    .as_str()
+                    .to_owned()
+            ]
         );
         let lib = contents(&oracles, "src/lib.rs");
         assert_eq!(lib.matches("pub fn oracle_").count(), 1);
@@ -887,7 +937,7 @@ fn refused(claim: &CompositeEqualityClaim) -> &CompositeEqualityRefusal {
 #[test]
 fn tc_029_ac20_byte_ceiling_has_failed_records_and_no_contract_package() {
     use crate::common::byte_ceiling::{
-        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
+        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
     };
     const REQUESTS: u32 = 40;
 
@@ -941,7 +991,12 @@ fn tc_029_ac20_byte_ceiling_has_failed_records_and_no_contract_package() {
     }));
 
     let under = admit_with(&builder, limits_under(ceiling));
-    let failed = under.checked.lower(&requested, &admitted_profile());
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let failed = under
+        .checked
+        .lower(&requested, &admitted_profile(), &bounds, &storage)
+        .expect("bounded lowering reports its per-item refusal records");
     assert_eq!(failed.records.len(), items.len());
     let mut consumed_seen = BTreeSet::new();
     for (record, expected_node) in failed.records.iter().zip(&requested) {
@@ -956,12 +1011,12 @@ fn tc_029_ac20_byte_ceiling_has_failed_records_and_no_contract_package() {
             panic!("expected a typed Contract IR byte-ceiling refusal: {record:?}");
         };
         assert_eq!(node_id, expected_node);
-        assert_eq!(*limit, ceiling);
+        assert_eq!(limit, ceiling);
         assert!(
-            *consumed > ceiling,
+            consumed > ceiling,
             "{consumed} is above the ceiling {ceiling}"
         );
-        consumed_seen.insert(*consumed);
+        consumed_seen.insert(consumed);
     }
     assert_eq!(
         consumed_seen.len(),
@@ -1193,9 +1248,11 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     // reconstructed type at both its depths (the record field, and the
     // sequence wrapping it) rather than merely riding on the same code path.
     let float_record_key = owner_key("FloatRecord");
-    let environment = TypeEnvironment::new(
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let environment = TypeEnvironment::bounded(
         vec![CompositeDeclaration::new(
-            float_record_key.clone(),
+            float_record_key,
             "FloatRecord",
             CompositeShape::Record(vec![FieldDeclaration::new(
                 "f",
@@ -1204,9 +1261,12 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
             )]),
         )],
         core::iter::empty::<ObjectTypeDeclaration>(),
+        Default::default(),
+        &bounds,
+        &storage,
     )
-    .unwrap();
-    let record_type = ValueType::Composite(float_record_key.clone());
+    .expect("bounded float record environment");
+    let record_type = ValueType::Composite(owner_key("FloatRecord"));
     let sequence_type = ValueType::collection(CollectionType::new(
         CollectionKind::Sequence,
         record_type.clone(),
@@ -1218,7 +1278,7 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     // leaf type directly).
     assert!(
         environment.contains_ieee(&ValueType::Float(filament_exact::FloatType::exact(
-            IeeeWidth::Binary64
+            IeeeWidth::Binary64,
         )))
     );
     assert!(environment.contains_ieee(&record_type));
@@ -1229,9 +1289,9 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     // record and sequence, but with an `Integer` field instead of `Float64`,
     // must report `false` at both depths.
     let not_float_record_key = owner_key("IntegerRecord");
-    let not_ieee_environment = TypeEnvironment::new(
+    let not_ieee_environment = TypeEnvironment::bounded(
         vec![CompositeDeclaration::new(
-            not_float_record_key.clone(),
+            not_float_record_key,
             "IntegerRecord",
             CompositeShape::Record(vec![FieldDeclaration::new(
                 "f",
@@ -1240,9 +1300,12 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
             )]),
         )],
         core::iter::empty::<ObjectTypeDeclaration>(),
+        Default::default(),
+        &bounds,
+        &storage,
     )
-    .unwrap();
-    let not_float_record_type = ValueType::Composite(not_float_record_key.clone());
+    .expect("bounded integer record environment");
+    let not_float_record_type = ValueType::Composite(owner_key("IntegerRecord"));
     let not_float_sequence_type = ValueType::collection(CollectionType::new(
         CollectionKind::Sequence,
         not_float_record_type.clone(),
@@ -1447,9 +1510,11 @@ fn tc_029_ac7_each_family_gets_its_own_distinct_blocker() {
         }
     ));
     for node in [M_BARE, F_BARE, S_BARE, T_BARE, E_CALL] {
-        assert!(claims_for(&oracles, node)
-            .iter()
-            .all(|claim| matches!(claim.result, ClaimDisposition::Refused { .. })));
+        assert!(
+            claims_for(&oracles, node)
+                .iter()
+                .all(|claim| matches!(claim.result, ClaimDisposition::Refused { .. }))
+        );
     }
 }
 
@@ -1497,18 +1562,27 @@ fn tc_029_ac8_a_duplicate_field_is_refused_with_its_declaration_cause() {
         "record Point { x: Integer; x: Integer; }\n",
         "function f using v(a: Point,b: Point): Boolean pure { a = b }\n",
     );
-    let result = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "duplicate-field.native"),
-            package_name: "duplicate-field".to_owned(),
-            path: "duplicate-field.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ));
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    let result = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "duplicate-field.native"),
+                package_name: "duplicate-field".to_owned(),
+                path: "duplicate-field.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    );
     let fsl_replay::AdmittedRefusal::Package(refusal) =
         result.expect_err("duplicate source produces no admitted context")
     else {
@@ -1682,10 +1756,12 @@ fn tc_029_ac11_two_operators_over_one_node_get_distinct_symbols_and_are_caller_d
                 }
             );
         }
-        assert!(oracles
-            .claim_map
-            .blocked
-            .contains(&UpstreamBlocker::OperationIdentityNotConsumed));
+        assert!(
+            oracles
+                .claim_map
+                .blocked
+                .contains(&UpstreamBlocker::OperationIdentityNotConsumed)
+        );
 
         let lib = contents(&oracles, "src/lib.rs");
         let mut functions: Vec<&str> = lib
@@ -1872,7 +1948,10 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
                     })
                     .expect("actual wire-to-kernel pairing")
                     .key()
-                    .to_string()
+                    .to_identity_text(&composite_bounds(), &composite_storage())
+                    .expect("bounded declaration identity")
+                    .as_str()
+                    .to_owned()
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -1900,7 +1979,16 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
             supported_tags: CheckedNodeTag::ALL.iter().copied().collect::<BTreeSet<_>>(),
             require_bounds: false,
         };
-        let lowered = package.lower(std::slice::from_ref(&item.node_id), &profile);
+        let bounds = composite_bounds();
+        let storage = composite_storage();
+        let lowered = package
+            .lower(
+                std::slice::from_ref(&item.node_id),
+                &profile,
+                &bounds,
+                &storage,
+            )
+            .expect("bounded independent lowering");
         assert_eq!(lowered.package.source_package_name(), package.name());
         match &lowered.records[..] {
             [CompleteLoweringRecordV2::Lowered { node }] => {
@@ -2452,18 +2540,26 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             .collect();
         assert!(!environments.is_empty());
         for function in environments {
-            assert!(function
-                .signature
-                .contains("Result<PreparedEqualityEnvironment<'ctx>, EnvironmentError>"));
-            assert!(function
-                .signature
-                .contains("Option<&'ctx fsl_replay::AdmittedContext>"));
-            assert!(function
-                .body
-                .contains("EnvironmentError::ContextPackageMismatch"));
-            assert!(function
-                .body
-                .contains(".map_err(EnvironmentError::Declaration)?"));
+            assert!(
+                function
+                    .signature
+                    .contains("Result<PreparedEqualityEnvironment<'ctx>, EnvironmentError>")
+            );
+            assert!(
+                function
+                    .signature
+                    .contains("Option<&'ctx fsl_replay::AdmittedContext>")
+            );
+            assert!(
+                function
+                    .body
+                    .contains("EnvironmentError::ContextPackageMismatch")
+            );
+            assert!(
+                function
+                    .body
+                    .contains(".map_err(EnvironmentError::Declaration)?")
+            );
             assert!(function.body.contains(
                 "comparison_type_refusal(&environment, left_comparison, right_comparison)?"
             ));
@@ -2545,31 +2641,41 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
 fn tc_029_ac17_the_structural_checker_names_each_departure() {
     let wrong_return =
         "fn rebuild_interval(a: &str) -> exact::IntegerInterval {\n    todo_body\n}\n";
-    assert!(structural_violations(wrong_return)
-        .iter()
-        .any(|violation| violation.contains("does not return Result")));
+    assert!(
+        structural_violations(wrong_return)
+            .iter()
+            .any(|violation| violation.contains("does not return Result"))
+    );
 
     let unpropagated = "fn rebuild_text() -> Result<rt::TextType, ReconstructionError> {\n    Err(ReconstructionError::Text)\n}\n\
                         fn composites_x() -> Result<Vec<u8>, ReconstructionError> {\n    let t = rebuild_text();\n    Ok(Vec::new())\n}\n";
-    assert!(structural_violations(unpropagated)
-        .iter()
-        .any(|violation| violation.contains("not followed by `?`")));
+    assert!(
+        structural_violations(unpropagated)
+            .iter()
+            .any(|violation| violation.contains("not followed by `?`"))
+    );
 
     let silent_match = "fn rebuild_text() -> Result<rt::TextType, ReconstructionError> {\n    Err(ReconstructionError::Text)\n}\n\
                         fn composites_x() -> Result<Vec<u8>, ReconstructionError> {\n    let t = match rebuild_text() {\n        Ok(t) => t,\n        Err(_) => rt::TextType::unbounded(),\n    };\n    Ok(Vec::new())\n}\n";
-    assert!(structural_violations(silent_match)
-        .iter()
-        .any(|violation| violation.contains("not followed by `?`")));
+    assert!(
+        structural_violations(silent_match)
+            .iter()
+            .any(|violation| violation.contains("not followed by `?`"))
+    );
 
     let inline_constructor = "fn composites_x() -> Result<Vec<u8>, ReconstructionError> {\n    let t = rt::TextType::new(0, 1, p);\n    Ok(Vec::new())\n}\n";
-    assert!(structural_violations(inline_constructor)
-        .iter()
-        .any(|violation| violation.contains("outside a reconstruction helper")));
+    assert!(
+        structural_violations(inline_constructor)
+            .iter()
+            .any(|violation| violation.contains("outside a reconstruction helper"))
+    );
 
     let inline_parse = "fn oracle_x() -> u8 {\n    \"1\".parse()\n}\n";
-    assert!(structural_violations(inline_parse)
-        .iter()
-        .any(|violation| violation.contains(".parse(")));
+    assert!(
+        structural_violations(inline_parse)
+            .iter()
+            .any(|violation| violation.contains(".parse("))
+    );
 
     let helper = |name: &str, body: &str| {
         format!("fn {name}(a: u64) -> Result<rt::X, ReconstructionError> {{\n    {body}\n}}\n")
@@ -2578,23 +2684,29 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
         "rebuild_text",
         "rt::TextType::new(a).map_err(|_| ReconstructionError::Cardinality)",
     );
-    assert!(structural_violations(&wrong_variant)
-        .iter()
-        .any(|violation| violation.contains("exactly ReconstructionError::Text")));
+    assert!(
+        structural_violations(&wrong_variant)
+            .iter()
+            .any(|violation| violation.contains("exactly ReconstructionError::Text"))
+    );
     let silent_widen = helper(
         "rebuild_cardinality",
         "exact::CardinalityBound::new(a, 1).or_else(|_| exact::CardinalityBound::new(0, u64::MAX)).map_err(|_| ReconstructionError::Cardinality)",
     );
-    assert!(structural_violations(&silent_widen)
-        .iter()
-        .any(|violation| violation.contains("`or_else`")));
+    assert!(
+        structural_violations(&silent_widen)
+            .iter()
+            .any(|violation| violation.contains("`or_else`"))
+    );
     let swallowed = helper(
         "rebuild_rational",
         "Ok(rt::RationalDomain::new(a).ok().unwrap_or_default()) // map_err(|_| ReconstructionError::Rational)",
     );
-    assert!(structural_violations(&swallowed)
-        .iter()
-        .any(|violation| violation.contains("`.ok(`")));
+    assert!(
+        structural_violations(&swallowed)
+            .iter()
+            .any(|violation| violation.contains("`.ok(`"))
+    );
     let good = helper(
         "rebuild_text",
         "rt::TextType::new(a).map_err(|_| ReconstructionError::Text)",
