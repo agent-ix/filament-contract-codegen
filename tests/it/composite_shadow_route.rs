@@ -600,10 +600,20 @@ fn authenticated_in(
             .checked_copy(&copy_bounds, &copy_storage)
             .expect("bounded copy of the second observed operand"),
     ];
+    let body_packet = by
+        .context
+        .parity_packet(&fx.node, &fx.occurrence, EqualityOperator::Equal, bounds)
+        .expect("the original checked claim independently supplies a packet");
     let body_request = by
         .context
-        .request(&fx.node, &fx.occurrence, EqualityOperator::Equal, bounds)
-        .expect("the original checked request independently retains its body");
+        .request_from_packet(
+            body_packet,
+            &fx.node,
+            &fx.occurrence,
+            EqualityOperator::Equal,
+            bounds,
+        )
+        .expect("the independent packet retains the original request body");
     let binding = by
         .context
         .retain_generated_artifact(

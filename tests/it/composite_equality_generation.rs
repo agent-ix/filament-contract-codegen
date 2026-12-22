@@ -1227,6 +1227,7 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nrecord FloatRecord { f: Float64; }\nrecord IntegerRecord { f: Integer; }\n";
     let compiled =
         super::admitted_composite_fixture::compile(source, &fsl_replay::DependencyInput::default());
+    let package = super::admitted_enum_equality::checked(&compiled, &[]);
     let bounds = composite_bounds();
     let storage = composite_storage();
     let owner_key = |name: &str| {
