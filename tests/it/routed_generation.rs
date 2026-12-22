@@ -2996,26 +2996,33 @@ fn tc_033_lowering_and_bound_refusals_keep_their_fr015_dispositions() {
     };
     requires_bound(package::UNBOUNDED, Some(node(package::T_INTEGER)));
 
-    let unsupported = |code| {
+    let assert_unsupported = |code, expected: &UnsupportedObligation| {
         let (generation, rejected) = routed_alone(&package, &node(code));
         let (record, _) = kani_parts(&generation.items[0].output);
         assert!(!rejected, "node {code} must not reject the group");
         match &record.disposition {
-            ObligationDisposition::Unsupported { reason } => reason,
+            ObligationDisposition::Unsupported { reason } => {
+                assert_eq!(reason, expected, "node {code}");
+            }
             other => panic!("node {code}: {other:?}"),
         }
     };
-    assert_eq!(
-        unsupported(package::FUNCTION),
+    assert_unsupported(
+        package::FUNCTION,
         &UnsupportedObligation::BlockedOnUpstream {
             node_id: node(package::FUNCTION),
             node_tag: "function",
             issue: filament_contract_codegen::UpstreamBlocker::FilamentContractRuntime34,
-        }
+        },
     );
+    let (generation, rejected) = routed_alone(&package, &node(UNSATISFIABLE));
+    let (record, _) = kani_parts(&generation.items[0].output);
+    assert!(!rejected, "unsatisfiable bound must not reject the group");
     assert!(matches!(
-        unsupported(UNSATISFIABLE),
-        UnsupportedObligation::UnsatisfiableBound { .. }
+        &record.disposition,
+        ObligationDisposition::Unsupported {
+            reason: UnsupportedObligation::UnsatisfiableBound { .. }
+        }
     ));
 }
 
