@@ -347,7 +347,15 @@ impl OriginalCompositeEqContext {
                     bounds,
                     &self.context.inputs.bounds,
                     &self.context.inputs.storage,
-                ).map_err(|_| CompositeBuildError::OperandShape)?),
+                )
+                .map_err(|error| match error {
+                    fsl_replay::ParityIdentityError::Stopped(stop) => {
+                        CompositeBuildError::Stopped(stop)
+                    }
+                    fsl_replay::ParityIdentityError::Encode(_) => {
+                        CompositeBuildError::OperandShape
+                    }
+                })?),
             })
         }).collect::<Result<Vec<_>, _>>()?;
         if arguments.len() != 2 {
@@ -560,8 +568,12 @@ pub fn wire_node(
 ) -> Result<filament_exact::NodeKey, CompositeBuildError> {
     let key = ContractSourceKeyV1::from_v2_request(source, node)
         .ok_or(CompositeBuildError::NodeIdentity)?;
-    fsl_package::wire_id::structural_key(key.structural_key(), bounds, storage)
-        .map_err(|_| CompositeBuildError::NodeIdentity)
+    fsl_package::wire_id::structural_key(key.structural_key(), bounds, storage).map_err(|error| {
+        match error {
+            fsl_package::wire_id::WireIdError::Stopped(stop) => CompositeBuildError::Stopped(stop),
+            _ => CompositeBuildError::NodeIdentity,
+        }
+    })
 }
 
 pub fn origin(

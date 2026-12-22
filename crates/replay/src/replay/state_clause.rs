@@ -35,13 +35,13 @@ use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
 use fsl_foundation::{
-    exec::{Exec, StorageOwner},
     InvalidQualifiedName, QualifiedName,
+    exec::{Exec, StorageOwner},
 };
 use fsl_model_intake::ModelPackageInput;
-#[cfg(any(test, feature = "test-support"))]
-use fsl_replay::{derive_state_clause_witness, replay_state_clause, StateClauseReplayResult};
 use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::{StateClauseReplayResult, derive_state_clause_witness, replay_state_clause};
 use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
@@ -67,12 +67,12 @@ pub(super) fn request_exec<'a>(
 }
 
 use crate::{
-    core::canonical::{content_bytes, DigestError},
+    core::canonical::{DigestError, content_bytes},
     core::ir::clause::ClauseGraphView,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         generate::{
-            frame::{field_range, postcondition_check_text, ClauseShape},
+            frame::{ClauseShape, field_range, postcondition_check_text},
             outcome::{BoundNotResolvedCause, StateFrameRefusal},
         },
         identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty},
@@ -81,8 +81,8 @@ use crate::{
     },
     replay::{
         e9::StateClauseReplayRequest,
-        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
-        witness::{decode_playback, DecodeFailure},
+        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
+        witness::{DecodeFailure, decode_playback},
     },
 };
 
@@ -776,12 +776,17 @@ impl StateClauseReplay {
         let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)
             .map_err(StateClauseReplayError::RawPackage)?;
         let site = located.site;
-        if package
+        let clause_id = package
             .structural_key(clause_node)
-            .and_then(|id| fsl_package::wire_id::structural_key(id, &run.bounds, &run.storage).ok())
-            .as_ref()
-            != Some(&site.node)
-        {
+            .ok_or(StateClauseReplayError::ClauseSelectionMismatch)?;
+        let clause_key = fsl_package::wire_id::structural_key(clause_id, &run.bounds, &run.storage)
+            .map_err(|error| match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    StateClauseReplayError::Stopped(stop)
+                }
+                _ => StateClauseReplayError::ClauseSelectionMismatch,
+            })?;
+        if clause_key != site.node {
             return Err(StateClauseReplayError::ClauseSelectionMismatch);
         }
 
@@ -1591,10 +1596,18 @@ fn declared_domains(
     let Some(self_parameter) = shape.parameters.first() else {
         return Err(unreadable(&shape.scope.anchor));
     };
-    let parameter = package
+    let parameter_id = package
         .structural_key(self_parameter)
-        .and_then(|id| fsl_package::wire_id::structural_key(id, bounds, storage).ok())
         .ok_or_else(|| unreadable(self_parameter))?;
+    let parameter =
+        fsl_package::wire_id::structural_key(parameter_id, bounds, storage).map_err(|error| {
+            match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    StateClauseReplayError::Stopped(stop)
+                }
+                _ => unreadable(self_parameter),
+            }
+        })?;
     let mut domains = Vec::new();
     for (position, field) in fields.iter().enumerate() {
         let Some((minimum, maximum)) = field.range else {
@@ -1607,7 +1620,12 @@ fn declared_domains(
             bounds,
             storage,
         )
-        .map_err(|_| unreadable(&shape.scope.object))?;
+        .map_err(|error| match error {
+            fsl_foundation::bound::EmptyFiniteBound::Stopped(stop) => {
+                StateClauseReplayError::Stopped(stop)
+            }
+            _ => unreadable(&shape.scope.object),
+        })?;
         domains.push(DeclaredDomain::new(
             ProofBound::new(
                 DomainKey::Node {

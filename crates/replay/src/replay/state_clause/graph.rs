@@ -38,20 +38,20 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use super::{
-    encode_document, ensure_unique_documents, model_header, DocumentError, DocumentLabel,
-    IdentityMember, ModelHeader, ObjectRef, SnapshotObject, SnapshotPopulation,
-    StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
+    DocumentError, DocumentLabel, IdentityMember, ModelHeader, ObjectRef, SnapshotObject,
+    SnapshotPopulation, StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
+    encode_document, ensure_unique_documents, model_header,
 };
 use crate::{
     core::canonical::preimage_value,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
-        identity::{KaniGraphObligationHarness, ObligationBinding, GRAPH_ASSERTION_MESSAGE},
+        identity::{GRAPH_ASSERTION_MESSAGE, KaniGraphObligationHarness, ObligationBinding},
         output::playback::{Playback, WitnessDecodeLimits},
     },
     replay::{
-        function::{render_witness, ProvidedDocument, ReplayInputs},
-        witness::{decode_playback, DecodeFailure},
+        function::{ProvidedDocument, ReplayInputs, render_witness},
+        witness::{DecodeFailure, decode_playback},
     },
 };
 
@@ -473,12 +473,17 @@ impl StateClauseReplay {
         let raw_package = ReplayPackage::read(&located.package, u64::MAX)
             .map_err(StateClauseReplayError::RawPackage)?;
         let site = located.site;
-        if package
+        let clause_id = package
             .structural_key(clause_node)
-            .and_then(|id| fsl_package::wire_id::structural_key(id, &run.bounds, &run.storage).ok())
-            .as_ref()
-            != Some(&site.node)
-        {
+            .ok_or(StateClauseReplayError::ClauseSelectionMismatch)?;
+        let clause_key = fsl_package::wire_id::structural_key(clause_id, &run.bounds, &run.storage)
+            .map_err(|error| match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    StateClauseReplayError::Stopped(stop)
+                }
+                _ => StateClauseReplayError::ClauseSelectionMismatch,
+            })?;
+        if clause_key != site.node {
             return Err(StateClauseReplayError::ClauseSelectionMismatch);
         }
         // The harness is keyed by one occurrence of the clause node; the named clause must be it.
