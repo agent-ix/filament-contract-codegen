@@ -4832,11 +4832,15 @@ fn negotiate(items: &[ObligationItem<'_>]) -> KaniObligationOutcome {
 
 /// The record `item` has in a request holding it alone, placed at `request_index`.
 fn alone(item: ObligationItem<'_>, request_index: usize) -> ObligationRecord {
-    let record = negotiate(&[item]).records()[0].clone();
-    ObligationRecord {
-        request_index,
-        ..record
-    }
+    let outcome = negotiate(&[item]);
+    let mut records = match outcome {
+        KaniObligationOutcome::Emitted { records, .. }
+        | KaniObligationOutcome::Rejected { records } => records,
+    };
+    assert_eq!(records.len(), 1, "one requested item yields one record");
+    let mut record = records.pop().expect("the item record is retained");
+    record.request_index = request_index;
+    record
 }
 
 fn refusal_of(record: &ObligationRecord) -> &StateFrameRefusal {
@@ -7666,12 +7670,22 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
     .expect("emitted state clause replay resolves model ranges");
     let replay_domains = replay.packet().declared_domains.as_ref().expect("domains");
     assert_eq!(replay_domains.len(), expected.len());
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        1 << 20,
+    );
     for (replay_domain, expected_domain) in replay_domains.iter().zip(&expected) {
         assert_eq!(
             replay_domain.bound(),
             &FiniteBound::integer_range(
                 Integer::from(expected_domain.minimum),
-                Integer::from(expected_domain.maximum)
+                Integer::from(expected_domain.maximum),
+                &bounds,
+                &storage,
             )
             .expect("valid model range")
         );
