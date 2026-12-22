@@ -268,7 +268,7 @@ mod tests {
             },
             anchor: fsl_foundation::node_wire::WireNodeId(
                 filament_exact::NodeKey::construct(
-                    "bank",
+                    "bank".to_owned(),
                     vec![filament_exact::PathSegment::Text("anchor".to_owned())],
                     0,
                     &bounds,
