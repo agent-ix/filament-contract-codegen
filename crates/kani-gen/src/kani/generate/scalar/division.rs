@@ -160,8 +160,7 @@ pub(super) fn render(
     if native {
         // The bounds and the outcome hold symbolic-discriminant sum types, one with a heap arm. The
         // native proof never drops them; the cover reads the plain `bool` above and stays last.
-        body.push(Statement::Forget("bounds".to_owned()));
-        body.push(Statement::Forget("storage".to_owned()));
+        body.push(Statement::Forget("execution_owner".to_owned()));
         body.push(Statement::Forget("outcome".to_owned()));
     }
     let support = outcome_mapping(operation, lowered.lower, lowered.upper, native)?;

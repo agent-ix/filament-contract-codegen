@@ -907,7 +907,7 @@ fn rejects_preconditions_from_other_owners_contexts_operations_and_exports() {
     ));
 
     let relation_other_context = format!(
-        "{} type Other::Counter to \"store::Version\" {{ value to \"number\"; }}; population Other::counters to \"store::history\"; operation Other::Counter::double to \"store::Version::other_double\" receiver \"self\" (); }}",
+        "{} type Other::Counter to \"store::Version\" {{ value to \"number\" means Int[0, 20]; }}; population Other::counters to \"store::history\"; operation Other::Counter::double to \"store::Version::other_double\" receiver \"self\" (); }}",
         RELATION.trim_end().strip_suffix('}').unwrap()
     );
     let source_other_context = unit_with_precondition_target(

@@ -60,17 +60,22 @@ pub(crate) fn negotiate_twin(
 }
 
 fn result_clause_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let relation = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
+}
+"#
+    .replace(
+        "amount to \"amount\" means Int[0, 1000]",
+        &format!("amount to \"amount\" means {}", twin.amount_parameter_view()),
+    );
     super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
         twin,
         "BalanceNeverDrops",
-        r#"
-profile links = "filament.model.complete/v1";
-abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
-    population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount");
-}
-"#,
+        &relation,
         std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/state_frame_support"

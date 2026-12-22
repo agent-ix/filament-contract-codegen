@@ -57,7 +57,7 @@ fn locate<S: CallSiteSelection>(
     let bounds =
         filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
     let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let packages = fsl_model_intake::package_input_from_documents([domain], &bounds, &storage)
         .expect("the twin domain is a valid package input");
     let dependencies = DependencyInput::default();
@@ -83,7 +83,8 @@ fn locate<S: CallSiteSelection>(
 fn fixture_identifier(value: &str) -> Identifier {
     let bounds =
         filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     Identifier::construct(value.to_owned(), &bounds, &storage)
         .expect("fixture identifier fits its owners")
 }
@@ -1709,6 +1710,69 @@ impl Twin {
         }
     }
 
+    /// The authored FSL value type for the first operation parameter of this fixture.
+    pub fn amount_parameter_view(&self) -> String {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let types = document["types"].as_array().expect("domain types");
+        let account = types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let type_ref = account["operations"]
+            .as_array()
+            .and_then(|operations| operations.iter().find(|operation| operation["name"] == "deposit"))
+            .and_then(|operation| operation["params"].as_array())
+            .and_then(|parameters| parameters.first())
+            .and_then(|parameter| parameter["typeRef"].as_str())
+            .expect("amount parameter type");
+        fn view(type_ref: &str, types: &[Value]) -> String {
+            let declaration = types
+                .iter()
+                .find(|ty| ty["identity"] == type_ref)
+                .expect("parameter value type declaration");
+            if declaration["kind"] == "option" {
+                return format!(
+                    "Option<{}>",
+                    view(
+                        declaration["inner"].as_str().expect("option inner type"),
+                        types,
+                    )
+                );
+            }
+            let bound = |keyword: &str| {
+                declaration["constraints"]
+                    .as_array()?
+                    .iter()
+                    .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                    .as_i64()
+                    .or_else(|| {
+                        declaration["constraints"]
+                            .as_array()?
+                            .iter()
+                            .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                            .as_str()?
+                            .parse::<i64>()
+                            .ok()
+                    })
+            };
+            if declaration["scalar"] == "string" {
+                let minimum = bound("minLength").expect("text minimum");
+                let maximum = bound("maxLength").expect("text maximum");
+                let profile = declaration["constraints"]
+                    .as_array()
+                    .and_then(|constraints| constraints.iter().find(|constraint| constraint["keyword"] == "format"))
+                    .and_then(|constraint| constraint["operands"]["name"].as_str())
+                    .and_then(|name| name.strip_prefix("text-profile:"))
+                    .expect("text profile");
+                return format!("Text[{minimum}, {maximum}; {profile}]");
+            }
+            let minimum = bound("min").expect("integer minimum");
+            let maximum = bound("max").expect("integer maximum");
+            format!("Int[{minimum}, {maximum}]")
+        }
+        view(type_ref, types)
+    }
+
     /// Add a second operation parameter of type Option over the balance range.
     pub fn with_additional_option_parameter(self) -> Self {
         self.with_other_parameter(true)
@@ -2483,7 +2547,7 @@ impl Twin {
         let bounds =
             filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
         let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let packages = fsl_model_intake::package_input_from_documents(
             [self.domain.as_slice()],
             &bounds,
@@ -2954,7 +3018,7 @@ impl Twin {
         ));
         let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
-            4096,
+            1 << 24,
         ));
         self.run_with_owners(bounds, storage)
     }
@@ -3120,7 +3184,7 @@ impl Twin {
         let bounds =
             filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
         let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let envelope = WitnessEnvelope::reconstruct(packet, replay_limits, &bounds, &storage)
             .expect("a complete packet reconstructs");
         let packages = fsl_model_intake::package_input_from_documents(

@@ -574,7 +574,7 @@ fn render_text(
             "matches!(outcome, Ok(rt::Outcome::Completed(_)))".to_owned(),
         )?),
     }));
-    body.push(Statement::Forget("bounds".to_owned()));
+    body.push(Statement::Forget("execution_owner".to_owned()));
     body.push(Statement::Forget("outcome".to_owned()));
     let oracle_source =
         "use filament_exact as rt;\nuse filament_exact::compare_native_enum;\n".to_owned();

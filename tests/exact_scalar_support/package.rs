@@ -4730,7 +4730,8 @@ pub fn conversion_operand_package() -> PackageBuilder {
     });
     builder.value["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [],
-        "dispatch_tables": [], "probabilistic_claims": [],
+        "dispatch_tables": [], "clause_population_bounds": [],
+        "clause_population_domains": [], "probabilistic_claims": [],
         "body_locations": rows,
     });
     builder

@@ -238,8 +238,8 @@ profile v = "filament.model.complete/v1";
 model M = "{MODEL}";
 post CollectionReady using v on M::Node::step {{ self.m_count >= 0 }}
 abstraction Bindings using v {{
-    type M::Node to "CollectionSubject" {{ z_items to "z_items"; a_unread to "a_unread"; m_count to "m_count"; }};
-    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit", enabled to "enabled");
+    type M::Node to "CollectionSubject" {{ z_items to "z_items" means OrderedSet<Int[0, 3]>[0, 3]; a_unread to "a_unread" means Boolean; m_count to "m_count" means Int[0, 3]; }};
+    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit" means Int[0, 3], enabled to "enabled" means Boolean);
 }}
 "#
     );

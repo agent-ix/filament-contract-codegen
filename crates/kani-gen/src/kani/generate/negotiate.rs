@@ -3377,9 +3377,9 @@ mod tests {
             r#"
 profile link = "filament.model.complete/v1";
 abstraction Bindings using link {
-    type Bank::Account to "Ledger" { balance to "cents"; };
+    type Bank::Account to "Ledger" { balance to "cents" means Int[0, 100]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::withdraw to "Ledger::debit" receiver "self" (amount to "debit");
+    operation Bank::Account::withdraw to "Ledger::debit" receiver "self" (amount to "debit" means Int[0, 100]);
 }
 "#,
             user.path(),
@@ -3480,9 +3480,9 @@ abstraction Bindings using link {
         let relation = r#"
 profile link = "filament.model.complete/v1";
 abstraction Bindings using link {
-    type Bank::Account to "Ledger" { balance to "cents"; audit to "audit"; };
+    type Bank::Account to "Ledger" { balance to "cents" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Ledger::result" receiver "self" ();
+    operation Bank::Account::deposit to "Ledger::result" receiver "self" () result means Int[0, 1000];
 }
 "#;
         let generate = |twin: linked_twin::Twin| {

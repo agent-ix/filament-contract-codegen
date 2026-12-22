@@ -70,12 +70,80 @@ fn is_name_only_fixture_wire(wire: &Value) -> bool {
 /// the consuming-use rows of its named claims.
 pub fn author_reader_rows(wire: &mut Value) {
     author_name_only_operand_rows(wire);
+    if let Some(checked_term_data) = wire
+        .get_mut("checked_term_data")
+        .and_then(Value::as_object_mut)
+    {
+        checked_term_data
+            .entry("clause_population_bounds".to_owned())
+            .or_insert_with(|| serde_json::json!([]));
+        checked_term_data
+            .entry("clause_population_domains".to_owned())
+            .or_insert_with(|| serde_json::json!([]));
+    }
     if is_name_only_fixture_wire(wire) {
+        author_empty_population_domain_rows(wire);
         filament_contract_model::test_support::author_use_locations(wire, |declaration| {
             serde_json::from_value(declaration.clone())
                 .expect("claim root declaration is a checked node id")
         });
     }
+}
+
+/// Name-only fixture claims have no retained model population domains. The reader still requires
+/// one census row for each temporal or constraint claim occurrence, with an empty domain list.
+fn author_empty_population_domain_rows(wire: &mut Value) {
+    let Some(nodes) = wire
+        .get("semantic_graph")
+        .and_then(|graph| graph.get("nodes"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let mut rows = wire["checked_term_data"]["clause_population_domains"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut bounds = wire["checked_term_data"]["clause_population_bounds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for node in nodes {
+        if node["semantic_form"] != "temporal_clause" {
+            continue;
+        }
+        let Some(occurrences) = node["occurrences"].as_array() else {
+            continue;
+        };
+        for occurrence in occurrences
+            .iter()
+            .filter(|occurrence| occurrence["role"] == "claim")
+        {
+            let clause = &node["node_id"];
+            if !rows
+                .iter()
+                .any(|row| row["clause"] == *clause && row["occurrence"] == *occurrence)
+            {
+                rows.push(serde_json::json!({
+                    "clause": clause,
+                    "occurrence": occurrence,
+                    "domains": [],
+                }));
+            }
+            if !bounds
+                .iter()
+                .any(|row| row["clause"] == *clause && row["occurrence"] == *occurrence)
+            {
+                bounds.push(serde_json::json!({
+                    "clause": clause,
+                    "occurrence": occurrence,
+                    "bounds": [],
+                }));
+            }
+        }
+    }
+    wire["checked_term_data"]["clause_population_domains"] = serde_json::Value::Array(rows);
+    wire["checked_term_data"]["clause_population_bounds"] = serde_json::Value::Array(bounds);
 }
 
 /// Supply the required empty rows for this producer's name-only fixture graph.

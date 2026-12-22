@@ -515,7 +515,8 @@ pub fn source_bound_call_package() -> PackageBuilder {
     let mut wire = builder.raw_wire();
     wire["checked_term_data"] = serde_json::json!({
         "equality_decisions": [], "protocol_locations": [],
-        "dispatch_tables": [], "probabilistic_claims": [],
+        "dispatch_tables": [], "clause_population_bounds": [],
+        "clause_population_domains": [], "probabilistic_claims": [],
         "body_locations": [
             {
                 "application": code_id(SOURCE_BODY),
