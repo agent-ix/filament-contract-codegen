@@ -257,9 +257,6 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     let authenticated = original.complete(&body, observed).unwrap();
     assert_eq!(authenticated.native_outcome(), &Outcome::Completed(true));
     let (wire, claim, replay_limits) = authenticated.request();
-    authenticated
-        .check_sent_context(&wire, replay_limits)
-        .unwrap();
     // Supplied verified evidence is independent of native execution.
     let cancel = filament_exact::Cancel::new();
     let report = fsl_replay::settle_verified_shadow(

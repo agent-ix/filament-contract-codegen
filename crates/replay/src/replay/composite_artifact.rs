@@ -195,12 +195,13 @@ impl AuthenticatedCompositeArtifact {
         &self.outcome
     }
     /// Original request for a driver's independent genuine facade call.
-    pub fn request(&self) -> (&ReplayRequestWire, &CompositeParityClaim, ReplayLimits) {
-        (
-            self.request.wire(),
-            self.request.claim(),
-            self.replay_limits,
-        )
+    pub fn request(self) -> (ReplayRequestWire, CompositeParityClaim, ReplayLimits) {
+        let Self {
+            request,
+            replay_limits,
+            ..
+        } = self;
+        (request.wire, request.claim, replay_limits)
     }
     /// Independently check the actual facade dispatch context. This authenticates no backend
     /// proof and creates no settlement; IR-806 owns the complete falsified conversion pipeline.
