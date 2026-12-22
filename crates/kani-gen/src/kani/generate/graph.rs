@@ -805,7 +805,7 @@ pub fn render_with_bounds(
 
 /// Render every admitted slot. A representation or resource refusal never shrinks a domain.
 pub(super) fn render_graph_with_context(
-    context: &mut super::context::GenerationContext<'_>,
+    context: &mut super::context::GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredGraph,

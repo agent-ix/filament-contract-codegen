@@ -67,7 +67,7 @@ impl LinkedInvariant {
             + row.clause_source_span.as_ref().map_or(0, String::len)
             + slot_bytes(&row.slot)
             + row_bytes(&row.invariant, budget, self.locus)?;
-        work(budget)?;
+        poll_cancellation(budget)?;
         admit(budget, bytes)?;
         Ok(row.clone())
     }
@@ -88,7 +88,7 @@ impl LinkedInvariant {
         // Each check retains its predicate in the specification and emits it into Rust.
         // Message escaping can expand a byte to a percent escape plus two hex digits.
         let bytes = self.condition.len() * checks * 2 + message * 4;
-        work(budget)?;
+        poll_cancellation(budget)?;
         admit(budget, bytes)
     }
 
@@ -98,7 +98,7 @@ impl LinkedInvariant {
         condition_bytes: usize,
     ) -> Result<(), TypeInvariantRefusal> {
         let bytes = condition_bytes.saturating_mul(2);
-        work(budget)?;
+        poll_cancellation(budget)?;
         admit(budget, bytes)
     }
 
@@ -106,7 +106,7 @@ impl LinkedInvariant {
         &self,
         budget: &mut Budget<'_>,
     ) -> Result<(), TypeInvariantRefusal> {
-        work(budget)
+        poll_cancellation(budget)
     }
 }
 
@@ -185,7 +185,7 @@ impl<'a> InvariantFacts<'a> {
                 ),
                 form: "type_invariant_forms",
             };
-            work(budget)?;
+            poll_cancellation(budget)?;
             let mut applies = false;
             for effective in &form.row.applies_to {
                 if equal(effective, target, budget, locus)? {
@@ -207,7 +207,7 @@ impl<'a> InvariantFacts<'a> {
                 + row_bytes
                 + clause_identity.len()
                 + slot_bytes(&slot);
-            work(budget)?;
+            poll_cancellation(budget)?;
             admit(budget, footprint)?;
             let attribution = TypeInvariantAttribution {
                 invariant: form.row.clone(),
@@ -275,13 +275,13 @@ impl ExpressionReader<'_, '_, '_, '_> {
         term: &CheckedTerm,
         depth: usize,
     ) -> Result<Option<PredicateType>, TypeInvariantRefusal> {
-        work(self.budget)?;
+        poll_cancellation(self.budget)?;
         self.visits += 1;
         if depth == 128 || self.visits > MAX_CONDITION_TERMS {
             return Ok(None);
         }
         if let Some(id) = reference(term) {
-            work(self.budget)?;
+            poll_cancellation(self.budget)?;
             return match self.package.term(id) {
                 Some(target) => self.term(target, depth + 1),
                 None => Ok(None),
@@ -303,7 +303,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
                     let Some(text) = value.as_str() else {
                         return Ok(None);
                     };
-                    work(self.budget)?;
+                    poll_cancellation(self.budget)?;
                     let Ok(value) = text.parse::<i128>() else {
                         return Ok(None);
                     };
@@ -377,7 +377,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
         let Some(id) = reference(subject) else {
             return Ok(None);
         };
-        work(self.budget)?;
+        poll_cancellation(self.budget)?;
         if !equal(id, self.receiver, self.budget, self.locus)? {
             let Some(deref) = self.package.term(id) else {
                 return Ok(None);
@@ -395,7 +395,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
             }
         }
         for field in self.fields {
-            work(self.budget)?;
+            poll_cancellation(self.budget)?;
             if field.model_name == name
                 && (equal(declaration, self.owner, self.budget, self.locus)?
                     || equal(declaration, field.declaring, self.budget, self.locus)?)
@@ -430,7 +430,7 @@ fn row_bytes(
         .into_iter()
         .chain(&row.applies_to)
     {
-        work(budget)?;
+        poll_cancellation(budget)?;
         // Path buffers are cloned. Their Arc-backed spellings and operands stay shared.
         bytes += std::mem::size_of_val(node.path.as_slice());
     }
@@ -452,7 +452,7 @@ fn clause_member<'a>(
 ) -> Result<Option<NodeRef<'a>>, TypeInvariantRefusal> {
     if let Node::Object(members) = clause.node() {
         for (key, value) in members {
-            work(budget)?;
+            poll_cancellation(budget)?;
             if key == name {
                 return Ok(Some(value));
             }
@@ -518,7 +518,7 @@ impl Reservation for ProvenanceReservation<'_, '_, '_> {
         let locus = held.locus;
         let result = match request {
             ReservationRequest::Capacity { bytes } => admit(held.budget, bytes),
-            ReservationRequest::Work { .. } => work(held.budget),
+            ReservationRequest::Work { .. } => poll_cancellation(held.budget),
             ReservationRequest::Initialized { bytes, .. } => admit(held.budget, bytes),
             _ => Err(TypeInvariantRefusal::Provenance),
         };
@@ -583,7 +583,9 @@ fn equal(
         .map_err(comparison_refusal)
 }
 
-pub(in crate::kani::generate) fn work(budget: &mut Budget<'_>) -> Result<(), TypeInvariantRefusal> {
+pub(in crate::kani::generate) fn poll_cancellation(
+    budget: &mut Budget<'_>,
+) -> Result<(), TypeInvariantRefusal> {
     traversal::poll(&*budget).map_err(budget_refusal)
 }
 
@@ -601,7 +603,7 @@ fn append(
     output: &mut String,
     text: &str,
 ) -> Result<(), TypeInvariantRefusal> {
-    work(budget)?;
+    poll_cancellation(budget)?;
     admit(budget, text.len())?;
     let needed = output.len() + text.len();
     if needed > output.capacity() {

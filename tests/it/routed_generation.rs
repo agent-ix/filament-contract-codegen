@@ -882,7 +882,7 @@ fn tc_033_the_entry_point_takes_no_settlement_input() {
     // The coercion fails to compile if the signature gains a manifest, candidate set, extent or
     // capability kind.
     type RoutedEntry = for<'a> fn(
-        &mut filament_contract_codegen::GenerationContext<'_>,
+        &mut filament_contract_codegen::GenerationContext,
         &CheckedPackageV2,
         &ContractPackageV1,
         &[ContractRequestPosition],

@@ -2,7 +2,7 @@
 //! A constrained search method retains its boundary separately from its safety obligation.
 
 use super::clause::invariant::{member_invariant_type, InvariantFacts, InvariantField};
-use super::outcome::{constrained::*, TypeInvariantSlot};
+use super::outcome::{constrained::*, KaniObligationError, TypeInvariantSlot};
 use super::rule_function::{
     check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
 };
@@ -20,15 +20,26 @@ use crate::{
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
     CheckedMemberType, CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, CheckedTerm,
-    ContractSourceV1, NativeJoinBudget, StateClauseKind,
+    ContractSourceV1, StateClauseKind,
 };
-use filament_exact::Cancel;
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 
 fn owner(package: &CheckedPackageV2) -> ContractSourceV1 {
     ContractSourceV1 {
         name: package.name().into(),
         lock: package.lock().clone(),
+    }
+}
+
+pub(super) enum ConstrainedLoweringError {
+    Stopped(Stop),
+    Refused(ConstrainedMethodRefusal),
+}
+
+impl From<ConstrainedMethodRefusal> for ConstrainedLoweringError {
+    fn from(value: ConstrainedMethodRefusal) -> Self {
+        Self::Refused(value)
     }
 }
 
@@ -155,16 +166,15 @@ pub(super) fn lower_with_budget(
     unwind: KaniUnwind,
     native_only: bool,
     view: &crate::core::ir::clause::ClauseGraphView<'_>,
-    budget: &mut NativeJoinBudget,
-    cancel: &Cancel,
-) -> Result<LoweredConstrainedMethod, ConstrainedMethodRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<LoweredConstrainedMethod, ConstrainedLoweringError> {
     use ConstrainedMethodRefusal as R;
-    let caller_bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel.clone());
-    let budget = &mut CheckedNativeTraversalBudget::new(&caller_bounds, budget.storage());
+    let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
     let package = request.safety.package;
     if let Some(constraint) = request.constraint {
         if !std::ptr::eq(package, constraint.package) {
-            return Err(R::WrongPackage);
+            return Err(R::WrongPackage.into());
         }
         selected_clause(constraint, StateClauseKind::Constraint, request.context)?;
     }
@@ -185,13 +195,13 @@ pub(super) fn lower_with_budget(
         KaniUnwind::ToolchainDefault => true,
     };
     if !unwind_valid {
-        return Err(R::Provision);
+        return Err(R::Provision.into());
     }
     let checked_fields = package
         .model_object_fields(request.context)
         .map_err(|_| R::WrongContext)?;
     if checked_fields.fields().len() != request.initial.len() {
-        return Err(R::InitialState);
+        return Err(R::InitialState.into());
     }
     let mut fields = Vec::new();
     for field in checked_fields.fields() {
@@ -217,14 +227,20 @@ pub(super) fn lower_with_budget(
         super::render::constrained::initial(&entry)?;
         fields.push(entry);
     }
-    let census = package
-        .model_operations(request.context, request.census_work)
-        .map_err(|source| R::Census { source })?;
+    let census = match package.model_operations_bounded(request.context, bounds, storage) {
+        Ok(census) => census,
+        Err(filament_contract_model::CheckedOperationReadBoundedError::Stopped(stop)) => {
+            return Err(ConstrainedLoweringError::Stopped(stop));
+        }
+        Err(source @ filament_contract_model::CheckedOperationReadBoundedError::Refused { .. }) => {
+            return Err(R::Census { source }.into());
+        }
+    };
     if i64::try_from(census.operations().len()).is_err() {
-        return Err(R::Provision);
+        return Err(R::Provision.into());
     }
     if census.operations().len() != request.operations.len() {
-        return Err(R::OperationBindings);
+        return Err(R::OperationBindings.into());
     }
     let invariant_facts = census
         .operations()
@@ -252,16 +268,16 @@ pub(super) fn lower_with_budget(
             continue;
         }
         let [_, CheckedTerm::Reference { target: anchor }, _] = arguments.as_slice() else {
-            return Err(R::Condition);
+            return Err(R::Condition.into());
         };
         let Some(CheckedTerm::OperationAnchorBody(body)) = package.term(anchor) else {
-            return Err(R::Condition);
+            return Err(R::Condition.into());
         };
         let Some([context, name, _]) = crate::core::ir::checked_term::bound_members(
             &body.members,
             ["context", "operation", "frame"],
         ) else {
-            return Err(R::Condition);
+            return Err(R::Condition.into());
         };
         let (Some(context), Some(name)) = (
             crate::core::ir::checked_term::reference(context),
@@ -270,7 +286,7 @@ pub(super) fn lower_with_budget(
                 filament_contract_model::LiteralKind::Text,
             ),
         ) else {
-            return Err(R::Condition);
+            return Err(R::Condition.into());
         };
         for (index, entry) in census.operations().iter().enumerate() {
             if entry.name() != name
@@ -279,10 +295,10 @@ pub(super) fn lower_with_budget(
                 continue;
             }
             if crate::core::ir::frame::is_imported_operation_clause(package, &node.node_id) {
-                return Err(R::Condition);
+                return Err(R::Condition.into());
             }
             if body.execution_point.is_some() {
-                return Err(R::Condition);
+                return Err(R::Condition.into());
             }
             let oracle = prepare_condition(package, view, &node.node_id, native_only)?;
             precondition_nodes[index].push(node.node_id.clone());
@@ -325,7 +341,7 @@ pub(super) fn lower_with_budget(
             })
             .collect::<Vec<_>>();
         let [binding] = matches.as_slice() else {
-            return Err(R::OperationBindings);
+            return Err(R::OperationBindings.into());
         };
         let link_refused = |source| R::RuleFunction { source };
         let directory = binding
@@ -338,7 +354,8 @@ pub(super) fn lower_with_budget(
                 return Err(link_refused(link_error(
                     ResolveCode::DifferentUserCrate,
                     operation.name(),
-                )));
+                ))
+                .into());
             }
             None => user_crate = Some(directory),
             Some(_) => {}
@@ -377,17 +394,15 @@ pub(super) fn lower_with_budget(
             .map_err(link_refused)?;
         check_receiver_object(package, request.context, &resolved).map_err(link_refused)?;
         if resolved.model_operation != operation.name() {
-            return Err(link_refused(link_error(
-                ResolveCode::WrongSelection,
-                operation.name(),
-            )));
+            return Err(
+                link_refused(link_error(ResolveCode::WrongSelection, operation.name())).into(),
+            );
         }
         let rust_receiver = crate_path(&resolved.receiver);
         if resolved.receiver_field_count != fields.len() {
-            return Err(link_refused(link_error(
-                ResolveCode::InvalidReceiver,
-                rust_receiver,
-            )));
+            return Err(
+                link_refused(link_error(ResolveCode::InvalidReceiver, rust_receiver)).into(),
+            );
         }
         let rust_fields = fields
             .iter()
@@ -438,10 +453,9 @@ pub(super) fn lower_with_budget(
         let mut ordered = resolved.parameters.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|parameter| parameter.rust_position);
         if ordered.len() != parameters.len() {
-            return Err(link_refused(link_error(
-                ResolveCode::InvalidFunction,
-                operation.name(),
-            )));
+            return Err(
+                link_refused(link_error(ResolveCode::InvalidFunction, operation.name())).into(),
+            );
         }
         let rust_parameters = ordered
             .into_iter()
@@ -481,7 +495,8 @@ pub(super) fn lower_with_budget(
                 return Err(link_refused(link_error(
                     ResolveCode::InvalidFunction,
                     operation.name(),
-                )))
+                ))
+                .into())
             }
         };
         operations.push(ConstrainedOperationIdentity {

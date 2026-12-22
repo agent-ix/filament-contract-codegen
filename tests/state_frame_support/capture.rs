@@ -58,8 +58,11 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
     );
     generate_state_frame_obligations(
         &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
-            &mut filament_contract_model::NativeJoinBudget::new(4096, 4096),
-            &filament_exact::Cancel::new(),
+            filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
         ),
         &StateFrameRequest {
             ceilings,

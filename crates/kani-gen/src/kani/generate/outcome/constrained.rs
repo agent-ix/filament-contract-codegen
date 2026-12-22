@@ -42,8 +42,6 @@ pub struct ConstrainedMethodRequest<'a> {
     pub maximum_steps: u32,
     /// Caller-owned evaluator provisions, separate from the state constraint.
     pub evaluator_limits: filament_exact::ValueLimits,
-    /// Work available for the complete operation census.
-    pub census_work: u64,
 }
 
 /// A refused method selection or unsupported admitted domain, before rendering.
@@ -73,9 +71,9 @@ pub enum ConstrainedMethodRefusal {
     /// Census lookup failed, without exposing a partial set.
     #[error("complete operation census refused: {source}")]
     Census {
-        /// Original canonical-reader refusal, including its exact context and work provision.
-        #[serde(serialize_with = "serialize_census")]
-        source: filament_contract_model::CheckedOperationReadError,
+        /// Original bounded-reader refusal, including its exact context or stop cause.
+        #[serde(serialize_with = "serialize_bounded_census")]
+        source: filament_contract_model::CheckedOperationReadBoundedError,
     },
     /// Missing, repeated or extra operation implementation binding.
     #[error("operation bindings disagree with the complete census")]
@@ -106,19 +104,6 @@ pub enum ConstrainedMethodRefusal {
     /// The complete generated artifact exceeds its source ceiling.
     #[error("method rendering failed")]
     Render,
-}
-
-pub(super) fn serialize_census<S: serde::Serializer>(
-    error: &filament_contract_model::CheckedOperationReadError,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    use serde::ser::SerializeStruct;
-    let mut record = serializer.serialize_struct("CheckedOperationReadError", 4)?;
-    record.serialize_field("code", &format!("{:?}", error.code))?;
-    record.serialize_field("context", &error.context)?;
-    record.serialize_field("work", &error.work.to_string())?;
-    record.serialize_field("limit", &error.limit.to_string())?;
-    record.end()
 }
 
 pub(super) fn serialize_bounded_census<S: serde::Serializer>(

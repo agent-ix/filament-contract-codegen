@@ -201,7 +201,7 @@ pub(in crate::kani::generate) struct PackageLookup<'a> {
 impl<'a> PackageLookup<'a> {
     pub(in crate::kani::generate) fn new(
         package: &'a CheckedPackageV2,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<Self, Stop> {
         let view = ClauseGraphView::try_new(package, || {
@@ -272,7 +272,7 @@ impl<'a> PackageLookup<'a> {
         &self,
         root: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, Stop> {
         context.poll_cancellation(index, WORK)?;
@@ -293,7 +293,7 @@ impl<'a> PackageLookup<'a> {
     fn callable(
         &self,
         source: &CheckedSourceMapEntry,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<Option<CheckedCallable>, Stop> {
         let root = &source.node_id;
@@ -341,7 +341,7 @@ impl<'a> PackageLookup<'a> {
         match self.view.package().source_callable_bounded(
             found,
             context.bounds(),
-            context.budget.storage(),
+            context.storage(),
         ) {
             Ok(read) => Ok(read
                 .callable()
@@ -353,14 +353,14 @@ impl<'a> PackageLookup<'a> {
     }
 }
 
-fn index_entry<T>(context: &mut GenerationContext<'_>, index: usize) -> Result<(), Stop> {
+fn index_entry<T>(context: &mut GenerationContext, index: usize) -> Result<(), Stop> {
     context.index_entry(index, INDEX, std::mem::size_of::<T>() as u128)
 }
 
 fn contains_regions(
     declaration: &CheckedSourceMapEntry,
     source: &CheckedSourceMapEntry,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<bool, Stop> {
     for body in &source.regions {
@@ -565,7 +565,7 @@ fn plan(
 pub(in crate::kani::generate) fn preflight(
     lookup: &PackageLookup<'_>,
     source: &CheckedSourceMapEntry,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<(), UnsupportedObligation>, Stop> {
     let root = &source.node_id;
@@ -584,7 +584,7 @@ pub(in crate::kani::generate) fn lower(
     source: &CheckedSourceMapEntry,
     selected_declaration: &CheckedNodeId,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<ValueClausePlan, ValueClauseRefusal>, KaniObligationError> {
     let root = &source.node_id;
@@ -644,7 +644,7 @@ impl ValueClausePlan {
 }
 
 pub(in crate::kani::generate) fn render_with_context(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredValueClause,

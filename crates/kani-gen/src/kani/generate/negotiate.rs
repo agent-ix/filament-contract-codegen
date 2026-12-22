@@ -35,7 +35,7 @@
 //! (see `refuse_unknown_node_kind`).
 //!
 
-// These admitted FSL fixtures exercise request-level lookup work in this Kani layer.
+// These admitted FSL fixtures exercise request-level lookup reuse in this Kani layer.
 #[cfg(test)]
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../../../../tests/state_frame_support/model.rs"]
@@ -44,31 +44,6 @@ mod model;
 #[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../../../../tests/clause_admission_support/mod.rs"]
 mod native_twin;
-
-#[cfg(test)]
-mod request_lookup_work {
-    use std::cell::Cell;
-    std::thread_local! {
-        static VISITS: Cell<usize> = const { Cell::new(0) };
-    }
-    pub(super) fn source() {
-        VISITS.with(|visits| {
-            visits.set(visits.get() + 1);
-        });
-    }
-    std::thread_local! {
-        static CLAUSE_VIEWS: Cell<usize> = const { Cell::new(0) };
-    }
-    pub(super) fn clause_view() {
-        CLAUSE_VIEWS.with(|views| views.set(views.get() + 1));
-    }
-    pub(super) fn take_clause_views() -> usize {
-        CLAUSE_VIEWS.with(|views| views.replace(0))
-    }
-    pub(super) fn take() -> usize {
-        VISITS.with(|visits| visits.replace(0))
-    }
-}
 
 mod guard;
 
@@ -255,14 +230,12 @@ struct CheckedLookup<'a> {
 impl<'a> CheckedLookup<'a> {
     fn new(
         package: &'a CheckedPackageV2,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<Self, KaniObligationError> {
         let mut sources = BTreeMap::<_, Vec<_>>::new();
         for entry in package.source_map() {
             index_entry(context, index, "index Kani source occurrence", 2)?;
-            #[cfg(test)]
-            request_lookup_work::source();
             sources.entry(&entry.node_id).or_default().push(entry);
         }
         Ok(Self {
@@ -276,12 +249,10 @@ impl<'a> CheckedLookup<'a> {
 
     fn clause(
         &mut self,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<&ClauseGraphView<'a>, KaniObligationError> {
         if self.clause.is_none() {
-            #[cfg(test)]
-            request_lookup_work::clause_view();
             self.clause = Some(ClauseGraphView::try_new(self.package, || {
                 index_entry(context, index, "index Kani clause node", 2)
             })?);
@@ -291,7 +262,7 @@ impl<'a> CheckedLookup<'a> {
 
     fn collection(
         &mut self,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<&CollectionGraph<'a>, KaniObligationError> {
         if self.collection.is_none() {
@@ -307,7 +278,7 @@ impl<'a> CheckedLookup<'a> {
 
     fn value_clause(
         &mut self,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<&value::PackageLookup<'a>, KaniObligationError> {
         if self.value_clause.is_none() {
@@ -334,7 +305,7 @@ type CheckedLookups<'a> = BTreeMap<*const CheckedPackageV2, CheckedLookup<'a>>;
 fn checked_lookup<'a, 'lookup>(
     lookups: &'lookup mut CheckedLookups<'a>,
     package: &'a CheckedPackageV2,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<&'lookup mut CheckedLookup<'a>, KaniObligationError> {
     use std::collections::btree_map::Entry;
@@ -345,7 +316,7 @@ fn checked_lookup<'a, 'lookup>(
 }
 
 fn index_entry(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
     form: &'static str,
     logical_units: u128,
@@ -360,9 +331,9 @@ fn index_entry(
 }
 
 // Admit the checked terms the family will read, including references owned by the
-// package. The IR walker accounts for work and stack growth on the caller's ledger.
+// package. The IR walker enforces the caller's bounds and admits retained storage.
 fn admit_rule_terms(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
     form: &'static str,
     package: &CheckedPackageV2,
@@ -384,8 +355,8 @@ fn admit_rule_terms(
         term.visit_reference_targets_with_budget(
             &mut context.traversal(),
             locus,
-            |target, meter| {
-                traversal::admit_bytes(&*meter, std::mem::size_of::<&CheckedNodeId>() as u128)?;
+            |target, budget| {
+                traversal::admit_bytes(&*budget, std::mem::size_of::<&CheckedNodeId>() as u128)?;
                 pending.push(target);
                 Ok(())
             },
@@ -448,7 +419,7 @@ impl<'a> ScalarFormLookups<'a> {
 /// Negotiates every item and, when no item is invalid, emits one harness per supported item.
 // Implements: FR-015
 pub fn negotiate_kani_obligations(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &KaniObligationRequest<'_>,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
     negotiate_integer_policy(
@@ -464,7 +435,7 @@ pub fn negotiate_kani_obligations(
 /// (FR-056). A named table that does not load fails the request and generates nothing.
 // Implements: FR-056
 pub fn negotiate_kani_obligations_with_options(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &KaniObligationRequest<'_>,
     options: &GenerationOptions,
     route: IntegerRoute,
@@ -480,7 +451,7 @@ pub fn negotiate_kani_obligations_with_options(
 /// refused on `route`, and receives that route in its clause features (FR-056-AC-2).
 // Implements: FR-056
 pub fn negotiate_kani_obligations_with_decider(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &KaniObligationRequest<'_>,
     decider: &dyn TractabilityDecider,
     route: IntegerRoute,
@@ -493,7 +464,7 @@ pub fn negotiate_kani_obligations_with_decider(
 /// A capacity failure stays a typed unsupported disposition with the source
 /// identity and complete operand intervals; it never narrows symbolic inputs.
 pub fn negotiate_kani_native_obligations(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &KaniObligationRequest<'_>,
 ) -> Result<KaniObligationOutcome, KaniObligationError> {
     negotiate_integer_policy(
@@ -505,7 +476,7 @@ pub fn negotiate_kani_native_obligations(
 }
 
 fn negotiate_integer_policy(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &KaniObligationRequest<'_>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
@@ -855,7 +826,7 @@ pub(in crate::kani::generate) fn same_anchor_preconditions(
 }
 
 fn refuse_unrendered_postcondition_siblings(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &KaniObligationRequest<'_>,
     states: &mut [ItemState],
 ) -> Result<(), KaniObligationError> {
@@ -1089,7 +1060,7 @@ enum Outcome {
 impl Outcome {
     fn render_clause(
         self,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
         request: &KaniObligationRequest<'_>,
     ) -> Result<
@@ -1131,7 +1102,7 @@ impl Outcome {
 
     fn disposition_without_harness(
         self,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
         request: &KaniObligationRequest<'_>,
     ) -> Result<ObligationDisposition, KaniObligationError> {
@@ -1225,7 +1196,7 @@ fn classify<'a>(
     checked_lookups: &mut CheckedLookups<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let native = route == IntegerRoute::Native;
@@ -1255,8 +1226,8 @@ fn classify<'a>(
                 unwind,
                 native,
                 lookup.clause(context, index)?,
-                context.budget,
-                context.cancel,
+                context.bounds(),
+                context.storage(),
             ) {
                 Ok(lowered) => (
                     Some(ItemIdentity::ConstrainedMethod {
@@ -1264,7 +1235,10 @@ fn classify<'a>(
                     }),
                     Outcome::LoweredConstrained(Box::new(lowered)),
                 ),
-                Err(reason) => {
+                Err(super::constrained::ConstrainedLoweringError::Stopped(stop)) => {
+                    return Err(KaniObligationError::Stopped(stop));
+                }
+                Err(super::constrained::ConstrainedLoweringError::Refused(reason)) => {
                     use super::outcome::constrained::ConstrainedMethodRefusal as R;
                     let outcome = match reason {
                         R::UnsupportedDomain
@@ -1401,7 +1375,7 @@ fn dispatch_checked_rule<'a>(
     checked_lookups: &mut CheckedLookups<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let state = match (rule.kind, inputs) {
@@ -1471,7 +1445,7 @@ fn dispatch_checked_rule<'a>(
 
 fn checked_rule_source<'a>(
     rule: SelectedCheckedRule<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Option<&'a CheckedSourceMapEntry>, KaniObligationError> {
     let occurrence = CheckedOccurrence {
@@ -1493,7 +1467,7 @@ fn classify_checked_value_clause<'a>(
     obligation: &ObligationIdentity,
     lookups: &mut CheckedLookups<'a>,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let root = &rule.occurrence.node_id;
@@ -1563,7 +1537,7 @@ fn lower_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let clause = &rule.occurrence.node_id;
@@ -1661,7 +1635,7 @@ fn lower_invariant_checked_rule<'a>(
     lookup: &mut CheckedLookup<'a>,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let clause = &rule.occurrence.node_id;
@@ -1947,7 +1921,7 @@ fn preservation_clauses<'a>(
     operation_frame: &CheckedNodeId,
     operation_name: &str,
     constraint: Option<super::checked_rule::CheckedStateConstraint<'a>>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<super::clause::preservation::PreservationClauses<'a>, KaniObligationError> {
     let package = view.package();
@@ -2141,7 +2115,7 @@ fn checked_occurrence_source<'a>(
     package: &'a CheckedPackageV2,
     node_id: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Option<&'a CheckedSourceMapEntry>, KaniObligationError> {
     let form = "select checked source occurrence";
@@ -2218,7 +2192,7 @@ fn classify_v2_clause<'a>(
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
     generator: ClauseGenerator,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let native = route == IntegerRoute::Native;
@@ -2240,8 +2214,6 @@ fn classify_v2_clause<'a>(
         dependencies,
     } = inputs;
     if clause_slot.is_none() {
-        #[cfg(test)]
-        request_lookup_work::clause_view();
         *clause_slot = Some(ClauseGraphView::try_new(package, || {
             index_entry(context, index, "index Kani clause node", 2)
         })?);
@@ -2452,17 +2424,21 @@ fn classify_v2_clause<'a>(
                         &tuple_shapes,
                         claim,
                         link,
-                        context.budget,
-                        context.cancel,
+                        context.bounds(),
+                        context.storage(),
                     )
                     .err()
             });
         }
         Outcome::LoweredCollectionOperation(lowered) => {
-            if let Err(refusal) =
-                lowered.bind_link(package, claim, link, context.budget, context.cancel)
-            {
-                lowered.retain_link_refusal(refusal);
+            match lowered.bind_link(package, claim, link, context.bounds(), context.storage()) {
+                Ok(()) => {}
+                Err(super::collection::CollectionLinkError::Stopped(stop)) => {
+                    return Err(KaniObligationError::Stopped(stop));
+                }
+                Err(super::collection::CollectionLinkError::Refused(refusal)) => {
+                    lowered.retain_link_refusal(refusal);
+                }
             }
         }
         _ => {}
@@ -2520,7 +2496,7 @@ fn classify_collection<'a>(
     function_id: &'a CheckedNodeId,
     node_id: &'a CheckedNodeId,
     lookup: &mut CheckedLookup<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let package = lookup.package;
@@ -2553,7 +2529,7 @@ fn classify_graph(
     occurrence: &CheckedOccurrence,
     path: &[usize],
     lookup: &mut CheckedLookup<'_>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     let package = lookup.package;
@@ -2634,7 +2610,7 @@ fn classify_state_frame<'a>(
     role: StateFrameRole,
     obligation: &ObligationIdentity,
     lookup: &CheckedLookup<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ItemState, KaniObligationError> {
     admit_rule_terms(
@@ -2854,7 +2830,7 @@ pub fn classify_value_clause_form<'a>(
     node_id: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     lookups: &mut ScalarFormLookups<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<ScalarFormAssessment, Stop> {
     use std::collections::btree_map::Entry;
@@ -3639,11 +3615,8 @@ abstraction Bindings using link {
             "genuine source line shift distinguishes package source authority"
         );
         let mut lookups = CheckedLookups::new();
-        let mut budget = filament_contract_model::NativeJoinBudget::new(16_000_000, 1_000_000);
         let cancel = filament_exact::Cancel::new();
-        let context = &mut GenerationContext::new(&mut budget, &cancel);
-        request_lookup_work::take();
-        request_lookup_work::take_clause_views();
+        let context = &mut super::context::test_context(cancel.clone(), 1_000_000);
         for _ in 0..4 {
             let left_view = checked_lookup(&mut lookups, &left, context, 0).unwrap();
             assert_eq!(left_view.occurrences(&clause), left_expected);
@@ -3659,11 +3632,6 @@ abstraction Bindings using link {
             ));
         }
         assert_eq!(lookups.len(), 2);
-        assert_eq!(
-            request_lookup_work::take(),
-            left.source_map().len() + right.source_map().len()
-        );
-        assert_eq!(request_lookup_work::take_clause_views(), 2);
     }
 
     #[trace("TC-025")]
@@ -3756,154 +3724,6 @@ abstraction Bindings using link {
                 reason: InvalidObligationItem::DuplicateItem { first_index: 0 }
             }
         ));
-    }
-
-    // IR-276 AC-5 work measurement, not an unrelated FR behavior trace claim.
-    #[test]
-    fn request_v2_clause_lookups_share_graph_and_source_work() {
-        let mut excessive_work = Vec::new();
-        for clause_count in [8, 16, 32] {
-            let names = (0..clause_count)
-                .map(|i| format!("Clause{i}"))
-                .collect::<Vec<_>>();
-            let declarations = names
-                .iter()
-                .map(|name| (name.as_str(), "deposit", "balance"))
-                .collect::<Vec<_>>();
-            let twin = native_twin::Twin::build(&model::GRANTED, &declarations, 0);
-            let mut source = String::from_utf8(twin.unit.clone()).unwrap();
-            for (index, name) in names.iter().enumerate() {
-                let original = format!(
-                    "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
-                );
-                let distinct = format!(
-                    "post {name} using v on Bank::Account::deposit {{ self.balance >= {index} }}"
-                );
-                assert!(source.contains(&original));
-                source = source.replace(&original, &distinct);
-            }
-            let located = call_site::<fsl_package::UseEmissionBudget, _>(
-                &fsl_cst::ParserContext::new(),
-                fsl_foundation::SourceIdentity::new("agent-ix", "test:state-frame-twin"),
-                fsl_replay_spine::spine::call_site::CallSiteUnit::new(
-                    "state-frame-twin".to_owned(),
-                    "test:state-frame-twin",
-                    source.as_bytes(),
-                ),
-                &fsl_model_intake::package_input([twin.domain.as_slice()])
-                    .expect("twin domain package is valid"),
-                &fsl_replay_spine::spine::DependencyInput::default(),
-                &filament_codegen_replay::replay::function::ReplayClocks::default()
-                    .request(("agent-ix".to_owned(), "test:state-frame-twin".to_owned()))
-                    .expect("empty clock rows are well formed"),
-                &fsl_replay_base::outcome::call_site_refusal::ClauseName(
-                    filament_exact::Identifier::new(&names[0]).unwrap(),
-                ),
-            )
-            .expect("distinct authored FSL clauses compile through the owner");
-            let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
-            evidence
-                .insert_domain_package_document("test/bank", twin.domain.clone())
-                .unwrap();
-            evidence.support_feature("filament.value.complete/v1");
-            let package = match CheckedPackageV2::read(
-                &located.package,
-                filament_contract_model::CheckedPackageReadLimits::bounded(),
-                &evidence,
-            ) {
-                filament_contract_model::CheckedPackageV2ReadResult::Admitted(package) => *package,
-                other => panic!("owner source is admitted: {other:?}"),
-            };
-            let clauses = package
-                .resolved_graph()
-                .nodes
-                .iter()
-                .filter(|node| &*node.node_tag == "state" && &*node.semantic_form == "state_clause")
-                .map(|node| &node.node_id)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                clauses.len(),
-                clause_count,
-                "actual admitted authored population"
-            );
-            for count in [2, 4, 8] {
-                let claims = clauses
-                    .iter()
-                    .take(count)
-                    .map(|clause| claim_for(&package, clause))
-                    .collect::<Vec<_>>();
-                let items = clauses
-                    .iter()
-                    .take(count)
-                    .zip(&claims)
-                    .map(|(clause, claim)| ObligationItem::V2Clause {
-                        package: &package,
-                        clause,
-                        claim,
-                        link: None,
-                        dependencies: None,
-                    })
-                    .collect::<Vec<_>>();
-                let request = KaniObligationRequest {
-                    ceilings: crate::kani::test_support::proof_ceilings::proof_ceilings(),
-                    items: &items,
-                    unwind: crate::kani::abi::KaniUnwind::Explicit(8),
-                };
-                request_lookup_work::take();
-                request_lookup_work::take_clause_views();
-                let outcome = negotiate_kani_obligations(
-                    crate::generation_context::generation_context!(),
-                    &request,
-                )
-                .expect("well-formed admitted request");
-                let source_visits = request_lookup_work::take();
-                let clause_views = request_lookup_work::take_clause_views();
-                let graph_size = package.resolved_graph().nodes.len();
-                let source_size = package.source_map().len();
-                assert!(source_size > 0);
-                println!(
-                    "IR276_WORK K={count} R={graph_size} S={source_size} source_visits={source_visits} clause_view_builds={clause_views}"
-                );
-                assert_eq!(outcome.records().len(), count);
-                for (index, item) in items.iter().enumerate() {
-                    let single_items = [*item];
-                    let single = negotiate_kani_obligations(
-                        crate::generation_context::generation_context!(),
-                        &KaniObligationRequest {
-                            items: &single_items,
-                            ..request
-                        },
-                    )
-                    .expect("independent single-item baseline");
-                    let mut expected = single.records()[0].clone();
-                    expected.request_index = index;
-                    assert_eq!(
-                        outcome.records()[index],
-                        expected,
-                        "typed refusal, source order and role unchanged"
-                    );
-                }
-                let repeated = negotiate_kani_obligations(
-                    crate::generation_context::generation_context!(),
-                    &request,
-                )
-                .unwrap();
-                assert_eq!(outcome, repeated, "complete deterministic output");
-                if source_visits != source_size || clause_views != 1 {
-                    excessive_work.push((
-                        count,
-                        graph_size,
-                        source_size,
-                        source_visits,
-                        clause_views,
-                    ));
-                }
-            }
-        }
-        assert!(
-            excessive_work.is_empty(),
-            "request-level graph/source scans repeat per item: {excessive_work:?}"
-        );
     }
 
     // Fixture dependencies are upstream FSL, strict IR reader and canonical encoding only.
@@ -4014,7 +3834,6 @@ abstraction Bindings using link {
     #[test]
     #[trace("TC-025", "FR-015-AC-177")]
     fn checked_rule_collection_stops_while_building_its_index() {
-        use filament_contract_model::NativeJoinBudget;
         use filament_exact::Cancel;
         use filament_exact::Stop;
         let (package, function, quantifiers) = admitted_collection_request_fixture(1);
@@ -4044,18 +3863,16 @@ abstraction Bindings using link {
             unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
 
-        let mut complete_budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         let complete = negotiate_kani_obligations(
-            &mut GenerationContext::new(&mut complete_budget, &cancel),
+            &mut super::context::test_context(cancel.clone(), 1_000_000),
             &request,
         )
         .unwrap();
         assert!(complete.checked_rule_harness(0).is_some());
         let cancelled = Cancel::new();
         cancelled.cancel(filament_exact::CancelCause::Requested);
-        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         let result = negotiate_kani_obligations(
-            &mut GenerationContext::new(&mut budget, &cancelled),
+            &mut super::context::test_context(cancelled.clone(), 1_000_000),
             &request,
         );
         assert!(

@@ -8,6 +8,8 @@ mod link;
 mod native;
 mod operation;
 
+pub(super) use link::CollectionLinkError;
+
 pub use native::render_native_collection_agreement_operations;
 
 use filament_contract_model::{
@@ -369,7 +371,7 @@ impl LoweredCollectionClaim {
 }
 
 pub(super) fn render_collection_with_context(
-    context: &mut super::context::GenerationContext<'_>,
+    context: &mut super::context::GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredCollectionClaim,
@@ -383,7 +385,7 @@ pub(super) fn render_collection_with_context(
 }
 
 pub(super) fn render_collection_operation_with_context(
-    context: &mut super::context::GenerationContext<'_>,
+    context: &mut super::context::GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredCollectionClaim,

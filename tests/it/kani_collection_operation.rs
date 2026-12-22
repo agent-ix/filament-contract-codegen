@@ -2417,7 +2417,6 @@ fn constrained_method_refuses_imported_operation_preconditions() {
             result_units: u64::MAX,
             projection_bytes: u64::MAX,
         },
-        census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
     let outcome = negotiate_kani_obligations(
@@ -2531,7 +2530,6 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
             result_units: u64::MAX,
             projection_bytes: u64::MAX,
         },
-        census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
     let outcome = negotiate_kani_obligations(

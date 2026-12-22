@@ -471,7 +471,7 @@ pub(super) fn lower(
     claim: &V2ClauseObligationClaim,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    generation: &mut super::context::GenerationContext<'_>,
+    generation: &mut super::context::GenerationContext,
     index: usize,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
     view.prepare_option_records(
@@ -3606,7 +3606,7 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
 
 #[implements("FR-038-AC-4")]
 pub(super) fn render_clause_with_context(
-    context: &mut super::context::GenerationContext<'_>,
+    context: &mut super::context::GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -3628,25 +3628,6 @@ pub(super) fn render_clause_with_context(
     context
         .poll_cancellation(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
-    let tuple_render_work = lowered
-        .result_postcondition
-        .as_ref()
-        .map_or(0, |signature| {
-            signature
-                .parameters
-                .iter()
-                .filter_map(|parameter| match &parameter.scalar {
-                    MachineScalar::Tuple { shape, .. } => Some(shape.positions.len() as u128),
-                    _ => None,
-                })
-                .fold(0u128, u128::saturating_add)
-        })
-        .saturating_add(
-            lowered
-                .linked
-                .as_ref()
-                .map_or(0, link::LinkedClause::tuple_field_render_work),
-        );
     context
         .poll_cancellation(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
@@ -6012,11 +5993,11 @@ mod machine_integer_exact_agreement_tests {
                         }
                         _ => filament_exact::BooleanConnective::Implies(left, right),
                     };
-                    let mut meter = filament_exact::Bounds::new(
+                    let bounds = filament_exact::Bounds::new(
                         crate::kani::abi::SCALAR_HARNESS_LIMITS,
                         filament_exact::Cancel::new(),
                     );
-                    let exact = filament_exact::evaluate_boolean(connective, &meter);
+                    let exact = filament_exact::evaluate_boolean(connective, &bounds);
                     assert_eq!(
                         exact,
                         filament_exact::Outcome::Completed(machine),
@@ -6048,13 +6029,13 @@ mod machine_integer_exact_agreement_tests {
             "a wrong Boolean-not translation fails this generated-expression control"
         );
         for value in [false, true] {
-            let mut meter = filament_exact::Bounds::new(
+            let bounds = filament_exact::Bounds::new(
                 crate::kani::abi::SCALAR_HARNESS_LIMITS,
                 filament_exact::Cancel::new(),
             );
             let exact = filament_exact::evaluate_boolean(
                 filament_exact::BooleanConnective::Not(value),
-                &meter,
+                &bounds,
             );
             assert_eq!(
                 exact,
@@ -6196,8 +6177,7 @@ mod postcondition_signature_tests {
     #[trace("FR-015-AC-177", "TC-025")]
     #[test]
     fn funded_model_operation_census_propagates_native_denial_and_cancellation() {
-        use super::super::context::GenerationContext;
-        use filament_contract_model::NativeJoinBudget;
+        use super::super::context::{test_context, GenerationContext};
         use filament_exact::{Cancel, CancelCause, Stop};
 
         let (package, clause) =
@@ -6216,7 +6196,7 @@ mod postcondition_signature_tests {
                 state_reads: Vec::new(),
             },
         };
-        let run = |generation: &mut GenerationContext<'_>| {
+        let run = |generation: &mut GenerationContext| {
             lower(
                 &view,
                 &clause,
@@ -6229,13 +6209,11 @@ mod postcondition_signature_tests {
             )
         };
         let cancel = Cancel::new();
-        let mut funded = NativeJoinBudget::new(16_000_000, 1_000_000);
-        assert!(run(&mut GenerationContext::new(&mut funded, &cancel)).is_ok());
+        assert!(run(&mut test_context(cancel.clone(), 1_000_000)).is_ok());
 
-        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         cancel.cancel(CancelCause::Requested);
         assert!(matches!(
-            run(&mut GenerationContext::new(&mut budget, &cancel)),
+            run(&mut test_context(cancel.clone(), 1_000_000)),
             Err(ClauseLoweringError::Stopped(Stop::Cancelled {
                 cause: CancelCause::Requested
             }))
@@ -6248,9 +6226,12 @@ mod postcondition_signature_tests {
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
         let view = ClauseGraphView::new(&package);
-        let budget = filament_contract_model::NativeJoinBudget::new(0, 1_000_000);
         let cancel = filament_exact::Cancel::new();
-        let bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel);
+        let mut limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
+        limits.value_occurrences = 0;
+        let bounds = filament_exact::Bounds::new(limits, cancel);
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
         let result = lower_with_census(
             &view,
             &clause,
@@ -6270,7 +6251,7 @@ mod postcondition_signature_tests {
             },
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
-            |p, c| p.model_operations_bounded(c, &bounds, budget.storage()),
+            |p, c| p.model_operations_bounded(c, &bounds, &storage),
         );
         assert!(matches!(result, Err(ClauseLoweringError::Stopped(_))));
     }
@@ -6338,11 +6319,14 @@ mod postcondition_signature_tests {
             .iter()
             .find(|node| node.semantic_form.as_ref() == "object_type")
             .expect("selected object context");
-        let budget = filament_contract_model::NativeJoinBudget::new(65_536, 1_000_000);
-        let bounds =
-            filament_exact::Bounds::new(*budget.bounds().limits(), filament_exact::Cancel::new());
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
         let operations = package
-            .model_operations_bounded(&context.node_id, &bounds, budget.storage())
+            .model_operations_bounded(&context.node_id, &bounds, &storage)
             .expect("authentic complete signature");
         let operation = operations
             .operations()
@@ -6839,8 +6823,7 @@ mod control_shape_tests {
 #[cfg(test)]
 mod tuple_option_budget_tests {
     use super::*;
-    use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::NativeJoinBudget;
+    use crate::kani::generate::context::{test_context, GenerationContext};
     use filament_exact::{Cancel, CancelCause, Stop};
     use ix_trace_rs::trace;
 
@@ -6855,19 +6838,17 @@ mod tuple_option_budget_tests {
         let locus = GenerationContext::locus(1, "read Kani option record");
         let cancel = Cancel::new();
 
-        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
         {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            let mut generation = test_context(cancel.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("the caller-funded tuple resolver admits the repeated reads");
         }
         let cancelled = Cancel::new();
         cancelled.cancel(CancelCause::Requested);
-        let mut stopped = NativeJoinBudget::new(1_000_000, 1_000_000);
         let denied = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut stopped, &cancelled);
+            let mut generation = test_context(cancelled.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect_err("a cancelled caller stops the repeated tuple read")
         };
@@ -6890,10 +6871,9 @@ mod tuple_option_budget_tests {
         let locus = GenerationContext::locus(1, "read Kani option record");
         let cancel = Cancel::new();
 
-        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
         let retained = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            let mut generation = test_context(cancel.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("the tuple shape is prepared through the original ledger");
             view.prepared_tuple_shapes_with_budget(&mut generation.traversal())
@@ -6903,10 +6883,9 @@ mod tuple_option_budget_tests {
         assert!(!retained.is_empty());
 
         let cancelled = Cancel::new();
-        let mut stopped = NativeJoinBudget::new(1_000_000, 1_000_000);
         let denied = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut stopped, &cancelled);
+            let mut generation = test_context(cancelled.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("preparation fits before cancellation");
             cancelled.cancel(CancelCause::Requested);
@@ -6954,7 +6933,7 @@ mod tuple_option_budget_tests {
             &input.leaf,
             ClauseLeaf::Payload(path) if path == &late_path
         )));
-        let run = |generation: &mut GenerationContext<'_>| {
+        let run = |generation: &mut GenerationContext| {
             let view = ClauseGraphView::new(&package);
             lower(
                 &view,
@@ -6968,14 +6947,12 @@ mod tuple_option_budget_tests {
             )
         };
 
-        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
-        run(&mut GenerationContext::new(&mut funded, &cancel))
+        run(&mut test_context(cancel.clone(), 1_000_000))
             .expect("the production lowerer consumes the repeated position-31 reads");
 
         let cancelled = Cancel::new();
         cancelled.cancel(CancelCause::Requested);
-        let mut stopped_budget = NativeJoinBudget::new(1_000_000, 1_000_000);
-        let stopped = match run(&mut GenerationContext::new(&mut stopped_budget, &cancelled)) {
+        let stopped = match run(&mut test_context(cancelled.clone(), 1_000_000)) {
             Err(error) => error,
             Ok(_) => panic!("a cancelled caller stops production lowering"),
         };

@@ -4215,7 +4215,6 @@ mod tests {
     fn value_clause_batch_settles_on_a_live_caller_and_stops_on_a_cancelled_one() {
         use crate::kani::generate::context::GenerationContext;
         use crate::routed::capability::{negotiate_backend_provider_with_context, EnvelopeRefusal};
-        use filament_contract_model::NativeJoinBudget;
         use std::sync::Arc;
 
         let checked = Arc::new(admitted_source(
@@ -4238,22 +4237,35 @@ mod tests {
         let batch = value_clause_envelope(forms);
         assert_eq!(batch.items.len(), 2, "two distinct roots share the package");
         let cancel = filament_exact::Cancel::new();
-        let mut individual = NativeJoinBudget::new(10_000, 10_000);
         for item in &batch.items {
             let singleton = BackendProviderEnvelope {
                 items: vec![item.clone()],
                 ..batch.clone()
             };
             negotiate_backend_provider_with_context(
-                &mut GenerationContext::new(&mut individual, &cancel),
+                &mut GenerationContext::new(
+                    filament_exact::Bounds::new(
+                        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                        cancel.clone(),
+                    ),
+                    filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        10_000,
+                    ),
+                ),
                 &singleton,
             )
             .unwrap();
         }
 
-        let mut shared = NativeJoinBudget::new(10_000, 10_000);
         let settled = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut shared, &cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 10_000),
+            ),
             &batch,
         )
         .expect("the batch settles on a live caller");
@@ -4263,9 +4275,14 @@ mod tests {
 
         let cancelled = filament_exact::Cancel::new();
         cancelled.cancel(filament_exact::CancelCause::Requested);
-        let mut stopped = NativeJoinBudget::new(10_000, 10_000);
         let error = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut stopped, &cancelled),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancelled,
+                ),
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 10_000),
+            ),
             &batch,
         )
         .expect_err("a cancelled caller stops the batch");
@@ -4288,7 +4305,6 @@ mod tests {
         use crate::kani::generate::context::GenerationContext;
         use crate::oracle::function::take_function_preflight_graph_visits;
         use crate::routed::capability::negotiate_backend_provider_with_context;
-        use filament_contract_model::NativeJoinBudget;
 
         let package = admitted_source(VALUE_CLAUSE_SOURCE);
         let (root, occurrences) = value_clause_root(&package);
@@ -4303,11 +4319,16 @@ mod tests {
             claim.ordinal,
         )]);
         let _ = take_function_preflight_graph_visits();
-        let mut budget = NativeJoinBudget::new(10_000, 10_000);
         let cancelled = filament_exact::Cancel::new();
         cancelled.cancel(filament_exact::CancelCause::Requested);
         let result = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut budget, &cancelled),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancelled,
+                ),
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 10_000),
+            ),
             &envelope,
         );
         assert_eq!(

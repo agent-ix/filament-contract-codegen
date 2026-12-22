@@ -89,8 +89,10 @@ fn role_identities() -> StateFrameRoleIdentities {
 #[trace("FR-015-AC-177", "TC-025")]
 #[test]
 fn cancelled_generation_stops_without_a_verdict() {
-    use crate::kani::generate::{context::GenerationContext, outcome::KaniObligationError};
-    use filament_contract_model::NativeJoinBudget;
+    use crate::kani::generate::{
+        context::{test_context, GenerationContext},
+        outcome::KaniObligationError,
+    };
     use filament_exact::{Cancel, CancelCause, Stop};
 
     let twin = native_twin::Twin::new();
@@ -105,7 +107,6 @@ fn cancelled_generation_stops_without_a_verdict() {
     };
     let identities = role_identities();
     for role in [StateFrameRole::Contract, StateFrameRole::Frame] {
-        let mut complete = NativeJoinBudget::new(16_000_000, 1_000_000);
         let cancel = Cancel::new();
         let obligation = role_identity(&identities, role);
         let expected = generate_state_frame_role(
@@ -119,21 +120,20 @@ fn cancelled_generation_stops_without_a_verdict() {
             &request,
             role,
             obligation,
-            &mut GenerationContext::new(&mut complete, &cancel),
+            &mut test_context(cancel.clone(), 1_000_000),
             0,
         )
         .unwrap()
         .unwrap();
         assert_eq!(actual, expected);
 
-        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         let cancelled = Cancel::new();
         cancelled.cancel(CancelCause::Requested);
         let stopped = generate_state_frame_role_with_context(
             &request,
             role,
             obligation,
-            &mut GenerationContext::new(&mut budget, &cancelled),
+            &mut test_context(cancelled, 1_000_000),
             0,
         );
         assert!(

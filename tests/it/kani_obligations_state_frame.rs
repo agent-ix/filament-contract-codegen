@@ -1568,7 +1568,6 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
         CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
         GenerationContext, SelectedCheckedRule,
     };
-    use filament_contract_model::NativeJoinBudget;
     use filament_exact::{Cancel, CancelCause, Stop};
 
     let twin = Twin::new();
@@ -1691,10 +1690,17 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
     assert!(refused.checked_rule_harness(0).is_none());
 
     let cancel = Cancel::new();
-    let mut budget = NativeJoinBudget::new(4096, 4096);
     cancel.cancel(CancelCause::Requested);
-    let result =
-        negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+    let result = negotiate_kani_obligations(
+        &mut GenerationContext::new(
+            filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                cancel,
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
+        ),
+        &request,
+    );
     assert!(matches!(
         result,
         Err(KaniObligationError::Stopped(Stop::Cancelled {
@@ -1710,7 +1716,6 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, GenerationContext,
         SelectedCheckedRule,
     };
-    use filament_contract_model::NativeJoinBudget;
     use filament_exact::{Cancel, CancelCause, Stop};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -1743,9 +1748,17 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
     let run = |cancel: &Cancel| {
-        let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
         negotiate_kani_native_obligations(
-            &mut GenerationContext::new(&mut budget, cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1_000_000,
+                ),
+            ),
             &request,
         )
     };
@@ -1903,7 +1916,6 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
         CheckedRuleKind, ClauseFeatures, Decision, GenerationContext, IntegerRoute,
         SelectedCheckedRule, TractabilityDecider,
     };
-    use filament_contract_model::NativeJoinBudget;
     use filament_exact::{Cancel, CancelCause, Stop};
 
     struct CancelAfterLowering<'a>(&'a Cancel);
@@ -1929,10 +1941,15 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
         link: Some(link.as_link()),
         dependencies: None,
     }));
-    let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
     let cancel = Cancel::new();
     let result = negotiate_kani_obligations_with_decider(
-        &mut GenerationContext::new(&mut budget, &cancel),
+        &mut GenerationContext::new(
+            filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                cancel.clone(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000),
+        ),
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[item],

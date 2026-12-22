@@ -63,7 +63,7 @@ impl LoweredV2Clause {
         operation: &CheckedModelOperation<'_>,
         entry: CheckedInvariantOperationLink<'_>,
         clauses: PreservationClauses<'_>,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<Result<Self, UnsupportedObligation>, KaniObligationError> {
         let form = "lower Kani invariant operation";
@@ -90,7 +90,7 @@ fn lower(
     operation: &CheckedModelOperation<'_>,
     entry: CheckedInvariantOperationLink<'_>,
     clauses: PreservationClauses<'_>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<LoweredV2Clause, PreservationLoweringError> {
     let package = view.package();
@@ -462,7 +462,7 @@ fn another_object_may_exist(
     constraint: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     operation: &str,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<bool, PreservationLoweringError> {
     let refuse = |population: String| UnsupportedObligation::InvariantConstraintPopulation {
@@ -512,7 +512,7 @@ fn another_object_may_exist(
     // The census cannot decide below two unless every catalog population is represented. The
     // IR owner reads the complete catalog under this request's shared bounds and storage budget.
     let catalog = package
-        .selected_model_population_catalog_bounded(context.bounds(), context.budget.storage())
+        .selected_model_population_catalog_bounded(context.bounds(), context.storage())
         .map_err(|error| match error {
             CheckedModelPopulationCatalogBoundedError::Stopped(stop) => {
                 PreservationLoweringError::Stopped(stop)
@@ -636,8 +636,7 @@ pub(super) fn render(
 #[cfg(test)]
 mod tests {
     use super::{another_object_may_exist, PreservationLoweringError};
-    use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::NativeJoinBudget;
+    use crate::kani::generate::context::test_context;
     use filament_exact::Cancel;
     use ix_trace_rs::trace;
 
@@ -659,8 +658,7 @@ mod tests {
 
         let cancel = Cancel::new();
         for storage_limit in [1_000_000, 0] {
-            let mut budget = NativeJoinBudget::new(64, storage_limit);
-            let mut context = GenerationContext::new(&mut budget, &cancel);
+            let mut context = test_context(cancel.clone(), storage_limit);
             let result = another_object_may_exist(
                 &package,
                 &node,

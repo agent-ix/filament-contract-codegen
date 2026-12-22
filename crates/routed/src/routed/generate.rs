@@ -711,7 +711,7 @@ struct ArmItemOutput {
 // Implements: FR-022
 #[implements("FR-022-AC-39")]
 pub fn generate_routed(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -729,7 +729,7 @@ pub fn generate_routed(
 /// [`generate_routed_native`]) produces it.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_admitted(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -754,7 +754,7 @@ pub fn generate_routed_admitted(
 /// policy. Capacity ineligibility retains a typed unsupported disposition.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_native(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -768,7 +768,7 @@ pub fn generate_routed_native(
 
 #[implements("FR-022-AC-39")]
 fn generate_routed_with_integer_policy(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -1130,7 +1130,7 @@ fn refuse_inconsistent_routing(
 
 /// The Kani arm, and the claim map and oracle crate it derived: one `negotiate_kani_obligations` call over `group`, in ascending request index.
 fn generate_kani(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],

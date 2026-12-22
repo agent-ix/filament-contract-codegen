@@ -1706,7 +1706,7 @@ struct TypeInvariantControl {
     clause: filament_contract_model::CheckedNodeId,
     requires: Option<filament_contract_model::CheckedNodeId>,
     link: filament_contract_codegen::OwnedRuleFunctionLink,
-    budget: filament_contract_model::NativeJoinBudget,
+    storage: filament_exact::StorageBudget,
 }
 
 impl TypeInvariantControl {
@@ -1738,7 +1738,13 @@ impl TypeInvariantControl {
             })
             .collect::<Vec<_>>();
         negotiate_kani_native_obligations(
-            &mut GenerationContext::new(&mut self.budget, cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                self.storage.clone(),
+            ),
             &KaniObligationRequest {
                 ceilings: ProofCeilings {
                     memory_bytes: std::num::NonZeroU64::new(4 * 1024 * 1024 * 1024).unwrap(),
@@ -1776,7 +1782,7 @@ fn type_invariant_control_for(
 ) -> TypeInvariantControl {
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
-        CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
+        CheckedPackageV2BudgetedReadResult,
     };
     use fsl_replay::{
         call_site, CallSiteUnit, ClauseName, DependencyInput, Identifier, RequestClocks,
@@ -1831,14 +1837,23 @@ fn type_invariant_control_for(
     } else {
         deposit.package.to_vec()
     };
-    let mut budget =
-        NativeJoinBudget::new(20_000_000, 2_000_000).with_read_storage_limit(64 * 1024 * 1024);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = CheckedPackageV2::read_with_budget(
-        &bytes,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-        &mut budget,
-    ) else {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        64 * 1024 * 1024,
+    );
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) =
+        CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &storage,
+        )
+    else {
         panic!("the funded FSL package admits");
     };
     let node = |key| {
@@ -1871,7 +1886,7 @@ fn type_invariant_control_for(
         clause,
         requires,
         link,
-        budget,
+        storage,
     }
 }
 
@@ -2081,7 +2096,13 @@ fn ir1675_frame_routes_refuse_applicable_or_unavailable_invariants() {
             }
         });
         let outcome = negotiate_kani_native_obligations(
-            &mut GenerationContext::new(&mut control.budget, &cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                control.storage.clone(),
+            ),
             &KaniObligationRequest {
                 ceilings: INSTALLED_CEILINGS,
                 items: &items,

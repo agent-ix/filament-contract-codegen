@@ -36,8 +36,7 @@ use filament_contract_model::{
     CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
     CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
     CheckedNodeTag, CheckedPackageV2, CheckedTerm, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm, NativeJoinLocus,
-    NativeJoinLocusSource, StateForm, ValueForm,
+    CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm, StateForm, ValueForm,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -240,7 +239,7 @@ enum Side {
 /// A [`StateFrameRefusal`] naming why no harness can be produced; nothing is partially returned.
 #[implements("FR-015-AC-26")]
 pub fn generate_state_frame_obligations(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &StateFrameRequest<'_>,
     identities: StateFrameRoleIdentities,
 ) -> Result<StateFrameObligations, StateFrameRefusal> {
@@ -338,7 +337,7 @@ fn require_bound(
 ///
 /// The role's first [`StateFrameRefusal`]; nothing is partially returned.
 pub fn generate_state_frame_role(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
@@ -353,7 +352,7 @@ pub(super) fn generate_state_frame_role_with_context(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<StateFrameHarness, StateFrameRefusal>, KaniObligationError> {
     let graph = ClauseGraphView::try_new(request.package, || {
@@ -461,7 +460,7 @@ fn render_role(
 
 #[implements("FR-015-AC-178")]
 fn require_renderable_invariants(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
 ) -> Result<(), StateFrameRefusal> {
@@ -481,12 +480,8 @@ fn require_renderable_invariants(
     invariants
         .for_slot(&scope.object, TypeInvariantSlot::Receiver, None, budget)
         .map_err(refused)?;
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::Package,
-        form: "kani_frame_invariant_slots",
-    };
     for binder in prepared.shape.parameters.iter().skip(1) {
-        invariant::work(budget, locus, 1 + binder.path.len() as u128).map_err(refused)?;
+        invariant::poll_cancellation(budget).map_err(refused)?;
         let ty = &prepared
             .graph
             .node(binder)
@@ -1301,7 +1296,7 @@ fn inherited_frame_owner(
     fields: &CheckedBorrowedModelObjectFields<'_>,
     name: &str,
     declaration: &CheckedNodeId,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<bool, KaniObligationError> {
     for field in fields.fields() {
@@ -1347,7 +1342,7 @@ fn model_state_fields(
 fn read_model_fields<'p>(
     package: &'p CheckedPackageV2,
     object: &CheckedNodeId,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
     form: &'static str,
 ) -> Result<Result<CheckedBorrowedModelObjectFields<'p>, StateFrameRefusal>, KaniObligationError> {
@@ -1379,7 +1374,7 @@ fn read_model_fields<'p>(
 
 fn model_state_fields_with_context(
     fields: &CheckedBorrowedModelObjectFields<'_>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<Vec<ModelStateField>, StateFrameRefusal>, KaniObligationError> {
     let form = FRAME_MODEL_FIELDS;

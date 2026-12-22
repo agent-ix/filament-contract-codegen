@@ -247,7 +247,6 @@ pub(super) fn request<'a>(
             result_units: u64::MAX,
             projection_bytes: u64::MAX,
         },
-        census_work: 100_000,
     }
 }
 

@@ -6,10 +6,10 @@ use filament_codegen_rule_function::{
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
-    CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource,
+    CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, NativeJoinLocus,
+    NativeJoinLocusSource,
 };
-use filament_exact::Cancel;
+use filament_exact::{Bounds, StorageBudget};
 use ix_trace_rs::implements;
 
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
@@ -89,14 +89,13 @@ impl LoweredV2Clause {
         tuple_shapes: &[(CheckedNodeId, TupleShape)],
         claim: &V2ClauseObligationClaim,
         link: Option<RuleFunctionLink<'_>>,
-        budget: &mut NativeJoinBudget,
-        cancel: &Cancel,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<(), UnsupportedObligation> {
         if self.kind != ObligationKind::Postcondition {
             return Ok(());
         }
-        let caller_bounds = filament_exact::Bounds::new(*budget.bounds().limits(), cancel.clone());
-        let budget = &mut CheckedNativeTraversalBudget::new(&caller_bounds, budget.storage());
+        let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
         let signature = self.result_postcondition.as_ref().ok_or_else(|| {
             refuse(
                 ResolveCode::InvalidFunction,
@@ -1350,8 +1349,7 @@ fn tuple_shape_rust_types(
         source: NativeJoinLocusSource::Package,
         form: "kani_link_tuple_shape_abi",
     };
-    let work = (rust_type.len() as u128).saturating_add(shape.positions.len() as u128);
-    invariant::work(budget, locus, work)?;
+    invariant::poll_cancellation(budget)?;
     let max_types = rust_type.len().saturating_add(1) / 2;
     let bytes = max_types.saturating_mul(std::mem::size_of::<&str>());
     invariant::reserve(budget, locus, bytes)?;
@@ -1411,17 +1409,6 @@ fn tuple_argument(name: &str, types: &[String]) -> String {
         format!("({components},)")
     } else {
         format!("({components})")
-    }
-}
-
-impl LinkedClause {
-    pub(super) fn tuple_field_render_work(&self) -> u128 {
-        self.fields
-            .iter()
-            .filter_map(|field| field.tuple.as_ref())
-            .fold(0u128, |work, shape| {
-                work.saturating_add(shape.positions.len() as u128)
-            })
     }
 }
 
@@ -1569,7 +1556,7 @@ fn aggregate_fields(
         };
         let mut selected = None;
         for field in &rust.fields {
-            invariant::work(budget)?;
+            invariant::poll_cancellation(budget)?;
             if field.rust_name == name {
                 selected = Some(field);
                 break;

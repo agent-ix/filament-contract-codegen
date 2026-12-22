@@ -19,9 +19,9 @@ use std::sync::Arc;
 use filament_contract_model::{ApplicationOperator, CheckedTerm};
 use filament_contract_model::{
     CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, CheckedProtocolRefusalDetail,
-    ContractPackageV1, NativeJoinBudget, PackageReadStage,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedPackageRefusalLocation, CheckedProtocolRefusalDetail, ContractPackageV1,
+    PackageReadStage,
 };
 use serde::Serialize;
 
@@ -579,7 +579,7 @@ impl KaniForm {
         backend: &NegotiationDescriptor,
         admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
         lookups: &mut CapabilityLookups<'a>,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         request_index: usize,
     ) -> Result<KaniFormPreflightOutcome, Box<Cause>> {
         #[cfg(test)]
@@ -1214,18 +1214,31 @@ pub fn negotiate_backend_provider(
 /// Settle an envelope with the caller's cumulative value-clause allowance and cancellation.
 #[allow(clippy::result_large_err)]
 pub fn negotiate_backend_provider_with_context(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
     negotiate_backend_provider_with_package(envelope, None, context)
 }
 
-fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext<'_>) -> T) -> T {
-    let limits = CheckedPackageReadLimits::bounded();
-    // Index entries retain references to graph nodes or visited source and term rows.
-    let mut budget = NativeJoinBudget::new(limits.work, 2 * (limits.nodes + limits.work));
-    let cancel = filament_exact::Cancel::new();
-    settle(&mut GenerationContext::new(&mut budget, &cancel))
+fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext) -> T) -> T {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        64 * 1024 * 1024,
+    );
+    settle(&mut GenerationContext::new(bounds, storage))
 }
 
 // FR-019 requires the typed projection by value in the public refusal.
@@ -1233,7 +1246,7 @@ fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext<'_>) -> T)
 fn negotiate_backend_provider_with_package(
     envelope: &BackendProviderEnvelope,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], &[usize])>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
     validate_backend_provider_envelope(envelope)?;
     let mut lookups = CapabilityLookups::new(&envelope.items);
@@ -1420,7 +1433,7 @@ fn negotiate_item_in<'a>(
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let kind = match &item.kind {
@@ -1581,7 +1594,7 @@ fn negotiate_single_candidate<'a>(
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-    caller: (&mut GenerationContext<'_>, usize),
+    caller: (&mut GenerationContext, usize),
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let Some(backend) = descriptor(manifest, candidate) else {
         return Ok(SettlementDisposition::InvalidRequest {
@@ -1622,7 +1635,7 @@ fn negotiate_kani<'a>(
     kani_input: Option<&'a KaniRequestInput>,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let kani_form = match kani_input {

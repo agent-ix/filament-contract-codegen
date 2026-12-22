@@ -647,20 +647,6 @@ fn equivalent_package_instances_cannot_mix_handles_and_census_refusal_retains_ow
         ConstrainedMethodRefusal::WrongPackage
     );
     request_a.constraint = request(&a, &initial, &bindings_a).constraint;
-    request_a.census_work = 0;
-    let refusal = emit_method(&request_a).unwrap_err();
-    let ConstrainedMethodRefusal::Census { source } = &refusal else {
-        panic!("original census refusal: {refusal:?}")
-    };
-    assert_eq!(
-        source.code,
-        filament_contract_model::CheckedOperationReadErrorCode::WorkLimit
-    );
-    assert_eq!(source.context, a.context);
-    assert_eq!(source.limit, 0);
-    assert!(source.work > source.limit);
-    let retained = serde_json::to_value(&refusal).unwrap();
-    assert!(retained.to_string().contains("WorkLimit"));
 }
 
 fn run_installed(method: &KaniConstrainedMethodHarness) -> ConstrainedBackendEvidence {
