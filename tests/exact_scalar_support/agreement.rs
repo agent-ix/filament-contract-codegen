@@ -69,9 +69,9 @@ macro_rules! shared_helpers {
             }
         }
 
-        /// TC-187 integer, decimal and unit-value bounds from one array.
-        pub fn unit_tuple(v: [u64; 4]) -> ValueLimits {
-            limits([v[0], v[1], 0, 0, 0, 0, v[2], v[3]])
+        /// TC-187 integer, decimal, scale, unit-edge and value-occurrence bounds.
+        pub fn unit_tuple(v: [u64; 5]) -> ValueLimits {
+            limits([v[0], v[1], v[2], 0, 0, 0, v[3], v[4]])
         }
 
         /// TC-193 integer-size and value-count bounds.
