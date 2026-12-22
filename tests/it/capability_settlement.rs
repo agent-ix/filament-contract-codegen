@@ -798,6 +798,12 @@ fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
 #[trace("FR-019-AC-26", "FR-019-AC-32")]
 #[test]
 fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let (package, _, _) = crate::kani_obligations::scalar_package();
     let node_id = package
         .resolved_graph()
@@ -810,14 +816,21 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
     let scalar_item = filament_contract_codegen::derive_exact_scalar_items(
         &package,
         std::slice::from_ref(&node_id),
+        &bounds,
+        &storage,
     )
+    .expect("checked graph derives its scalar item")
     .into_iter()
     .next()
     .expect("one source item")
     .expect("integer addition has a checked scalar plan");
-    let generated =
-        filament_contract_codegen::generate_exact_scalar_oracles(&package, &[scalar_item])
-            .expect("checked scalar artifacts render");
+    let generated = filament_contract_codegen::generate_exact_scalar_oracles(
+        &package,
+        &[scalar_item],
+        &bounds,
+        &storage,
+    )
+    .expect("checked scalar artifacts render");
     let claim = match &generated.claim_map.items[0].result {
         filament_contract_codegen::ClaimDisposition::Generated(claim) => claim,
         other => panic!("integer addition plan was not generated: {other:?}"),
@@ -832,6 +845,8 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        &bounds,
+        &storage,
     )
     .expect("admitted graph has structural keys");
     let source_bound = ProofBound::new(
@@ -842,15 +857,15 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
             path: Vec::new(),
         },
         Some(DomainKind::Integer),
-        FiniteBound::integer_range(Integer::from(-1000_i64), Integer::from(1000_i64)).unwrap(),
+        FiniteBound::integer_range(
+            Integer::from(-1000_i64),
+            Integer::from(1000_i64),
+            &bounds,
+            &storage,
+        )
+        .unwrap(),
     )
     .unwrap();
-    let bounds = filament_exact::Bounds::new(
-        fsl_foundation::setting::default_value_limits(),
-        filament_exact::Cancel::new(),
-    );
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let mut request = item(
         RequestedKind::Known(CapabilityKind::ValueValidity),
         Candidates::Set(vec![candidate(BackendKind::Kani.identity())]),
@@ -900,7 +915,13 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
     let make_bound = |seed: u8, kind: DomainKind, path: Vec<u32>, maximum: i64| {
         let finite = match kind {
             DomainKind::Integer => {
-                FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum)).unwrap()
+            FiniteBound::integer_range(
+                Integer::from(0_i64),
+                Integer::from(maximum),
+                &bounds,
+                &storage,
+            )
+            .unwrap()
             }
             DomainKind::Collection | DomainKind::Population => {
                 FiniteBound::cardinality(u64::try_from(maximum).unwrap())
