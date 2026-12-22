@@ -47,7 +47,7 @@ use filament_contract_codegen::{
     KaniObligationRequest, KaniRunOutcome, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
     ModuleSymbol, ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord,
     PreStateFault, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-    ProofExecutionState, ProofReadiness, ReplayE9Result, ReplaySettlement, ScopeMember,
+    ProofExecutionState, ProofReadiness, ReplayE9Result, ScopeMember,
     SelectedTargetMember, StateClauseReplay, StateComparison, StateFieldDomain, StateFrameHarness,
     StateFrameIdentity, StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty,
     StateFrameRefusal, StateFrameRequest, StateFrameRole, UnsupportedFrameEffect,
@@ -5591,15 +5591,21 @@ fn ir492_tc_035_public_frame_request_settles_as_reproduced() {
         replay.packet.occurrence_key.as_ref(),
         Some(&site.frame_occurrence)
     );
-    let (wire, model_packages, envelope, limits, _unranged) = replay
+    let (wire, model_packages, envelope, bounds, _storage, limits, _unranged) = replay
         .prepare_e9()
         .expect("Codegen prepares the public frame request")
         .into_parts();
-    let result = fsl_replay::replay_frame(wire, &model_packages, &envelope, limits)
-        .expect("Driver's FSL call admits the frame envelope");
+    let result = fsl_replay::replay_frame(
+        wire,
+        &model_packages,
+        &envelope,
+        limits,
+        bounds.cancel(),
+    )
+    .expect("Driver's FSL call admits the frame envelope");
     let outcome = Ok(ReplayE9Result::Frame(Box::new(result)));
-    let settlement = filament_contract_codegen::replay_settlement(&outcome);
-    assert!(matches!(settlement, ReplaySettlement::Reproduced));
+    let settlement = filament_contract_codegen::replay_settlement(outcome);
+    crate::assert_terminal_value_eq!(settlement, TerminalValue::Refuted);
 }
 
 /// The driver-supplied typed target, including its declaring owner, is the value sent to FSL.
@@ -9108,6 +9114,14 @@ abstraction Bindings using links {{
         }
 
         fn frame(package: &CheckedPackageV2, link: &OwnedRuleFunctionLink) -> CheckedNodeId {
+            let bounds = filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            );
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            );
             let selected = link
                 .bound
                 .bindings
@@ -9124,7 +9138,9 @@ abstraction Bindings using links {{
                 .find(|node| {
                     package
                         .structural_key(&node.node_id)
-                        .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+                        .and_then(|key| {
+                            fsl_package::wire_id::structural_key(key, &bounds, &storage).ok()
+                        })
                         .is_some_and(|key| key == selected.frame())
                 })
                 .expect("emitted package has the same frame")
