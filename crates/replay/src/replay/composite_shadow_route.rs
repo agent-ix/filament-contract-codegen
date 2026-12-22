@@ -27,8 +27,7 @@ use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::declaration::EqualityOperator;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
 use fsl_replay::{
-    CompositeEvidence, CompositeIdentity, EqualityOutcome, FalsifiedParity,
-    NativeParityObservation, Refinement, VerifiedShadow,
+    EqualityOutcome, FalsifiedParity, NativeParityObservation, Refinement, VerifiedShadow,
 };
 use fsl_replay_base::{
     proof_result::{Certification, InconclusiveCause, ProofBasis, TerminalValue},

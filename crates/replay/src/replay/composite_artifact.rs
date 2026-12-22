@@ -218,22 +218,26 @@ impl AuthenticatedCompositeArtifact {
         {
             return Ok(false);
         }
-        let evidence = CompositeEvidence::Verified(VerifiedShadow {
+        let actual_evidence = CompositeEvidence::Verified(VerifiedShadow {
             success_checks: 0,
             refinement: fsl_replay::Refinement::NotExhausted,
         });
         let actual = CompositeIdentity::new(
             self.request.wire().obligation_identity.clone(),
             self.request.claim(),
-            evidence,
+            actual_evidence,
             &self.bounds,
             &self.storage,
         )
         .map_err(CompositeBuildError::Stopped)?;
+        let expected_evidence = CompositeEvidence::Verified(VerifiedShadow {
+            success_checks: 0,
+            refinement: fsl_replay::Refinement::NotExhausted,
+        });
         let expected = CompositeIdentity::new(
             request.wire().obligation_identity.clone(),
             request.claim(),
-            evidence,
+            expected_evidence,
             request.value_bounds(),
             request.storage_budget(),
         )
