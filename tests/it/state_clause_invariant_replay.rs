@@ -24,7 +24,7 @@ use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
     replay_state_clause, AnchorKind, ClauseName, ClauseSelectionInput, DisagreementCause,
     Identifier, InvocationIdentityCause, ReplayLimits, ReplayRefusal, ReplayRequest,
-    ReplayRequestRefusal, ReplayResult, StateClauseReplayResult, WitnessSettlement,
+    ReplayRequestRefusal, ReplayResult, StateClauseReplayResult, TerminalValue, WitnessSettlement,
 };
 use serde_json::{json, Value};
 
@@ -795,11 +795,11 @@ fn ir492_tc_035_public_invariant_request_settles_success_and_disagreement() {
             assert_verdicts(&through);
         }
         let outcome = Ok(ReplayE9Result::StateClause(Box::new(result)));
-        let settlement = replay_settlement(&outcome);
+        let settlement = replay_settlement(outcome);
         if violating {
-            assert!(matches!(settlement, ReplaySettlement::Reproduced));
+            assert_eq!(settlement, TerminalValue::Refuted);
         } else {
-            assert!(matches!(settlement, ReplaySettlement::Disagreement(_)));
+            assert!(matches!(settlement, TerminalValue::Inconclusive(_)));
         }
     }
 
@@ -1647,6 +1647,7 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
         },
         crate::common::state_frame_identities::roles(),
     )
+    .expect("obligation generation completes")
     .expect("state-frame harnesses generate");
     let error = refuse(
         ordinal_only.clone(),
