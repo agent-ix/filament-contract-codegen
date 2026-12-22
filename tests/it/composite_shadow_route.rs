@@ -56,7 +56,7 @@ fn value_limits() -> filament_exact::ValueLimits {
     }
 }
 
-fn value_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+pub(super) fn value_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
         filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
@@ -600,6 +600,10 @@ fn authenticated_in(
             .checked_copy(&copy_bounds, &copy_storage)
             .expect("bounded copy of the second observed operand"),
     ];
+    let body_request = by
+        .context
+        .request(&fx.node, &fx.occurrence, EqualityOperator::Equal, bounds)
+        .expect("the original checked request independently retains its body");
     let binding = by
         .context
         .retain_generated_artifact(
@@ -611,7 +615,7 @@ fn authenticated_in(
             operands,
         )
         .expect("the original generation backs the claim");
-    let body = binding.body().clone();
+    let body = body_request.preimage();
     let observation = CompositeDriverObservation {
         staged_entries: binding
             .artifacts()
