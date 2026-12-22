@@ -145,30 +145,30 @@ fn reader_refusal_projection_preserves_every_public_field() {
     assert_eq!(wire["code"], "contract_package_read_refused");
     let fields = &wire["cause"]["refusal"];
     assert_eq!(fields["code"], serde_json::to_value(refusal.code).unwrap());
-    assert_eq!(fields["loci"], serde_json::to_value(refusal.loci).unwrap());
+    assert_eq!(fields["loci"], serde_json::to_value(&refusal.loci).unwrap());
     assert_eq!(
         fields["cause"],
-        serde_json::to_value(refusal.cause).unwrap()
+        serde_json::to_value(&refusal.cause).unwrap()
     );
     assert_eq!(
         fields["locus"],
-        serde_json::to_value(refusal.locus).unwrap()
+        serde_json::to_value(&refusal.locus).unwrap()
     );
     assert_eq!(
         fields["contract_version"],
-        serde_json::to_value(refusal.contract_version).unwrap()
+        serde_json::to_value(&refusal.contract_version).unwrap()
     );
     assert_eq!(
         fields["document_pointer"],
-        serde_json::to_value(refusal.document_pointer).unwrap()
+        serde_json::to_value(&refusal.document_pointer).unwrap()
     );
     assert_eq!(
         fields["extension_detail"],
-        serde_json::to_value(refusal.extension_detail).unwrap()
+        serde_json::to_value(&refusal.extension_detail).unwrap()
     );
     assert_eq!(
         fields["protocol_detail"],
-        serde_json::to_value(refusal.protocol_detail).unwrap()
+        serde_json::to_value(&refusal.protocol_detail).unwrap()
     );
     assert!(fields.get("path").is_none());
     assert!(fields.get("expected").is_none());
