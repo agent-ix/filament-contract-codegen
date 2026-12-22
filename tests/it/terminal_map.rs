@@ -976,7 +976,7 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
         },
     ];
     for defect in defects {
-        assert!(matches!(map_settled(defect), TerminalValue::Failed));
+        assert!(matches!(map_settled(&defect), TerminalValue::Failed));
     }
 
     // The FSL refusals, read as the frame path reads them: by their own code, never `Failed`,
