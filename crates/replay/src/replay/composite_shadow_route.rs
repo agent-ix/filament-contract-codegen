@@ -73,8 +73,6 @@ pub struct ShadowClaim<'a> {
     pub occurrence: &'a CheckedOccurrence,
     /// The claimed operation.
     pub operator: EqualityOperator,
-    /// The work ceiling of the owning operand projection.
-    pub work_limit: u64,
 }
 
 /// One executed run of the claim's shadow harness, with the refinement evidence of the same
@@ -481,20 +479,16 @@ fn claim_request(
     claim: &ShadowClaim<'_>,
     bounds: &[ProofBound],
 ) -> Result<OriginalCompositeEqRequest, CompositeShadowError> {
-    let packet = claim.context.parity_packet(
-        claim.node,
-        claim.occurrence,
-        claim.operator,
-        bounds,
-        claim.work_limit,
-    )?;
+    let packet =
+        claim
+            .context
+            .parity_packet(claim.node, claim.occurrence, claim.operator, bounds)?;
     Ok(claim.context.request_from_packet(
         packet,
         claim.node,
         claim.occurrence,
         claim.operator,
         bounds,
-        claim.work_limit,
     )?)
 }
 
@@ -557,7 +551,7 @@ fn falsified_entry(
     if tie(&artifact_claim) != tie(request.claim()) || artifact.operands() != &operands {
         return Err(CompositeShadowError::ArtifactMismatch);
     }
-    artifact.check_sent_context(request.wire(), request.replay_limits(), output_owner)?;
+    artifact.check_sent_context(request.wire(), request.replay_limits())?;
     let native = driver
         .native
         .clone()

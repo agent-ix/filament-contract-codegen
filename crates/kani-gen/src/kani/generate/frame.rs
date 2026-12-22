@@ -247,7 +247,13 @@ pub fn generate_state_frame_obligations(
     prepared.condition.as_ref().map_err(Clone::clone)?;
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
     first_refusal(&prepared, &fields)?;
-    let implementation = frame_implementation(request, &prepared, &fields)?;
+    let implementation = frame_implementation(
+        request,
+        &prepared,
+        &fields,
+        context.bounds(),
+        context.storage(),
+    )?;
     require_renderable_invariants(context, request, &prepared)?;
     let StateFrameRoleIdentities { contract, frame } = identities;
     let frame = frame_harness(request, &prepared, &fields, &implementation, &frame)?;
@@ -342,7 +348,13 @@ pub fn generate_state_frame_role(
     obligation: &ObligationIdentity,
 ) -> Result<StateFrameHarness, StateFrameRefusal> {
     let prepared = prepare(request)?;
-    let plan = plan_state_frame_role(request, role, &prepared)?;
+    let plan = plan_state_frame_role(
+        request,
+        role,
+        &prepared,
+        context.bounds(),
+        context.storage(),
+    )?;
     require_renderable_invariants(context, request, &prepared)?;
     render_role(request, obligation, plan)
 }
@@ -411,7 +423,14 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(fields) => fields,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields);
+    let plan = plan_prepared_state_frame_role(
+        request,
+        role,
+        &prepared,
+        &fields,
+        context.bounds(),
+        context.storage(),
+    );
     context
         .poll_cancellation(index, "plan Kani state frame")
         .map_err(KaniObligationError::Stopped)?;
@@ -518,9 +537,11 @@ fn require_renderable_invariants(
 pub fn classify_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<(), StateFrameRefusal> {
     let prepared = prepare(request)?;
-    plan_state_frame_role(request, role, &prepared).map(drop)
+    plan_state_frame_role(request, role, &prepared, bounds, storage).map(drop)
 }
 
 struct StateFramePlan {
@@ -536,10 +557,12 @@ fn plan_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     prepared: &Prepared<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     prepared.validate_role(role)?;
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
-    plan_prepared_state_frame_role(request, role, prepared, &fields)
+    plan_prepared_state_frame_role(request, role, prepared, &fields, bounds, storage)
 }
 
 fn plan_prepared_state_frame_role(
@@ -547,6 +570,8 @@ fn plan_prepared_state_frame_role(
     role: StateFrameRole,
     prepared: &Prepared<'_>,
     fields: &[ModelStateField],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     match role {
         StateFrameRole::Contract => {
@@ -564,7 +589,7 @@ fn plan_prepared_state_frame_role(
                     left_is_pre: condition.left == Side::Pre,
                 },
                 module: format!("post_{}", short(request.package, request.clause)?),
-                implementation: frame_implementation(request, prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields, bounds, storage)?,
             })
         }
         StateFrameRole::Frame => {
@@ -587,7 +612,7 @@ fn plan_prepared_state_frame_role(
                     short(request.package, &prepared.shape.scope.anchor)?,
                     short(request.package, request.clause)?
                 ),
-                implementation: frame_implementation(request, prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields, bounds, storage)?,
             })
         }
     }
@@ -1410,6 +1435,8 @@ fn frame_implementation(
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
     fields: &[ModelStateField],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<FrameImplementation, StateFrameRefusal> {
     let object = &prepared.shape.scope.object;
     let mut facts = RangeFacts::default();
@@ -1422,9 +1449,9 @@ fn frame_implementation(
     }
     let resolved = request
         .link
-        .resolve_for_clause(request.package, request.clause, &facts)
+        .resolve_for_clause(request.package, request.clause, &facts, bounds, storage)
         .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
-    check_receiver_object(request.package, object, &resolved)
+    check_receiver_object(request.package, object, &resolved, bounds, storage)
         .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
     let refuse = |code, name| StateFrameRefusal::RuleFunction {
         source: link_error(code, name),

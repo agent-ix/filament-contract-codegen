@@ -24,7 +24,7 @@ use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::declaration::EqualityOperator;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::bound::ProofBound;
-use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
+use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::QualifiedName;
 use fsl_replay::{
     compile_admitted, decode_replay_request, parity_obligation, settle_verified_shadow,
@@ -57,24 +57,6 @@ use super::{
 };
 
 const PARITY_PRODUCER: &str = "filament-contract-codegen";
-
-/// A context comparison refused either by its charged owner or by the bounded nesting guard.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ContextComparisonRefusal {
-    /// The caller-owned output admission refused comparison work.
-    Admission(OutputAdmissionFailure),
-    /// A caller-owned nested value exceeded the bounded comparison depth.
-    NestingLimit {
-        /// The maximum number of nested values accepted by the comparison walker.
-        maximum: usize,
-    },
-}
-
-impl From<OutputAdmissionFailure> for ContextComparisonRefusal {
-    fn from(cause: OutputAdmissionFailure) -> Self {
-        Self::Admission(cause)
-    }
-}
 
 /// A pre-invocation construction refusal. No FSL report or terminal value exists on this path.
 #[derive(Debug)]
@@ -139,8 +121,6 @@ pub enum CompositeBuildError {
     PacketMismatch(CompositePacketMember),
     /// A genuine FSL report did not bind to the request actually sent.
     Report(CompositeReportError),
-    /// Owner-funded comparison of actual facade context was refused.
-    ContextFunding(ContextComparisonRefusal),
 }
 
 /// The checked parity claim member that did not match an independently supplied packet.
@@ -158,8 +138,8 @@ pub enum CompositePacketMember {
     SourceDigests,
     /// The packet's profile selections differ from the request context.
     Profiles,
-    /// The packet's accounting limits differ from the checked claim context.
-    Limits,
+    /// The packet's value limits differ from the checked claim context.
+    ValueLimits,
     /// The packet's declared domains differ from the checked claim context.
     Domains,
     /// The packet names a different claim producer.
@@ -230,9 +210,6 @@ impl fmt::Display for CompositeBuildError {
                 )
             }
             Self::Report(cause) => cause.fmt(f),
-            Self::ContextFunding(cause) => {
-                write!(f, "original context comparison funding refused: {cause:?}")
-            }
         }
     }
 }
@@ -303,8 +280,7 @@ impl OriginalCompositeEqContext {
     /// body and occurrence membership at invocation, returning a binding-checked refusal report.
     /// Projection and identity refusals precede recompilation: public FSL stage-limit decoding
     /// requires the genuine parity request, so this boundary authenticates context after projection.
-    /// The supplied work ceiling
-    /// bounds the IR operand projection. A requested operator absent from the original node,
+    /// The request's shared bounds and storage owners bound the IR operand projection. A requested operator absent from the original node,
     /// unsupported operations and inline operands refuse.
     ///
     /// # Errors
@@ -318,12 +294,16 @@ impl OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<SelectedParityClaim, CompositeBuildError> {
         let operands = self
             .context
             .original
-            .composite_application_operands(node, occurrence, work_limit)
+            .composite_application_operands(
+                node,
+                occurrence,
+                &self.context.inputs.bounds,
+                &self.context.inputs.storage,
+            )
             .map_err(|cause| CompositeBuildError::Operands(Box::new(cause)))?;
         let actual = match operands.operator {
             CheckedCompositeOperator::Eq => EqualityOperator::Equal,
@@ -377,7 +357,7 @@ impl OriginalCompositeEqContext {
                 .filter(|bound| matches!(bound.domain(), DomainKey::Node { .. }))
                 .cloned()
                 .collect(),
-            limits: self.context.inputs.accounting_limits,
+            limits: *self.context.inputs.bounds.limits(),
         };
         Ok(SelectedParityClaim {
             operands,
@@ -398,10 +378,8 @@ impl OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<WitnessPacket<NoPayload>, CompositeBuildError> {
-        let selected =
-            self.selected_claim(node, occurrence, operator, harness_bounds, work_limit)?;
+        let selected = self.selected_claim(node, occurrence, operator, harness_bounds)?;
         Ok(WitnessPacket {
             obligation_identity: Some(selected.obligation),
             occurrence_key: Some(OccurrenceKey::new(
@@ -411,7 +389,7 @@ impl OriginalCompositeEqContext {
             clause_node: Some(selected.preimage.node),
             replay_target: ReplayTargetMembers::function(self.context.selection.clone()),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(self.context.inputs.accounting_limits),
+            run_limits: Some(*self.context.inputs.bounds.limits()),
             declared_domains: Some(self.context.inputs.declared_domains.clone()),
             backend: Some(PARITY_PRODUCER.to_owned()),
             trace_position: Some(None),
@@ -432,10 +410,8 @@ impl OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<OriginalCompositeEqRequest, CompositeBuildError> {
-        let selected =
-            self.selected_claim(node, occurrence, operator, harness_bounds, work_limit)?;
+        let selected = self.selected_claim(node, occurrence, operator, harness_bounds)?;
         let envelope = WitnessEnvelope::reconstruct(packet, self.context.inputs.replay_limits)
             .map_err(|cause| CompositeBuildError::PacketAdmission(Box::new(cause)))?;
         if envelope.replay_target() != &ReplayTarget::function(self.context.selection.clone(), None)
@@ -464,9 +440,9 @@ impl OriginalCompositeEqContext {
                 CompositePacketMember::Profiles,
             ));
         }
-        if envelope.run_limits() != self.context.inputs.accounting_limits {
+        if envelope.run_limits() != *self.context.inputs.bounds.limits() {
             return Err(CompositeBuildError::PacketMismatch(
-                CompositePacketMember::Limits,
+                CompositePacketMember::ValueLimits,
             ));
         }
         if envelope.declared_domains() != self.context.inputs.declared_domains.as_slice() {

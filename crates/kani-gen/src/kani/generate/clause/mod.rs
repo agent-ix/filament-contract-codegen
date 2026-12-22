@@ -513,7 +513,7 @@ fn lower_with_census<'a>(
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
     };
-    match unsupported_checked_clause_operator(view, clause, kind) {
+    match unsupported_checked_clause_operator(view, clause, kind, bounds, storage) {
         Some(ClauseRefusal::Operator {
             operation_identity,
             node: operator_node_id,
@@ -562,6 +562,7 @@ fn lower_with_census<'a>(
             }
             .into());
         }
+        Some(ClauseRefusal::Stopped(stop)) => return Err(ClauseLoweringError::Stopped(stop)),
         Some(ClauseRefusal::RequiresBound(unbounded_type)) => {
             return Err(ClauseLoweringError::RequiresBound(unbounded_type));
         }
@@ -655,16 +656,6 @@ fn lower_with_census<'a>(
             crate::oracle::clause::V2ClauseError::Stopped(stop) => {
                 ClauseLoweringError::Stopped(stop)
             }
-            crate::oracle::clause::V2ClauseError::Refused(
-                crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
-                    function_name,
-                    ..
-                },
-            ) => UnsupportedObligation::V2ClauseFunctionNotSupported {
-                node_id: clause.clone(),
-                function_name,
-                reason: V2ClauseFunctionRefusalReason::Recursive,
-            },
             _ => refusal(),
         },
     )?;
@@ -2116,6 +2107,7 @@ enum ClauseRefusal {
         function_name: String,
         reason: V2ClauseFunctionRefusalReason,
     },
+    Stopped(filament_exact::Stop),
 }
 
 struct FunctionTarget<'a> {
@@ -2126,6 +2118,7 @@ struct FunctionTarget<'a> {
     body: CheckedNodeId,
     parameters: Vec<CheckedNodeId>,
     recursion: Option<crate::core::ir::clause::FunctionRecursion>,
+    _callable_read: filament_contract_model::CheckedCallableBoundedRead,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2283,6 +2276,8 @@ fn unsupported_checked_clause_operator(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
     kind: ObligationKind,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Option<ClauseRefusal> {
     let [declared, _, condition] = application(
         view.package().term(clause)?,
@@ -2310,7 +2305,7 @@ fn unsupported_checked_clause_operator(
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    unsupported_condition_operator(view, condition, None, &parameters, false)
+    unsupported_condition_operator(view, condition, None, &parameters, false, bounds, storage)
 }
 
 /// True for an admitted tuple-position projection of an Option payload whose declaration is
@@ -2503,6 +2498,8 @@ fn unsupported_condition_operator<'a>(
     node: Option<&CheckedNodeId>,
     parameters: &[CheckedNodeId],
     value_clause: bool,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Option<ClauseRefusal> {
     struct Pending<'a> {
         package: &'a CheckedPackageV2,
@@ -2692,14 +2689,11 @@ fn unsupported_condition_operator<'a>(
                         &current.package_identity,
                         view.package().name(),
                         arguments,
+                        bounds,
+                        storage,
                     ) {
                         Ok(target) => target,
-                        Err((function_name, reason)) => {
-                            return Some(ClauseRefusal::Function {
-                                function_name,
-                                reason,
-                            });
-                        }
+                        Err(refusal) => return Some(refusal),
                     };
                     let function_identity = (target.package_id.clone(), target.node_id.clone());
                     if target.recursion.is_some() {
@@ -2917,6 +2911,8 @@ fn option_refusal(
 fn function_call_refusal(
     view: &ClauseGraphView<'_>,
     arguments: &[CheckedTerm],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Option<ClauseRefusal> {
     resolve_function_target(
         view,
@@ -2924,12 +2920,10 @@ fn function_call_refusal(
         view.package().name(),
         view.package().name(),
         arguments,
+        bounds,
+        storage,
     )
     .err()
-    .map(|refusal| ClauseRefusal::Function {
-        function_name: refusal.0,
-        reason: refusal.1,
-    })
 }
 
 fn require_evaluable_function(
@@ -2942,6 +2936,33 @@ fn require_evaluable_function(
     ))
 }
 
+fn function_refusal(function_name: String, reason: V2ClauseFunctionRefusalReason) -> ClauseRefusal {
+    ClauseRefusal::Function {
+        function_name,
+        reason,
+    }
+}
+
+fn read_callable_bounded(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+    function_name: &str,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<filament_contract_model::CheckedCallableBoundedRead, ClauseRefusal> {
+    package
+        .source_callable_bounded(node, bounds, storage)
+        .map_err(|error| match error {
+            filament_contract_model::CheckedCallableBoundedError::Stopped(stop) => {
+                ClauseRefusal::Stopped(stop)
+            }
+            filament_contract_model::CheckedCallableBoundedError::Refused(_) => function_refusal(
+                function_name.to_owned(),
+                V2ClauseFunctionRefusalReason::CallNotEvaluable,
+            ),
+        })
+}
+
 #[implements("FR-015-AC-190")]
 fn resolve_function_target<'a>(
     view: &ClauseGraphView<'a>,
@@ -2949,7 +2970,9 @@ fn resolve_function_target<'a>(
     caller_package_id: &str,
     root_package_id: &str,
     arguments: &[CheckedTerm],
-) -> Result<FunctionTarget<'a>, (String, V2ClauseFunctionRefusalReason)> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<FunctionTarget<'a>, ClauseRefusal> {
     let target_name = |node: &CheckedNodeId| {
         node.path
             .iter()
@@ -2963,7 +2986,7 @@ fn resolve_function_target<'a>(
             .unwrap_or_else(|| format!("{}#{}", node.package, node.ordinal))
     };
     let callee = arguments.first().ok_or_else(|| {
-        (
+        function_refusal(
             "<missing-callee>".to_owned(),
             V2ClauseFunctionRefusalReason::TargetNotAdmitted,
         )
@@ -2972,7 +2995,7 @@ fn resolve_function_target<'a>(
         CheckedTerm::Reference { target } => (caller, caller_package_id.to_owned(), target),
         CheckedTerm::DependencyReference { package, node } => {
             let dependency = view.dependency(caller, package).ok_or_else(|| {
-                (
+                function_refusal(
                     target_name(node),
                     V2ClauseFunctionRefusalReason::DependencyNotSelected,
                 )
@@ -2980,14 +3003,14 @@ fn resolve_function_target<'a>(
             (dependency, package.to_string(), node)
         }
         _ => {
-            return Err((
+            return Err(function_refusal(
                 "<invalid-callee>".to_owned(),
                 V2ClauseFunctionRefusalReason::TargetNotAdmitted,
             ));
         }
     };
     let function_node = view.node_in_exact(package, node_id).ok_or_else(|| {
-        (
+        function_refusal(
             target_name(node_id),
             V2ClauseFunctionRefusalReason::TargetNotAdmitted,
         )
@@ -3004,24 +3027,21 @@ fn resolve_function_target<'a>(
                 .join("::")
         })
         .unwrap_or_else(|| target_name(node_id));
+    let callable_read = read_callable_bounded(package, node_id, &function_name, bounds, storage)?;
+    let callable =
+        require_evaluable_function(function_name.clone(), callable_read.callable().cloned())
+            .map_err(|(name, reason)| function_refusal(name, reason))?;
     let recursion =
         match view.kind_in_exact(package, node_id) {
             Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
                 if function_node.recursion_group.is_some() =>
             {
                 if package_id != root_package_id {
-                    return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+                    return Err(function_refusal(
+                        function_name,
+                        V2ClauseFunctionRefusalReason::Recursive,
+                    ));
                 }
-                let callable = package
-                    .source_callable(node_id, MAX_CONDITION_TERMS as u64)
-                    .ok()
-                    .and_then(|read| read.callable().cloned())
-                    .ok_or_else(|| {
-                        (
-                            function_name.clone(),
-                            V2ClauseFunctionRefusalReason::CallNotEvaluable,
-                        )
-                    })?;
                 Some(
                     crate::core::ir::clause::function_recursion_measure(
                         package,
@@ -3030,7 +3050,7 @@ fn resolve_function_target<'a>(
                         &callable.parameters,
                     )
                     .ok_or_else(|| {
-                        (
+                        function_refusal(
                             function_name.clone(),
                             V2ClauseFunctionRefusalReason::Recursive,
                         )
@@ -3041,10 +3061,13 @@ fn resolve_function_target<'a>(
                 FunctionForm::PureFunction | FunctionForm::Predicate,
             )) if function_node.recursion_group.is_none() => None,
             Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)) => {
-                return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+                return Err(function_refusal(
+                    function_name,
+                    V2ClauseFunctionRefusalReason::Recursive,
+                ));
             }
             _ => {
-                return Err((
+                return Err(function_refusal(
                     function_name,
                     V2ClauseFunctionRefusalReason::TargetNotAdmitted,
                 ));
@@ -3056,13 +3079,11 @@ fn resolve_function_target<'a>(
             .checked_add(1)
             .is_none_or(|bound| bound > crate::kani::generate::outcome::MAX_OBLIGATION_UNWIND)
     }) {
-        return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+        return Err(function_refusal(
+            function_name,
+            V2ClauseFunctionRefusalReason::Recursive,
+        ));
     }
-    let callable = package
-        .source_callable(node_id, MAX_CONDITION_TERMS as u64)
-        .ok()
-        .and_then(|read| read.callable().cloned());
-    let callable = require_evaluable_function(function_name.clone(), callable)?;
     Ok(FunctionTarget {
         package,
         package_id,
@@ -3071,6 +3092,7 @@ fn resolve_function_target<'a>(
         body: callable.body,
         parameters: callable.parameters,
         recursion,
+        _callable_read: callable_read,
     })
 }
 
@@ -3214,9 +3236,15 @@ mod function_call_refusal_tests {
             package: "test:function-library".into(),
             node,
         }];
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
 
         assert!(matches!(
-            function_call_refusal(&view, &arguments),
+            function_call_refusal(&view, &arguments, &bounds, &storage),
             Some(ClauseRefusal::Function {
                 function_name,
                 reason: V2ClauseFunctionRefusalReason::DependencyNotSelected,
@@ -3248,10 +3276,18 @@ mod function_call_refusal_tests {
                 })
             })
             .expect("the checked recursive declaration");
-        let callable = package
-            .source_callable(&function.node_id, MAX_CONDITION_TERMS as u64)
-            .ok()
-            .and_then(|read| read.callable().cloned())
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let callable_read = package
+            .source_callable_bounded(&function.node_id, &bounds, &storage)
+            .expect("the source-owned recursive callable stays within the explicit owners");
+        let callable = callable_read
+            .callable()
+            .cloned()
             .expect("the source-owned recursive function");
         let recursion = crate::core::ir::clause::function_recursion_measure(
             &package,
@@ -3589,16 +3625,6 @@ impl LoweredV2Clause {
                         crate::oracle::clause::V2ClauseError::Stopped(stop) => {
                             ClauseLoweringError::Stopped(stop)
                         }
-                        crate::oracle::clause::V2ClauseError::Refused(
-                            crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
-                                function_name,
-                                ..
-                            },
-                        ) => UnsupportedObligation::V2ClauseFunctionNotSupported {
-                            node_id: self.node_id.clone(),
-                            function_name,
-                            reason: V2ClauseFunctionRefusalReason::Recursive,
-                        },
                         crate::oracle::clause::V2ClauseError::Refused(refusal) => {
                             UnsupportedObligation::NativeV2ClauseCapability { refusal }
                         }

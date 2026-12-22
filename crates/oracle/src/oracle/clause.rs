@@ -131,17 +131,6 @@ pub enum V2ClauseRefusal {
     NotClause,
     /// Source rendering exceeded a finite ceiling or failed internally.
     Render,
-    /// Bounded recursive expansion exceeded the finite clause-plan ceiling.
-    FunctionRecursionLimit {
-        /// Exact selected function package identity.
-        function_package_id: String,
-        /// Exact checked function declaration.
-        function_node_id: CheckedNodeId,
-        /// Checked function name for the typed refusal.
-        function_name: String,
-        /// Maximum admitted expansion work.
-        limit: usize,
-    },
     /// A source operation cannot retain its complete population in the native kernel.
     NativeCapability {
         /// Authentic checked clause.
@@ -164,6 +153,35 @@ pub enum V2ClauseError {
     Refused(V2ClauseRefusal),
     /// The caller-owned execution bounds stopped checked callable resolution.
     Stopped(filament_exact::Stop),
+}
+
+pub(crate) struct BoundedClauseGraphView<'a> {
+    view: ClauseGraphView<'a>,
+    _storage: filament_exact::StorageLease,
+}
+
+impl<'a> BoundedClauseGraphView<'a> {
+    pub(crate) fn view(&self) -> &ClauseGraphView<'a> {
+        &self.view
+    }
+}
+
+pub(crate) fn bounded_clause_graph_view<'a>(
+    package: &'a CheckedPackageV2,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<BoundedClauseGraphView<'a>, filament_exact::Stop> {
+    bounds.poll()?;
+    let entry_bytes =
+        std::mem::size_of::<(&CheckedNodeId, filament_contract_model::CheckedNodeKind)>() as u128
+            + std::mem::size_of::<usize>() as u128 * 4;
+    let bytes = (package.resolved_graph().nodes.len() as u128).saturating_mul(entry_bytes);
+    let storage_lease = storage.reserve(u64::try_from(bytes).unwrap_or(u64::MAX))?;
+    let view = ClauseGraphView::try_new(package, || bounds.poll())?;
+    Ok(BoundedClauseGraphView {
+        view,
+        _storage: storage_lease,
+    })
 }
 
 impl From<V2ClauseRefusal> for V2ClauseError {
@@ -191,8 +209,9 @@ pub fn derive_v2_clause_descriptor(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<V2ClauseDescriptor, V2ClauseError> {
-    let nodes = ClauseGraphView::new(package);
-    derive_v2_clause_descriptor_with_view(node_id, &nodes, bounds, storage)
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    derive_v2_clause_descriptor_with_view(node_id, nodes.view(), bounds, storage)
 }
 
 pub fn derive_v2_clause_descriptor_with_view(
@@ -221,7 +240,9 @@ pub fn derive_v2_clause_operation_widths(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<(String, Option<u32>)>, V2ClauseError> {
-    clause_operation_widths(node_id, &ClauseGraphView::new(package), bounds, storage)
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    clause_operation_widths(node_id, nodes.view(), bounds, storage)
 }
 
 /// The propagated width and divisor shape of each clause operation, in descriptor order.
@@ -233,7 +254,9 @@ pub fn derive_v2_clause_operation_features(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseError> {
-    clause_operation_features(node_id, &ClauseGraphView::new(package), bounds, storage)
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    clause_operation_features(node_id, nodes.view(), bounds, storage)
 }
 
 /// The smallest bit count `n` such that every value of `[lower, upper]` is representable in `n`
@@ -478,14 +501,16 @@ fn plan_clause(
 ) -> Result<PreparedClause, V2ClauseError> {
     let clause = nodes.node(node_id).ok_or(V2ClauseRefusal::NotClause)?;
     if &*clause.node_tag != "state" || &*clause.semantic_form != "state_clause" {
-        return Err(V2ClauseRefusal::NotClause);
+        return Err(V2ClauseRefusal::NotClause.into());
     }
     let condition = read_clause(node_id, nodes, bounds, storage)
         .map_err(V2ClauseError::Stopped)?
         .ok_or(V2ClauseRefusal::UnsupportedCondition)?;
     plan_condition(node_id, condition).map_err(|refusal| match refusal {
-        V2ClauseRefusal::OperatorNotSupported { .. } => V2ClauseRefusal::UnsupportedCondition,
-        other => other,
+        V2ClauseRefusal::OperatorNotSupported { .. } => {
+            V2ClauseError::Refused(V2ClauseRefusal::UnsupportedCondition)
+        }
+        other => V2ClauseError::Refused(other),
     })
 }
 
@@ -590,8 +615,9 @@ pub fn generate_v2_clause_oracle(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<V2ClauseOracle, V2ClauseError> {
-    let nodes = ClauseGraphView::new(package);
-    generate_v2_clause_oracle_with_view(node_id, &nodes, bounds, storage)
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    generate_v2_clause_oracle_with_view(node_id, nodes.view(), bounds, storage)
 }
 
 /// Select kernel-admitted native integers for every supported intermediate.
@@ -604,8 +630,9 @@ pub fn generate_v2_clause_native_oracle(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<V2ClauseOracle, V2ClauseError> {
-    let nodes = ClauseGraphView::new(package);
-    generate_v2_clause_native_oracle_with_view(node_id, &nodes, bounds, storage)
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    generate_v2_clause_native_oracle_with_view(node_id, nodes.view(), bounds, storage)
 }
 
 pub fn generate_v2_clause_native_oracle_with_view(
@@ -973,6 +1000,8 @@ struct Step {
     scope: Vec<ScopedBinder>,
 }
 
+const MAX_CLAUSE_PLAN_STEPS: usize = 4096;
+
 fn lower(
     term: &ClauseTerm,
     names: &BTreeMap<ClauseInput, String>,
@@ -994,34 +1023,17 @@ struct FunctionDefinition {
     function_name: String,
 }
 
-#[derive(Clone)]
-struct RecursionOwner {
-    package_id: String,
-    node_id: CheckedNodeId,
-    function_name: String,
-}
-
 #[implements("FR-015-AC-190")]
 fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRefusal> {
     fn visit(
         term: &ClauseTerm,
         definitions: &mut BTreeMap<(String, CheckedNodeId), FunctionDefinition>,
         depth: u32,
-        work: &mut usize,
-        owner: Option<&RecursionOwner>,
+        expanded_nodes: &mut usize,
     ) -> Result<ClauseTerm, V2ClauseRefusal> {
-        *work = work.saturating_add(1);
-        if *work > 4096 {
-            return Err(
-                owner.map_or(V2ClauseRefusal::UnsupportedCondition, |owner| {
-                    V2ClauseRefusal::FunctionRecursionLimit {
-                        function_package_id: owner.package_id.clone(),
-                        function_node_id: owner.node_id.clone(),
-                        function_name: owner.function_name.clone(),
-                        limit: 4096,
-                    }
-                }),
-            );
+        *expanded_nodes = (*expanded_nodes).saturating_add(1);
+        if *expanded_nodes > MAX_CLAUSE_PLAN_STEPS {
+            return Err(V2ClauseRefusal::UnsupportedCondition);
         }
         Ok(match term {
             ClauseTerm::FunctionCall {
@@ -1038,7 +1050,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
             } => {
                 let arguments = arguments
                     .iter()
-                    .map(|argument| visit(argument, definitions, depth, work, owner))
+                    .map(|argument| visit(argument, definitions, depth, expanded_nodes))
                     .collect::<Result<Vec<_>, _>>()?;
                 let key = (function_package_id.clone(), function_node_id.clone());
                 if let Some(body) = body {
@@ -1055,11 +1067,6 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                             function_name: function_name.clone(),
                         },
                     );
-                    let recursion_owner = RecursionOwner {
-                        package_id: function_package_id.clone(),
-                        node_id: function_node_id.clone(),
-                        function_name: function_name.clone(),
-                    };
                     ClauseTerm::FunctionCall {
                         call_node_id: None,
                         function_node_id: function_node_id.clone(),
@@ -1069,13 +1076,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                         parameters: parameters.clone(),
                         result_boolean: *result_boolean,
                         return_bound: *return_bound,
-                        body: Some(Box::new(visit(
-                            body,
-                            definitions,
-                            0,
-                            work,
-                            Some(&recursion_owner),
-                        )?)),
+                        body: Some(Box::new(visit(body, definitions, 0, expanded_nodes)?)),
                         recursion: Some(*recursion),
                         arguments,
                     }
@@ -1103,7 +1104,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                             .map(|((name, _, _, _), argument)| (name.as_str(), argument))
                             .collect::<BTreeMap<_, _>>();
                         let body = substitute_function_parameters(&definition.body, &substitutions);
-                        visit(&body, definitions, depth + 1, work, owner)?
+                        visit(&body, definitions, depth + 1, expanded_nodes)?
                     }
                 }
             }
@@ -1130,12 +1131,12 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 return_bound: *return_bound,
                 body: body
                     .as_ref()
-                    .map(|body| visit(body, definitions, depth, work, owner).map(Box::new))
+                    .map(|body| visit(body, definitions, depth, expanded_nodes).map(Box::new))
                     .transpose()?,
                 recursion: *recursion,
                 arguments: arguments
                     .iter()
-                    .map(|argument| visit(argument, definitions, depth, work, owner))
+                    .map(|argument| visit(argument, definitions, depth, expanded_nodes))
                     .collect::<Result<Vec<_>, _>>()?,
             },
             ClauseTerm::Operation {
@@ -1146,7 +1147,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 identity: identity.clone(),
                 arguments: arguments
                     .iter()
-                    .map(|child| visit(child, definitions, depth, work, owner))
+                    .map(|child| visit(child, definitions, depth, expanded_nodes))
                     .collect::<Result<_, _>>()?,
                 result_bound: *result_bound,
             },
@@ -1157,8 +1158,8 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 result_bound,
             } => ClauseTerm::IntegerDivision {
                 profile: *profile,
-                dividend: Box::new(visit(dividend, definitions, depth, work, owner)?),
-                divisor: Box::new(visit(divisor, definitions, depth, work, owner)?),
+                dividend: Box::new(visit(dividend, definitions, depth, expanded_nodes)?),
+                divisor: Box::new(visit(divisor, definitions, depth, expanded_nodes)?),
                 result_bound: *result_bound,
             },
             ClauseTerm::Let {
@@ -1167,17 +1168,17 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 body,
             } => ClauseTerm::Let {
                 binder: *binder,
-                value: Box::new(visit(value, definitions, depth, work, owner)?),
-                body: Box::new(visit(body, definitions, depth, work, owner)?),
+                value: Box::new(visit(value, definitions, depth, expanded_nodes)?),
+                body: Box::new(visit(body, definitions, depth, expanded_nodes)?),
             },
             ClauseTerm::If {
                 condition,
                 then,
                 other,
             } => ClauseTerm::If {
-                condition: Box::new(visit(condition, definitions, depth, work, owner)?),
-                then: Box::new(visit(then, definitions, depth, work, owner)?),
-                other: Box::new(visit(other, definitions, depth, work, owner)?),
+                condition: Box::new(visit(condition, definitions, depth, expanded_nodes)?),
+                then: Box::new(visit(then, definitions, depth, expanded_nodes)?),
+                other: Box::new(visit(other, definitions, depth, expanded_nodes)?),
             },
             ClauseTerm::Case {
                 scrutinee,
@@ -1191,7 +1192,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                     .map(|arm| {
                         Ok(crate::core::ir::clause::ClauseCaseArm {
                             binders: arm.binders.clone(),
-                            body: visit(&arm.body, definitions, depth, work, owner)?,
+                            body: visit(&arm.body, definitions, depth, expanded_nodes)?,
                         })
                     })
                     .collect::<Result<_, _>>()?,
@@ -1204,8 +1205,8 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
             ClauseTerm::RecursionBound { .. } => term.clone(),
         })
     }
-    let mut work = 0;
-    visit(term, &mut BTreeMap::new(), 0, &mut work, None)
+    let mut expanded_nodes = 0;
+    visit(term, &mut BTreeMap::new(), 0, &mut expanded_nodes)
 }
 
 #[implements("FR-015-AC-182")]
@@ -1215,7 +1216,7 @@ fn lower_in(
     plan: &mut Vec<Step>,
     scope: &[ScopedBinder],
 ) -> Result<usize, V2ClauseRefusal> {
-    if plan.len() >= 4096 {
+    if plan.len() >= MAX_CLAUSE_PLAN_STEPS {
         return Err(V2ClauseRefusal::UnsupportedCondition);
     }
     let kind_of = |plan: &[Step], index: usize| {

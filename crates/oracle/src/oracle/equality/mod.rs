@@ -79,6 +79,7 @@ use crate::core::contract_package::{
     ContractRequestPosition, PackageItem, PackageItems, PackageRequestError,
 };
 #[cfg(test)]
+#[cfg(test)]
 use crate::core::ir::checked_term::reader_context;
 use crate::core::ir::checked_term::{
     aggregate_members, bound_members, literal_count, KeySpelled, Spelled,
@@ -901,8 +902,14 @@ pub fn generate_composite_equality_oracles(
     };
 
     let structural_source_id = |id: &CheckedNodeId| {
-        let key = fsl_package::wire_id::structural_key(id, bounds, storage)
-            .map_err(OracleGenerationError::Stopped)?;
+        let key = fsl_package::wire_id::structural_key(id, bounds, storage).map_err(|error| {
+            match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    OracleGenerationError::Stopped(stop)
+                }
+                _ => OracleGenerationError::InvalidPlanState,
+            }
+        })?;
         source_keys
             .get(&key)
             .map(|id| (*id).clone())
@@ -1446,7 +1453,7 @@ fn check_item<'ctx, Body: GraphBody>(
 
     let mut declaration_keys = closure.node_ids.clone();
     declaration_keys.sort();
-    let exceeded = |_: exact::Stop| OracleGenerationError::ReaderBoundsExceeded;
+    let exceeded = OracleGenerationError::Stopped;
     let copy_type = |value: &ValueType| value.checked_copy(&bounds, &storage).map_err(exceeded);
     let copy_composites = || {
         closure
@@ -1525,7 +1532,7 @@ fn admit_environment(
         bounds,
         storage,
     )
-    .map_err(environment_error)?;
+    .map_err(OracleGenerationError::Stopped)?;
     for (key, binding) in bindings {
         if let Some(members) = binding.declaration.union_members() {
             environment
@@ -1548,8 +1555,8 @@ fn admit_environment(
 fn environment_error(error: sv::EnvironmentError) -> ItemCheckError {
     let failure = match error {
         sv::EnvironmentError::Failure(failure) => failure,
-        sv::EnvironmentError::Stopped(_) => {
-            return OracleGenerationError::ReaderBoundsExceeded.into()
+        sv::EnvironmentError::Stopped(stop) => {
+            return OracleGenerationError::Stopped(stop).into()
         }
     };
     match failure {

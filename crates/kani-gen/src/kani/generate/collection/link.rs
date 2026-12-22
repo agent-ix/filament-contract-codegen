@@ -131,11 +131,17 @@ impl LoweredCollectionClaim {
         };
         let wrap = |source| UnsupportedObligation::RuleFunction { source };
         let resolved = link
-            .resolve_for_occurrence(package, &claim.record.occurrence, &facts)
+            .resolve_for_occurrence(package, &claim.record.occurrence, &facts, bounds, storage)
             .map_err(wrap)?;
-        check_declaring_object(package, checked_operation.declaring_node_id(), &resolved)
-            .map_err(wrap)?;
-        check_receiver_object(package, context, &resolved).map_err(wrap)?;
+        check_declaring_object(
+            package,
+            checked_operation.declaring_node_id(),
+            &resolved,
+            bounds,
+            storage,
+        )
+        .map_err(wrap)?;
+        check_receiver_object(package, context, &resolved, bounds, storage).map_err(wrap)?;
         if resolved.model_operation != name {
             return Err(refuse(ResolveCode::WrongSelection, &resolved.model_operation).into());
         }

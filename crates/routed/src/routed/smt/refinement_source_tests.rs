@@ -15,7 +15,7 @@ use crate::replay::{
     ReplayLimits, StageLimits,
 };
 use filament_exact::NodeKey;
-use filament_exact::{Cancel, ScalarLimits};
+use filament_exact::{Cancel, ValueLimits};
 use fsl_foundation::{ident::PopulationName, SourceIdentity};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
@@ -232,7 +232,7 @@ fn with_source_request<T>(
                 vec!["only".to_owned()],
             )],
             1_000_000,
-            ScalarLimits {
+            ValueLimits {
                 integer_bits: 1 << 20,
                 decimal_digits: 1 << 20,
                 scale_expansion: 1 << 20,
@@ -241,9 +241,6 @@ fn with_source_request<T>(
                 normalized_scalars: 1 << 20,
                 unit_edges: 1 << 20,
                 value_occurrences: 1 << 20,
-                work_units: 1 << 30,
-                result_units: 1 << 30,
-                projection_bytes: u64::MAX,
             },
             crate::replay::CallerLimits::default()
                 .spine

@@ -227,9 +227,19 @@ impl PreparedFunction {
     ) -> Result<Self, CheckedFunctionError> {
         use fsl_replay_engine::application::{NominalDeclarationForm as Form, NominalDeclarationMember as Member};
         use sv::declaration::TypeEnvironment;
-        let owner = checked_function_declarations(declaring_package, acquired, selection)?;
+        let owner = checked_function_declarations(
+            declaring_package,
+            acquired,
+            selection,
+            &resources.bounds,
+            &resources.storage,
+        )?;
         #[allow(unused_mut)]
-        let mut declarations = checked_composite_declarations(&owner)?;
+        let mut declarations = checked_composite_declarations(
+            &owner,
+            &resources.bounds,
+            &resources.storage,
+        )?;
         let environment = TypeEnvironment::bounded(
                 declarations, [], resources.environment_limits, &resources.bounds, &resources.storage)
         .and_then(|mut environment| {
@@ -552,10 +562,23 @@ pub fn oracle_{symbol}(
     apply_checked_function(
         source, admitted_unit, declaring_package, &caller, arguments, objects, exec,
         |acquired, selection, resources| {{
-            let callee_selection =
-                select_checked_callable(admitted_unit, callee_package, &callee, acquired)?;
+            let callee_selection = select_checked_callable(
+                admitted_unit,
+                callee_package,
+                &callee,
+                acquired,
+                &resources.bounds,
+                &resources.storage,
+            )?;
             let site =
-                selected_nested_call_site(declaring_package, &call, acquired, selection)?;
+                selected_nested_call_site(
+                    declaring_package,
+                    &call,
+                    acquired,
+                    selection,
+                    &resources.bounds,
+                    &resources.storage,
+                )?;
             Ok(body_{symbol}::Factory::new(
                 PreparedFunction::new(declaring_package, acquired, selection, resources, sv::location::ExpressionLocation::root({result_origin}))?,
                 callee_selection.key().clone(), site.location().clone(),

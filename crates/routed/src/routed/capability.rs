@@ -171,7 +171,7 @@ impl<'a> CapabilityLookups<'a> {
         node_id: &CheckedNodeId,
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
-    ) -> Result<Option<KaniFormFamily>, Stop> {
+    ) -> Result<Option<KaniFormFamily>, crate::oracle::checked_graph::CheckedGraphError> {
         let package_key = std::ptr::from_ref(package);
         if !self.scalar_families.contains_key(&package_key) {
             let node_ids = self
@@ -396,7 +396,7 @@ fn checked_node_family<'a>(
     lookups: &mut CapabilityLookups<'a>,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<KaniFormFamily, Stop> {
+) -> Result<KaniFormFamily, crate::oracle::checked_graph::CheckedGraphError> {
     if let Some(family) = lookups.scalar_family(package, node_id, bounds, storage)? {
         return Ok(family);
     }
@@ -521,7 +521,7 @@ impl KaniForm {
         lookups: &mut CapabilityLookups<'a>,
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
-    ) -> Result<KaniFormIdentity, Stop> {
+    ) -> Result<KaniFormIdentity, crate::oracle::checked_graph::CheckedGraphError> {
         Ok(match self {
             Self::V2ScalarClaim {
                 package, node_id, ..
@@ -623,9 +623,14 @@ impl KaniForm {
         let identity = match self.identity(lookups, context.bounds(), context.storage()) {
             Ok(identity) => identity,
             Err(stop) => {
-                return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
-                    EnvelopeRefusal::ScalarPreflightStopped { stop },
-                ));
+                return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(match stop {
+                    crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                        EnvelopeRefusal::ScalarPreflightStopped { stop }
+                    }
+                    crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                        EnvelopeRefusal::ScalarGraphRefused
+                    }
+                }));
             }
         };
         match self {
@@ -764,7 +769,12 @@ impl KaniForm {
                     link: link.as_link(),
                     unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(4),
                 };
-                match crate::kani::generate::frame::classify_state_frame_role(&request, role) {
+                match crate::kani::generate::frame::classify_state_frame_role(
+                    &request,
+                    role,
+                    context.bounds(),
+                    context.storage(),
+                ) {
                     Ok(()) => Ok(KaniFormPreflightOutcome::Ready),
                     Err(refusal) => Err(Box::new(Cause::KaniStateFrameRefused {
                         form: identity,
@@ -866,9 +876,14 @@ impl KaniForm {
                 ) {
                     Ok(scalar) => scalar,
                     Err(stop) => {
-                        return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
-                            EnvelopeRefusal::ScalarPreflightStopped { stop },
-                        ));
+                        return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(match stop {
+                            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                                EnvelopeRefusal::ScalarPreflightStopped { stop }
+                            }
+                            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                                EnvelopeRefusal::ScalarGraphRefused
+                            }
+                        }));
                     }
                 };
                 if scalar.is_some() || &*node.semantic_form == "state_clause" {
@@ -943,6 +958,8 @@ pub struct BackendProviderEnvelope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "code", content = "cause")]
 pub enum EnvelopeRefusal {
+    /// The admitted scalar package could not produce its structural identity frame.
+    ScalarGraphRefused,
     /// Scalar form derivation stopped under the caller's bounds or cancellation.
     ScalarPreflightStopped {
         /// The owner-issued stop record.

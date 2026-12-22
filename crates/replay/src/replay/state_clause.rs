@@ -488,6 +488,10 @@ pub struct StateClauseReplay {
     model_packages: ModelPackageInput,
     /// The envelope's members. `clause_node` and `occurrence_key` are the `ClauseSite`'s.
     packet: WitnessPacket<StateClauseCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    bounds: std::sync::Arc<filament_exact::Bounds>,
+    /// The same request's single caller-owned storage budget.
+    storage: std::sync::Arc<filament_exact::StorageBudget>,
     /// The caller's configured replay reader bound.
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
@@ -502,6 +506,10 @@ pub struct StateClauseReplayPreparation {
     model_packages: ModelPackageInput,
     /// The admitted initial envelope supplied to FSL's derivation call.
     envelope: WitnessEnvelope<StateClauseCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    bounds: std::sync::Arc<filament_exact::Bounds>,
+    /// The same request's single caller-owned storage budget.
+    storage: std::sync::Arc<filament_exact::StorageBudget>,
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
 
@@ -513,12 +521,16 @@ impl StateClauseReplayPreparation {
         &ReplayRequestWire,
         &ModelPackageInput,
         &WitnessEnvelope<StateClauseCounterexample>,
+        std::sync::Arc<filament_exact::Bounds>,
+        std::sync::Arc<filament_exact::StorageBudget>,
         fsl_replay_base::bounds::ReplayLimits,
     ) {
         (
             &self.wire,
             &self.model_packages,
             &self.envelope,
+            std::sync::Arc::clone(&self.bounds),
+            std::sync::Arc::clone(&self.storage),
             self.replay_limits,
         )
     }
@@ -535,6 +547,8 @@ impl StateClauseReplayPreparation {
             wire: self.wire,
             model_packages: self.model_packages,
             envelope,
+            bounds: self.bounds,
+            storage: self.storage,
             replay_limits: self.replay_limits,
         })
     }
@@ -823,7 +837,7 @@ impl StateClauseReplay {
             clause_node: Some(site.node),
             replay_target: ReplayTargetMembers::state_clause(selected),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(run.accounting_limits),
+            run_limits: Some(*run.bounds.limits()),
             declared_domains: Some(domains),
             backend: Some(wire.backend.clone()),
             trace_position: Some(None),
@@ -834,6 +848,8 @@ impl StateClauseReplay {
             wire,
             model_packages,
             packet,
+            bounds: std::sync::Arc::clone(&run.bounds),
+            storage: std::sync::Arc::clone(&run.storage),
             replay_limits: run.replay_limits,
         })
     }
@@ -853,6 +869,8 @@ impl StateClauseReplay {
             packet: self.packet,
             model_packages: self.model_packages,
             envelope,
+            bounds: self.bounds,
+            storage: self.storage,
             replay_limits: self.replay_limits,
         })
     }
@@ -877,10 +895,10 @@ impl StateClauseReplay {
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let preparation = self.prepare_e9()?;
-        let (wire, packages, envelope, limits) = preparation.derivation_parts();
+        let (wire, packages, envelope, _bounds, _storage, limits) = preparation.derivation_parts();
         let derived = derive_state_clause_witness(wire.clone(), packages, envelope, limits);
         let request = preparation.with_derived_witness(derived)?;
-        let (wire, packages, envelope, limits) = request.into_parts();
+        let (wire, packages, envelope, _bounds, _storage, limits) = request.into_parts();
         executor(wire, &packages, &envelope, limits)
             .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
@@ -888,7 +906,7 @@ impl StateClauseReplay {
 
 /// Stores the record FSL derived (FR-269) in the packet's payload. No record is a closed scope and
 /// leaves the payload as it is. A post state out of range, a clause that holds, and an evaluation
-/// FSL refused, left undefined or ran out of meter on are settled by the replay itself, which
+/// FSL refused or left undefined are settled by the replay itself, which
 /// reports them as an inconclusive `NoValue` disagreement with the replayed category (FR-122,
 /// FR-029-AC-16), not by a catalog code, so each leaves it too. A refusal of the request ends the
 /// replay as the replay's own refusal, and an internal fault as a fault.
@@ -1546,7 +1564,7 @@ mod tests {
     }
 
     /// FR-024-AC-77: no record (a closed scope), a post state out of range, a clause that holds and
-    /// an evaluation FSL refused, left undefined or ran out of meter on each leave the payload's
+    /// an evaluation FSL refused or left undefined each leave the payload's
     /// witness absent and the replay running, so the replay's own settlement stands.
     #[trace("FR-024-AC-77", "TC-035")]
     #[test]

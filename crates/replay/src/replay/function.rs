@@ -10,7 +10,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use filament_exact::{Identifier, NodeKey, ScalarLimits};
+use filament_exact::{Bounds, Identifier, NodeKey, StorageBudget, ValueLimits};
 use filament_semantic_value::provenance::OccurrenceKey;
 use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
@@ -77,8 +77,7 @@ mod test_invocation;
 #[cfg(test)]
 fn test_output_owner() -> OutputAdmission {
     OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
+        projected_nodes: 1_000_000,
     })
 }
 
@@ -468,8 +467,10 @@ pub struct ReplayInputs {
     pub function_observation: Option<FunctionSourceObservation>,
     /// The proved package lock's dependency selections, each with its own source.
     pub dependencies: Vec<DependencyLock>,
-    /// The limits the replay run itself is charged against.
-    pub accounting_limits: ScalarLimits,
+    /// The caller-owned value, deadline and cancellation bounds for this replay request.
+    pub bounds: std::sync::Arc<Bounds>,
+    /// The same request's caller-owned storage budget.
+    pub storage: std::sync::Arc<StorageBudget>,
     /// The proving run's named stage bounds. Omitted names use FSL's published defaults.
     pub stage_limits: BTreeMap<String, u64>,
     /// The configured supplied-value ceilings. Absence selects FSL's published defaults.
@@ -671,7 +672,7 @@ impl ReplayInputs {
             obligation_identity,
             backend: BACKEND_IDENTITY.to_owned(),
             state_environment: StateEnvironment::new(Vec::new()),
-            accounting_limits: self.accounting_limits,
+            run_limits: *self.bounds.limits(),
             stage_limits: self.stage_limits.clone(),
             supplied_limits: self.supplied_limits,
             declared_domains: self.declared_domains.clone(),
@@ -761,8 +762,8 @@ pub enum PacketClaimMember {
     Subject,
     /// The packet's profile selections differ from the request context.
     Profiles,
-    /// The packet's accounting limits differ from the proving run.
-    Limits,
+    /// The packet's value limits differ from the proving run.
+    ValueLimits,
     /// The packet's declared domains differ from the proving run.
     Domains,
     /// The packet names a different backend producer.
@@ -1076,6 +1077,8 @@ impl ReplayPackage {
         Ok(FunctionReplayRequest {
             wire,
             model_packages,
+            bounds: std::sync::Arc::clone(&self.inputs.bounds),
+            storage: std::sync::Arc::clone(&self.inputs.storage),
             replay_limits: self.inputs.replay_limits,
             envelope,
         })
@@ -1322,9 +1325,9 @@ impl ReplayPackage {
                 PacketClaimMember::Profiles,
             ));
         }
-        if envelope.run_limits() != self.inputs.accounting_limits {
+        if envelope.run_limits() != *self.inputs.bounds.limits() {
             return Err(FunctionPacketError::ClaimMismatch(
-                PacketClaimMember::Limits,
+                PacketClaimMember::ValueLimits,
             ));
         }
         let expected_domains = match arm {
@@ -1478,7 +1481,7 @@ fn function_packet(
         clause_node: Some(claim.subject),
         replay_target: ReplayTargetMembers::function(package.selection.clone()),
         profile_selections: Some(Vec::new()),
-        run_limits: Some(package.inputs.accounting_limits),
+        run_limits: Some(*package.inputs.bounds.limits()),
         declared_domains: Some(declared_domains),
         backend: Some(backend.to_owned()),
         trace_position: Some(None),
@@ -1725,7 +1728,7 @@ fn compile_corpus_fsl_package(
     invocation: InvocationDocumentRef,
     function_observation: FunctionSourceObservation,
 ) -> Result<ReplayPackage, ReplayPackageError> {
-    use filament_exact::ScalarLimits;
+    use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
     use fsl_replay_base::bounds::ReplayLimits;
     use std::collections::BTreeMap;
 
@@ -1757,19 +1760,20 @@ fn compile_corpus_fsl_package(
                 identity: DEPENDENCY_NAME.to_owned(),
                 source: dependency_source,
             }],
-            accounting_limits: ScalarLimits {
-                integer_bits: maximum,
-                decimal_digits: maximum,
-                scale_expansion: maximum,
-                text_input_bytes: maximum,
-                text_scalars: maximum,
-                normalized_scalars: maximum,
-                unit_edges: maximum,
-                value_occurrences: maximum,
-                work_units: maximum,
-                result_units: maximum,
-                projection_bytes: maximum,
-            },
+            bounds: std::sync::Arc::new(Bounds::new(
+                ValueLimits {
+                    integer_bits: maximum,
+                    decimal_digits: maximum,
+                    scale_expansion: maximum,
+                    text_input_bytes: maximum,
+                    text_scalars: maximum,
+                    normalized_scalars: maximum,
+                    unit_edges: maximum,
+                    value_occurrences: maximum,
+                },
+                Cancel::new(),
+            )),
+            storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, maximum)),
             stage_limits: BTreeMap::new(),
             supplied_limits: None,
             declared_domains: Vec::new(),
@@ -1926,7 +1930,7 @@ pub fn replay_counterexample(
         }
         Err(cause) => return Err(cause),
     };
-    let (wire, model_packages, replay_limits, _envelope) = request.into_parts();
+    let (wire, model_packages, _bounds, _storage, replay_limits, _envelope) = request.into_parts();
     let result = replay(fsl_replay::ReplayJob::new(
         decode_replay_request(wire, replay_limits),
         &model_packages,
@@ -2215,8 +2219,8 @@ mod tests {
         identity::ObligationBinding,
     };
     use filament_contract_model::{IntegerDomain, OverflowPolicy};
-    use filament_exact::NodeKey;
     use filament_exact::PathSegment;
+    use filament_exact::{Bounds, Cancel, NodeKey, StorageBudget, StorageClass, ValueLimits};
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_replay::{NoPayload, ReplayRequestRefusal, ReplayTargetMembers, WitnessPacket};
     use ix_trace_rs::trace;
@@ -2326,9 +2330,9 @@ mod tests {
         assert!(case.replay_rejects_wrong_harness(&parsed).unwrap());
     }
 
-    fn unlimited() -> ScalarLimits {
+    fn unlimited_value_limits() -> ValueLimits {
         let max = u64::MAX;
-        ScalarLimits {
+        ValueLimits {
             integer_bits: max,
             decimal_digits: max,
             scale_expansion: max,
@@ -2337,9 +2341,6 @@ mod tests {
             normalized_scalars: max,
             unit_edges: max,
             value_occurrences: max,
-            work_units: max,
-            result_units: max,
-            projection_bytes: max,
         }
     }
 
@@ -2347,9 +2348,9 @@ mod tests {
         package_named("fixture", source, function)
     }
 
-    fn package_named(package_name: &str, source: &str, function: &str) -> ReplayPackage {
-        let limits = unlimited();
-        let inputs = ReplayInputs {
+    fn inputs_named(package_name: &str, source: &str) -> ReplayInputs {
+        let limits = unlimited_value_limits();
+        ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
                 bytes: 1_048_576,
@@ -2364,12 +2365,17 @@ mod tests {
                 bytes: source.as_bytes().to_vec(),
             },
             dependencies: Vec::new(),
-            accounting_limits: limits,
+            bounds: std::sync::Arc::new(Bounds::new(limits, Cancel::new())),
+            storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, 1 << 20)),
             stage_limits: BTreeMap::from([("s1.input_bytes".to_owned(), 1 << 20)]),
             supplied_limits: None,
             declared_domains: Vec::new(),
             replay_limits: ReplayLimits::default(),
-        };
+        }
+    }
+
+    fn package_named(package_name: &str, source: &str, function: &str) -> ReplayPackage {
+        let inputs = inputs_named(package_name, source);
         ReplayPackage::new(inputs, function)
             .unwrap_or_else(|cause| panic!("the unit must declare `{function}`: {cause}"))
     }
@@ -2476,7 +2482,7 @@ mod tests {
             clause_node: Some(package.site.site.function.clone()),
             replay_target: ReplayTargetMembers::function(package.selection.clone()),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(package.inputs.accounting_limits),
+            run_limits: Some(*package.inputs.bounds.limits()),
             declared_domains: Some(package.inputs.declared_domains.clone()),
             backend: Some(BACKEND_IDENTITY.to_owned()),
             trace_position: Some(None),
@@ -2737,10 +2743,7 @@ mod tests {
         assert_eq!(omitted.supplied_limits, Some(defaults));
         assert_eq!(omitted.supplied_limits, explicit.supplied_limits);
 
-        let selected = defaults
-            .with_admission_work_units(defaults.admission_work_units() + 1)
-            .with_conversion_work_units(defaults.conversion_work_units() + 2)
-            .with_numeric_magnitude_bits(defaults.numeric_magnitude_bits() + 3);
+        let selected = defaults.with_numeric_magnitude_bits(defaults.numeric_magnitude_bits() + 3);
         let (package, wire) = request_with(Some(selected));
         assert_eq!(wire.supplied_limits, Some(selected));
         let readback = decode_replay_request(wire, package.inputs.replay_limits)
@@ -3119,7 +3122,7 @@ mod tests {
                 vec![binding("a"), binding("b")],
             )
             .expect("the fixture harness binds the selected function");
-        let mut alternate_inputs = first.inputs.clone();
+        let mut alternate_inputs = inputs_named("fixture", &source);
         alternate_inputs.invocation.identity.push_str("-other");
         let alternate = ReplayPackage::new(alternate_inputs, "f")
             .expect("the same source and function compile with a separately selected invocation");

@@ -246,6 +246,13 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
 
     // `plan` decodes the real playback against the original identity.
     let source = locked_source();
+    let cancel = filament_exact::Cancel::new();
+    let value_limits = mutant.original_scalar_limits().unwrap();
+    let bounds = Arc::new(filament_exact::Bounds::new(value_limits, cancel.clone()));
+    let storage = Arc::new(filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    ));
     let context = OriginalScalarContext::new(
         healthy.checked.clone(),
         healthy.raw_package.clone(),
@@ -267,7 +274,8 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             )),
             source: source.clone(),
             dependencies: vec![],
-            accounting_limits: mutant.original_scalar_limits().unwrap(),
+            bounds: Arc::clone(&bounds),
+            storage: Arc::clone(&storage),
             stage_limits: BTreeMap::new(),
             supplied_limits: None,
             declared_domains: vec![],
@@ -287,13 +295,6 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
 
     // The driver's native observation of the same staged bytes, at the decoded vector.
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
-    let cancel = filament_exact::Cancel::new();
-    let value_limits = mutant.original_scalar_limits().unwrap();
-    let bounds = filament_exact::Bounds::new(value_limits, cancel.clone());
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
-    );
     let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ir631-native-observe");
     let (native, executed) = observe_staged_native_for_test(&KaniScalarNativeRequest {
         bounds: &bounds,
@@ -311,7 +312,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             ..
         }) => NativeOutcome::RefusedOutOfRange,
         filament_exact::Outcome::Undefined(_) => NativeOutcome::Undefined,
-        filament_exact::Outcome::Incomplete(_) => NativeOutcome::Incomplete,
+        filament_exact::Outcome::Stopped(_) => NativeOutcome::Incomplete,
         other => panic!("unexpected native outcome {other:?}"),
     };
     // x - 1 differs from the exact x + 1 at every admitted vector.
@@ -326,7 +327,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             harness: mutant.rust.clone(),
             record: mutant.record.clone(),
             operands,
-            limits: mutant.original_scalar_limits().unwrap(),
+            value_limits: mutant.original_scalar_limits().unwrap(),
             source,
             package: healthy.checked.clone(),
             outcome,
@@ -352,9 +353,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         "the mutant diverges from exact addition: {:?}",
         report.result()
     );
-    let settlement = completed
-        .settlement(&sent, Some(&report), &mut scalar_output_admission())
-        .unwrap();
+    let settlement = completed.settlement(&sent, Some(&report)).unwrap();
     assert!(matches!(
         &settlement,
         ScalarSettlement::Parity(result) if matches!(result, OperatorParityResult::Diverged { .. })

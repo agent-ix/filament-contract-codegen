@@ -43,8 +43,8 @@ fn source() -> LockedSource {
     }
 }
 
-fn limits(work: u64) -> filament_exact::ScalarLimits {
-    filament_exact::ScalarLimits {
+fn value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -53,22 +53,11 @@ fn limits(work: u64) -> filament_exact::ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: work,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 
-pub(super) fn fixture_with(work: u64) -> Fixture {
-    fixture_in(work, ReplayLimits::default(), BTreeMap::new())
-}
-
-/// A fixture over a context with these accounting, replay and stage limits.
-fn fixture_in(
-    work: u64,
-    replay_limits: ReplayLimits,
-    stage_limits: BTreeMap<String, u64>,
-) -> Fixture {
+/// A fixture over a context with these replay and stage limits.
+fn fixture_in(replay_limits: ReplayLimits, stage_limits: BTreeMap<String, u64>) -> Fixture {
     let corpus = corpus();
     let compiled = fixture::compile(fixture::BOUNDED_CASE);
     let context = filament_contract_codegen::OriginalCompositeEqContext::new(
@@ -92,7 +81,14 @@ fn fixture_in(
             )),
             source: source(),
             dependencies: vec![],
-            accounting_limits: limits(work),
+            bounds: std::sync::Arc::new(filament_exact::Bounds::new(
+                value_limits(),
+                filament_exact::Cancel::new(),
+            )),
+            storage: std::sync::Arc::new(filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            )),
             stage_limits,
             supplied_limits: None,
             declared_domains: vec![],
@@ -134,7 +130,7 @@ fn fixture_in(
 }
 
 pub(super) fn fixture_default() -> Fixture {
-    fixture_with(u64::MAX)
+    fixture_in(ReplayLimits::default(), BTreeMap::new())
 }
 
 impl Fixture {
@@ -144,20 +140,13 @@ impl Fixture {
             node: &self.node,
             occurrence: &self.occurrence,
             operator: EqualityOperator::Equal,
-            work_limit: 100_000,
         }
     }
 
     pub(super) fn bounds(&self, harness: &KaniShadowHarness) -> Vec<fsl_replay::ProofBound> {
         let packet = self
             .context
-            .parity_packet(
-                &self.node,
-                &self.occurrence,
-                EqualityOperator::Equal,
-                &[],
-                100_000,
-            )
+            .parity_packet(&self.node, &self.occurrence, EqualityOperator::Equal, &[])
             .unwrap();
         let request = self
             .context
@@ -167,7 +156,6 @@ impl Fixture {
                 &self.occurrence,
                 EqualityOperator::Equal,
                 &[],
-                100_000,
             )
             .unwrap();
         shadow_harness_bounds(&harness.identity, &request, &self.corpus.package).unwrap()
@@ -575,17 +563,16 @@ pub(super) fn authenticated(
     operands: [WitnessValue; 2],
     outcome: Outcome<bool>,
 ) -> filament_contract_codegen::AuthenticatedCompositeArtifact {
-    authenticated_in(fx, fx, operands, outcome, &fx.bounds(&fx.harness), 100_000)
+    authenticated_in(fx, fx, operands, outcome, &fx.bounds(&fx.harness))
 }
 
-/// An artifact authenticated by `by`'s context, for the bounds and work limit given.
+/// An artifact authenticated by `by`'s context, for the given value bounds.
 fn authenticated_in(
     by: &Fixture,
     fx: &Fixture,
     operands: [WitnessValue; 2],
     outcome: Outcome<bool>,
     bounds: &[fsl_replay::ProofBound],
-    work_limit: u64,
 ) -> filament_contract_codegen::AuthenticatedCompositeArtifact {
     let binding = by
         .context
@@ -596,7 +583,6 @@ fn authenticated_in(
             EqualityOperator::Equal,
             bounds,
             operands.clone(),
-            work_limit,
         )
         .expect("the original generation backs the claim");
     let body = binding.body().clone();
@@ -609,7 +595,7 @@ fn authenticated_in(
         oracle_symbol: binding.oracle_symbol().to_owned(),
         environment_symbol: binding.environment_symbol().to_owned(),
         operands,
-        limits: binding.limits(),
+        value_limits: binding.value_limits(),
         source: source(),
         package: fx.corpus.package.clone(),
         outcome,
@@ -785,49 +771,6 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
     }
 }
 
-/// FR-029-AC-20 (F-4 and F-5): the original accounting limit stops the settlement at its own
-/// stage, as `Incomplete(ResourceExhausted)`, even before the refinement ceiling is read.
-#[trace("TC-048", "FR-029-AC-20")]
-#[trace("TC-048", "FR-029-AC-23")]
-#[test]
-fn tc_048_the_original_accounting_limit_stops_the_settlement_at_its_stage() {
-    let fx = fixture_with(1);
-    let (outcome, operands) = falsified_outcome(&fx);
-    let artifact = authenticated(&fx, operands, Outcome::Completed(false));
-    let settled = falsify(
-        &fx,
-        &outcome,
-        Some(RefinementSummary::ReachedCeiling),
-        Some(&DriverFalsification {
-            artifact: &artifact,
-            shadow: EqualityOutcome {
-                equal: false,
-                pair_count: 3,
-            },
-            native: Some(NativeParityObservation::Completed(EqualityOutcome {
-                equal: false,
-                pair_count: 3,
-            })),
-        }),
-    )
-    .unwrap();
-    crate::assert_terminal_value_eq!(
-        settled.terminal,
-        TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
-    );
-    assert!(
-        matches!(
-            result_of(&settled),
-            CompositeParityResult::Incomplete {
-                stage: IncompleteStage::Admission(_) | IncompleteStage::ExactEvaluation(_)
-            }
-        ),
-        "a resource stage that is not the refinement ceiling: {:?}",
-        result_of(&settled)
-    );
-}
-
-/// FR-033-AC-19: before any falsified invocation the artifact, operands, claim and native
 /// observation are tied; each failure refuses with no report and no terminal value, and a valid
 /// retained disagreement is not lost to a missing observation.
 #[trace("TC-048", "FR-033-AC-19")]
@@ -1048,8 +991,8 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
     }
 }
 
-/// FR-033-AC-19 and FR-029-AC-27: an artifact authenticated for other bounds, another work limit,
-/// another stage limit or other replay limits is not this claim's: each refuses with no value.
+/// FR-033-AC-19 and FR-029-AC-27: an artifact authenticated for other bounds, another stage limit
+/// or other replay limits is not this claim's: each refuses with no value.
 #[trace("TC-048", "FR-033-AC-19")]
 #[trace("TC-048", "FR-029-AC-27")]
 #[test]
@@ -1079,25 +1022,8 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
         "the claim's own artifact settles"
     );
 
-    let by_bounds = authenticated_in(
-        &fx,
-        &fx,
-        operands.clone(),
-        Outcome::Completed(false),
-        &[],
-        100_000,
-    );
-    let looser = fixture_with(u64::MAX - 1);
-    let by_accounting = authenticated_in(
-        &looser,
-        &fx,
-        operands.clone(),
-        Outcome::Completed(false),
-        &fx.bounds(&fx.harness),
-        100_000,
-    );
+    let by_bounds = authenticated_in(&fx, &fx, operands.clone(), Outcome::Completed(false), &[]);
     let staged = fixture_in(
-        u64::MAX,
         ReplayLimits::default(),
         BTreeMap::from([("s1.input_bytes".to_owned(), 1 << 20)]),
     );
@@ -1107,10 +1033,8 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
         operands.clone(),
         Outcome::Completed(false),
         &fx.bounds(&fx.harness),
-        100_000,
     );
     let narrow = fixture_in(
-        u64::MAX,
         ReplayLimits::default().with_input_bytes(ReplayLimits::default().input_bytes * 2),
         BTreeMap::new(),
     );
@@ -1120,11 +1044,9 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
         operands,
         Outcome::Completed(false),
         &fx.bounds(&fx.harness),
-        100_000,
     );
     for (name, artifact, context_mismatch) in [
         ("bounds", &by_bounds, false),
-        ("accounting limits", &by_accounting, false),
         ("stage limit", &by_stage, true),
         ("replay limits", &by_replay_limits, true),
     ] {

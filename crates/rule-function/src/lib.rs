@@ -198,7 +198,7 @@ pub enum ResolveCode {
 }
 
 /// A failed FSL-to-Rust target resolution.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("cannot resolve FSL rule link ({code:?}): {element}")]
 pub struct ResolveError {
     /// Stable machine-readable failure category.
@@ -206,7 +206,6 @@ pub struct ResolveError {
     /// Element name that failed resolution.
     pub element: String,
     /// The owner-issued stop, when bounded checked-key construction stopped.
-    #[serde(skip)]
     pub stop: Option<filament_exact::Stop>,
 }
 

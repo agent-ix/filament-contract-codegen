@@ -5,7 +5,7 @@ use super::super::owner_path::{CheckedFunctionResources, CheckedFunctionSource};
 use filament_contract_model::{
     CheckedArtifactRef, CheckedExtensionDefinition, CheckedNodeId, CheckedPackageEvidence,
     CheckedPackageEvidenceInsertionError, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2ReadResult,
+    CheckedPackageV2BudgetedReadResult,
 };
 use filament_exact::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
 use filament_semantic_value::declaration::TypeEnvironmentLimits;
@@ -43,7 +43,6 @@ struct ReadLimits {
     edges: u64,
     occurrences: u64,
     diagnostics: u64,
-    work: u64,
 }
 
 /// Inputs retained before constructing the strict reader's evidence.
@@ -76,7 +75,11 @@ pub struct KaniReaderDependency {
 }
 
 impl KaniReaderEvidence {
-    fn admit(&self) -> Result<CheckedPackageEvidence, KaniHarnessInputRefusal> {
+    fn admit(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedPackageEvidence, KaniHarnessInputRefusal> {
         let mut evidence = CheckedPackageEvidence::new();
         for (identity, bytes) in &self.domain_packages {
             evidence.insert_domain_package_document(identity.as_str(), bytes.as_slice())?;
@@ -88,26 +91,28 @@ impl KaniReaderEvidence {
             evidence.support_feature(feature.as_str());
         }
         for dependency in &self.dependency_packages {
-            let local = dependency.evidence.admit()?;
-            let package = match CheckedPackageV2::read(
+            let local = dependency.evidence.admit(bounds, storage)?;
+            let package = match CheckedPackageV2::read_with_budget_bounded(
                 &dependency.package_bytes,
                 dependency.read_limits,
                 &local,
+                bounds,
+                storage,
             ) {
-                CheckedPackageV2ReadResult::Admitted(package) => package,
-                CheckedPackageV2ReadResult::Refused(cause) => {
+                CheckedPackageV2BudgetedReadResult::Admitted(package) => package,
+                CheckedPackageV2BudgetedReadResult::Refused(cause) => {
                     return Err(KaniHarnessInputRefusal::DependencyPackageRefused {
                         identity: dependency.identity.clone(),
                         cause: Box::new(cause),
                     });
                 }
-                CheckedPackageV2ReadResult::Incomplete(cause) => {
+                CheckedPackageV2BudgetedReadResult::Incomplete(cause) => {
                     return Err(KaniHarnessInputRefusal::DependencyPackageIncomplete {
                         identity: dependency.identity.clone(),
                         cause: Box::new(cause),
                     });
                 }
-                CheckedPackageV2ReadResult::CatalogUnavailable(cause) => {
+                CheckedPackageV2BudgetedReadResult::CatalogUnavailable(cause) => {
                     return Err(
                         KaniHarnessInputRefusal::DependencyPackageCatalogUnavailable {
                             identity: dependency.identity.clone(),
@@ -115,7 +120,7 @@ impl KaniReaderEvidence {
                         },
                     );
                 }
-                CheckedPackageV2ReadResult::Stopped(cause) => {
+                CheckedPackageV2BudgetedReadResult::Stopped(cause) => {
                     return Err(KaniHarnessInputRefusal::DependencyPackageStopped {
                         identity: dependency.identity.clone(),
                         cause,
@@ -439,8 +444,12 @@ impl KaniFunctionRequest {
     /// # Errors
     /// Returns a typed failure to build the reader evidence.
     #[doc(hidden)]
-    pub fn read(&self) -> Result<CheckedPackageV2ReadResult, KaniHarnessInputRefusal> {
-        self.read_bytes(&self.package_bytes)
+    pub fn read(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedPackageV2BudgetedReadResult, KaniHarnessInputRefusal> {
+        self.read_bytes(&self.package_bytes, bounds, storage)
     }
 
     /// Run the same reader with an alternate byte slice for a differential control.
@@ -451,9 +460,17 @@ impl KaniFunctionRequest {
     pub fn read_bytes(
         &self,
         bytes: &[u8],
-    ) -> Result<CheckedPackageV2ReadResult, KaniHarnessInputRefusal> {
-        let evidence = self.evidence.admit()?;
-        Ok(CheckedPackageV2::read(bytes, self.read_limits, &evidence))
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedPackageV2BudgetedReadResult, KaniHarnessInputRefusal> {
+        let evidence = self.evidence.admit(bounds, storage)?;
+        Ok(CheckedPackageV2::read_with_budget_bounded(
+            bytes,
+            self.read_limits,
+            &evidence,
+            bounds,
+            storage,
+        ))
     }
 
     /// Decode the exact request embedded in an emitted harness.

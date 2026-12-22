@@ -1796,12 +1796,18 @@ fn lower_invariant_checked_rule<'a>(
             ));
         }
         if rule.package.structural_key(entry.operation).is_none()
-            || !entry
-                .link
-                .operation_package_matches(rule.package, entry.operation)
-            || !entry
-                .link
-                .operation_context_matches(rule.package, context_node)
+            || !rule_function_match(entry.link.operation_package_matches(
+                rule.package,
+                entry.operation,
+                context.bounds(),
+                context.storage(),
+            ))?
+            || !rule_function_match(entry.link.operation_context_matches(
+                rule.package,
+                context_node,
+                context.bounds(),
+                context.storage(),
+            ))?
         {
             return Ok(refuse_invariant_operation_link(
                 rule,
@@ -1810,10 +1816,12 @@ fn lower_invariant_checked_rule<'a>(
                 InvariantOperationLinkReason::Foreign,
             ));
         }
-        if !entry
-            .link
-            .operation_frame_matches(rule.package, entry.operation)
-        {
+        if !rule_function_match(entry.link.operation_frame_matches(
+            rule.package,
+            entry.operation,
+            context.bounds(),
+            context.storage(),
+        ))? {
             return Ok(refuse_invariant_operation_link(
                 rule,
                 name,
@@ -2029,6 +2037,18 @@ fn refuse_invariant_operation_link(
             operation,
             reason,
         }),
+    }
+}
+
+fn rule_function_match(
+    result: Result<bool, super::rule_function::ResolveError>,
+) -> Result<bool, KaniObligationError> {
+    match result {
+        Ok(matches) => Ok(matches),
+        Err(error) => match error.stop {
+            Some(stop) => Err(KaniObligationError::Stopped(stop)),
+            None => Ok(false),
+        },
     }
 }
 

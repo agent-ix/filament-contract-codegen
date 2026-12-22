@@ -400,10 +400,20 @@ pub(super) fn lower_with_budget(
                 .collect(),
             ..RangeFacts::default()
         };
-        let resolved = binding.link.resolve(&facts).map_err(link_refused)?;
-        check_declaring_object(package, operation.declaring_node_id(), &resolved)
+        let resolved = binding
+            .link
+            .resolve(&facts, bounds, storage)
             .map_err(link_refused)?;
-        check_receiver_object(package, request.context, &resolved).map_err(link_refused)?;
+        check_declaring_object(
+            package,
+            operation.declaring_node_id(),
+            &resolved,
+            bounds,
+            storage,
+        )
+        .map_err(link_refused)?;
+        check_receiver_object(package, request.context, &resolved, bounds, storage)
+            .map_err(link_refused)?;
         if resolved.model_operation != operation.name() {
             return Err(
                 link_refused(link_error(ResolveCode::WrongSelection, operation.name())).into(),

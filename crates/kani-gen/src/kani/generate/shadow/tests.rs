@@ -74,7 +74,7 @@ fn item_over(bound: (i64, i64)) -> ShadowItem {
         size: 1,
         subject: "stand_in".to_owned(),
         abstractions: claims(),
-        unexercised: vec!["meter_limits".to_owned()],
+        unexercised: Vec::new(),
         helpers: helpers(ProductionRead::Independent),
         ceilings: ceilings(600),
         unwind: 4,
@@ -288,7 +288,7 @@ fn tc_039_the_identity_lists_what_the_shadow_abstracts_and_an_undischarged_one_i
             .collect::<Vec<_>>(),
         ["representation", "integer_widening"]
     );
-    assert_eq!(identity.unexercised, ["meter_limits"]);
+    assert!(identity.unexercised.is_empty());
     let marks: Vec<_> = identity
         .shared_helpers
         .iter()

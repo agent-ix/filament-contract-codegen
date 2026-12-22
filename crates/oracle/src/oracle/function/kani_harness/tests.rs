@@ -9,6 +9,12 @@ use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_spine::spine::{compile::CompileUnit, DependencyInput};
 use ix_trace_rs::trace;
 
+fn generate(request: &KaniFunctionRequest) -> Result<KaniFunctionHarness, OracleGenerationError> {
+    let bounds = Bounds::new(BODY_VALUE_LIMITS, filament_exact::Cancel::new());
+    let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, BODY_STORAGE_BYTES);
+    generate_kani_function_harness(request, &bounds, &storage)
+}
+
 const SAME: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
     "profile v = \"filament.value.complete/v1\";\n",
@@ -128,11 +134,7 @@ impl Fixture {
     }
 
     fn generate(&self, name: &str) -> Result<KaniFunctionHarness, OracleGenerationError> {
-        generate_kani_function_harness(&self.request(
-            self.function(name),
-            &self.bytes,
-            self.source.as_bytes(),
-        ))
+        generate(&self.request(self.function(name), &self.bytes, self.source.as_bytes()))
     }
 }
 
@@ -290,8 +292,11 @@ fn function_origin_matches_the_existing_generator_location() {
     let kani = kani_items(library(&add));
     // `add` is the first source function.
     assert!(kani.contains("index:0}"));
+    let bounds = Bounds::new(BODY_VALUE_LIMITS, filament_exact::Cancel::new());
+    let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, BODY_STORAGE_BYTES);
     assert_eq!(
-        source_body_indices(&fixture.package)
+        source_body_indices(&fixture.package, &bounds, &storage)
+            .expect("the admitted source frame is representable")
             .get(&fixture.function("nested"))
             .copied(),
         Some(1)
@@ -314,7 +319,7 @@ fn a_reader_refusal_is_its_own_typed_generation_refusal() {
         fixture.source.as_bytes(),
     );
     assert!(matches!(
-        generate_kani_function_harness(&request),
+        generate(&request),
         Err(OracleGenerationError::KaniReaderRefused(_))
     ));
 }
@@ -333,7 +338,7 @@ fn a_reader_incomplete_is_its_own_typed_generation_refusal() {
         bytes: 1,
         ..CheckedPackageReadLimits::bounded()
     };
-    match generate_kani_function_harness(&request) {
+    match generate(&request) {
         Err(OracleGenerationError::KaniReaderIncomplete(incomplete)) => {
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Bytes);
         }
@@ -391,7 +396,7 @@ fn owner_path_failures_carry_their_checked_function_error_code() {
     // Acquisition: the supplied source is not the retained package's source.
     let request = fixture.request(fixture.function("same"), &fixture.bytes, b"function (");
     assert!(matches!(
-        generate_kani_function_harness(&request),
+        generate(&request),
         Err(OracleGenerationError::KaniOwnerPathRefused {
             code: CheckedFunctionErrorCode::Acquisition
         })
@@ -408,7 +413,7 @@ fn owner_path_failures_carry_their_checked_function_error_code() {
         .clone();
     let request = fixture.request(not_callable, &fixture.bytes, fixture.source.as_bytes());
     assert!(matches!(
-        generate_kani_function_harness(&request),
+        generate(&request),
         Err(OracleGenerationError::KaniOwnerPathRefused {
             code: CheckedFunctionErrorCode::FacadeLookup
         })
@@ -430,13 +435,13 @@ fn admitted_bytes_that_differ_from_the_acquisition_refuse_on_the_owner_path() {
     );
     assert!(
         matches!(
-            generate_kani_function_harness(&request),
+            generate(&request),
             Err(OracleGenerationError::KaniOwnerPathRefused {
                 code: CheckedFunctionErrorCode::OwnerIdentityMismatch
             })
         ),
         "{:?}",
-        generate_kani_function_harness(&request).map(|_| ())
+        generate(&request).map(|_| ())
     );
 }
 
@@ -611,8 +616,8 @@ fn every_owner_path_call_maps_to_the_owner_path_cause() {
     };
     assert_eq!(unmapped(&entry), Vec::<&str>::new());
     let mutated = entry.replace(
-        "checked_composite_declarations(&owner).map_err(owner_path)?",
-        "checked_composite_declarations(&owner)?",
+        "checked_composite_declarations(&owner, bounds, storage).map_err(owner_path)?",
+        "checked_composite_declarations(&owner, bounds, storage)?",
     );
     assert_eq!(unmapped(&mutated), vec!["checked_composite_declarations("]);
 }
@@ -661,12 +666,12 @@ fn limits_and_cancel_sources_are_emitted_literally() {
         fixture.source.as_bytes(),
     );
     request.source.body_resources.ancestor_steps = 7;
-    let uncancelled = generate_kani_function_harness(&request).expect("generates");
+    let uncancelled = generate(&request).expect("generates");
     let kani = kani_items(library(&uncancelled));
     assert!(kani.contains("TypeEnvironmentLimits{ancestor_steps:7}"));
     assert!(kani.contains("exact::Cancel::new()"));
     assert!(!kani.contains("exact::CancelCause"));
     request.source.body_resources.cancelled = Some(filament_exact::CancelCause::Deadline);
-    let cancelled = generate_kani_function_harness(&request).expect("generates");
+    let cancelled = generate(&request).expect("generates");
     assert!(kani_items(library(&cancelled)).contains("cancel.cancel(exact::CancelCause::Deadline)"));
 }

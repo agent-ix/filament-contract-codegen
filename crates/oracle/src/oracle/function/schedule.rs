@@ -258,6 +258,8 @@ impl Schedule {
 pub enum ScheduleRefusal {
     /// Contract IR lowering stopped under the caller-owned execution bounds.
     Stopped(filament_exact::Stop),
+    /// The admitted package could not produce a structural graph frame.
+    CheckedGraphRefused,
     /// The caller selected `u64::MAX`, whose first denied visit cannot be represented.
     InvalidVisitLimit,
     /// Contract IR refused one Scalar/Equality body under its source-byte ceiling.

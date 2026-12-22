@@ -26,6 +26,16 @@ const CLAUSE: &str =
                      (not result implies self.versionNumber = pre(self.versionNumber))";
 const DECOY: &str = "mod unrelated { pub fn attempt_update() -> bool { true } }";
 
+fn rule_link_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
 // Captured by the Rust test harness from generator head 280f9d325cf7d3fd742776138301a0bbe6e82516.
 // Input: MODEL_PATH, `unit(CLAUSE, RELATION)`, `VersionAdvances`, no selected precondition,
 // and `implementation("self.number += 1; true")`. SHA-256: 6e92d881f365e12bf472c5d2066bc4472ef2707c8c5fa8591d77c72781319b7d.
@@ -502,8 +512,10 @@ fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
         assumed: vec![field_range],
         nominal_union_abi: false,
     };
-    let resolved = filament_codegen_rule_function::resolve(&bound, &root, &facts)
-        .expect("the FSL link resolves into the bound Rust crate");
+    let (bounds, storage) = rule_link_owner();
+    let resolved =
+        filament_codegen_rule_function::resolve(&bound, &root, &facts, &bounds, &storage)
+            .expect("the FSL link resolves into the bound Rust crate");
     assert_eq!(resolved.function, ["store", "Version", "attempt_update"]);
     assert_eq!(resolved.receiver, ["store", "Version"]);
     assert_eq!(resolved.fields.len(), 1);
@@ -542,6 +554,7 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
         lower: 0,
         upper: 100,
     };
+    let (bounds, storage) = rule_link_owner();
     let resolved = filament_codegen_rule_function::resolve(
         &post_bindings,
         &root,
@@ -551,6 +564,8 @@ fn lowers_checked_withdrawal_parameter_and_retains_its_zero_entry_witness() {
             assumed: vec![parameter_range],
             nominal_union_abi: false,
         },
+        &bounds,
+        &storage,
     )
     .expect("the checked bank link resolves directly for the shared resolver consumer");
     assert_eq!(resolved.parameters.len(), 1);
@@ -628,6 +643,7 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
         lower: 0,
         upper: 100,
     };
+    let (bounds, storage) = rule_link_owner();
     let resolved = filament_codegen_rule_function::resolve(
         &post_bindings,
         &root,
@@ -636,6 +652,8 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
             parameters: [("amount".to_owned(), amount_range)].into(),
             assumed: vec![amount_range],
         },
+        &bounds,
+        &storage,
     )
     .expect("the checked integer range fits the Rust i32 parameter");
     assert_eq!(resolved.parameters[0].rust_type, "i32");
@@ -1084,10 +1102,13 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
         implementation("false").replace("number: i64", "wrong_name: i64"),
     )
     .unwrap();
+    let (bounds, storage) = rule_link_owner();
     let error = filament_codegen_rule_function::resolve(
         &full,
         &root,
         &filament_codegen_rule_function::RangeFacts::default(),
+        &bounds,
+        &storage,
     )
     .expect_err("the resolver identifies a missing bound Rust field");
     assert_eq!(
@@ -1102,10 +1123,13 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
         implementation("false").replace("fn attempt_update", "fn different"),
     )
     .unwrap();
+    let (bounds, storage) = rule_link_owner();
     let error = filament_codegen_rule_function::resolve(
         &full,
         &root,
         &filament_codegen_rule_function::RangeFacts::default(),
+        &bounds,
+        &storage,
     )
     .expect_err("the resolver identifies the missing linked function");
     assert_eq!(

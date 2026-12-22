@@ -21,7 +21,7 @@ use filament_contract_codegen::{
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
 };
 use fsl_foundation::SourceIdentity;
 use fsl_package::ObligationIdentity;
@@ -68,11 +68,23 @@ fn fixture(source: &str) -> Fixture {
     .expect("compile the authored FSL value clause");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
-        compiled.package().bytes(),
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) else {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) =
+        CheckedPackageV2::read_with_budget_bounded(
+            compiled.package().bytes(),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &storage,
+        )
+    else {
         panic!("Contract IR must admit the emitted value clause");
     };
     let declaration = package
@@ -91,7 +103,7 @@ fn fixture(source: &str) -> Fixture {
         .node_id
         .clone();
     let callable_read = package
-        .source_callable(&declaration, 1024)
+        .source_callable_bounded(&declaration, &bounds, &storage)
         .expect("read callable");
     let root = &callable_read.callable().expect("source callable").body;
     let entry = package

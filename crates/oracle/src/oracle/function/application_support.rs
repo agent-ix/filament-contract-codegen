@@ -14,6 +14,7 @@ use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation, Exec};
 use filament_exact::{NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_foundation::SourceIdentity;
+use fsl_foundation::exec::{Exec as FslExec, StorageOwner};
 use fsl_replay::acquire_checked_closure;
 use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_engine::application::{
@@ -61,6 +62,8 @@ pub struct CheckedFunctionSource<'a> {
 /// Stable categories of a checked-function application failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckedFunctionErrorCode {
+    /// Caller-owned execution bounds stopped checked owner access.
+    Stopped,
     /// Acquisition boundary.
     Acquisition,
     /// Checked nominal declaration boundary.
@@ -94,6 +97,9 @@ pub enum CheckedFunctionErrorCode {
 /// A typed failure before a checked function application can run.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckedFunctionError {
+    /// Caller-owned execution bounds stopped checked owner access.
+    #[error("checked owner access stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
     /// FSL did not admit the supplied closure; no handle was issued.
     #[error("checked closure acquisition refused: {0:?}")]
     Acquisition(AdmittedRefusal),
@@ -142,6 +148,7 @@ impl CheckedFunctionError {
     /// The stable category, independent of the original typed payload.
     pub fn code(&self) -> CheckedFunctionErrorCode {
         match self {
+            Self::Stopped(_) => CheckedFunctionErrorCode::Stopped,
             Self::Acquisition(_) => CheckedFunctionErrorCode::Acquisition,
             Self::NominalDeclaration(_) => CheckedFunctionErrorCode::NominalDeclaration,
             Self::InvalidIdentity => CheckedFunctionErrorCode::InvalidIdentity,
@@ -169,11 +176,18 @@ impl CheckedFunctionError {
 pub fn checked_function_key(
     package: &CheckedPackageV2,
     node: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<NodeKey, CheckedFunctionError> {
     let key = ContractSourceKeyV1::from_v2_request(package, node)
         .ok_or(CheckedFunctionError::InvalidIdentity)?;
-    fsl_package::wire_id::structural_key(key.structural_key())
-        .map_err(|_| CheckedFunctionError::InvalidIdentity)
+    fsl_package::wire_id::structural_key(key.structural_key(), bounds, storage)
+        .map_err(|error| match error {
+            fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                CheckedFunctionError::Stopped(stop)
+            }
+            _ => CheckedFunctionError::InvalidIdentity,
+        })
 }
 
 #[expect(
@@ -242,6 +256,8 @@ pub fn select_checked_callable(
     declaring_package: &CheckedPackageV2,
     function: &CheckedNodeId,
     acquired: &CheckedClosureCompilation,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<CallableSelection, CheckedFunctionError> {
     let expected_unit = owner_name(admitted_unit)?;
     let expected_owner = owner_name(declaring_package)?;
@@ -263,9 +279,9 @@ pub fn select_checked_callable(
             return Err(CheckedFunctionError::OwnerIdentityMismatch);
         }
     }
-    let expected_function = checked_function_key(declaring_package, function)?;
+    let expected_function = checked_function_key(declaring_package, function, bounds, storage)?;
     let selection = handle
-        .lookup_callable(&expected_owner, &expected_function)
+        .lookup_callable(&expected_owner, &expected_function, bounds, storage)
         .map_err(CheckedFunctionError::FacadeLookup)?;
     validate_selected_callable(&expected_owner, &expected_function, &selection)?;
     Ok(selection)
@@ -303,6 +319,8 @@ pub fn selected_nested_call_site(
     call: &CheckedNodeId,
     acquired: &CheckedClosureCompilation,
     caller: &CallableSelection,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<NestedCallSite, CheckedFunctionError> {
     let handle = acquired.handle();
     let actual = match handle.selection_owner_package_bytes(caller) {
@@ -315,7 +333,7 @@ pub fn selected_nested_call_site(
     {
         return Err(CheckedFunctionError::OwnerIdentityMismatch);
     }
-    let call_wire = checked_function_key(declaring_package, call)?;
+    let call_wire = checked_function_key(declaring_package, call, bounds, storage)?;
     let mut found = None;
     let mut first_refusal = None;
     let mut had_occurrence = false;
@@ -328,6 +346,8 @@ pub fn selected_nested_call_site(
         match handle.nested_call_site(
             caller,
             NestedCallOccurrence::new(call_wire.clone(), occurrence.ordinal),
+            bounds,
+            storage,
         ) {
             Ok(_) if found.is_some() => return Err(CheckedFunctionError::AmbiguousCallOccurrence),
             Ok(site) => found = Some(site),
@@ -362,6 +382,8 @@ pub fn checked_function_declarations(
     declaring_package: &CheckedPackageV2,
     acquired: &CheckedClosureCompilation,
     selection: &CallableSelection,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<NominalDeclaration>, CheckedFunctionError> {
     let handle = acquired.handle();
     let actual = match handle.selection_owner_package_bytes(selection) {
@@ -387,8 +409,8 @@ pub fn checked_function_declarations(
     {
         // The facade takes wire node identities. Union ValueType identities
         // instead carry kernel handles; retain the owner's explicit mapping.
-        let node_key = checked_function_key(declaring_package, &node.node_id)?;
-        match handle.nominal_declaration(selection, &node_key) {
+        let node_key = checked_function_key(declaring_package, &node.node_id, bounds, storage)?;
+        match handle.nominal_declaration(selection, &node_key, bounds, storage) {
             Ok(declaration) => {
                 keys.insert(declaration.key().clone());
                 keys.insert(declaration.node().clone());
@@ -462,8 +484,23 @@ pub fn acquire_checked_source(
     admitted_unit: &CheckedPackageV2,
     source: &CheckedFunctionSource<'_>,
 ) -> Result<CheckedClosureCompilation, CheckedFunctionError> {
-    let packages = fsl_model_intake::package_input_from_documents(source.packages.iter().copied())
-        .map_err(CheckedFunctionError::ModelIntake)?;
+    let bounds = &source.body_resources.bounds;
+    let storage = &source.body_resources.storage;
+    let packages = fsl_model_intake::package_input_from_documents(
+        source.packages.iter().copied(),
+        bounds,
+        storage,
+    )
+    .map_err(|failure| match failure {
+        fsl_model_intake::ReadFailure::Refused(refusal) => {
+            CheckedFunctionError::ModelIntake(refusal)
+        }
+        fsl_model_intake::ReadFailure::Stopped(stop) => CheckedFunctionError::Stopped(stop),
+    })?;
+    let exec = FslExec::route_root(
+        bounds,
+        StorageOwner::new(storage.clone(), "filament.codegen.checked_closure"),
+    );
     acquire_checked_closure(
         CompileUnit {
             source: source.source.clone(),
@@ -475,6 +512,7 @@ pub fn acquire_checked_source(
         source.dependencies,
         source.limits.clone(),
         source.replay_limits,
+        &exec,
     )
     .map_err(CheckedFunctionError::Acquisition)
 }
@@ -492,6 +530,8 @@ pub fn acquire_checked_source(
 )]
 pub fn checked_composite_declarations(
     owner: &[NominalDeclaration],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<filament_semantic_value::declaration::CompositeDeclaration>, CheckedFunctionError> {
     use filament_semantic_value::declaration::{
         CompositeDeclaration, CompositeShape, FieldDeclaration, UnionMemberDeclaration,
@@ -515,7 +555,9 @@ pub fn checked_composite_declarations(
                             presence,
                         } => Ok(FieldDeclaration::new(
                             identifier.as_str(),
-                            value_type.clone(),
+                            value_type
+                                .checked_copy(bounds, storage)
+                                .map_err(CheckedFunctionError::Stopped)?,
                             *presence,
                         )),
                         _ => Err(CheckedFunctionError::InvalidIdentity),
@@ -532,7 +574,9 @@ pub fn checked_composite_declarations(
                         )]
                         |member| match member {
                         NominalDeclarationMember::TuplePosition { value_type, .. } => {
-                            Ok(value_type.clone())
+                            value_type
+                                .checked_copy(bounds, storage)
+                                .map_err(CheckedFunctionError::Stopped)
                         }
                         _ => Err(CheckedFunctionError::InvalidIdentity),
                     })
@@ -549,11 +593,23 @@ pub fn checked_composite_declarations(
                         |member| match member {
                         NominalDeclarationMember::UnionMember {
                             member, payload, ..
-                        } => Ok(UnionMemberDeclaration::resolved(
-                            filament_exact::Identifier::new(member.identifier())
-                                .map_err(|_| CheckedFunctionError::InvalidIdentity)?,
-                            payload.clone(),
-                        )),
+                        } => {
+                            let identifier = filament_exact::Identifier::construct(
+                                member.identifier().to_owned(),
+                                bounds,
+                                storage,
+                            )
+                            .map_err(CheckedFunctionError::Stopped)?;
+                            let payload = payload
+                                .iter()
+                                .map(|value_type| {
+                                    value_type
+                                        .checked_copy(bounds, storage)
+                                        .map_err(CheckedFunctionError::Stopped)
+                                })
+                                .collect::<Result<Vec<_>, _>>()?;
+                            Ok(UnionMemberDeclaration::resolved(identifier, payload))
+                        }
                         _ => Err(CheckedFunctionError::InvalidIdentity),
                     })
                     .collect::<Result<_, _>>()?,
@@ -598,7 +654,14 @@ where
 {
     let acquired = acquire_checked_source(admitted_unit, &source)?;
     let handle = acquired.handle();
-    let selection = select_checked_callable(admitted_unit, declaring_package, function, &acquired)?;
+    let selection = select_checked_callable(
+        admitted_unit,
+        declaring_package,
+        function,
+        &acquired,
+        &source.body_resources.bounds,
+        &source.body_resources.storage,
+    )?;
     let factory = build_factory(&acquired, &selection, &source.body_resources)?;
     let mut registry = handle.registry();
     let admission = registry

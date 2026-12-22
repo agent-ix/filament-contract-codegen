@@ -345,6 +345,10 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
         )
     }
 
+    fn test_storage() -> filament_exact::StorageBudget {
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20)
+    }
+
     fn test_origins() -> filament_eval::origins::CheckedOriginMaps<'static> {
         filament_eval::origins::CheckedOriginMaps {
             units: &[],
@@ -497,14 +501,20 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                 clippy::result_large_err,
                 reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
             )]
-            |handle, selection, _| {
+            |handle, selection, resources| {
                 assert_eq!(
                     selection.owner_package_name(),
                     &owner_name(&library).expect("IR library identity")
                 );
                 assert_eq!(
                     selection.key(),
-                    &checked_function_key(&library, &function).expect("IR declaration identity")
+                    &checked_function_key(
+                        &library,
+                        &function,
+                        &resources.bounds,
+                        &resources.storage,
+                    )
+                    .expect("IR declaration identity")
                 );
                 assert_eq!(
                     handle.handle().package_name(),
@@ -540,6 +550,8 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
         )
         .expect("FSL retains the imported closure");
         let handle = &acquired;
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
         let caller = unit
             .resolved_graph()
             .nodes
@@ -567,19 +579,24 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             .iter()
             .find(|entry| entry.node_id == call && entry.role == CheckedOccurrenceRole::Expression)
             .expect("exact expression occurrence in the IR-admitted source map");
-        let caller_selection = select_checked_callable(&unit, &unit, &caller, handle)
-            .expect("FSL selects the own caller");
-        let site = selected_nested_call_site(&unit, &call, handle, &caller_selection)
-            .expect("FSL issues this caller's nested site");
+        let caller_selection =
+            select_checked_callable(&unit, &unit, &caller, handle, &bounds, &storage)
+                .expect("FSL selects the own caller");
+        let site =
+            selected_nested_call_site(&unit, &call, handle, &caller_selection, &bounds, &storage)
+                .expect("FSL issues this caller's nested site");
         assert_eq!(site.owner_package_name(), &owner_name(&unit).unwrap());
         let issued = handle
             .handle()
             .nested_call_site(
                 &caller_selection,
                 NestedCallOccurrence::new(
-                    checked_function_key(&unit, &call).expect("admitted call identity"),
+                    checked_function_key(&unit, &call, &bounds, &storage)
+                        .expect("admitted call identity"),
                     occurrence.ordinal,
                 ),
+                &bounds,
+                &storage,
             )
             .expect("FSL issues the IR-selected occurrence");
         assert_eq!(site.location(), issued.location());
@@ -591,20 +608,29 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
         let wrong_ordinal = handle.handle().nested_call_site(
             &caller_selection,
             NestedCallOccurrence::new(
-                checked_function_key(&unit, &call).expect("admitted call identity"),
+                checked_function_key(&unit, &call, &bounds, &storage)
+                    .expect("admitted call identity"),
                 occurrence.ordinal + 100,
             ),
+            &bounds,
+            &storage,
         );
         assert!(matches!(
             wrong_ordinal,
             Err(NestedCallSiteRefusal::UnknownOccurrence)
         ));
 
-        let imported_selection =
-            select_checked_callable(&unit, &library, &imported_function, handle)
-                .expect("FSL selects the imported declaration");
+        let imported_selection = select_checked_callable(
+            &unit,
+            &library,
+            &imported_function,
+            handle,
+            &bounds,
+            &storage,
+        )
+        .expect("FSL selects the imported declaration");
         assert!(matches!(
-            selected_nested_call_site(&unit, &call, handle, &imported_selection),
+            selected_nested_call_site(&unit, &call, handle, &imported_selection, &bounds, &storage,),
             Err(CheckedFunctionError::OwnerIdentityMismatch)
         ));
 
@@ -630,11 +656,18 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             .expect("admitted imported caller's call")
             .node_id
             .clone();
-        let outer_selection = select_checked_callable(&unit, &library, &outer, handle)
-            .expect("FSL selects the imported caller");
-        let imported_site =
-            selected_nested_call_site(&library, &imported_call, handle, &outer_selection)
-                .expect("FSL issues the imported caller's site");
+        let outer_selection =
+            select_checked_callable(&unit, &library, &outer, handle, &bounds, &storage)
+                .expect("FSL selects the imported caller");
+        let imported_site = selected_nested_call_site(
+            &library,
+            &imported_call,
+            handle,
+            &outer_selection,
+            &bounds,
+            &storage,
+        )
+        .expect("FSL issues the imported caller's site");
         assert_eq!(
             imported_site.owner_package_name(),
             &owner_name(&library).expect("IR library identity")
@@ -710,11 +743,23 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                     clippy::result_large_err,
                     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
                 )]
-                |handle, caller_selection, _| {
-                    let callee_selection =
-                        select_checked_callable(&unit, &library, &callee, handle)?;
-                    let site =
-                        selected_nested_call_site(caller_package, &call, handle, caller_selection)?;
+                |handle, caller_selection, resources| {
+                    let callee_selection = select_checked_callable(
+                        &unit,
+                        &library,
+                        &callee,
+                        handle,
+                        &resources.bounds,
+                        &resources.storage,
+                    )?;
+                    let site = selected_nested_call_site(
+                        caller_package,
+                        &call,
+                        handle,
+                        caller_selection,
+                        &resources.bounds,
+                        &resources.storage,
+                    )?;
                     Ok(SitedCallFactory {
                         callee: callee_selection.key().clone(),
                         site: site.location().clone(),
@@ -749,14 +794,22 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                     clippy::result_large_err,
                     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
                 )]
-                |handle, caller_selection, _| {
-                    let callee_selection =
-                        select_checked_callable(&unit, &library, &callee, handle)?;
+                |handle, caller_selection, resources| {
+                    let callee_selection = select_checked_callable(
+                        &unit,
+                        &library,
+                        &callee,
+                        handle,
+                        &resources.bounds,
+                        &resources.storage,
+                    )?;
                     let site = selected_nested_call_site(
                         caller_package,
                         &call,
                         handle,
                         caller_selection,
+                        &resources.bounds,
+                        &resources.storage,
                     )?;
                     Ok(SitedCallFactory {
                         callee: callee_selection.key().clone(),
@@ -880,8 +933,10 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             ReplayLimits::default(),
         )
         .expect("genuine checked source");
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
         assert!(matches!(
-            select_checked_callable(&unit, &unrelated, &f, &acquisition),
+            select_checked_callable(&unit, &unrelated, &f, &acquisition, &bounds, &storage),
             Err(CheckedFunctionError::OwnerIdentityMismatch)
         ));
     }
@@ -903,18 +958,22 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             ReplayLimits::default(),
         )
         .expect("same source");
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
         let owner = owner_name(&package).expect("IR package id");
         let second = acquisition
             .handle()
             .lookup_callable(
                 &owner,
-                &checked_function_key(&package, &g).expect("IR node id"),
+                &checked_function_key(&package, &g, &bounds, &storage).expect("IR node id"),
+                &bounds,
+                &storage,
             )
             .expect("genuine second callable");
         assert!(matches!(
             validate_selected_callable(
                 &owner,
-                &checked_function_key(&package, &f).expect("IR node id"),
+                &checked_function_key(&package, &f, &bounds, &storage).expect("IR node id"),
                 &second,
             ),
             Err(CheckedFunctionError::OwnerIdentityMismatch)

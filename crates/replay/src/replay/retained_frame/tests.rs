@@ -85,7 +85,7 @@ fn request() -> ReplayRequestWire {
         obligation_identity: fsl_package::ObligationIdentity::new(node("frame"), None, 0),
         backend: "kani".to_owned(),
         state_environment: StateEnvironment::default(),
-        accounting_limits: CallerLimits::default().accounting.0,
+        run_limits: CallerLimits::default().value,
         stage_limits: Default::default(),
         supplied_limits: None,
         object_environment: None,
@@ -101,7 +101,7 @@ fn metadata_packet(request: &ReplayRequestWire) -> WitnessPacket<FrameCounterexa
     };
     WitnessPacket {
         profile_selections: Some(request.profile_selections.clone()),
-        run_limits: Some(request.accounting_limits),
+        run_limits: Some(request.run_limits),
         declared_domains: Some(request.declared_domains.clone()),
         backend: Some(request.backend.clone()),
         source: Some(EnvelopeSource::Input(assignments.clone())),
@@ -187,7 +187,7 @@ fn metadata_packet_for_witness(
 ) -> WitnessPacket<FrameCounterexample> {
     WitnessPacket {
         profile_selections: Some(request.profile_selections.clone()),
-        run_limits: Some(request.accounting_limits),
+        run_limits: Some(request.run_limits),
         declared_domains: Some(request.declared_domains.clone()),
         backend: Some(request.backend.clone()),
         source: Some(EnvelopeSource::Witness(witness)),
@@ -246,50 +246,41 @@ fn retained_metadata_keeps_order_and_each_input_assignment_value() {
 
 #[trace("FR-024-AC-81", "FR-024-AC-83")]
 #[test]
-fn raw_accounting_collision_precedes_a_stage_replacement_that_hides_it() {
+fn raw_value_limit_collision_is_reported_before_dispatch() {
     let mut request = request();
-    request.accounting_limits.work_units = 4;
+    request.run_limits.value_occurrences = 4;
     let mut packet = metadata_packet(&request);
-    packet.run_limits.as_mut().unwrap().work_units = 5;
-    request
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), 8);
-    assert_eq!(request.effective_accounting_limits().work_units, 8);
+    packet.run_limits.as_mut().unwrap().value_occurrences = 5;
     assert!(matches!(
         compare_metadata(&request, &packet, &Cancel::new()),
         Err(RetainedFrameReplayError::Collision(
-            RetainedFrameMember::Accounting
+            RetainedFrameMember::ValueLimits
         ))
     ));
-    assert_eq!(request.accounting_limits.work_units, 4);
-    assert_eq!(packet.run_limits.unwrap().work_units, 5);
+    assert_eq!(request.run_limits.value_occurrences, 4);
+    assert_eq!(packet.run_limits.unwrap().value_occurrences, 5);
 }
 
 #[trace("FR-024-AC-83")]
 #[test]
-fn equal_raw_budgets_cannot_launder_an_above_grant_replacement() {
+fn equal_value_limits_cannot_exceed_the_callers_named_grant() {
     let mut request = request();
     let mut caller = CallerLimits::default();
-    caller.accounting.0.work_units = 4;
-    request.accounting_limits = caller.accounting.0;
-    request
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), 5);
+    caller.value.value_occurrences = 4;
+    request.run_limits.value_occurrences = 5;
     let packet = metadata_packet(&request);
     compare_metadata(&request, &packet, &Cancel::new()).unwrap();
     assert!(matches!(
         admit_budgets(&request, &caller, &Cancel::new()),
         Err(RetainedFrameReplayError::Budget {
+            setting,
             requested: 5,
             granted: 4,
-            ..
-        })
+        }) if setting == "value_occurrences"
     ));
-    request
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), 4);
+    caller.value.value_occurrences = 5;
     admit_budgets(&request, &caller, &Cancel::new()).unwrap();
-    assert_eq!(request.accounting_limits.work_units, 4);
+    assert_eq!(request.run_limits.value_occurrences, 5);
 }
 
 #[test]
@@ -316,13 +307,13 @@ fn retained_frame_observation_grant_precedes_native_dispatch() {
     }
 
     let mut collision = packet.clone();
-    collision.run_limits.as_mut().unwrap().work_units -= 1;
+    collision.run_limits.as_mut().unwrap().value_occurrences -= 1;
     let (result, dispatches) =
         observed_read(request.clone(), collision, &caller, &Cancel::new(), None);
     assert!(matches!(
         result,
         Err(RetainedFrameReplayError::Collision(
-            RetainedFrameMember::Accounting
+            RetainedFrameMember::ValueLimits
         ))
     ));
     assert_eq!(dispatches, 0);

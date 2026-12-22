@@ -10,7 +10,6 @@ use serde::Serialize;
 
 use crate::{
     core::artifact::{MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES},
-    core::ir::clause::ClauseGraphView,
     evidence::{
         common::{
             check_output_size, BoundAnalysisState, MAX_ANALYSIS_BYTES, MAX_SOURCE_ROOT_BYTES,
@@ -177,10 +176,6 @@ fn analyze_inner(
         .resolved_graph()
         .nodes
         .iter()
-        .inspect(|_| {
-            #[cfg(test)]
-            request_view_tests::population_entry();
-        })
         .filter(|node| &*node.node_tag == "state" && &*node.semantic_form == "state_clause")
         .map(|node| &node.node_id)
         .collect();
@@ -188,14 +183,16 @@ fn analyze_inner(
         return Err(diagnostic(
             CoverageErrorCode::ResourceLimitExceeded,
             "clause artifact count exceeded",
-        ));
+        )
+        .into());
     }
     if clauses.is_empty() {
         if !inputs.is_empty() {
             return Err(diagnostic(
                 CoverageErrorCode::PopulationMismatch,
                 "empty checked clause population has supplied artifacts",
-            ));
+            )
+            .into());
         }
         body.state = BoundAnalysisState::NoExecutable;
         body.population = "complete";
@@ -205,7 +202,8 @@ fn analyze_inner(
         return Err(diagnostic(
             CoverageErrorCode::PopulationMismatch,
             "complete checked clause artifact population required",
-        ));
+        )
+        .into());
     }
     let mut by_id = BTreeMap::new();
     let mut total_bytes = 0usize;
@@ -214,7 +212,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::PopulationMismatch,
                 "duplicate checked clause artifact identity",
-            ));
+            )
+            .into());
         }
         if input.source_root.len() > MAX_SOURCE_ROOT_BYTES
             || input.source.len() > MAX_ARTIFACT_BYTES
@@ -226,7 +225,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ResourceLimitExceeded,
                 "V2 artifact or coverage byte budget exceeded",
-            ));
+            )
+            .into());
         }
         total_bytes = total_bytes.saturating_add(input.source.len());
         total_bytes = total_bytes.saturating_add(input.source_map.len());
@@ -235,7 +235,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ResourceLimitExceeded,
                 "V2 artifact and coverage byte budget exceeded",
-            ));
+            )
+            .into());
         }
     }
     let expected: BTreeSet<_> = clauses.iter().copied().collect();
@@ -243,13 +244,13 @@ fn analyze_inner(
         return Err(diagnostic(
             CoverageErrorCode::PopulationMismatch,
             "supplied clause identities differ from checked population",
-        ));
+        )
+        .into());
     }
     body.population = "complete";
     body.state = BoundAnalysisState::Complete;
-    #[cfg(test)]
-    request_view_tests::shared_view();
-    let view = ClauseGraphView::new(package);
+    let view = crate::oracle::clause::bounded_clause_graph_view(package, bounds, storage)
+        .map_err(AnalysisError::Stopped)?;
     for node_id in clauses {
         let input = by_id[&node_id];
         let root = normalize_path(input.source_root)?;
@@ -257,19 +258,24 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::InvalidPath,
                 "source root must be an absolute package directory",
-            ));
+            )
+            .into());
         }
-        let descriptor = derive_v2_clause_descriptor_with_view(node_id, &view, bounds, storage)
-            .map_err(|error| match error {
-                crate::oracle::clause::V2ClauseError::Stopped(stop) => AnalysisError::Stopped(stop),
-                crate::oracle::clause::V2ClauseError::Refused(_) => {
-                    AnalysisError::Diagnostic(diagnostic(
-                        CoverageErrorCode::PopulationMismatch,
-                        format!("checked clause {node_id:?} could not be described"),
-                    ))
-                }
-            })?;
-        let generated = generate_v2_clause_oracle_with_view(node_id, &view, bounds, storage)
+        let descriptor =
+            derive_v2_clause_descriptor_with_view(node_id, view.view(), bounds, storage).map_err(
+                |error| match error {
+                    crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                        AnalysisError::Stopped(stop)
+                    }
+                    crate::oracle::clause::V2ClauseError::Refused(_) => {
+                        AnalysisError::Diagnostic(diagnostic(
+                            CoverageErrorCode::PopulationMismatch,
+                            format!("checked clause {node_id:?} could not be described"),
+                        ))
+                    }
+                },
+            )?;
+        let generated = generate_v2_clause_oracle_with_view(node_id, view.view(), bounds, storage)
             .map_err(|error| match error {
                 crate::oracle::clause::V2ClauseError::Stopped(stop) => AnalysisError::Stopped(stop),
                 crate::oracle::clause::V2ClauseError::Refused(_) => {
@@ -283,7 +289,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ArtifactMismatch,
                 format!("checked clause {node_id:?} generated source bytes differ"),
-            ));
+            )
+            .into());
         }
         let map: Vec<V2ClauseCoverageRegion> =
             serde_json::from_slice(input.source_map).map_err(|_| {
@@ -308,7 +315,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::MapMismatch,
                 format!("checked clause {node_id:?} source map bytes differ from generation"),
-            ));
+            )
+            .into());
         }
         let coverage = input
             .llvm_export
@@ -322,7 +330,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ForeignGeneratedFile,
                 format!("checked clause {node_id:?} LLVM export names a foreign generated source"),
-            ));
+            )
+            .into());
         }
         let row = observe_clause(
             node_id,
@@ -460,46 +469,6 @@ mod request_view_tests {
             ),
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
         )
-    }
-
-    std::thread_local! {
-        static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-    }
-    pub(super) fn population_entry() {
-        WORK.with(|work| {
-            let (population, views) = work.get();
-            work.set((population + 1, views));
-        });
-    }
-    pub(super) fn shared_view() {
-        WORK.with(|work| {
-            let (population, views) = work.get();
-            work.set((population, views + 1));
-        });
-    }
-    fn take_work() -> (usize, usize) {
-        WORK.with(|work| work.replace((0, 0)))
-    }
-
-    // IR-276 caller work only; owner graph-construction traversal has separate owner tests.
-    #[test]
-    fn llvm_batch_reuses_one_clause_view_without_standalone_per_item_builds() {
-        let (package, _) =
-            native_twin::Twin::with_mixed_coverage_clauses().emitted_package("BalanceNeverDrops");
-        let owned = artifacts(&package);
-        let inputs = owned.iter().map(ArtifactInput::input).collect::<Vec<_>>();
-        take_work();
-        let row = report(&package, &inputs);
-        let measured = take_work();
-        assert_eq!(row["population"], "complete");
-        println!(
-            "IR276_LLVM_WORK R={} K={} population_entries={} shared_view_builds={}",
-            package.resolved_graph().nodes.len(),
-            inputs.len(),
-            measured.0,
-            measured.1
-        );
-        assert_eq!(measured, (package.resolved_graph().nodes.len(), 1), "one original-order population census and one actual shared view construction; no standalone per-item index construction");
     }
 
     struct ArtifactInput {

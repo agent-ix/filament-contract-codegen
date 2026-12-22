@@ -313,13 +313,14 @@ pub(super) fn derive_exact_scalar_items(
     node_ids: &[CheckedNodeId],
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<Vec<Result<ExactScalarItem, ExactScalarRefusal>>, filament_exact::Stop> {
-    let lowering = package.lower(node_ids, &scalar_profile(), bounds, storage)?;
-    Ok(derive_exact_scalar_items_from_records(
-        package,
-        node_ids,
-        &lowering.records,
-    ))
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    let lowering = package
+        .lower(node_ids, &scalar_profile(), bounds, storage)
+        .map_err(crate::oracle::checked_graph::CheckedGraphError::Stopped)?;
+    derive_exact_scalar_items_from_records(package, node_ids, &lowering.records, bounds, storage)
 }
 
 /// Classify each item under its original one-key lowering semantics while
@@ -329,24 +330,31 @@ pub fn derive_exact_scalar_items_independent(
     node_ids: &[CheckedNodeId],
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<Vec<Result<ExactScalarItem, ExactScalarRefusal>>, filament_exact::Stop> {
-    let records =
-        package.lower_independent_records(node_ids, &scalar_profile(), bounds, storage)?;
-    Ok(derive_exact_scalar_items_from_records(
-        package, node_ids, &records,
-    ))
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    let records = package
+        .lower_independent_records(node_ids, &scalar_profile(), bounds, storage)
+        .map_err(crate::oracle::checked_graph::CheckedGraphError::Stopped)?;
+    derive_exact_scalar_items_from_records(package, node_ids, &records, bounds, storage)
 }
 
 fn derive_exact_scalar_items_from_records(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
     records: &[CompleteLoweringRecordV2],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    let graph = Graph::from_checked_with_node_visit(package, || {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    let graph = Graph::from_checked_with_node_visit(package, bounds, storage, || {
         #[cfg(any(test, feature = "test-support"))]
         SCALAR_DERIVE_GRAPH_VISITS.with(|count| count.set(count.get() + 1));
-    });
-    node_ids
+    })?;
+    Ok(node_ids
         .iter()
         .zip(records)
         .map(|(node_id, record)| {
@@ -355,7 +363,7 @@ fn derive_exact_scalar_items_from_records(
                 operation,
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(any(test, feature = "test-support"))]

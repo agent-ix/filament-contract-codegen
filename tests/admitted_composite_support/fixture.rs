@@ -42,8 +42,7 @@ pub fn imported(
     EmittedUnit<AdmittedContext>,
     Vec<(String, EmittedUnit<AdmittedContext>)>,
 ) {
-    let header =
-        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
+    let header = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
     let library = |identity: &str, name: &str, body: &str| SuppliedLibrary {
         identity: identity.to_owned(),
         source: SourceIdentity::new("test", name),
@@ -65,7 +64,11 @@ pub fn imported(
         ))
         .expect("real library compiles")
     };
-    let leaf = library("test/composites", "composites", "tuple ImportedPair(Boolean, Boolean);\nrecord ImportedHolder { flag: Boolean; pair: ImportedPair; }\n");
+    let leaf = library(
+        "test/composites",
+        "composites",
+        "tuple ImportedPair(Boolean, Boolean);\nrecord ImportedHolder { flag: Boolean; pair: ImportedPair; }\n",
+    );
     let original = compile_library(&leaf, &DependencyInput::default());
     let mut retained = vec![(leaf.identity.clone(), original)];
     let (supplied, import) = if transitive {

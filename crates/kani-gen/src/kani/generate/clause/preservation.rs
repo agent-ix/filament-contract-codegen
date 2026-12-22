@@ -148,6 +148,8 @@ fn lower(
                     operation,
                     operation.context(),
                     facts,
+                    bounds,
+                    storage,
                 )
             },
         )?

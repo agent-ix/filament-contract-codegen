@@ -39,7 +39,7 @@ filament-codegen-replay = { path = "../replay" }
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
 
 [dev-dependencies]
-filament-checked = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", branch = "track/bounded-exec" }
+filament-checked = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "8374e2d44548ef2bfb0132a535cdc437f8d05519" }
 filament-codegen-core = { path = "../core", features = ["test-support"] }
 filament-codegen-oracle = { path = "../oracle", features = ["test-support"] }
 filament-codegen-kani-gen = { path = "../kani-gen", features = ["test-support"] }

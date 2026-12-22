@@ -1818,6 +1818,7 @@ mod tests {
                     source: filament_codegen_rule_function::ResolveError {
                         code: filament_codegen_rule_function::ResolveCode::InvalidFunction,
                         element: "Account::deposit".to_owned(),
+                        stop: None,
                     },
                 },
             ),

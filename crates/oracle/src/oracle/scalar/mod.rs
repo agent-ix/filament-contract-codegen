@@ -875,7 +875,10 @@ pub fn derive_exact_scalar_items(
     node_ids: &[CheckedNodeId],
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<Vec<Result<ExactScalarItem, ExactScalarRefusal>>, filament_exact::Stop> {
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
     derive::derive_exact_scalar_items(package, node_ids, bounds, storage)
 }
 

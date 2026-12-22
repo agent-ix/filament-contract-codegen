@@ -51,10 +51,8 @@ const PROOF_FUNCTION: &str = "prove_shadow";
 
 /// The native criteria that cover the behaviours the proof does not exercise, in the order the
 /// identity lists them.
-pub const UNEXERCISED_COVERAGE: [(&str, &str); 5] = [
-    ("meter_limits", "FR-018-AC-9"),
+pub const UNEXERCISED_COVERAGE: [(&str, &str); 3] = [
     ("ill_typed_operands", "FR-018-AC-8"),
-    ("charge_amounts_other_than_pairs", "FR-018-AC-2"),
     ("foreign_reference", "FR-018-AC-7"),
     ("declaration_reconstruction", "FR-018-AC-23"),
 ];

@@ -22,8 +22,8 @@ fn source() -> LockedSource {
         bytes: composite_original_eq::SOURCE.as_bytes().to_vec(),
     }
 }
-fn limits() -> filament_exact::ScalarLimits {
-    filament_exact::ScalarLimits {
+fn limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -32,9 +32,6 @@ fn limits() -> filament_exact::ScalarLimits {
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     }
 }
 fn context(
@@ -62,7 +59,14 @@ fn context(
             )),
             source: source(),
             dependencies: vec![],
-            accounting_limits: limits(),
+            bounds: std::sync::Arc::new(filament_exact::Bounds::new(
+                limits(),
+                filament_exact::Cancel::new(),
+            )),
+            storage: std::sync::Arc::new(filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            )),
             stage_limits: BTreeMap::new(),
             supplied_limits: None,
             declared_domains: vec![],
@@ -94,7 +98,6 @@ pub(super) fn binding(
             WitnessValue::Sequence(vec![WitnessValue::Integer(1), WitnessValue::Integer(2)]),
             WitnessValue::Sequence(vec![WitnessValue::Integer(1), WitnessValue::Integer(2)]),
         ],
-        100_000,
     )
 }
 fn observe(
@@ -128,19 +131,21 @@ fn observe(
     let program = format!(
         r#"#[path="src/lib.rs"] mod generated;
 use filament_exact as exact;
-use exact::{{ScalarLimits, Integer, IntegerInterval, Value, ValueType, CollectionType, CollectionKind, CardinalityBound, Meter}};
+use exact::{{Integer, IntegerInterval, Value, ValueType, CollectionType, CollectionKind, CardinalityBound}};
 fn main() {{
  let source=include_bytes!("original.native");
  let compiled=fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(fsl_replay::CompileUnit {{ source:fsl_replay::SourceIdentity::new("test", "composite-agreement.native"),package_name:"composite-agreement".to_owned(),path:"composite-agreement.native",bytes:source }},&fsl_replay::ModelPackageInput::new(),&fsl_replay::DependencyInput::default(),fsl_replay::StageLimits::default(),fsl_replay::ReplayLimits::default())).expect("same actual original context");
- let environment=generated::{}(Some(compiled.context())).expect("original generated environment");
  let limits={:?};
+ let bounds=exact::Bounds::new(limits, exact::Cancel::new());
+ let storage=exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 28);
+ let environment=generated::{}(Some(compiled.context()), &bounds, &storage).expect("original generated environment");
  let ty=CollectionType::new(CollectionKind::Sequence,ValueType::Int(IntegerInterval::new(Integer::from(0_i64),Integer::from(9_i64)).unwrap()),Some(CardinalityBound::new(0,3).unwrap()));
- let value=exact::form_collection(&ty,vec![Value::Integer(Integer::from(1_i64)),Value::Integer(Integer::from(2_i64))],&mut Meter::new(limits)).unwrap().completed().unwrap();
- let outcome=generated::{}(&environment,&value,&value,&mut Meter::new(limits));
+ let value=exact::form_collection(&ty,vec![Value::Integer(Integer::from(1_i64)),Value::Integer(Integer::from(2_i64))],&bounds,&storage).completed().unwrap();
+ let outcome=generated::{}(&environment,&value,&value,&bounds,&storage);
  match outcome {{ Outcome::Completed(value)=>println!("native:{{value}}"), other=>panic!("native stopped: {{other:?}}") }}
 }}"#,
         binding.environment_symbol(),
-        binding.limits(),
+        binding.value_limits(),
         binding.oracle_symbol()
     );
     let program = program.replace(
@@ -212,7 +217,7 @@ fn main() {{
         oracle_symbol: binding.oracle_symbol().to_owned(),
         environment_symbol: binding.environment_symbol().to_owned(),
         operands: binding.operands().clone(),
-        limits: binding.limits(),
+        value_limits: binding.value_limits(),
         source: actual_source,
         package: package.clone(),
         outcome,
@@ -250,7 +255,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     assert_eq!(authenticated.native_outcome(), &Outcome::Completed(true));
     let (wire, claim, replay_limits) = authenticated.request();
     authenticated
-        .check_sent_context(&wire, replay_limits, &mut crate::test_output_owner())
+        .check_sent_context(&wire, replay_limits)
         .unwrap();
     // Supplied verified evidence is independent of native execution. This real
     // facade call supplies no generated backend proof or native pair-count credit.
@@ -342,7 +347,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         let mut changed = observed.clone();
         match member {
             0 => changed.operands.swap(0, 1),
-            1 => changed.limits.work_units -= 1,
+            1 => changed.value_limits.integer_bits -= 1,
             2 => changed.source.bytes.push(b' '),
             3 => changed.oracle_symbol.push_str("_other"),
             4 => changed.environment_symbol.push_str("_other"),
@@ -383,11 +388,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     let mut changed_wire = wire;
     changed_wire.byte_provision[0].2.push(b' ');
     assert!(matches!(
-        authenticated.check_sent_context(
-            &changed_wire,
-            replay_limits,
-            &mut crate::test_output_owner(),
-        ),
+        authenticated.check_sent_context(&changed_wire, replay_limits),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }

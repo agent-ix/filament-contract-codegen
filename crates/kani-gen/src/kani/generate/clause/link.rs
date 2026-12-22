@@ -110,11 +110,17 @@ impl LoweredV2Clause {
             (&self.argument_groups, self.result_union.as_ref()),
             budget,
             |facts| {
-                link.resolve_for_occurrence(package, &claim.record.occurrence, facts)
-                    .map(|function| ResolvedPreservationFunction {
-                        function,
-                        error_type: None,
-                    })
+                link.resolve_for_occurrence(
+                    package,
+                    &claim.record.occurrence,
+                    facts,
+                    bounds,
+                    storage,
+                )
+                .map(|function| ResolvedPreservationFunction {
+                    function,
+                    error_type: None,
+                })
             },
         )?);
         Ok(())
@@ -196,8 +202,10 @@ impl LinkedClause {
             }
         };
         let resolved = &selection.function;
-        check_declaring_object(package, &signature.declaring, resolved).map_err(wrap)?;
-        check_receiver_object(package, &signature.context, resolved).map_err(wrap)?;
+        check_declaring_object(package, &signature.declaring, resolved, bounds, storage)
+            .map_err(wrap)?;
+        check_receiver_object(package, &signature.context, resolved, bounds, storage)
+            .map_err(wrap)?;
         if resolved.model_operation != signature.operation {
             return Err(refuse(
                 ResolveCode::WrongSelection,

@@ -25,6 +25,7 @@ pub(super) fn error(code: ResolveCode, element: impl Into<String>) -> ResolveErr
     ResolveError {
         code,
         element: element.into(),
+        stop: None,
     }
 }
 

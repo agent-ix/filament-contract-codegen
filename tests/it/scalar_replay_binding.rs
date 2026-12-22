@@ -7,7 +7,7 @@ use filament_contract_codegen::{
     ScalarReplayPlan, ScalarSentRequest, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
 };
 use filament_contract_model::CheckedPackageReadLimits;
-use filament_exact::{Integer, IntegerInterval};
+use filament_exact::{Bounds, Cancel, Integer, IntegerInterval, StorageBudget, StorageClass};
 use fsl_replay::{NativeOutcome, OperatorParityResult, ReplayLimits};
 use ix_trace_rs::trace;
 use std::{
@@ -65,6 +65,13 @@ fn source(fixture: &ReplayFixture) -> LockedSource {
     }
 }
 pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
+    context_with_cancel(fixture, Cancel::new())
+}
+
+pub(super) fn context_with_cancel(
+    fixture: &ReplayFixture,
+    cancel: Cancel,
+) -> OriginalScalarContext {
     let source = source(fixture);
     OriginalScalarContext::new(
         fixture.checked.clone(),
@@ -87,7 +94,11 @@ pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
             )),
             source: source.clone(),
             dependencies: vec![],
-            accounting_limits: fixture.harness.original_scalar_limits().unwrap(),
+            bounds: std::sync::Arc::new(Bounds::new(
+                fixture.harness.original_scalar_limits().unwrap(),
+                cancel,
+            )),
+            storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, u64::MAX)),
             stage_limits: BTreeMap::new(),
             supplied_limits: None,
             declared_domains: vec![],
@@ -148,7 +159,7 @@ pub(super) fn observe(
         .map(|value| format!("&rt::Integer::from({value}_i64)"))
         .collect::<Vec<_>>()
         .join(", ");
-    let main = format!("#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ScalarLimits;\nfn main() {{ let mut meter = rt::Meter::new({:?});\n let outcome = generated::{}({arguments}, &mut meter).expect(\"actual generated oracle\");\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Incomplete(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}", plan.scalar_limits(), fixture.harness.identity.oracle_symbol);
+    let main = format!("#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nfn main() {{ let bounds = rt::Bounds::new({:?}, rt::Cancel::new()); let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n let outcome = generated::{}({arguments}, &bounds, &storage);\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Stopped(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}", plan.value_limits(), fixture.harness.identity.oracle_symbol);
     fs::write(scratch.0.join("driver.rs"), main).unwrap();
     let binary = scratch.0.join("driver");
     let mut compiler = Command::new("rustc");
@@ -204,7 +215,7 @@ pub(super) fn observe(
             fs::read_to_string(scratch.0.join(&fixture.harness.record.path)).unwrap(),
         ),
         operands: plan.operands().to_vec(),
-        limits: plan.scalar_limits(),
+        value_limits: plan.value_limits(),
         source: source(fixture),
         package: fixture.checked.clone(),
         outcome,
@@ -276,7 +287,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
     );
     assert!(matches!(
         completed
-            .settlement(&sent, Some(&report), &mut crate::test_output_owner())
+            .settlement(&sent, Some(&report))
             .unwrap(),
         filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
     ));
@@ -300,7 +311,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         OperatorParityResult::Agrees { .. }
     ));
     assert!(matches!(
-        completed.settlement(&sent, Some(&range_report), &mut crate::test_output_owner()),
+        completed.settlement(&sent, Some(&range_report)),
         Err(ScalarBuildError::Report)
     ));
     let mut kind = claim.clone();
@@ -317,7 +328,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         OperatorParityResult::Agrees { .. }
     ));
     assert!(matches!(
-        completed.settlement(&sent, Some(&kind_report), &mut crate::test_output_owner()),
+        completed.settlement(&sent, Some(&kind_report)),
         Err(ScalarBuildError::Report)
     ));
 
@@ -407,9 +418,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         replay_limits: limits,
     };
     assert!(
-        completed
-            .settlement(&sent, None, &mut crate::test_output_owner())
-            .is_err(),
+        completed.settlement(&sent, None).is_err(),
         "absent report supplies no settlement"
     );
     let mut other_wire = wire.clone();
@@ -432,11 +441,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     );
     assert_eq!(other_report.claim(), report.claim(), "the actual equal-claim/different-function report exposes why claim equality is insufficient");
     assert!(matches!(
-        completed.settlement(
-            &other_sent,
-            Some(&other_report),
-            &mut crate::test_output_owner()
-        ),
+        completed.settlement(&other_sent, Some(&other_report),),
         Err(ScalarBuildError::SentContext)
     ));
     let smaller_limits = limits.with_input_bytes(limits.input_bytes - 1);
@@ -454,11 +459,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     };
     assert_eq!(changed_budget_report.claim(), report.claim());
     assert!(matches!(
-        completed.settlement(
-            &changed_budget,
-            Some(&changed_budget_report),
-            &mut crate::test_output_owner()
-        ),
+        completed.settlement(&changed_budget, Some(&changed_budget_report),),
         Err(ScalarBuildError::SentContext)
     ));
     let mut changed_bytes = wire.clone();
@@ -479,7 +480,6 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
                 replay_limits: limits
             },
             Some(&changed_bytes_report),
-            &mut crate::test_output_owner()
         ),
         Err(ScalarBuildError::SentContext)
     ));
@@ -498,7 +498,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
                 };
                 left.value = 10;
             }
-            4 => changed.limits.work_units = 0,
+            4 => changed.limits.integer_bits = 0,
             5 => {
                 changed.occurrence = fsl_replay::Origin::new(
                     fsl_replay::Role::new("expression"),
@@ -548,11 +548,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         }
         assert!(
             matches!(
-                completed.settlement(
-                    &actual,
-                    Some(&changed_report),
-                    &mut crate::test_output_owner()
-                ),
+                completed.settlement(&actual, Some(&changed_report),),
                 Err(ScalarBuildError::Report)
             ),
             "full actual-sent/report member {member}"
@@ -569,7 +565,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
             2 => bad.harness.contents.push(' '),
             3 => bad.record.contents.push(' '),
             4 => bad.operands.swap(0, 1),
-            5 => bad.limits.work_units -= 1,
+            5 => bad.value_limits.integer_bits -= 1,
             6 => bad.source.bytes.push(b' '),
             7 => bad.source.identity.push_str("-other"),
             _ => unreachable!(),
@@ -623,7 +619,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     ));
     assert!(matches!(
         completed
-            .settlement(&sent, Some(&report), &mut crate::test_output_owner())
+            .settlement(&sent, Some(&report))
             .unwrap(),
         filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
     ));

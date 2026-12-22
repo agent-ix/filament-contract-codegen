@@ -287,7 +287,15 @@ pub fn generate_function_schedules_with_limits(
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
     // Reject the unrepresentable setting before package indexing or graph projection begins.
     let _ = schedule::VisitCounter::new(limits.max_body_visits)?;
-    let source_nodes = Graph::from_checked(package);
+    let source_nodes =
+        Graph::from_checked(package, bounds, storage).map_err(|error| match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                schedule::ScheduleRefusal::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                schedule::ScheduleRefusal::CheckedGraphRefused
+            }
+        })?;
     let mut type_kinds = BTreeMap::new();
     for node in &package.resolved_graph().nodes {
         if node.node_tag.as_ref() == "scalar_type" {
@@ -2893,7 +2901,24 @@ fn validate_signature(
 }
 
 /// Each source `pure_function` node's index in the admitted source's own function order.
-fn source_body_indices(source: &CheckedPackageV2) -> BTreeMap<&CheckedNodeId, usize> {
+pub(super) fn checked_graph_error(
+    error: crate::oracle::checked_graph::CheckedGraphError,
+) -> OracleGenerationError {
+    match error {
+        crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+            OracleGenerationError::Stopped(stop)
+        }
+        crate::oracle::checked_graph::CheckedGraphError::Refused => {
+            OracleGenerationError::InvalidPlanState
+        }
+    }
+}
+
+fn source_body_indices<'a>(
+    source: &'a CheckedPackageV2,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<BTreeMap<&'a CheckedNodeId, usize>, OracleGenerationError> {
     let mut source_positions = BTreeMap::new();
     for entry in source.source_map() {
         for region in &entry.regions {
@@ -2908,7 +2933,8 @@ fn source_body_indices(source: &CheckedPackageV2) -> BTreeMap<&CheckedNodeId, us
                 .or_insert(position);
         }
     }
-    let original_graph = Graph::from_checked(source);
+    let original_graph =
+        Graph::from_checked(source, bounds, storage).map_err(checked_graph_error)?;
     let source_order = |node_id: &CheckedNodeId| source_positions.get(node_id).copied();
     let mut bodies_by_source = original_graph
         .nodes()
@@ -2926,11 +2952,11 @@ fn source_body_indices(source: &CheckedPackageV2) -> BTreeMap<&CheckedNodeId, us
         })
         .collect::<Vec<_>>();
     bodies_by_source.sort();
-    bodies_by_source
+    Ok(bodies_by_source
         .into_iter()
         .enumerate()
         .map(|(index, (_, function, _))| (function, index))
-        .collect()
+        .collect())
 }
 
 /// Generate function-application oracles for `items`, over the declared
@@ -2975,7 +3001,8 @@ pub fn generate_exact_function_oracles(
     for (item, &position) in items.iter().zip(item_positions) {
         check_position(&accounting, position, &item.call_node_id)?;
     }
-    let source_index = FunctionSourceIndex::new(Graph::new(package));
+    let source_graph = Graph::new(package, bounds, storage).map_err(checked_graph_error)?;
+    let source_index = FunctionSourceIndex::new(source_graph);
     let graph = &source_index.graph;
 
     // Order declared functions by declaring node id (digest domain, then
@@ -3209,7 +3236,7 @@ pub fn generate_exact_function_oracles(
     // A location origin follows the admitted source's function order, which
     // is what the checked FSL call site records. Omitting or refusing another
     // function in the request cannot renumber this source location.
-    let location_index = source_body_indices(source);
+    let location_index = source_body_indices(source, bounds, storage)?;
     let source_location = |declaration: &ExactFunctionDeclaration| {
         let body = accounting.represented_node(&declaration.node_id)?;
         let function = source_index.source_function_node_id(&declaration.name, body)?;
@@ -3272,7 +3299,8 @@ pub fn generate_exact_function_oracles(
         by_key.entry(key).or_insert((position, item));
     }
 
-    let original_graph = Graph::from_checked(source);
+    let original_graph =
+        Graph::from_checked(source, bounds, storage).map_err(checked_graph_error)?;
     let mut source = SourceBuilder::default();
     let mut claims = Vec::with_capacity(by_key.len());
     let mut unauthenticated_root: Option<(usize, CheckedNodeId)> = None;
@@ -3969,7 +3997,8 @@ mod tests {
         };
         assert!(!closure.selected_references.is_empty());
         assert_eq!(closure.root.semantic_form.as_ref(), "call");
-        let graph = super::Graph::new(&admitted);
+        let graph =
+            super::Graph::new(&admitted, &bounds, &storage).expect("bounded admitted graph frame");
         assert!(!item_reaches_temporal_body(&item, &graph));
         assert!(matches!(
             admitted_binary_body(item, &graph, &accounting),

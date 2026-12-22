@@ -26,7 +26,7 @@ use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
-use fsl_replay::{ReplayRefusal, ReplayRequestWire, decode_replay_request};
+use fsl_replay::{decode_replay_request, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
@@ -51,10 +51,10 @@ use crate::{
     },
     replay::{
         e9::FrameReplayRequest,
-        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
-        obligation::{ObligationIdentityError, frame_identity, frame_kind},
+        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
+        obligation::{frame_identity, frame_kind, ObligationIdentityError},
         state_clause::{IntegerValue, ObjectRef, SnapshotLink, SnapshotPopulation},
-        witness::{DecodeFailure, decode_playback},
+        witness::{decode_playback, DecodeFailure},
     },
 };
 
@@ -62,10 +62,6 @@ use crate::{
 /// witness transcript: the former must come from FSL, while the latter uses parsed playback.
 #[derive(Clone, Debug)]
 pub struct FrameReplayInputs<'a> {
-    /// The caller's bounds shared by frame identity reconstruction and replay admission.
-    pub bounds: Bounds,
-    /// The caller's live storage owner shared by frame identity reconstruction and replay admission.
-    pub storage: StorageBudget,
     /// The proving run's lock. A frame replay selects by the operation, so no function is named.
     pub run: ReplayInputs,
     /// The domain package documents the unit's `model` declarations select.
@@ -485,6 +481,10 @@ pub struct FrameReplay {
     /// The envelope's members. `clause_node` is the payload's frame node and `occurrence_key`
     /// its frame occurrence.
     pub packet: WitnessPacket<FrameCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    bounds: std::sync::Arc<Bounds>,
+    /// The same request's single caller-owned storage budget.
+    storage: std::sync::Arc<StorageBudget>,
     /// FSL's independently selected claim, retained against later packet or request changes.
     selected: SelectedFrameClaim,
     /// The caller's configured replay reader bound.
@@ -760,8 +760,6 @@ impl FrameReplay {
     /// not admitted.
     pub fn new(inputs: FrameReplayInputs<'_>) -> Result<Self, FrameReplayError> {
         let FrameReplayInputs {
-            bounds,
-            storage,
             run,
             packages,
             state_documents,
@@ -808,9 +806,12 @@ impl FrameReplay {
                 &operation,
             )
             .map_err(FrameReplayError::CallSite)?;
-        let keys =
-            crate::core::ir::node_key::producer_node_keys(&located.package, &bounds, &storage)
-                .map_err(FrameReplayError::Stopped)?;
+        let keys = crate::core::ir::node_key::producer_node_keys(
+            &located.package,
+            &run.bounds,
+            &run.storage,
+        )
+        .map_err(FrameReplayError::Stopped)?;
         let located_identity: LocatedPackageIdentity = serde_json::from_slice(&located.package)
             .map_err(|_| FrameReplayError::SelectedTarget(SelectedTargetMember::Package))?;
         let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)
@@ -893,7 +894,7 @@ impl FrameReplay {
             clause_node: Some(payload.frame.clone()),
             replay_target: ReplayTargetMembers::frame_operation(selected_target.operation),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(run.accounting_limits),
+            run_limits: Some(*run.bounds.limits()),
             declared_domains: Some(Vec::new()),
             backend: Some(wire.backend.clone()),
             trace_position: Some(None),
@@ -903,6 +904,8 @@ impl FrameReplay {
         Ok(Self {
             wire,
             packet,
+            bounds: std::sync::Arc::clone(&run.bounds),
+            storage: std::sync::Arc::clone(&run.storage),
             selected,
             replay_limits,
             unranged,
@@ -921,6 +924,8 @@ impl FrameReplay {
         let Self {
             wire,
             packet,
+            bounds,
+            storage,
             selected,
             replay_limits,
             unranged,
@@ -978,6 +983,8 @@ impl FrameReplay {
             wire,
             model_packages,
             envelope,
+            bounds,
+            storage,
             replay_limits,
             unranged,
         })
@@ -986,7 +993,7 @@ impl FrameReplay {
     /// Test-only executor retained for integration fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
-        let (wire, model_packages, envelope, replay_limits, unranged) =
+        let (wire, model_packages, envelope, _bounds, _storage, replay_limits, unranged) =
             self.prepare_e9()?.into_parts();
         fsl_replay::replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(
             |refusal| FrameReplayError::Refused {

@@ -1,5 +1,6 @@
 //! Typed handoff between Codegen's replay adapters and Driver's E-9 executor.
 
+use filament_exact::{Bounds, StorageBudget};
 use fsl_model_intake::ModelPackageInput;
 use fsl_replay::{FrameReplayResult, ReplayRefusal, ReplayRequestWire, StateClauseReplayResult};
 use fsl_replay_base::{
@@ -19,6 +20,10 @@ pub struct FunctionReplayRequest {
     pub(crate) wire: ReplayRequestWire,
     /// The normalized package context used to admit the request's model documents.
     pub(crate) model_packages: ModelPackageInput,
+    /// The original request's single value/deadline/cancellation owner.
+    pub(crate) bounds: std::sync::Arc<Bounds>,
+    /// The original request's single storage owner.
+    pub(crate) storage: std::sync::Arc<StorageBudget>,
     /// The replay bounds selected by the proving run.
     pub(crate) replay_limits: ReplayLimits,
     /// The typed witness envelope that Codegen validated against the request.
@@ -32,12 +37,16 @@ impl FunctionReplayRequest {
     ) -> (
         ReplayRequestWire,
         ModelPackageInput,
+        std::sync::Arc<Bounds>,
+        std::sync::Arc<StorageBudget>,
         ReplayLimits,
         WitnessEnvelope<NoPayload>,
     ) {
         (
             self.wire,
             self.model_packages,
+            self.bounds,
+            self.storage,
             self.replay_limits,
             self.envelope,
         )
@@ -52,6 +61,10 @@ pub struct FrameReplayRequest {
     pub(crate) model_packages: ModelPackageInput,
     /// The typed witness envelope tied to the selected frame claim.
     pub(crate) envelope: WitnessEnvelope<FrameCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    pub(crate) bounds: std::sync::Arc<Bounds>,
+    /// The same request's single caller-owned storage budget.
+    pub(crate) storage: std::sync::Arc<StorageBudget>,
     /// The replay bounds selected by the proving run.
     pub(crate) replay_limits: ReplayLimits,
     /// The frame harness fields that lacked a declared integer range.
@@ -66,6 +79,8 @@ impl FrameReplayRequest {
         ReplayRequestWire,
         ModelPackageInput,
         WitnessEnvelope<FrameCounterexample>,
+        std::sync::Arc<Bounds>,
+        std::sync::Arc<StorageBudget>,
         ReplayLimits,
         Vec<crate::kani::identity::StateUnrangedField>,
     ) {
@@ -73,6 +88,8 @@ impl FrameReplayRequest {
             self.wire,
             self.model_packages,
             self.envelope,
+            self.bounds,
+            self.storage,
             self.replay_limits,
             self.unranged,
         )
@@ -87,6 +104,10 @@ pub struct StateClauseReplayRequest {
     pub(crate) model_packages: ModelPackageInput,
     /// The typed witness envelope tied to the selected clause claim.
     pub(crate) envelope: WitnessEnvelope<StateClauseCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    pub(crate) bounds: std::sync::Arc<Bounds>,
+    /// The same request's single caller-owned storage budget.
+    pub(crate) storage: std::sync::Arc<StorageBudget>,
     /// The replay bounds selected by the proving run.
     pub(crate) replay_limits: ReplayLimits,
 }
@@ -99,12 +120,16 @@ impl StateClauseReplayRequest {
         ReplayRequestWire,
         ModelPackageInput,
         WitnessEnvelope<StateClauseCounterexample>,
+        std::sync::Arc<Bounds>,
+        std::sync::Arc<StorageBudget>,
         ReplayLimits,
     ) {
         (
             self.wire,
             self.model_packages,
             self.envelope,
+            self.bounds,
+            self.storage,
             self.replay_limits,
         )
     }
@@ -138,7 +163,7 @@ pub fn replay_settlement(result: &Result<ReplayE9Result, ReplayRefusal>) -> Repl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::ScalarLimits;
+    use filament_exact::ValueLimits;
     use filament_semantic_value::catalog::Category;
     use filament_semantic_value::value_path::{
         InvocationBinding, InvocationIdentity, ObservationIdentity, RuntimeValuePath,
@@ -185,7 +210,7 @@ mod tests {
                 failure: WitnessFailure::Mismatch,
             },
             Vec::new(),
-            unlimited_limits(),
+            unlimited_value_limits(),
         );
         let original = ReplayResult::Witness(disagreement);
         let result = Ok(ReplayE9Result::Function(Box::new(original)));
@@ -258,10 +283,16 @@ mod tests {
 
     fn path_json(path: &RuntimeValuePath) -> serde_json::Value {
         let mut admission = OutputAdmission::new(OutputAdmissionLimits {
-            work_units: u64::MAX,
-            output_bytes: u64::MAX,
+            projected_nodes: 1_000_000,
         });
-        fsl_replay::runtime_value_path_json(path, Some(&mut admission))
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, 1 << 20);
+        let wire = fsl_foundation::identity_text::WireLimits::new(&bounds, &storage);
+        fsl_replay::runtime_value_path_json(path, Some(&mut admission), &wire)
             .expect("runtime value path serializes")
     }
 
@@ -275,7 +306,7 @@ mod tests {
             Some(EvaluatedValue::Boolean(false)),
             WitnessCheck::Agrees(None),
             Vec::new(),
-            unlimited_limits(),
+            unlimited_value_limits(),
         ));
         let result = Ok(ReplayE9Result::Function(Box::new(result)));
         assert!(matches!(
@@ -284,9 +315,9 @@ mod tests {
         ));
     }
 
-    fn unlimited_limits() -> ScalarLimits {
+    fn unlimited_value_limits() -> ValueLimits {
         let max = u64::MAX;
-        ScalarLimits {
+        ValueLimits {
             integer_bits: max,
             decimal_digits: max,
             scale_expansion: max,
@@ -295,9 +326,6 @@ mod tests {
             normalized_scalars: max,
             unit_edges: max,
             value_occurrences: max,
-            work_units: max,
-            result_units: max,
-            projection_bytes: max,
         }
     }
 }

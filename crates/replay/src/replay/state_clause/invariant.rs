@@ -477,7 +477,7 @@ impl StateClauseReplay {
             clause_node: Some(site.node),
             replay_target: ReplayTargetMembers::state_clause(selected),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(run.accounting_limits),
+            run_limits: Some(*run.bounds.limits()),
             declared_domains: Some(Vec::new()),
             backend: Some(wire.backend.clone()),
             trace_position: Some(None),
