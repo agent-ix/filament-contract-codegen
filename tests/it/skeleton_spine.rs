@@ -292,19 +292,35 @@ fn node_key_of_entry_name(name: &str) -> fsl_replay::NodeKey {
         Text(String),
         Node(Entry),
     }
-    fn convert(entry: Entry) -> fsl_replay::NodeKey {
+    fn convert(
+        entry: Entry,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> fsl_replay::NodeKey {
         let path = entry
             .path
             .into_iter()
             .map(|segment| match segment {
                 Segment::Text(text) => filament_exact::PathSegment::Text(text),
-                Segment::Node(node) => filament_exact::PathSegment::Node(convert(node)),
+                Segment::Node(node) => {
+                    filament_exact::PathSegment::Node(convert(node, bounds, storage))
+                }
             })
             .collect();
-        fsl_replay::NodeKey::new(entry.package, path, entry.ordinal)
+        fsl_replay::NodeKey::construct(entry.package, path, entry.ordinal, bounds, storage)
             .expect("witness structural key")
     }
-    convert(serde_json::from_str(name).expect("a witness entry name spells a structural key"))
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    convert(
+        serde_json::from_str(name).expect("a witness entry name spells a structural key"),
+        &bounds,
+        &storage,
+    )
 }
 
 #[trace("FR-016-AC-9", "FR-032-AC-14", "TC-026", "TC-047")]
@@ -534,24 +550,41 @@ fn tc_026_the_request_package_reference_carries_the_lock_dependencies() {
     shared.identity = "test/mmm".to_owned();
     shared.source = locked("lib-mmm", b"a dependency source");
     let mut lock_inputs = inputs(&native, vec![lock.clone(), shared, earlier]);
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let declared = DeclaredDomain::new(
         ProofBound::new(
             DomainKey::Node {
-                node: fsl_replay::NodeKey::new(
-                    "skeleton-spine",
+                node: fsl_replay::NodeKey::construct(
+                    "skeleton-spine".to_owned(),
                     vec![filament_exact::PathSegment::Text("domain".to_owned())],
                     0,
+                    &bounds,
+                    &storage,
                 )
                 .expect("a structural node id"),
                 path: Vec::new(),
             },
             Some(DomainKind::Integer),
-            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64))
+            FiniteBound::integer_range(
+                Integer::from(0_i64),
+                Integer::from(9_i64),
+                &bounds,
+                &storage,
+            )
                 .expect("nonempty range"),
         )
         .expect("integer range pairs with integer"),
     );
-    lock_inputs.declared_domains.push(declared.clone());
+    lock_inputs.declared_domains.push(
+        declared
+            .checked_copy(&bounds, &storage)
+            .expect("declared domain copies under fixture owners"),
+    );
     let expected_stage_limits = lock_inputs.stage_limits.clone();
     let package = ReplayPackage::new(lock_inputs, FUNCTION).expect("the twin compiles");
     let wire = request_of(&package, ReplaySource::Input(Vec::new()));
