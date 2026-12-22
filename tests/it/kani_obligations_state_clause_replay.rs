@@ -22,9 +22,10 @@ use filament_contract_codegen::{
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
     replay_state_clause, CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause,
-    DomainKey, DomainKind, EvaluatedValue, FiniteBound, Identifier, Integer, ReplayRequestWire,
-    ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers, StateClauseReplayResult,
-    TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
+    DomainKey, DomainKind, EvaluatedValue, FiniteBound, Identifier, Integer, NoPayload,
+    ReplayRequestWire, ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers,
+    StateClauseReplayResult, TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal,
+    WitnessSettlement,
 };
 use serde_json::{json, Value};
 
@@ -49,6 +50,33 @@ fn fixture_identifier(value: &str) -> Identifier {
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     Identifier::construct(value.to_owned(), &bounds, &storage)
         .expect("fixture identifier fits its owners")
+}
+
+fn fixture_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn packet_for_admission(replay: &StateClauseReplay) -> WitnessPacket<NoPayload> {
+    let packet = replay.packet();
+    WitnessPacket {
+        obligation_identity: packet.obligation_identity.clone(),
+        occurrence_key: packet.occurrence_key.clone(),
+        clause_node: packet.clause_node.clone(),
+        replay_target: packet.replay_target.clone(),
+        profile_selections: packet.profile_selections.clone(),
+        run_limits: packet.run_limits.clone(),
+        declared_domains: packet.declared_domains.clone(),
+        backend: packet.backend.clone(),
+        trace_position: packet.trace_position.clone(),
+        source: packet.source.clone(),
+        family_payload: Some(NoPayload),
+    }
 }
 
 trait DecodeStateClauseRun {
@@ -490,6 +518,7 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
     let replay = StateClauseReplay::new(input).expect("model fields resolve");
     let domains = replay.packet().declared_domains.as_ref().expect("domains");
     assert_eq!(domains.len(), model::FIELDS.len());
+    let (bounds, storage) = fixture_owners();
     for (position, (domain, (_, (lower, upper)))) in domains.iter().zip(model::FIELDS).enumerate() {
         assert_eq!(domain.proof_bound().kind(), Some(DomainKind::Integer));
         assert!(matches!(
@@ -498,7 +527,13 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
         ));
         assert_eq!(
             domain.bound(),
-            &FiniteBound::integer_range(Integer::from(lower), Integer::from(upper)).expect("range")
+            &FiniteBound::integer_range(
+                Integer::from(lower),
+                Integer::from(upper),
+                &bounds,
+                &storage,
+            )
+            .expect("range")
         );
     }
     let original_documents = replay.wire().documents.clone();
@@ -527,7 +562,7 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
     let result =
         fsl_replay::replay_state_clause(wire, &packages, &envelope, limits, bounds.cancel())
             .expect("Driver's FSL call reproduces the postcondition");
-    assert_eq!(
+    crate::assert_terminal_value_eq!(
         replay_settlement(Ok(ReplayE9Result::StateClause(Box::new(result)))),
         TerminalValue::Refuted
     );
@@ -549,7 +584,7 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
         Some(DisagreementCause::Verdicts { .. })
     ));
 
-    let mut absent = input.clone();
+    let mut absent = twin.state_clause_inputs(&package, &clause, BALANCE, (5, 7), (4, 7));
     absent.state_fields.push("ghost".to_owned());
     absent.playback.clear();
     let error = StateClauseReplay::new(absent)
@@ -562,7 +597,7 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
         } if field == "ghost"
     ));
 
-    let mut outside = input;
+    let mut outside = twin.state_clause_inputs(&package, &clause, BALANCE, (5, 7), (4, 7));
     outside.playback[1].1 = 1001;
     assert!(matches!(
         StateClauseReplay::new(outside),
@@ -718,11 +753,15 @@ fn tc_035_missing_packet_members_stop_before_replay() {
     macro_rules! missing_member {
         ($member:ident) => {{
             let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-            let preparation = replay.prepare_e9().expect("the request prepares");
-            let (_, _, envelope, bounds, storage, limits) = preparation.derivation_parts();
-            let mut packet = envelope.to_packet(bounds, storage).expect("the packet copies");
+            let mut packet = packet_for_admission(&replay);
             packet.$member = None;
-            let result = WitnessEnvelope::reconstruct(packet, limits, bounds, storage);
+            let (bounds, storage) = fixture_owners();
+            let result = WitnessEnvelope::reconstruct(
+                packet,
+                replay.replay_limits(),
+                &bounds,
+                &storage,
+            );
             assert!(matches!(
                 result,
                 Err(WitnessRefusal::MissingMember(name))
@@ -735,13 +774,11 @@ fn tc_035_missing_packet_members_stop_before_replay() {
     missing_member!(clause_node);
     {
         let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-        let preparation = replay.prepare_e9().expect("the request prepares");
-        let (_, _, envelope, bounds, storage, limits) = preparation.derivation_parts();
-        let mut packet = envelope
-            .to_packet(bounds, storage)
-            .expect("the packet copies");
+        let mut packet = packet_for_admission(&replay);
         packet.replay_target = ReplayTargetMembers::default();
-        let result = WitnessEnvelope::reconstruct(packet, limits, bounds, storage);
+        let (bounds, storage) = fixture_owners();
+        let result =
+            WitnessEnvelope::reconstruct(packet, replay.replay_limits(), &bounds, &storage);
         assert!(matches!(
             result,
             Err(WitnessRefusal::MissingMember("replay_target"))
@@ -786,13 +823,10 @@ fn tc_035_missing_packet_members_stop_before_replay() {
 fn tc_035_conflicting_replay_targets_stop_before_replay() {
     let (twin, fixture) = (Twin::new(), healthy());
     let replay = built(&twin, &fixture, BALANCE, VIOLATING.0, VIOLATING.1);
-    let preparation = replay.prepare_e9().expect("the request prepares");
-    let (_, _, envelope, bounds, storage, limits) = preparation.derivation_parts();
-    let mut packet = envelope
-        .to_packet(bounds, storage)
-        .expect("the packet copies");
+    let mut packet = packet_for_admission(&replay);
     packet.replay_target.function = packet.replay_target.state_clause.clone();
-    let result = WitnessEnvelope::reconstruct(packet, limits, bounds, storage);
+    let (bounds, storage) = fixture_owners();
+    let result = WitnessEnvelope::reconstruct(packet, replay.replay_limits(), &bounds, &storage);
     assert!(matches!(
         result,
         Err(WitnessRefusal::ConflictingTarget { .. })
@@ -1295,6 +1329,7 @@ fn tc_035_the_envelope_declares_each_ranged_field_and_the_transcript_names_the_p
         )
     );
     assert_eq!(domains.len(), model::FIELDS.len());
+    let (bounds, storage) = fixture_owners();
     for (position, (domain, (_, (minimum, maximum)))) in
         domains.iter().zip(model::FIELDS).enumerate()
     {
@@ -1308,8 +1343,13 @@ fn tc_035_the_envelope_declares_each_ranged_field_and_the_transcript_names_the_p
         );
         assert_eq!(
             domain.bound(),
-            &FiniteBound::integer_range(Integer::from(minimum), Integer::from(maximum))
-                .expect("a range")
+            &FiniteBound::integer_range(
+                Integer::from(minimum),
+                Integer::from(maximum),
+                &bounds,
+                &storage,
+            )
+            .expect("a range")
         );
     }
 
