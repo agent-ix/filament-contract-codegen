@@ -864,6 +864,11 @@ fn repeated_identity_refusal() -> ReplayPackageError {
         stage_limits: Default::default(),
         supplied_limits: None,
         declared_domains: Vec::new(),
+        replay_limits: fsl_replay::ReplayLimits::default(),
+        clocks: filament_contract_codegen::ReplayClocks {
+            program: Default::default(),
+            dependencies: Default::default(),
+        },
     };
     let refusal = ReplayPackage::new(inputs, "f").expect_err("the repeated identity is refused");
     let ReplayPackageError::Dependencies(DependencyLockError::Input(input)) = &refusal else {
@@ -979,7 +984,7 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
     let refusal = non_fault_refusal();
     let expected_code = refusal.code();
     assert!(matches!(
-        map_settled(StateClauseReplayError::Refused(Box::new(refusal))),
+        map_settled(&StateClauseReplayError::Refused(Box::new(refusal))),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
             if actual_code == expected_code
     ));
@@ -990,14 +995,14 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
     };
     let code = unknown.code();
     assert!(matches!(
-        map_settled(StateClauseReplayError::CallSite(Box::new(unknown))),
+        map_settled(&StateClauseReplayError::CallSite(Box::new(unknown))),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))
             if actual_code == code
     ));
     let input = shared_owner();
     let code = input.code();
     assert!(matches!(
-        map_settled(StateClauseReplayError::Dependencies(
+        map_settled(&StateClauseReplayError::Dependencies(
             DependencyLockError::Input(input)
         )),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code))

@@ -269,7 +269,8 @@ fn clause_claim_map_carries_the_derived_descriptor_and_typed_disposition() {
         panic!("state clause names a condition node");
     };
     let condition_node = condition_node.clone();
-    let map = generate_v2_clause_claim_map(&package, &clause);
+    let map = generate_v2_clause_claim_map(&package, &clause)
+        .expect("bounded clause claim generation completes");
     assert_eq!(map.source.name.as_ref(), package.name());
     assert_eq!(&map.source.lock, package.lock());
     assert_eq!(map.items.len(), 1);
@@ -304,7 +305,8 @@ fn clause_claim_map_carries_the_derived_descriptor_and_typed_disposition() {
         .iter()
         .find(|node| node.node_tag.as_ref() == "expression")
         .unwrap();
-    let refused = generate_v2_clause_claim_map(&package, &non_clause.node_id);
+    let refused = generate_v2_clause_claim_map(&package, &non_clause.node_id)
+        .expect("bounded refusal claim generation completes");
     assert_eq!(refused.items.len(), 1);
     assert_eq!(refused.items[0].node_id, non_clause.node_id);
     assert!(matches!(
@@ -328,7 +330,11 @@ fn admitted_clause_refuses_non_clause_node() {
         .expect("an expression node");
     assert_eq!(
         generate_v2_clause_oracle(&package, &non_clause.node_id),
-        Err(filament_contract_codegen::V2ClauseRefusal::NotClause),
+        Err(
+            filament_contract_codegen::oracle::clause::V2ClauseError::Refused(
+                filament_contract_codegen::V2ClauseRefusal::NotClause,
+            )
+        ),
     );
 }
 
@@ -351,7 +357,11 @@ fn clause_oracle_refuses_a_clause_from_another_admitted_package() {
     );
     assert_eq!(
         generate_v2_clause_oracle(&admitted.package, &foreign.clause),
-        Err(filament_contract_codegen::V2ClauseRefusal::NotClause)
+        Err(
+            filament_contract_codegen::oracle::clause::V2ClauseError::Refused(
+                filament_contract_codegen::V2ClauseRefusal::NotClause,
+            )
+        )
     );
 }
 
@@ -419,7 +429,11 @@ fn fsl_emitted_pre_of_an_expression_is_refused() {
         .emitted_package("BalanceNeverDrops");
     assert_eq!(
         generate_v2_clause_oracle(&package, &clause),
-        Err(filament_contract_codegen::V2ClauseRefusal::UnsupportedCondition),
+        Err(
+            filament_contract_codegen::oracle::clause::V2ClauseError::Refused(
+                filament_contract_codegen::V2ClauseRefusal::UnsupportedCondition,
+            )
+        ),
     );
 }
 
@@ -1084,6 +1098,18 @@ fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
         0,
     )
     .expect("synthetic assertion parses");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.state_frame_decode"),
+    );
     let error = filament_contract_codegen::settle_v2_collection_precondition_falsification(
         harness,
         &playback,
@@ -1091,6 +1117,7 @@ fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
             bytes: 4096,
             values: 0,
         },
+        &exec,
     )
     .expect_err("an ordinary clause cannot be treated as collection totality");
     assert_eq!(error.code, "cg_witness_not_collection_precondition");
@@ -2786,7 +2813,7 @@ fn skipped_v2_clause_consequent_has_a_measured_zero_native_probe() {
     fs::write(
         scratch.path.join("src/lib.rs"),
         format!(
-            r#"{{}}
+            r#"{}
 #[test]
 fn skipped_consequent() {{
     let zero = rt::Integer::from(0i64);
@@ -3576,7 +3603,7 @@ fn generate(fixture: &Fixture) -> StateFrameObligations {
 fn generate_state_frame_obligations(
     context: &mut filament_contract_codegen::kani::generate::context::GenerationContext,
     request: &StateFrameRequest<'_>,
-    identities: StateFrameRoleIdentities,
+    identities: filament_contract_codegen::StateFrameRoleIdentities,
 ) -> Result<StateFrameObligations, StateFrameRefusal> {
     generate_state_frame_obligations_owned(context, request, identities)
         .expect("state-frame generation context completes")
@@ -6023,7 +6050,19 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
     let twin = Twin::new();
     let invocation = twin.invocation("account", (5, 0), (6, 1));
     let run = forbidden_run(&twin);
-    let check = |edit: fn(
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let bank = Identifier::construct("Bank".to_owned(), &bounds, &storage)
+        .expect("bounded owner identifier");
+    let other = Identifier::construct("Other".to_owned(), &bounds, &storage)
+        .expect("bounded owner identifier");
+    let withdraw = Identifier::construct("withdraw".to_owned(), &bounds, &storage)
+        .expect("bounded operation identifier");
+    let check = |edit: &dyn Fn(
         &mut Option<filament_contract_codegen::SelectedFrameTarget>,
         &mut OccurrenceKey,
         &mut CheckedPackageV2,
@@ -6043,51 +6082,54 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
         );
         assert!(matches!(result, Err(FrameReplayError::SelectedTarget(found)) if found == member));
     };
-    check(|target, _, _| *target = None, SelectedTargetMember::Missing);
     check(
-        |target, _, _| {
-            target.as_mut().expect("target").operation.object = QualifiedName::new(vec![
-                Identifier::new("Bank").expect("identifier"),
-                Identifier::new("Other").expect("identifier"),
-            ])
-            .expect("qualified name");
+        &|target, _, _| *target = None,
+        SelectedTargetMember::Missing,
+    );
+    check(
+        &|target, _, _| {
+            target.as_mut().expect("target").operation.object =
+                QualifiedName::new(vec![bank.clone(), other.clone()]).expect("qualified name");
         },
         SelectedTargetMember::DeclaringOwner,
     );
     check(
-        |target, _, _| {
-            target.as_mut().expect("target").operation.operation =
-                Identifier::new("withdraw").expect("identifier");
+        &|target, _, _| {
+            target.as_mut().expect("target").operation.operation = withdraw.clone();
         },
         SelectedTargetMember::Operation,
     );
     check(
-        |target, _, _| {
+        &|target, _, _| {
             target.as_mut().expect("target").package_id.name = "unknown".into();
         },
         SelectedTargetMember::Package,
     );
     check(
-        |target, _, _| {
+        &|target, _, _| {
             target.as_mut().expect("target").request_index = 1;
         },
         SelectedTargetMember::RequestIndex,
     );
     check(
-        |target, _, _| {
+        &|target, _, _| {
             let target = target.as_mut().expect("target");
+            let role = Role::construct("generated".to_owned(), &bounds, &storage)
+                .expect("role is bounded");
             target.occurrence = OccurrenceKey::new(
                 target.occurrence.node().clone(),
-                Origin::new(Role::new("generated"), 1),
+                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
             );
         },
         SelectedTargetMember::TargetOccurrence,
     );
     check(
-        |_, occurrence, _| {
+        &|_, occurrence, _| {
+            let role = Role::construct("generated".to_owned(), &bounds, &storage)
+                .expect("role is bounded");
             *occurrence = OccurrenceKey::new(
                 occurrence.node().clone(),
-                Origin::new(Role::new("generated"), 1),
+                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
             );
         },
         SelectedTargetMember::ItemOccurrence,
@@ -6305,12 +6347,24 @@ fn tc_035_a_changed_envelope_identity_refuses_before_frame_replay() {
         .occurrence_key
         .as_ref()
         .expect("frame occurrence");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let role = Role::construct(
+        original.origin().role().as_wire().to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("role is bounded");
     changed.packet.occurrence_key = Some(fsl_replay::OccurrenceKey::new(
         original.node().clone(),
-        filament_exact::Origin::new(
-            original.origin().role().clone(),
-            original.origin().ordinal() + 1,
-        ),
+        filament_exact::Origin::construct(role, original.origin().ordinal() + 1, &bounds, &storage)
+            .expect("origin is bounded"),
     ));
     assert!(matches!(
         changed.replay(),
@@ -6798,7 +6852,7 @@ fn tc_035_the_playback_is_decoded_in_the_harnesss_draw_order() {
     // `audit = 0` the invocation holds.
     let run = run_of(&harness, [0, 5]);
     let replay = replay_of(&twin, "deposit", &run).expect("the playback ties to the pre state");
-    let ReplaySource::Witness(witness) = &replay.wire.source else {
+    let ReplaySource::Witness(witness) = replay.wire.source.as_ref() else {
         panic!("a frame replay is a witness replay");
     };
     assert!(
@@ -7017,7 +7071,7 @@ fn tc_025_wide_model_override_preserves_unranged_context_without_a_replay_claim(
             &run_of(&harness, [5, unranged]),
         )
         .unwrap_or_else(|error| panic!("an unranged value is not refused: {error}"));
-    let ReplaySource::Witness(witness) = &replay.wire.source else {
+    let ReplaySource::Witness(witness) = replay.wire.source.as_ref() else {
         panic!("a frame replay is a witness replay");
     };
     assert!(
@@ -7093,7 +7147,7 @@ fn tc_035_the_frame_witness_is_rendered_from_the_decoded_playback() {
             "<<<assertion|{}|{FORBIDDEN_CHECK}|balance={balance};audit={audit}>>>",
             harness.harness_path()
         );
-        let ReplaySource::Witness(witness) = &replay.wire.source else {
+        let ReplaySource::Witness(witness) = replay.wire.source.as_ref() else {
             panic!("a frame replay is a witness replay");
         };
         assert_eq!(witness.transcript(), expected);
@@ -7424,7 +7478,7 @@ fn tc_035_a_harness_scope_that_is_not_the_requested_operation_is_refused_by_memb
         matches!(
             &error,
             FrameReplayError::ScopeMismatch { member: ScopeMember::Anchor, harness, named }
-                if *harness == format!("{:?}", fixture.object) && *named == site.anchor.to_string()
+                if *harness == format!("{:?}", fixture.object) && *named == format!("{:?}", site.anchor)
         ),
         "{error}"
     );
@@ -7436,7 +7490,7 @@ fn tc_035_a_harness_scope_that_is_not_the_requested_operation_is_refused_by_memb
         matches!(
             &error,
             FrameReplayError::ScopeMismatch { member: ScopeMember::Frame, harness, named }
-                if *harness == format!("{:?}", fixture.anchor) && *named == site.frame.to_string()
+                if *harness == format!("{:?}", fixture.anchor) && *named == format!("{:?}", site.frame)
         ),
         "{error}"
     );

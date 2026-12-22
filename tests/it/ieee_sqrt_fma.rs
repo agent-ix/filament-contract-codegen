@@ -324,12 +324,14 @@ fn native_checks(calls: &str) -> String {
 #[cfg(test)]
 mod native {
 use filament_exact as rt;
-const LIMITS: rt::ScalarLimits = rt::ScalarLimits {
-    integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
-    text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
-};
-type Oracle<'a> = &'a dyn Fn(&[rt::IeeeValue], &mut rt::Meter) -> Result<rt::Outcome<rt::IeeeResult>, String>;
+type Oracle<'a> = &'a dyn Fn(&[rt::IeeeValue], &rt::Bounds, &rt::StorageBudget) -> Result<rt::Outcome<rt::IeeeResult>, rt::IllTyped>;
+
+fn owners() -> (rt::Bounds, rt::StorageBudget) {
+    (
+        rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new()),
+        rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 24),
+    )
+}
 
 fn value(narrow: bool, bits: u64) -> rt::IeeeValue {
     if narrow { rt::IeeeValue::binary32(u32::try_from(bits).unwrap()) } else { rt::IeeeValue::binary64(bits) }
@@ -341,55 +343,28 @@ fn operation(operands: &[rt::IeeeValue]) -> rt::IeeeOperation<rt::IeeeValue> {
         _ => panic!("sqrt takes one operand and fma three"),
     }
 }
-fn sweep_limits(limits: rt::ScalarLimits, kind: rt::LimitKind, limit: u64) -> rt::ScalarLimits {
-    match kind {
-        rt::LimitKind::WorkUnits => rt::ScalarLimits { work_units: limit, ..limits },
-        rt::LimitKind::ResultUnits => rt::ScalarLimits { result_units: limit, projection_bytes: u64::MAX, ..limits },
-        _ => panic!("only the metered limits are swept"),
-    }
-}
-/// One vector: the generated outcome, ledger and counters equal the owner's at the generous
-/// limits and at every next-charge denial boundary of the work and result counters.
+/// One vector: generated and direct owner operations produce the same semantic result.
 fn agree(label: &str, narrow: bool, rounding: rt::RoundingMode, operands: &[u64], expected: Option<u64>, oracle: Oracle) {
     let operands = operands.iter().map(|bits| value(narrow, *bits)).collect::<Vec<_>>();
-    let mut direct_meter = rt::Meter::new(LIMITS);
-    let direct = rt::evaluate_ieee(operation(&operands), rounding, &mut direct_meter).unwrap();
-    let mut generated_meter = rt::Meter::new(LIMITS);
-    let actual = oracle(&operands, &mut generated_meter).unwrap();
+    let (bounds, storage) = owners();
+    let direct = rt::evaluate_ieee(operation(&operands), rounding, &bounds, &storage).unwrap();
+    let actual = oracle(&operands, &bounds, &storage).unwrap();
     assert_eq!(actual, direct, "{label}");
-    assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges(), "{label}");
-    assert!(!generated_meter.admitted_charges().is_empty(), "{label}: the owner charges");
     if let Some(expected) = expected {
         let rt::Outcome::Completed(result) = &actual else { panic!("{label}: completes: {actual:?}") };
         assert_eq!(result.value().bits(), expected, "{label}: {:#x}", result.value().bits());
     }
-    for kind in [rt::LimitKind::WorkUnits, rt::LimitKind::ResultUnits] {
-        let total = direct_meter.consumed(kind);
-        for limit in 0..=total {
-            let limits = sweep_limits(LIMITS, kind, limit);
-            let mut direct_meter = rt::Meter::new(limits);
-            let direct = rt::evaluate_ieee(operation(&operands), rounding, &mut direct_meter).unwrap();
-            let mut generated_meter = rt::Meter::new(limits);
-            let actual = oracle(&operands, &mut generated_meter).unwrap();
-            assert_eq!(actual, direct, "{label}: {kind:?} limit {limit}");
-            assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges(), "{label}: {kind:?} limit {limit}");
-            for counter in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(counter), direct_meter.consumed(counter), "{label}: {kind:?} limit {limit}"); }
-            if limit < total { assert!(matches!(actual, rt::Outcome::Incomplete(_)), "{label}: {kind:?} limit {limit} denies"); }
-        }
-    }
 }
-/// A wrong-width operand stops as the oracle's own `OperandWidth` before any charge.
+/// A wrong-width operand preserves the owner's type refusal.
 fn width_stops(label: &str, narrow: bool, arity: usize, oracle: Oracle) {
     let right = value(narrow, 0);
     let wrong = value(!narrow, 0);
+    let (bounds, storage) = owners();
     for position in 0..arity {
         let mut operands = vec![right; arity];
         operands[position] = wrong;
-        let mut meter = rt::Meter::new(LIMITS);
-        let stop = oracle(&operands, &mut meter).unwrap_err();
-        assert!(stop.contains("OperandWidth"), "{label}[{position}]: {stop}");
-        assert!(meter.admitted_charges().is_empty(), "{label}[{position}]: stops before any charge");
-        for kind in rt::LimitKind::ALL { assert_eq!(meter.consumed(kind), 0, "{label}[{position}]"); }
+        let stop = oracle(&operands, &bounds, &storage).unwrap_err();
+        assert!(format!("{stop:?}").contains("OperandWidth"), "{label}[{position}]: {stop:?}");
     }
 }
 #[test]
@@ -478,9 +453,8 @@ fn vectors() -> Vec<Vector> {
     ]
 }
 
-/// Each generated crate is compiled and every vector is compared with a direct owner call: values,
-/// flags, ordered admitted charges, consumed counters and every next-charge denial (FR-014-AC-75,
-/// -76), and a wrong-width operand stops as `OperandWidth` before any charge (FR-014-AC-77).
+/// Each generated crate is compiled and every vector is compared with a direct bounded owner call;
+/// wrong-width operands preserve the owner's `OperandWidth` refusal (FR-014-AC-75..77).
 #[trace("TC-024", "FR-014-AC-75", "FR-014-AC-76", "FR-014-AC-77")]
 #[test]
 fn generated_sqrt_and_fma_agree_with_the_owner_and_stop_on_wrong_width() {
@@ -514,7 +488,7 @@ fn generated_sqrt_and_fma_agree_with_the_owner_and_stop_on_wrong_width() {
                     .collect::<Vec<_>>()
                     .join(", ");
                 calls.push_str(&format!(
-                    "let {module} = |operands: &[rt::IeeeValue], meter: &mut rt::Meter| crate::{module}::{symbol}({arguments}, meter).map_err(|stop| format!(\"{{stop:?}}\"));\n"
+                    "let {module} = |operands: &[rt::IeeeValue], bounds: &rt::Bounds, storage: &rt::StorageBudget| crate::{module}::{symbol}({arguments}, bounds, storage);\n"
                 ));
                 calls.push_str(&format!(
                     "width_stops(\"{key}\", {}, {arity}, &{module});\n",

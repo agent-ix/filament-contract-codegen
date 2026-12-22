@@ -259,7 +259,7 @@ fn with_source_request<T>(
     );
     let mut eval = EvalContext::route_root(
         &bounds,
-        fsl_eval::StorageLimits::default(),
+        filament_eval::StorageLimits::default(),
         StorageSettings {
             builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
             pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
@@ -557,7 +557,7 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
             assert_eq!(Some(part.proof.as_slice()), record.proof_bytes());
         }
         let checked = request
-            .check_smt_proof(&certificate, &limits, &cancel)
+            .check_smt_proof(&certificate, &limits, eval)
             .expect("FSL native proof reader completes on real emitted Alethe");
         assert!(
             matches!(

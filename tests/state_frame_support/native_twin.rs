@@ -42,7 +42,7 @@ fn locate<S: CallSiteSelection>(
     selection: &S,
 ) -> Result<fsl_replay::CallSite<S::Site>, Box<CallSiteRefusal>> {
     let bounds = filament_exact::Bounds::new(
-        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
@@ -70,7 +70,7 @@ fn locate<S: CallSiteSelection>(
 
 fn fixture_identifier(value: &str) -> Identifier {
     let bounds = filament_exact::Bounds::new(
-        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
@@ -2471,7 +2471,7 @@ impl Twin {
             .map(|(name, point)| ((*name).to_owned(), point.clone()))
             .collect();
         let bounds = filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         );
         let storage =
@@ -2941,7 +2941,7 @@ impl Twin {
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.
     fn run(&self) -> ReplayInputs {
         let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ));
         let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
@@ -3110,7 +3110,7 @@ impl Twin {
         }
         let replay_limits = ReplayLimits::default();
         let bounds = filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         );
         let storage =

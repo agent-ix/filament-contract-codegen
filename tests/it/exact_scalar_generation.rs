@@ -12,16 +12,16 @@ use std::{
 };
 
 use crate::common::panic_scan::{comments_stripped, non_test_code, panic_tokens_in};
-use crate::scratch_crate::{TemporaryDirectory, seed_lock};
+use crate::scratch_crate::{seed_lock, TemporaryDirectory};
 use filament_contract_codegen::oracle::operator_catalog::IntegerOperator;
 use filament_contract_codegen::{
-    BoundForm, ClaimDerivationRefusal, ClaimDisposition, DecimalOperator, EXACT_SCALAR_CRATE_NAME,
-    ExactScalarItem, ExactScalarOperation, ExactScalarOracles, ExactScalarRefusal,
-    GeneratedScalarClaim, OperationProvenance, OracleGenerationError, RationalOperator,
-    SCALAR_LOWERING_SUPPORTED_TAGS, ScalarForm, UpstreamBlocker,
     derive_exact_scalar_items as derive_exact_scalar_items_owned,
     generate_exact_scalar_oracles as generate_exact_scalar_oracles_owned,
-    plan_exact_scalar_oracles as plan_exact_scalar_oracles_owned,
+    plan_exact_scalar_oracles as plan_exact_scalar_oracles_owned, BoundForm,
+    ClaimDerivationRefusal, ClaimDisposition, DecimalOperator, ExactScalarItem,
+    ExactScalarOperation, ExactScalarOracles, ExactScalarRefusal, GeneratedScalarClaim,
+    OperationProvenance, OracleGenerationError, RationalOperator, ScalarForm, UpstreamBlocker,
+    EXACT_SCALAR_CRATE_NAME, SCALAR_LOWERING_SUPPORTED_TAGS,
 };
 use filament_contract_model::{
     ApplicationOperator, CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -31,7 +31,7 @@ use filament_contract_model::{
 use filament_exact::{
     ComparisonOperator, DivisionProfile, Integer, IntegerDomain, IntegerInterval,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn function_schedule_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
@@ -55,7 +55,16 @@ fn function_schedule_owners() -> (filament_exact::Bounds, filament_exact::Storag
 fn scalar_test_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
         filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
             filament_exact::Cancel::new(),
         ),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
@@ -1235,12 +1244,10 @@ fn tc_024_claim_map_carries_identity_source_bounds_and_operation_per_item() {
                 generated.contract_package_identity,
                 expected_package_identity
             );
-            assert!(
-                serde_json::to_value(generated)
-                    .expect("generated claim")
-                    .get("ir_id")
-                    .is_none()
-            );
+            assert!(serde_json::to_value(generated)
+                .expect("generated claim")
+                .get("ir_id")
+                .is_none());
             assert_eq!(generated.semantic_form, expression.form);
             assert_eq!(generated.semantic_type, node.semantic_type);
             assert_eq!(generated.claims, node.claims);
@@ -1251,12 +1258,10 @@ fn tc_024_claim_map_carries_identity_source_bounds_and_operation_per_item() {
                 .iter()
                 .map(|bound| fixture_ids.resolve(&id(&bound.key())))
                 .collect::<Vec<_>>();
-            assert!(
-                generated
-                    .checked_bounds
-                    .iter()
-                    .all(|bound| declared.contains(bound) && node.bounds.contains(bound))
-            );
+            assert!(generated
+                .checked_bounds
+                .iter()
+                .all(|bound| declared.contains(bound) && node.bounds.contains(bound)));
             assert_eq!(
                 generated.checked_bounds.is_empty(),
                 checks_no_bound(&expression.operation),
@@ -1626,7 +1631,7 @@ fn tc_052_aggregate_integer_operand_is_refused_by_reader() {
 #[test]
 fn tc_024_a_byte_ceiling_lowering_failure_is_refused_per_item_as_its_own_refusal() {
     use crate::common::byte_ceiling::{
-        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
+        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
     };
     const REQUESTS: u32 = 16;
     let (builder, source, sites) = source_backed_byte_chain(REQUESTS);
@@ -1705,20 +1710,16 @@ fn tc_024_a_byte_ceiling_lowering_failure_is_refused_per_item_as_its_own_refusal
     let mut expected_nodes = requested.clone();
     expected_nodes.sort();
     assert_eq!(exact_nodes, expected_nodes);
-    assert!(
-        exact
-            .claim_map
-            .items
-            .iter()
-            .all(|claim| byte_refusal(&claim.result).is_none())
-    );
-    assert!(
-        exact
-            .claim_map
-            .items
-            .iter()
-            .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
-    );
+    assert!(exact
+        .claim_map
+        .items
+        .iter()
+        .all(|claim| byte_refusal(&claim.result).is_none()));
+    assert!(exact
+        .claim_map
+        .items
+        .iter()
+        .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
 
     let oracles = generate_under(ceiling);
     let mut refused_nodes = oracles
@@ -2297,7 +2298,6 @@ fn tc_024_generated_crate_is_unpublished_charge_free_and_compiles() {
 
     let lib = contents(&oracles, "src/lib.rs");
     for forbidden in [
-        "ChargePoint",
         "charge(",
         "Resource::",
         "WorkLimits",
@@ -2416,13 +2416,11 @@ fn tc_024_ac44_direct_temporal_formula_is_unsupported() {
         "expected direct typed temporal refusal, got {:?}",
         claim.result
     );
-    assert!(
-        !oracles
-            .claim_map
-            .items
-            .iter()
-            .any(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
-    );
+    assert!(!oracles
+        .claim_map
+        .items
+        .iter()
+        .any(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
 }
 
 /// FR-014-AC-7 uses an admitted protocol obligation because the scalar corpus's
@@ -2542,13 +2540,11 @@ fn tc_024_ac44_direct_control_case_is_unsupported() {
         "expected direct typed control.case refusal, got {:?}",
         claim.result
     );
-    assert!(
-        !oracles
-            .claim_map
-            .items
-            .iter()
-            .any(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
-    );
+    assert!(!oracles
+        .claim_map
+        .items
+        .iter()
+        .any(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
 }
 
 /// A directly requested case must keep its identity through the public function path.
@@ -2557,7 +2553,7 @@ fn tc_024_ac44_direct_control_case_is_unsupported() {
 fn tc_031_ac33_direct_control_case_is_unsupported() {
     use filament_contract_codegen::ContractRequestPosition;
     use filament_contract_codegen::{
-        ExactFunctionItem, ExactFunctionRefusal, generate_exact_function_oracles,
+        generate_exact_function_oracles, ExactFunctionItem, ExactFunctionRefusal,
     };
     use filament_contract_model::{
         CheckedNodeTag, CompleteLoweringProfileV2, ContractDependencies, ContractPackageReadResult,
@@ -3450,13 +3446,11 @@ fn tc_024_boolean_oracle_source_map_probes_the_entry_and_implication_consequent(
     assert_eq!(entry["role"], "oracle_evaluation");
     assert_eq!(entry["expectedConsequents"], 1);
     let entry_line = entry["probe"]["line"].as_u64().expect("entry line") as usize;
-    assert!(
-        source
-            .lines()
-            .nth(entry_line - 1)
-            .expect("line")
-            .contains(&format!("pub fn {symbol}"))
-    );
+    assert!(source
+        .lines()
+        .nth(entry_line - 1)
+        .expect("line")
+        .contains(&format!("pub fn {symbol}")));
     let probe_token = |source: &str, region: &Value| {
         let probe = &region["probe"];
         let line = probe["line"].as_u64().expect("probe line") as usize;
@@ -3474,13 +3468,11 @@ fn tc_024_boolean_oracle_source_map_probes_the_entry_and_implication_consequent(
         .as_u64()
         .expect("consequent line") as usize;
     assert_ne!(entry_line, consequent_line);
-    assert!(
-        source
-            .lines()
-            .nth(consequent_line - 1)
-            .expect("line")
-            .contains("right")
-    );
+    assert!(source
+        .lines()
+        .nth(consequent_line - 1)
+        .expect("line")
+        .contains("right"));
     assert_eq!(probe_token(source, consequent), "right");
     assert_eq!(consequent["startLine"], consequent["endLine"]);
     assert_ne!(entry["startLine"], consequent["startLine"]);
@@ -3556,13 +3548,11 @@ fn tc_024_boolean_oracle_source_map_probes_the_entry_and_implication_consequent(
             unreachable!("generated claims were selected above")
         };
         let entry_line = entry["startLine"].as_u64().expect("entry line") as usize;
-        assert!(
-            all_source
-                .lines()
-                .nth(entry_line - 1)
-                .expect("entry line exists")
-                .contains(&format!("pub fn {}", generated.symbol))
-        );
+        assert!(all_source
+            .lines()
+            .nth(entry_line - 1)
+            .expect("entry line exists")
+            .contains(&format!("pub fn {}", generated.symbol)));
         assert_eq!(probe_token(all_source, entry), "pub");
         assert_eq!(entry["startLine"], entry["endLine"]);
         let claim_regions = all_regions
@@ -4076,8 +4066,8 @@ fn contract_request(
 #[test]
 fn tc_024_function_generator_refuses_a_function_whose_body_is_a_quantity_conversion() {
     use filament_contract_codegen::{
-        ExactFunctionBody, ExactFunctionDeclaration, ExactFunctionItem, ExactFunctionRefusal,
-        generate_exact_function_oracles,
+        generate_exact_function_oracles, ExactFunctionBody, ExactFunctionDeclaration,
+        ExactFunctionItem, ExactFunctionRefusal,
     };
     let (package, ids) = conversion_operand_package().admit_resolved();
     let conversion = ids.resolve(&code_id(QUANTITY_CONVERSIONS[0]));
@@ -4134,8 +4124,8 @@ fn tc_024_function_generator_refuses_a_function_whose_body_is_a_quantity_convers
 #[test]
 fn tc_024_equality_generator_refuses_a_quantity_conversion_node_before_any_artifact() {
     use filament_contract_codegen::{
-        CompositeEqualityItem, CompositeEqualityRefusal, EqualityOperandDescriptor,
-        EqualityOperatorKind, generate_composite_equality_oracles,
+        generate_composite_equality_oracles, CompositeEqualityItem, CompositeEqualityRefusal,
+        EqualityOperandDescriptor, EqualityOperatorKind,
     };
     let (package, ids) = derivation_package().admit_resolved();
     let node = ids.resolve(&code_id(QUANTITY_CONVERSIONS[0]));
@@ -4243,8 +4233,8 @@ fn tc_024_function_schedules_refuse_quantity_bodies_per_function() {
 #[test]
 fn tc_024_function_generator_refuses_a_call_passing_a_quantity_conversion_as_an_argument() {
     use filament_contract_codegen::{
-        ExactFunctionBody, ExactFunctionDeclaration, ExactFunctionItem, ExactFunctionRefusal,
-        FunctionParameter, generate_exact_function_oracles,
+        generate_exact_function_oracles, ExactFunctionBody, ExactFunctionDeclaration,
+        ExactFunctionItem, ExactFunctionRefusal, FunctionParameter,
     };
     let (package, ids) = conversion_operand_package().admit_resolved();
     let adder_body = ids.resolve(&code_id(1001));
@@ -4307,8 +4297,8 @@ fn tc_024_function_generator_refuses_a_call_passing_a_quantity_conversion_as_an_
 #[test]
 fn tc_024_function_schedule_item_with_a_conversion_argument_is_refused() {
     use filament_contract_codegen::{
-        FunctionScheduleDeclaration, FunctionScheduleDisposition, FunctionScheduleItem,
-        FunctionScheduleParameter, FunctionScheduleRefusal, generate_function_schedules,
+        generate_function_schedules, FunctionScheduleDeclaration, FunctionScheduleDisposition,
+        FunctionScheduleItem, FunctionScheduleParameter, FunctionScheduleRefusal,
     };
     let (package, ids) = conversion_operand_package().admit_resolved();
     let integer = ids.resolve(&code_id(T_INTEGER));
@@ -4362,8 +4352,8 @@ fn tc_024_function_schedule_item_with_a_conversion_argument_is_refused() {
 #[test]
 fn tc_024_equality_over_a_conversion_operand_is_refused_as_an_unsupported_quantity() {
     use filament_contract_codegen::{
-        CompositeEqualityItem, CompositeEqualityRefusal, EqualityOperandDescriptor,
-        EqualityOperatorKind, generate_composite_equality_oracles,
+        generate_composite_equality_oracles, CompositeEqualityItem, CompositeEqualityRefusal,
+        EqualityOperandDescriptor, EqualityOperatorKind,
     };
     let (package, ids) = conversion_operand_package().admit_resolved();
     let node = ids.resolve(&code_id(EQUALITY_OVER_CONVERSION));
@@ -4511,8 +4501,8 @@ fn admitted_quantity_multiply_with_bare_parameter_requires_bound_without_oracle(
 #[test]
 fn unit_function_signatures_refuse_per_function_and_preserve_supported_siblings() {
     use filament_contract_codegen::{
-        FunctionScheduleDeclaration, FunctionScheduleParameter, FunctionScheduleRefusal,
-        generate_function_schedules,
+        generate_function_schedules, FunctionScheduleDeclaration, FunctionScheduleParameter,
+        FunctionScheduleRefusal,
     };
     let mut builder = conversion_operand_package();
     builder.node_with(

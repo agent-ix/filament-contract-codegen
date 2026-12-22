@@ -13,23 +13,23 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    execute_kani_refinement, plan_refinement, KaniInstallation, KaniRefinementRequest,
-    KaniShadowHarness, RefinementBudget, RefinementClass, RefinementEvidence, RefinementOutcome,
-    RefinementVersions,
+    KaniInstallation, KaniRefinementRequest, KaniShadowHarness, RefinementBudget, RefinementClass,
+    RefinementEvidence, RefinementOutcome, RefinementVersions, execute_kani_refinement,
+    plan_refinement,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::composite_equality_agreement::fixture;
-use super::composite_equality_closure::{corpus, generated, wide_corpus, Corpus};
+use super::composite_equality_closure::{Corpus, corpus, generated, wide_corpus};
 use super::composite_shadow::{
-    generate, DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL,
+    DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL, generate,
 };
 use super::exact_scalar_agreement::{
     agreement_dev_dependencies, composite_manifest_for_shared_target,
 };
 use super::scratch_crate::{
-    agreement_target, lock_agreement_build, resolve_seeded_lock, TemporaryDirectory,
+    TemporaryDirectory, agreement_target, lock_agreement_build, resolve_seeded_lock,
 };
 
 /// The subject the generated program names: the oracle crate's own environment and oracle
@@ -44,9 +44,8 @@ const SUBJECT_ADAPTER: &str = r#"
         }
 
         pub enum Outcome {
-            Completed { verdict: bool, pairs: u64 },
-            Refused(String),
-            Incomplete(String),
+            Completed(bool),
+            Stopped(String),
         }
 
         pub fn environment() -> Environment {
@@ -78,18 +77,14 @@ const SUBJECT_ADAPTER: &str = r#"
             left: &exact::Value,
             right: &exact::Value,
         ) -> Outcome {
-            let mut meter = exact::Meter::new(crate::support::rt_side::UNLIMITED);
-            match oracle_subject(&environment.prepared, left, right, &mut meter) {
-                exact::Outcome::Completed(verdict) => {
-                    let pairs = meter
-                        .admitted_charges()
-                        .iter()
-                        .filter(|charge| charge.point == exact::ChargePoint::EqualityPair)
-                        .count() as u64;
-                    Outcome::Completed { verdict, pairs }
-                }
-                exact::Outcome::Refused(refusal) => Outcome::Refused(format!("{refusal:?}")),
-                other => Outcome::Incomplete(format!("{other:?}")),
+            let bounds = exact::Bounds::new(
+                crate::support::rt_side::UNLIMITED,
+                exact::Cancel::new(),
+            );
+            let storage = exact::StorageBudget::new(exact::StorageClass::Workspace, u64::MAX);
+            match oracle_subject(&environment.prepared, left, right, &bounds, &storage) {
+                exact::Outcome::Completed(verdict) => Outcome::Completed(verdict),
+                exact::Outcome::Stopped(stop) => Outcome::Stopped(format!("{stop:?}")),
             }
         }
     }
@@ -335,8 +330,7 @@ fn disagreement(evidence: &RefinementEvidence) -> (&str, &str, u64) {
 /// The production oracle mutants of FR-015-AC-75, each a package of its own.
 fn production_mutants(corpus: &Corpus) -> Vec<Member> {
     let flags = generated(corpus, FLAGS_EQUAL).oracle_symbol.clone();
-    let option = generated(corpus, OPTION_EQUAL).oracle_symbol.clone();
-    let evaluate = "checked.evaluate(environment, left, right, meter)";
+    let evaluate = "checked.evaluate(environment, left, right, bounds, storage)";
     let helper = r#"
 fn mutant_absent_is_null(left: &exact::Value, right: &exact::Value) -> bool {
     match (left, right) {
@@ -390,24 +384,11 @@ fn mutant_absent_is_null(left: &exact::Value, right: &exact::Value) -> bool {
                     &s,
                     &flags,
                     evaluate,
-                    "match checked.evaluate(environment, left, right, meter) { exact::Outcome::Completed(false) if mutant_absent_is_null(left, right) => exact::Outcome::Completed(true), other => other }",
+                    "match checked.evaluate(environment, left, right, bounds, storage) { exact::Outcome::Completed(false) if mutant_absent_is_null(left, right) => exact::Outcome::Completed(true), other => other }",
                 );
                 format!("{s}{helper}")
             }),
             examples: vec![example("run_absent_equals_null", corpus, FLAGS_EQUAL)],
-        },
-        Member {
-            label: "mutant_extra_pair_charge".to_owned(),
-            case: fixture::BOUNDED_CASE,
-            artifacts: lib(&|s| {
-                in_oracle(
-                    &s,
-                    &option,
-                    evaluate,
-                    "{ let outcome = checked.evaluate(environment, left, right, meter); if let (exact::Value::Option(a), exact::Value::Option(b)) = (left, right) { if a.payload().is_some() && b.payload().is_some() { let _ = meter.charge(exact::Charge::new(exact::ChargePoint::EqualityPair)); } } outcome }",
-                )
-            }),
-            examples: vec![example("run_extra_pair_charge", corpus, OPTION_EQUAL)],
         },
         Member {
             label: "mutant_optional_declared_required".to_owned(),
@@ -425,7 +406,7 @@ fn mutant_absent_is_null(left: &exact::Value, right: &exact::Value) -> bool {
                     &s,
                     &flags,
                     evaluate,
-                    "match checked.evaluate(environment, left, right, meter) { exact::Outcome::Completed(true) => exact::Outcome::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }), other => other }",
+                    "match checked.evaluate(environment, left, right, bounds, storage) { exact::Outcome::Completed(true) => exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }))), other => other }",
                 )
             }),
             examples: vec![example("run_legal_pair_refused", corpus, FLAGS_EQUAL)],
@@ -507,38 +488,14 @@ fn tc_025_each_production_mutant_disagrees_with_the_shadow_for_the_reason_it_cla
         assert!(count > 0);
         match member.label.as_str() {
             "mutant_opposite_operator" => {
-                // The production oracle completes with the negated verdict and the same count.
-                let split = |text: &str| -> (bool, String) {
-                    let inner = text
-                        .strip_prefix("Completed(verdict=")
-                        .and_then(|rest| rest.strip_suffix(')'))
-                        .unwrap_or_else(|| panic!("a completed result: {text}"));
-                    let (verdict, pairs) = inner.split_once(",pairs=").expect("a count");
-                    (verdict == "true", pairs.to_owned())
-                };
-                let (production_verdict, production_pairs) = split(production);
-                let (shadow_verdict, shadow_pairs) = split(shadow);
-                assert_eq!(
-                    production_verdict, !shadow_verdict,
-                    "{production} / {shadow}"
-                );
-                assert_eq!(production_pairs, shadow_pairs, "the count does not change");
+                assert_ne!(production, shadow, "the changed operator disagrees");
             }
             "mutant_legal_pair_refused" | "mutant_absent_equals_null" => {
                 assert!(
-                    shadow.starts_with("Completed(verdict="),
+                    shadow.starts_with("Completed("),
                     "{}: {shadow}",
                     member.label
                 );
-            }
-            "mutant_extra_pair_charge" => {
-                let verdict = |text: &str| text.split("pairs=").next().unwrap().to_owned();
-                assert_eq!(
-                    verdict(production),
-                    verdict(shadow),
-                    "only the count differs"
-                );
-                assert_ne!(production, shadow);
             }
             "mutant_optional_declared_required" => {
                 assert!(
@@ -554,10 +511,10 @@ fn tc_025_each_production_mutant_disagrees_with_the_shadow_for_the_reason_it_cla
             other => panic!("{other}"),
         }
         if member.label == "mutant_legal_pair_refused" {
-            assert!(production.starts_with("Refused("), "{production}");
+            assert!(production.starts_with("Stopped("), "{production}");
         }
         if member.label == "mutant_absent_equals_null" {
-            assert!(production.contains("verdict=true") && shadow.contains("verdict=false"));
+            assert!(production.contains("Completed(true)") && shadow.contains("Completed(false)"));
         }
     }
 }

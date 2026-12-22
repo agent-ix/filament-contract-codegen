@@ -6,10 +6,10 @@
 //! generator, so a cross-check that ignored the clause would fail these tests.
 
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, negotiate_kani_obligations, KaniObligationOutcome,
-    KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
-    ObligationKind, RequirementOccurrence, UnsupportedObligation, V2ClauseClaimField,
-    V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter, V2ClauseRead,
+    KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ObligationItem, ObligationKind, RequirementOccurrence,
+    UnsupportedObligation, V2ClauseClaimField, V2ClauseObligationClaim, V2ClauseObligationRecord,
+    V2ClauseParameter, V2ClauseRead, negotiate_kani_native_obligations, negotiate_kani_obligations,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_exact::{NodeKey, PathSegment};
@@ -340,11 +340,13 @@ fn a_correct_claim_is_accepted_whatever_identifiers_the_harness_generates() {
         3,
         "crate::subject::deposit",
     ));
-    assert!(emitted
-        .identity
-        .state_fields
-        .iter()
-        .all(|field| field.identifier != "balance"));
+    assert!(
+        emitted
+            .identity
+            .state_fields
+            .iter()
+            .all(|field| field.identifier != "balance")
+    );
 }
 
 fn refuses(fixture: &Fixture, changed: &V2ClauseObligationClaim, field: V2ClauseClaimField) {
@@ -441,7 +443,14 @@ fn text(value: &str) -> PathSegment {
 }
 
 fn key(package: &str, path: Vec<PathSegment>, ordinal: u64) -> NodeKey {
-    NodeKey::new(package, path, ordinal).expect("hand-written node key")
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    NodeKey::construct(package.to_owned(), path, ordinal, &bounds, &storage)
+        .expect("hand-written node key")
 }
 
 fn twin_key(path: Vec<PathSegment>) -> NodeKey {

@@ -7,11 +7,11 @@
 use std::collections::BTreeSet;
 
 use filament_contract_codegen::{
-    negotiate_item as negotiate_item_bounded, BackendProfile, Candidate, Candidates,
-    CapabilityKind, Cause, Dynamics, EvidenceKind, ExtentClassification, ExtentDomain,
-    FairnessKind, ItemRequirements, KaniRequestInput, Mode, NegotiationDescriptor, ObligationForm,
-    ProviderOrigin, Reduction, RequestItem, RequestedEvidence, RequestedKind, Requirement,
-    SettlementDisposition, StateGraphForm,
+    BackendProfile, Candidate, Candidates, CapabilityKind, Cause, Dynamics, EvidenceKind,
+    ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements, KaniRequestInput, Mode,
+    NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction, RequestItem,
+    RequestedEvidence, RequestedKind, Requirement, SettlementDisposition, StateGraphForm,
+    negotiate_item as negotiate_item_bounded,
 };
 use filament_exact::PathSegment;
 use fsl_replay::{DomainKey, DomainKind, NodeKey};
@@ -96,10 +96,22 @@ fn settle(manifest: &[NegotiationDescriptor], item: &RequestItem) -> SettlementD
 }
 
 fn domain(kind: DomainKind) -> ExtentDomain {
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
     ExtentDomain {
         domain: DomainKey::Node {
-            node: NodeKey::new("fixture", vec![PathSegment::Text("d".to_owned())], 0)
-                .expect("fixture node"),
+            node: NodeKey::construct(
+                "fixture".to_owned(),
+                vec![PathSegment::Text("d".to_owned())],
+                0,
+                &bounds,
+                &storage,
+            )
+            .expect("fixture node"),
             path: Vec::new(),
         },
         kind,
@@ -173,12 +185,12 @@ fn settlement_disposition_projects_to_fsl_routing_and_keeps_wire_tags() {
     ];
 
     for (settlement, expected_route, wire_tag) in values {
-        assert_eq!(RouteDisposition::from(settlement.clone()), expected_route);
         assert_eq!(
             serde_json::to_value(&settlement).expect("settlement serializes")["disposition"],
             wire_tag,
             "renaming the type does not change its wire tag"
         );
+        assert_eq!(RouteDisposition::from(settlement), expected_route);
     }
 }
 
@@ -576,7 +588,7 @@ fn probabilistic_items_name_one_advertised_evidence_kind() {
 #[trace("FR-711-AC-2", "TC-1741")]
 #[test]
 fn hybrid_dynamics_requirement_routes_by_the_candidates_dynamics() {
-    let inconsistent = SettlementDisposition::InvalidRequest {
+    let inconsistent = || SettlementDisposition::InvalidRequest {
         cause: Cause::InconsistentCandidates {
             candidates: vec![Candidate::new(fsl_foundation::BackendId::new("en-1"))],
         },
@@ -598,8 +610,8 @@ fn hybrid_dynamics_requirement_routes_by_the_candidates_dynamics() {
     );
     let mut item = item_for("en-1", extent(Mode::Unbounded, false, Vec::new()));
     for (backend, discrete, hybrid) in [
-        (discrete_only, supported("en-1"), inconsistent.clone()),
-        (hybrid_only, inconsistent, supported("en-1")),
+        (discrete_only, supported("en-1"), inconsistent()),
+        (hybrid_only, inconsistent(), supported("en-1")),
         (both, supported("en-1"), supported("en-1")),
     ] {
         let manifest = [backend];

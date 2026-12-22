@@ -1,23 +1,23 @@
 //! Bounded Boolean clauses over source callable parameters.
 
 use super::{
-    append_arithmetic_probes, binding, expression, native_expected_expression, native_term,
-    refuse_clause_features, unsupported_condition_operator, ArithmeticProbe, ClauseRefusal,
-    NativeBinding, NativeTerm,
+    ArithmeticProbe, ClauseRefusal, NativeBinding, NativeTerm, append_arithmetic_probes, binding,
+    expression, native_expected_expression, native_term, refuse_clause_features,
+    unsupported_condition_operator,
 };
 use crate::{
     core::{
         canonical::{content_digest, preimage_value},
         ir::checked_term::reference,
         ir::clause::{
-            integer_bound, read_value_clause, union_members, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm, integer_bound,
+            read_value_clause, union_members,
         },
         requirement::RequirementOccurrence,
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver, SCALAR_HARNESS_LIMITS},
-        census::{dependency_readiness, ProofExecutionState},
+        census::{ProofExecutionState, dependency_readiness},
         generate::{
             context::GenerationContext,
             outcome::{
@@ -31,12 +31,12 @@ use crate::{
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarIntegerRepresentation,
             ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
-            V2ClauseObligationIdentity, ValueClauseScope, V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
+            V2_VALUE_CLAUSE_ASSERTION_MESSAGE, V2ClauseObligationIdentity, ValueClauseScope,
         },
         tractability::{IntegerDivisionProfile, IntegerRoute, OperationWidth, TractabilityDecider},
     },
     oracle::clause::{
-        generate_native_value_clause_oracle, interval_bits, V2ClauseOracle, V2ClauseRefusal,
+        V2ClauseOracle, V2ClauseRefusal, generate_native_value_clause_oracle, interval_bits,
     },
 };
 use filament_contract_model::CheckedCallableBoundedError;
@@ -523,15 +523,8 @@ fn plan(
         .package()
         .term(root)
         .ok_or_else(|| not_rendered(root))?;
-    if let Some(refusal) = unsupported_condition_operator(
-        view,
-        term,
-        Some(root),
-        parameters,
-        true,
-        bounds,
-        storage,
-    )
+    if let Some(refusal) =
+        unsupported_condition_operator(view, term, Some(root), parameters, true, bounds, storage)
     {
         return match operator_refusal(root, refusal) {
             Ok(refusal) => Err(ValueClauseReadError::Unsupported(refusal)),
@@ -906,8 +899,8 @@ fn render_proof(
 mod tests {
     use super::*;
     use crate::kani::tractability::{
-        ClauseFeatures, Decision, IntegerRoute, TractabilityTable, GENERATOR_VERSION,
-        KERNEL_VERSION,
+        ClauseFeatures, Decision, GENERATOR_VERSION, IntegerRoute, KERNEL_VERSION,
+        TractabilityTable,
     };
     use ix_trace_rs::trace;
 

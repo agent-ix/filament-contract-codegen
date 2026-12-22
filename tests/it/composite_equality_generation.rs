@@ -18,10 +18,9 @@ use crate::common::panic_scan::{non_test_code, panic_tokens_in};
 use crate::scratch_crate::{runtime_dependency, TemporaryDirectory};
 use filament_contract_codegen::{
     generate_composite_equality_oracles, ClaimDisposition, CompositeEqualityClaim,
-    CompositeEqualityItem, CompositeEqualityLimits, CompositeEqualityOracles,
-    CompositeEqualityRefusal, ContractRequestPosition, EqualityOperandDescriptor,
-    EqualityOperatorKind, OracleGenerationError, RecordedSchedule, UpstreamBlocker,
-    COMPOSITE_EQUALITY_CRATE_NAME,
+    CompositeEqualityItem, CompositeEqualityOracles, CompositeEqualityRefusal,
+    ContractRequestPosition, EqualityOperandDescriptor, EqualityOperatorKind, RecordedSchedule,
+    UpstreamBlocker, COMPOSITE_EQUALITY_CRATE_NAME,
 };
 use filament_contract_model::{
     CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause,
@@ -443,40 +442,7 @@ fn admitted_profile() -> CompleteLoweringProfileV2 {
         ]
         .into(),
         require_bounds: false,
-        work_limit: 65_536,
     }
-}
-
-#[trace("FR-018-AC-31", "TC-029")]
-#[test]
-fn invalid_type_resolution_work_limit_refuses_before_lowering() {
-    let package = admit(corpus_package());
-    let lowered = package.checked.lower(&[], &admitted_profile());
-    let admitted = match ContractPackageWireV1::read(
-        lowered.package.canonical_bytes().expect("FR-330 bytes"),
-        CheckedPackageReadLimits::bounded(),
-        &ContractDependencies::new(),
-    ) {
-        ContractPackageReadResult::Admitted(package) => package,
-        other => panic!("IR must admit its package: {other:?}"),
-    };
-    // The invalid setting precedes traversal and needs no identity capability.
-    let result = generate_composite_equality_oracles(
-        &admitted,
-        Some(&package.checked),
-        None,
-        &[],
-        &[],
-        &[],
-        CompositeEqualityLimits {
-            type_resolution_work_units: u64::MAX,
-            ..CompositeEqualityLimits::default()
-        },
-    );
-    assert_eq!(
-        result,
-        Err(OracleGenerationError::InvalidTypeResolutionWorkLimit)
-    );
 }
 
 /// The direct case keeps its claim identity and typed cause, schedules no source/location, and leaves a healthy equality sibling byte-identical.
@@ -590,7 +556,6 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
                 CheckedNodeTag::Correspondence,
             ]),
             require_bounds: false,
-            work_limit: 65_536,
         },
     );
     let contract = match ContractPackageWireV1::read(
@@ -736,7 +701,9 @@ fn tc_029_ac24_recursive_list_and_tree_items_emit_one_oracle_each() {
         ("record SelfRecord { next: SelfRecord?; }\n", "SelfRecord"),
         ("record Tree { children: Sequence<Tree>[0, 2]; }\n", "Tree"),
     ] {
-        let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {name},b: {name}): Boolean pure {{ a = b }}\n");
+        let source = format!(
+            "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {name},b: {name}): Boolean pure {{ a = b }}\n"
+        );
         let compiled = genuine_fixture::compile_source(&source);
         let package = super::admitted_enum_equality::checked(&compiled, &[]);
         let item = super::composite_equality_agreement::original_item(&package, false);
@@ -870,7 +837,9 @@ fn tc_029_authoritative_fspec_recursive_items_generate_through_reader() {
     const FIXTURE: &str = "proposals/checked-package-v2/fixtures/positive-recursive-records.json";
     let Some(repo) = std::env::var_os("FSPEC_REPO").or_else(|| std::env::var_os("FSPEC_DIR"))
     else {
-        println!("UNAVAILABLE FSpec reader/shape conformance: neither FSPEC_REPO nor FSPEC_DIR is set; no conformance or public-generation credit");
+        println!(
+            "UNAVAILABLE FSpec reader/shape conformance: neither FSPEC_REPO nor FSPEC_DIR is set; no conformance or public-generation credit"
+        );
         return;
     };
     let output = Command::new("git")
@@ -1775,13 +1744,7 @@ fn tc_029_ac12_manifest_is_unpublished_and_charge_free() {
     }
 
     let lib = contents(&oracles, "src/lib.rs");
-    for forbidden in [
-        "ChargePoint",
-        "charge(",
-        "pair_events",
-        "EqualityPlan",
-        "WorkLimits",
-    ] {
+    for forbidden in ["charge(", "pair_events", "EqualityPlan", "WorkLimits"] {
         assert!(
             !lib.contains(forbidden),
             "generated source contains `{forbidden}`"
@@ -1936,7 +1899,6 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
             required_source_selections: Vec::new(),
             supported_tags: CheckedNodeTag::ALL.iter().copied().collect::<BTreeSet<_>>(),
             require_bounds: false,
-            work_limit: 10_000,
         };
         let lowered = package.lower(std::slice::from_ref(&item.node_id), &profile);
         assert_eq!(lowered.package.source_package_name(), package.name());
@@ -1953,7 +1915,9 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
 /// Generate an unchanged genuine tuple source; extra declarations remain original context,
 /// never synthetic nodes or a context borrowed from an unrelated source.
 fn genuine_tuple_source(members: &str, extras: &str) -> (CompositeEqualityOracles, String) {
-    let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ntuple Pair({members});\n{extras}function f using v(a: Pair,b: Pair): Boolean pure {{ a = b }}\n");
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ntuple Pair({members});\n{extras}function f using v(a: Pair,b: Pair): Boolean pure {{ a = b }}\n"
+    );
     let compiled = genuine_fixture::compile_source(&source);
     let package = super::admitted_enum_equality::checked(&compiled, &[]);
     let item = super::composite_equality_agreement::original_item(&package, false);
@@ -1998,13 +1962,19 @@ fn tc_029_ac16_a_text_bounds_member_reconstructs_its_own_text_type() {
 #[test]
 fn tc_029_ac16_numeric_bounded_domain_members_read_as_their_bounded_scalars() {
     let (_, lib) = genuine_tuple_source(
-        "Int[-100, 100], Text[0, 16; nfc], Decimal[-100, 100; 0, 0; nearest-even], Rational[-10, 10; 1, 1]", "",
+        "Int[-100, 100], Text[0, 16; nfc], Decimal[-100, 100; 0, 0; nearest-even], Rational[-10, 10; 1, 1]",
+        "",
     );
     for reconstruction in [
         "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)",
         "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven)?)",
         "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\")?, rebuild_interval(\"1\", \"1\")?)?)",
-    ] { assert!(lib.contains(reconstruction), "actual public member: {reconstruction}"); }
+    ] {
+        assert!(
+            lib.contains(reconstruction),
+            "actual public member: {reconstruction}"
+        );
+    }
     let tuple = lib
         .find("sv::CompositeShape::Tuple(vec![")
         .expect("public tuple declaration");
@@ -2511,7 +2481,7 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
                 "&prepared.enum_members",
                 "GeneratedTypeCheckRejected",
                 "GeneratedEqualityCheckRejected",
-                "checked.evaluate(environment, left, right, meter)",
+                "checked.evaluate(environment, left, right, bounds, storage)",
             ] {
                 assert!(
                     function.body.contains(required),
@@ -2521,7 +2491,7 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             }
             assert!(
                 !function.body.contains("rebuild_"),
-                "preparation must precede metered execution"
+                "preparation must precede bounded evaluation"
             );
         }
         let environment_error = emitted_enum(lib, "EnvironmentError");

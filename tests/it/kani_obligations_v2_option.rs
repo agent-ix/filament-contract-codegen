@@ -40,7 +40,7 @@ const AND_SUBJECT: &str = "present && value <= 1000";
 fn evaluation_context(bounds: &filament_exact::Bounds) -> EvalContext<'_> {
     EvalContext::route_root(
         bounds,
-        fsl_eval::StorageLimits::default(),
+        filament_eval::StorageLimits::default(),
         StorageSettings {
             builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
             pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,

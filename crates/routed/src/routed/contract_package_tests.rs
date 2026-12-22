@@ -463,11 +463,6 @@ mod tests {
         let (library_bounds, library_storage) = test_owner_pair();
         let library_exec = fsl_foundation::exec::Exec::route_root(
             &library_bounds,
-            fsl_foundation::exec::StorageOwner::new(library_storage, "test.reader_library"),
-        );
-        let (library_bounds, library_storage) = test_owner_pair();
-        let library_exec = fsl_foundation::exec::Exec::route_root(
-            &library_bounds,
             fsl_foundation::exec::StorageOwner::new(library_storage, "test.geometry_library"),
         );
         let library_compiled = compile_package(
@@ -3440,6 +3435,11 @@ mod tests {
             function caller using v(a: Integer, b: Integer): Integer pure { add(a, b) }\n\
             function same using v(a: Integer): Boolean pure { a = a }\n\
             function mixed using v(a: Int[0, 9], p: Integer): Integer pure { a + p }\n";
+        let (library_bounds, library_storage) = test_owner_pair();
+        let library_exec = fsl_foundation::exec::Exec::route_root(
+            &library_bounds,
+            fsl_foundation::exec::StorageOwner::new(library_storage, "test.package_items"),
+        );
         let checked = admitted_source(source);
         let genuine = crate::replay::compile_admitted(
             crate::replay::CompileRequest::new(
@@ -3702,22 +3702,30 @@ mod tests {
     }
 
     fn selected_fixture() -> SelectedFixture {
+        let (bounds, storage) = test_owner_pair();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.selected_fixture"),
+        );
         let library_source = format!(
             "{}function h using v(a: Int[0, 9]): Boolean pure {{ a > 1 }}\n",
             SOURCE.replace("a = a", "a < 5")
         );
-        let library_compiled = compile_package(CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: SourceIdentity::new("test", "geometry"),
-                package_name: "test/geometry".to_owned(),
-                path: "geometry.native",
-                bytes: library_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let library_compiled = compile_package(
+            CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: SourceIdentity::new("test", "geometry"),
+                    package_name: "test/geometry".to_owned(),
+                    path: "geometry.native",
+                    bytes: library_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("library compiles with its own identity");
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
@@ -4047,8 +4055,10 @@ mod tests {
         })
         .to_string()
         .into_bytes();
-        let model_input = fsl_model_intake::package_input([model_document.as_slice()])
-            .expect("the model package input admits");
+        let (bounds, storage) = test_owner_pair();
+        let model_input =
+            fsl_model_intake::package_input([model_document.as_slice()], &bounds, &storage)
+                .expect("the model package input admits");
         let source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
@@ -4067,6 +4077,8 @@ mod tests {
             &unit.selections().models,
             &model_input,
             fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+            &bounds,
+            &storage,
         )
         .expect("the model selection admits");
         let graph = fsl_semantics::check::PackageDeclarations::assemble(
@@ -4075,6 +4087,8 @@ mod tests {
             unit,
             selections,
             Vec::new(),
+            &bounds,
+            &storage,
         )
         .expect("the package assembles")
         .check(

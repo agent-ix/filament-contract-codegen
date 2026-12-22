@@ -6,15 +6,16 @@
 use std::sync::OnceLock;
 
 use filament_contract_codegen::{
+    BackendKind, Candidate, ClaimDerivationRefusal, ClaimDisposition,
+    ContractDriverResultSelection, ContractRequestPosition, ContractScalarError,
+    ExactScalarRefusal, GenerationContexts, InvalidObligationItem, KaniGenerationContext,
+    KaniObligationError, KaniObligationOutcome, KaniObligationRequest, KaniScalarObligationHarness,
+    KindOutput, NegotiationDescriptor, ObligationDisposition, ObligationItem, ObligationRecord,
+    OracleGenerationError, ProviderOrigin, RoutedGeneration, RoutedGenerationError,
+    RoutedGenerationItem, UnsupportedObligation,
     generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl,
-    generate_routed as generate_routed_impl,
-    negotiate_kani_obligations, routed_contract_lowering_profile, BackendKind, Candidate,
-    ClaimDerivationRefusal, ClaimDisposition, ContractDriverResultSelection,
-    ContractRequestPosition, ContractScalarError, ExactScalarRefusal, GenerationContexts,
-    InvalidObligationItem, KaniGenerationContext, KaniObligationError, KaniObligationOutcome,
-    KaniObligationRequest, KaniScalarObligationHarness, KindOutput, NegotiationDescriptor,
-    ObligationDisposition, ObligationItem, ObligationRecord, OracleGenerationError, ProviderOrigin,
-    RoutedGeneration, RoutedGenerationError, RoutedGenerationItem, UnsupportedObligation,
+    generate_routed as generate_routed_impl, negotiate_kani_obligations,
+    routed_contract_lowering_profile,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -24,7 +25,7 @@ use filament_contract_model::{
 };
 use ix_trace_rs::trace;
 
-use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
+use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
 
 use crate::common::requirements;
 use crate::kani_obligations::{package, routed_scalar_package, scalar_package};
@@ -32,7 +33,7 @@ use crate::kani_obligations::{package, routed_scalar_package, scalar_package};
 fn owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
         filament_exact::Bounds::new(
-            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
@@ -1692,10 +1693,12 @@ fn tc_033_fsl_shaped_plain_operands_refuse_and_selected_narrowing_generates() {
         "{record:#?}"
     );
     let harness = harness.expect("selected first narrow generates");
-    assert!(harness
-        .rust
-        .contents
-        .contains("exact >= i128::from(10_i64) && exact <= i128::from(29_i64);"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("exact >= i128::from(10_i64) && exact <= i128::from(29_i64);")
+    );
 }
 
 const NESTED_QSL_SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
@@ -1900,10 +1903,7 @@ fn fsl_function_application(package: &CheckedPackageV2, function: &str) -> Check
     }
 }
 
-fn route_fsl_function(
-    package: &CheckedPackageV2,
-    function: &str,
-) -> RoutedGeneration {
+fn route_fsl_function(package: &CheckedPackageV2, function: &str) -> RoutedGeneration {
     let node_id = fsl_function_application(package, function);
     let routed = [route(0, &node_id)];
     let input = admitted_routing_input(package, &routed);
@@ -2326,10 +2326,12 @@ fn tc_033_fsl_shaped_literal_and_consumer_refusals_have_no_harness() {
         ObligationDisposition::Supported { .. }
     ));
     let harness = harness.expect("selected own narrow generates");
-    assert!(harness
-        .rust
-        .contents
-        .contains("exact >= i128::from(0_i64) && exact <= i128::from(11_i64);"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("exact >= i128::from(0_i64) && exact <= i128::from(11_i64);")
+    );
 }
 
 /// The corpus package with the nodes derivation refuses, and the claims of what it derives.
@@ -2549,7 +2551,11 @@ fn tc_033_quantity_conversion_requires_authenticated_operation_views() {
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = lower_checked(&derived.package, &roots, &routed_contract_lowering_profile());
+    let lowered = lower_checked(
+        &derived.package,
+        &roots,
+        &routed_contract_lowering_profile(),
+    );
     let plain = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -2567,13 +2573,15 @@ fn tc_033_quantity_conversion_requires_authenticated_operation_views() {
         &contexts,
     )
     .expect("source-backed package generates the quantity claim");
-    assert!(authenticated
-        .claim_map
-        .as_ref()
-        .expect("quantity claim map")
-        .items
-        .iter()
-        .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
+    assert!(
+        authenticated
+            .claim_map
+            .as_ref()
+            .expect("quantity claim map")
+            .items
+            .iter()
+            .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
+    );
     let claim = authenticated
         .claim_map
         .as_ref()
@@ -2634,7 +2642,11 @@ fn tc_033_unauthenticated_view_refusal_uses_lowest_request_index() {
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = lower_checked(&derived.package, &roots, &routed_contract_lowering_profile());
+    let lowered = lower_checked(
+        &derived.package,
+        &roots,
+        &routed_contract_lowering_profile(),
+    );
     let plain = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -2692,7 +2704,11 @@ fn tc_033_record_refusals_precede_the_unauthenticated_view_refusal() {
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = lower_checked(&derived.package, &roots, &routed_contract_lowering_profile());
+    let lowered = lower_checked(
+        &derived.package,
+        &roots,
+        &routed_contract_lowering_profile(),
+    );
     let plain = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -2892,7 +2908,7 @@ fn tc_033_the_returned_claim_map_orders_package_claims_and_refusals() {
 const UNSATISFIABLE: u32 = 3001;
 
 /// The record `generate_routed` returns for `node` routed alone, with whether the group rejected.
-fn routed_alone(package: &CheckedPackageV2, node: &CheckedNodeId) -> (ObligationRecord, bool) {
+fn routed_alone(package: &CheckedPackageV2, node: &CheckedNodeId) -> (RoutedGeneration, bool) {
     let routed = [route(0, node)];
     let input = admitted_routing_input(package, &routed);
     let generation = generate_routed(
@@ -2906,9 +2922,10 @@ fn routed_alone(package: &CheckedPackageV2, node: &CheckedNodeId) -> (Obligation
     let [item] = generation.items.as_slice() else {
         panic!("one routed item, got {:?}", generation.items);
     };
-    let (record, harness) = kani_parts(&item.output);
+    let (_, harness) = kani_parts(&item.output);
     assert!(harness.is_none(), "a refused item has no harness");
-    (record.clone(), !generation.rejected.is_empty())
+    let rejected = !generation.rejected.is_empty();
+    (generation, rejected)
 }
 
 /// An item derivation cannot build a descriptor for because its node is absent, does not lower or
@@ -2944,16 +2961,17 @@ fn tc_033_lowering_and_bound_refusals_keep_their_fr015_dispositions() {
     assert!(missing_generation.oracle_artifacts.is_none());
 
     let requires_bound = |code, unbounded_type: Option<CheckedNodeId>| {
-        let (record, rejected) = routed_alone(&package, &node(code));
+        let (generation, rejected) = routed_alone(&package, &node(code));
+        let (record, _) = kani_parts(&generation.items[0].output);
         assert!(!rejected, "node {code} must not reject the group");
-        match (record.disposition, unbounded_type) {
+        match (&record.disposition, unbounded_type) {
             (
                 ObligationDisposition::RequiresBound {
                     unbounded_type: found,
                 },
                 Some(expected),
             ) => {
-                assert_eq!(found, expected, "node {code}");
+                assert_eq!(found.as_ref(), expected.as_ref(), "node {code}");
             }
             (ObligationDisposition::RequiresBound { .. }, None) => {}
             (other, _) => panic!("node {code}: {other:?}"),
@@ -2962,9 +2980,10 @@ fn tc_033_lowering_and_bound_refusals_keep_their_fr015_dispositions() {
     requires_bound(package::UNBOUNDED, Some(node(package::T_INTEGER)));
 
     let unsupported = |code| {
-        let (record, rejected) = routed_alone(&package, &node(code));
+        let (generation, rejected) = routed_alone(&package, &node(code));
+        let (record, _) = kani_parts(&generation.items[0].output);
         assert!(!rejected, "node {code} must not reject the group");
-        match record.disposition {
+        match &record.disposition {
             ObligationDisposition::Unsupported { reason } => reason,
             other => panic!("node {code}: {other:?}"),
         }
@@ -3296,8 +3315,9 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         Err(filament_contract_codegen::RoutedGenerationReadError::OwnerResultChanged)
     );
 
-    let restored = RoutedGeneration::from_persisted_json(&record, Some(&generated), &input.package)
-        .expect("the matching generation owner restores its sealed authority");
+    let restored =
+        RoutedGeneration::from_persisted_json(&record, Some(regenerate()), &input.package)
+            .expect("the matching generation owner restores its sealed authority");
     assert_eq!(restored, generated);
     assert!(restored.items.iter().any(|item| match &item.output {
         KindOutput::Kani {
@@ -3314,7 +3334,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let other = derived();
     let other_package = admitted_routing_input(&other.package, &[]);
     assert_eq!(
-        RoutedGeneration::from_persisted_json(&record, Some(&generated), &other_package.package),
+        RoutedGeneration::from_persisted_json(&record, Some(regenerate()), &other_package.package),
         Err(filament_contract_codegen::RoutedGenerationReadError::ContextMismatch)
     );
 
@@ -3343,7 +3363,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     changed_records.push(serde_json::to_string(&reordered).expect("reordered JSON"));
     for changed in changed_records {
         assert_eq!(
-            RoutedGeneration::from_persisted_json(&changed, Some(&generated), &input.package),
+            RoutedGeneration::from_persisted_json(&changed, Some(regenerate()), &input.package),
             Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
         );
     }
@@ -3399,13 +3419,13 @@ fn persisted_routed_generation_restores_only_matching_authority() {
                 "filament.routed-generation/v1",
                 "filament.routed-generation/v2"
             ),
-            Some(&generated),
+            Some(regenerate()),
             &input.package,
         ),
         Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
     );
     assert_eq!(
-        RoutedGeneration::from_persisted_json("{\"items\":7}", Some(&generated), &input.package),
+        RoutedGeneration::from_persisted_json("{\"items\":7}", Some(regenerate()), &input.package),
         Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
     );
     let unknown_member = record.replacen(
@@ -3414,13 +3434,13 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         1,
     );
     assert_eq!(
-        RoutedGeneration::from_persisted_json(&unknown_member, Some(&generated), &input.package),
+        RoutedGeneration::from_persisted_json(&unknown_member, Some(regenerate()), &input.package),
         Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
     );
 
     let restored_from_reader = RoutedGeneration::read_persisted_json(
         std::io::Cursor::new(record.as_bytes()),
-        Some(&generated),
+        Some(regenerate()),
         &input.package,
     )
     .expect("bounded reader preserves the same owner result");
@@ -3440,7 +3460,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     ] {
         match RoutedGeneration::read_persisted_json(
             FailedRead(kind, message),
-            Some(&generated),
+            Some(regenerate()),
             &input.package,
         )
         .expect_err("source cancellation and I/O remain distinct from record refusal")
@@ -3454,7 +3474,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     }
     let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
     assert_eq!(
-        RoutedGeneration::from_persisted_json(&deep, Some(&generated), &input.package),
+        RoutedGeneration::from_persisted_json(&deep, Some(regenerate()), &input.package),
         Err(filament_contract_codegen::RoutedGenerationReadError::DepthExceeded)
     );
 
@@ -3463,12 +3483,13 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let first_item = over_item_limit["items"][0].clone();
     over_item_limit["items"] = serde_json::Value::Array(vec![
         first_item;
-        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS + 1
+        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
+            + 1
     ]);
     assert_eq!(
         RoutedGeneration::from_persisted_json(
             &over_item_limit.to_string(),
-            Some(&generated),
+            Some(regenerate()),
             &input.package
         ),
         Err(filament_contract_codegen::RoutedGenerationReadError::TooManyItems)
@@ -3478,12 +3499,13 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let artifact = over_output_limit["oracleArtifacts"][0].clone();
     over_output_limit["oracleArtifacts"] = serde_json::Value::Array(vec![
         artifact;
-        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS + 1
+        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
+            + 1
     ]);
     assert_eq!(
         RoutedGeneration::from_persisted_json(
             &over_output_limit.to_string(),
-            Some(&generated),
+            Some(regenerate()),
             &input.package
         ),
         Err(filament_contract_codegen::RoutedGenerationReadError::OutputTooLarge)
@@ -3492,7 +3514,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     let oversized =
         " ".repeat(filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_BYTES + 1);
     assert_eq!(
-        RoutedGeneration::from_persisted_json(&oversized, Some(&generated), &input.package),
+        RoutedGeneration::from_persisted_json(&oversized, Some(regenerate()), &input.package),
         Err(filament_contract_codegen::RoutedGenerationReadError::RecordTooLarge)
     );
 }

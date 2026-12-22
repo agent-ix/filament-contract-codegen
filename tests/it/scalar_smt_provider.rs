@@ -261,10 +261,8 @@ fn scalar_provider_item_with_descriptor<'a>(
 }
 
 fn analyze_output_admission() -> OutputAdmission {
-    let limits = AnalyzeLimits::published(DeadlineSupply::Unbounded);
     OutputAdmission::new(OutputAdmissionLimits {
-        work_units: limits.accounting.work_units,
-        output_bytes: limits.emit.output_bytes,
+        projected_nodes: 1_000_000,
     })
 }
 
@@ -891,8 +889,7 @@ fn run_single_item_with_output_limit(
         .with(engine)
         .expect("the scalar provider backend identity is unique");
     let mut output_admission = OutputAdmission::new(OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: output_limit,
+        projected_nodes: 1_000_000,
     });
     let result = analyze_items(
         &engines,

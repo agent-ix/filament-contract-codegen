@@ -45,12 +45,12 @@ pub use filament_codegen_oracle::oracle::{
 pub mod checked_package_evidence;
 #[cfg(test)]
 pub use crate::core::contract_package::{
-    routed_contract_lowering_profile, ContractDriverResultSelection, ContractRequestPosition,
+    ContractDriverResultSelection, ContractRequestPosition, routed_contract_lowering_profile,
 };
 #[cfg(test)]
 pub use filament_codegen_kani_run::kani::output::playback::WitnessDecodeLimits;
 #[cfg(test)]
-pub use filament_codegen_kani_run::kani::terminal::{scalar_run_terminal_value, ScalarSettlement};
+pub use filament_codegen_kani_run::kani::terminal::scalar_run_terminal_value;
 #[cfg(test)]
 pub use filament_codegen_replay::replay::{
     function::{LockedSource, ReplayInputs},
@@ -59,10 +59,10 @@ pub use filament_codegen_replay::replay::{
 };
 #[cfg(test)]
 pub use routed::generate::{
-    generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
-    KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
+    GenerationContexts, KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
-    RoutedItemConstructionError, RoutedItemOutput,
+    RoutedItemConstructionError, RoutedItemOutput, generate_routed, generate_routed_admitted,
+    generate_routed_native,
 };
 #[cfg(test)]
 pub use routed::vocabulary::{

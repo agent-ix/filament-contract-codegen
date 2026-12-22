@@ -6,13 +6,14 @@
 use std::{fs, process::Command};
 
 use crate::scratch_crate::TemporaryDirectory;
+use filament_contract_codegen::replay::function::BoundedCorpusReplay;
 use filament_contract_codegen::{
-    BoundedCorpusCase, BoundedCorpusReplay, BoundedCorpusRequest, CORPUS_PROOF_GRAPH_SCHEMA,
-    CorpusGenerationError, CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering,
-    GraphRequest, KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind,
-    ProofDependencyRequest, ProofDependencyState, ProofReadiness, ReplayVerdict,
-    WitnessDecodeLimits, classify_kani_run, generate_bounded_kani_corpus_case,
-    parse_assertion_playback, prepare_finite_graph_reaches, select_counterexample,
+    BoundedCorpusCase, BoundedCorpusRequest, CORPUS_PROOF_GRAPH_SCHEMA, CorpusGenerationError,
+    CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering, GraphRequest,
+    KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind, ProofDependencyRequest,
+    ProofDependencyState, ProofReadiness, ReplayVerdict, WitnessDecodeLimits, classify_kani_run,
+    generate_bounded_kani_corpus_case, parse_assertion_playback, prepare_finite_graph_reaches,
+    select_counterexample,
 };
 use filament_contract_ir::kani::{
     CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,

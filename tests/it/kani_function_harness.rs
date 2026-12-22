@@ -19,17 +19,17 @@ use filament_contract_codegen::oracle::function::kani_harness::{
     KaniReaderEvidence, KaniSourceUnit,
 };
 use filament_contract_codegen::{
-    checked_composite_declarations, checked_function_declarations, generate_kani_function_harness,
-    select_checked_callable, CheckedFunctionErrorCode, CheckedFunctionResources,
-    KaniFunctionHarness, KaniFunctionRequest, OracleGenerationError,
+    CheckedFunctionErrorCode, CheckedFunctionResources, KaniFunctionHarness, KaniFunctionRequest,
+    OracleGenerationError, checked_composite_declarations, checked_function_declarations,
+    generate_kani_function_harness, select_checked_callable,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
     CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult,
 };
 use fsl_replay::{
-    acquire_checked_closure, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
-    StageLimits, SuppliedLibrary,
+    CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+    acquire_checked_closure,
 };
 use ix_trace_rs::trace;
 
@@ -301,19 +301,14 @@ fn rebuilt_scalar_equality_matches_the_genuine_path_and_runs() {
 #[cfg(kani)]
 #[test]
 fn kani_probe() {
-    use filament_exact::{Integer, Meter, ScalarLimits};
+    use filament_exact::Integer;
     let factory = kani_factory_same();
     let prepared = factory.0.clone();
     assert!(prepared.ready().expect("ready").is_none());
     println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
-    let large = u64::from(u32::MAX);
-    let mut meter = Meter::new(ScalarLimits {
-        integer_bits: large, decimal_digits: large, scale_expansion: large, text_input_bytes: large,
-        text_scalars: large, normalized_scalars: large, unit_edges: large, value_occurrences: large,
-        work_units: large, result_units: large, projection_bytes: u64::MAX,
-    });
+    let mut live = eval::LiveContext::new(u64::from(u32::MAX));
     let transition = factory.begin()
-        .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut eval::LiveContext::new(u64::from(u32::MAX)), &mut meter)
+        .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut live)
         .expect("the rebuilt body runs");
     let Transition::Done(evaluation) = transition else { panic!("one step") };
     assert!(matches!(evaluation.outcome, FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(true)))));
@@ -497,7 +492,6 @@ fn generated_harness_preserves_retained_inputs() {
     request.source.limits.insert("s1.tokens".to_owned(), 12_345);
     request.source.replay_input_bytes = 900_000;
     request.source.body_resources.ancestor_steps = 7;
-    request.source.body_resources.work_units = 11;
     request.source.body_resources.cancelled = Some(filament_exact::CancelCause::Deadline);
     let harness = generate(&request).expect("the harness generates");
     let copy = harness
@@ -579,10 +573,12 @@ fn generated_harness_declines_undecodable_nested_evidence() {
     }
 
     let payload = serde_json::to_string(&request).expect("serialization supports the depth");
-    assert!(KaniFunctionRequest::from_embedded(&payload)
-        .expect_err("the host decoder limits nesting")
-        .to_string()
-        .contains("recursion limit exceeded"));
+    assert!(
+        KaniFunctionRequest::from_embedded(&payload)
+            .expect_err("the host decoder limits nesting")
+            .to_string()
+            .contains("recursion limit exceeded")
+    );
     let bounds = filament_exact::Bounds::new(
         filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
         filament_exact::Cancel::new(),

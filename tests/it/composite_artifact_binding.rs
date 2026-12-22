@@ -257,10 +257,10 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     authenticated
         .check_sent_context(&wire, replay_limits)
         .unwrap();
-    // Supplied verified evidence is independent of native execution. This real
-    // facade call supplies no generated backend proof or native pair-count credit.
+    // Supplied verified evidence is independent of native execution.
+    let cancel = filament_exact::Cancel::new();
     let report = fsl_replay::settle_verified_shadow(
-        wire.clone(),
+        wire,
         &crate::empty_model_packages(),
         claim,
         fsl_replay::VerifiedShadow {
@@ -268,7 +268,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
             refinement: fsl_replay::Refinement::NotExhausted,
         },
         replay_limits,
-        &mut crate::test_output_owner(),
+        &cancel,
     );
     assert!(matches!(
         report.result(),

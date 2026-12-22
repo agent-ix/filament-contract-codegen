@@ -81,7 +81,7 @@ fn source_identity() -> SourceIdentity {
 fn request_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
         filament_exact::Bounds::new(
-            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
@@ -1253,12 +1253,12 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
         let mut registry = handle.registry();
         let environment = ApplicationEnvironment::new(ObjectClosure::default());
         let bounds = filament_exact::Bounds::new(
-            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         );
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
-        let exec = fsl_foundation::exec::Exec::route_root(
+        let mut exec = fsl_foundation::exec::Exec::route_root(
             &bounds,
             fsl_foundation::exec::StorageOwner::new(storage, "test.direct_function"),
         );
@@ -1269,7 +1269,7 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
             Value::Integer(Integer::from(right)),
         ];
         let evaluation = registry
-            .begin_call_default(&selection, arguments, &environment, &exec)
+            .begin_call_default(&selection, arguments, &environment, &mut exec)
             .expect("FSL accepts a direct call")
             .run()
             .expect("FSL interpreter completes");
@@ -1296,7 +1296,7 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
 #[test]
 fn bounded_multiply_result_refuses_the_value_28() {
     let bounds = filament_exact::Bounds::new(
-        crate::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
@@ -1316,7 +1316,7 @@ fn bounded_multiply_result_refuses_the_value_28() {
         &storage,
     );
     assert!(
-        outcome.is_err(),
+        matches!(outcome, filament_exact::Outcome::Stopped(_)),
         "28 lies outside the admitted result interval"
     );
 }
@@ -1779,19 +1779,13 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
         (
             "undefined",
             Some(
-                "Outcome::Completed(value) => { let _ = value; Outcome::Undefined(exact::Undefined::DivisionByZero) }",
+                "Outcome::Completed(value) => { let _ = value; Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Undefined(exact::Undefined::DivisionByZero))) }",
             ),
         ),
         (
             "refused",
             Some(
-                "Outcome::Completed(value) => { let _ = value; Outcome::Refused(Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }) }",
-            ),
-        ),
-        (
-            "incomplete",
-            Some(
-                "Outcome::Completed(value) => { let _ = value; Outcome::Incomplete(exact::Incomplete { limit_kind: exact::LimitKind::WorkUnits, limit: 9, consumed: 9, next_charge: exact::Integer::from(1_i64), charge_point: exact::ChargePoint::BooleanResultRetain }) }",
+                "Outcome::Completed(value) => { let _ = value; Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }))) }",
             ),
         ),
         ("duplicate", None),
@@ -1838,12 +1832,12 @@ pub(super) fn invoke_native_body(
     declaring_package: &CheckedPackageV2,
     acquired: &fsl_replay::CheckedClosureCompilation,
     selection: &fsl_replay::CallableSelection,
-    arguments: Vec<Value>, meter: &mut Meter,
+    arguments: Vec<Value>, live_context: &mut eval::LiveContext,
 ) -> Result<Transition, eval::BodyFailure> {{
     let prepared = PreparedFunction::new(declaring_package, acquired, selection, &Default::default(),
         sv::location::ExpressionLocation::root(sv::location::ExpressionOwner::Expression)).expect("same checked owner");
     let factory = body_{boolean_body_symbol}::Factory(std::sync::Arc::new(prepared));
-    factory.begin().resume(Resume::Start(arguments), &mut eval::LiveContext::new(u64::from(u32::MAX)), meter)
+    factory.begin().resume(Resume::Start(arguments), live_context)
 }}
 "#));
         contents.push_str(&aliases);

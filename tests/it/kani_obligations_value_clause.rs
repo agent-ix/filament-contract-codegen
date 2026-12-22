@@ -3,7 +3,10 @@
 use std::{fs, num::NonZeroU64, path::PathBuf, time::Duration};
 
 use filament_contract_codegen::{
-    execute_kani_concrete_playback,
+    InvalidObligationItem, KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
+    KaniInstallation, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome,
+    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationKind, ProofCeilings,
+    RequirementOccurrence, UnsupportedObligation, execute_kani_concrete_playback,
     kani::{
         generate::checked_rule::{
             CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
@@ -12,12 +15,8 @@ use filament_contract_codegen::{
     },
     negotiate_kani_obligations,
     replay::{
-        compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
+        CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits, compile_package,
     },
-    InvalidObligationItem, KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
-    KaniInstallation, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome,
-    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationKind, ProofCeilings,
-    RequirementOccurrence, UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -28,8 +27,8 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::trace;
 
 use super::kani_obligations_v2_clause_controls::{
-    append_inside_module, assert_two_phase_falsified, host_source, run_installed, ScratchCrate,
-    HOST_KANI,
+    HOST_KANI, ScratchCrate, append_inside_module, assert_two_phase_falsified, host_source,
+    run_installed,
 };
 use filament_contract_codegen::kani::generate::outcome::V2ClauseControlReason;
 
@@ -53,21 +52,6 @@ struct Fixture {
 
 fn fixture(source: &str) -> Fixture {
     let authored = format!("{SOURCE_HEADER}{source}");
-    let compiled = compile_package(CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "value-clause.native"),
-            package_name: "value-clause".to_owned(),
-            path: "value-clause.native",
-            bytes: authored.as_bytes(),
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
-    .expect("compile the authored FSL value clause");
-    let mut evidence = CheckedPackageEvidence::new();
-    evidence.support_feature("filament.value.complete/v1");
     let bounds = filament_exact::Bounds::new(
         filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
         filament_exact::Cancel::new(),
@@ -76,6 +60,28 @@ fn fixture(source: &str) -> Fixture {
         filament_exact::StorageClass::Workspace,
         filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
     );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.value_clause_fixture"),
+    );
+    let compiled = compile_package(
+        CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "value-clause.native"),
+                package_name: "value-clause".to_owned(),
+                path: "value-clause.native",
+                bytes: authored.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
+    .expect("compile the authored FSL value clause");
+    let mut evidence = CheckedPackageEvidence::new();
+    evidence.support_feature("filament.value.complete/v1");
     let CheckedPackageV2BudgetedReadResult::Admitted(package) =
         CheckedPackageV2::read_with_budget_bounded(
             compiled.package().bytes(),
@@ -160,7 +166,9 @@ impl Fixture {
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
 #[test]
 fn unused_parameters_keep_their_declared_order_and_full_domains() {
-    let input = fixture("function Growth using v(unused: Boolean, n: Int[0, 255], spare: Int[-4, -1]): Boolean pure { n + 1 > n }");
+    let input = fixture(
+        "function Growth using v(unused: Boolean, n: Int[0, 255], spare: Int[-4, -1]): Boolean pure { n + 1 > n }",
+    );
     let harness = input.harness();
     let scope = harness
         .identity
@@ -201,10 +209,12 @@ fn unused_parameters_keep_their_declared_order_and_full_domains() {
         .find("kani::cover!(domain_0 && domain_1,")
         .unwrap();
     assert!(cover < harness.rust.contents.find("assert!(clause_holds").unwrap());
-    assert!(harness
-        .record
-        .contents
-        .contains("certifies no user Rust implementation"));
+    assert!(
+        harness
+            .record
+            .contents
+            .contains("certifies no user Rust implementation")
+    );
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
@@ -215,10 +225,12 @@ fn checked_growth_controls_render_only_the_machine_expression() {
         assert_eq!(harness.identity.arguments[0].minimum, 0);
         assert_eq!(harness.identity.arguments[0].maximum, 255);
         assert!(!harness.rust.contents.contains("filament_exact"));
-        assert!(harness
-            .rust
-            .contents
-            .contains(V2_VALUE_CLAUSE_ASSERTION_MESSAGE));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains(V2_VALUE_CLAUSE_ASSERTION_MESSAGE)
+        );
     }
 }
 
@@ -227,10 +239,12 @@ fn checked_growth_controls_render_only_the_machine_expression() {
 fn a_closed_value_clause_has_one_empty_assignment() {
     let harness = fixture("function Growth using v(): Boolean pure { 1 < 2 }").harness();
     assert!(harness.identity.arguments.is_empty());
-    assert!(harness
-        .rust
-        .contents
-        .contains("kani::cover!(matches!((), ()),"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("kani::cover!(matches!((), ()),")
+    );
 }
 
 #[trace("TC-030", "FR-019-AC-55")]
@@ -365,11 +379,12 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(run.evidence.kind, Some(ObligationKind::ValueClause));
     assert_eq!(run.evidence.value_clause, healthy.identity.value_clause);
-    assert!(run
-        .evidence
-        .checks
-        .iter()
-        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied")
+    );
 
     let broken = fixture(BROKEN).harness();
     let scratch = ScratchCrate::new_native("ir1674-broken-growth", &broken.rust.contents);

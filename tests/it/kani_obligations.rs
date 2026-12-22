@@ -18,9 +18,10 @@ mod scalar_native_fixture;
 use crate::common::proof_ceilings::proof_ceilings_with_wall_clock;
 use filament_contract_codegen as scalar_fixture_types;
 use filament_contract_codegen::{
-    generate_routed, Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
+    Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
     GenerationContexts, KaniGenerationContext, KindOutput, ProviderOrigin, RequirementOccurrence,
     RequirementRecordInput, RequirementRecords, RoutedGenerationItem, RoutedRequirement,
+    generate_routed,
 };
 use scalar_native_fixture::{routed_native_scalar_with_artifacts, routed_scalar_with_artifacts};
 
@@ -30,19 +31,20 @@ use std::{
     time::Duration,
 };
 
-use crate::scratch_crate::{write_manifest, TemporaryDirectory};
+use crate::scratch_crate::{TemporaryDirectory, write_manifest};
 use filament_contract_codegen::oracle::operator_catalog::IntegerOperator;
 use filament_contract_codegen::{
-    classify_kani_run, derive_exact_scalar_items, execute_kani_obligation,
-    execute_kani_scalar_native, generate_exact_scalar_oracles, negotiate_kani_obligations,
-    routed_contract_lowering_profile, run_terminal_value, ClaimDisposition, ClaimMap,
-    ExactScalarClaim, ExactScalarItem, ExactScalarOperation, ExactScalarRefusal,
-    InvalidObligationItem, KaniExecutionRefusal, KaniExecutionRequest, KaniFailurePhase,
-    KaniInconclusiveReason, KaniInstallation, KaniObligationError, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, KaniScalarNativeRequest, KaniScalarObligationHarness,
-    KaniSolver, KaniTool, KaniToolError, ObligationDisposition, ObligationItem, ObligationKind,
-    ObligationRecord, ObligationSubject, OperationProvenance, UnsupportedObligation,
-    UpstreamBlocker, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+    ClaimDisposition, ClaimMap, ExactScalarClaim, ExactScalarItem, ExactScalarOperation,
+    ExactScalarRefusal, InvalidObligationItem, KaniExecutionRefusal, KaniExecutionRequest,
+    KaniFailurePhase, KaniInconclusiveReason, KaniInstallation, KaniObligationError,
+    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniScalarNativeRequest,
+    KaniScalarObligationHarness, KaniSolver, KaniTool, KaniToolError, MAX_OBLIGATION_ITEMS,
+    MAX_OBLIGATION_UNWIND, ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord,
+    ObligationSubject, OperationProvenance, UnsupportedObligation, UpstreamBlocker,
+    classify_kani_run, derive_exact_scalar_items as derive_exact_scalar_items_owned,
+    execute_kani_obligation, execute_kani_scalar_native,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_owned,
+    negotiate_kani_obligations, routed_contract_lowering_profile, run_terminal_value,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageReadLimits, CheckedPackageV2, ContractDependencies,
@@ -50,8 +52,8 @@ use filament_contract_model::{
 };
 use ix_trace_rs::trace;
 use package::{
-    application, bounded, code_id, corpus_package_for_codes, golden_items, id, integer_add, key,
-    op, reference, Bound, MISSING, MODEL, STATE, T_BOOLEAN, T_INTEGER, UNBOUNDED, V_BOOLEAN,
+    Bound, MISSING, MODEL, STATE, T_BOOLEAN, T_INTEGER, UNBOUNDED, V_BOOLEAN, application, bounded,
+    code_id, corpus_package_for_codes, golden_items, id, integer_add, key, op, reference,
 };
 use serde_json::json;
 
@@ -59,6 +61,41 @@ use serde_json::json;
 /// time-heavy on these small obligations; this is a ceiling against a genuine hang, not a
 /// performance target.
 pub(crate) const REAL_KANI_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn generate_exact_scalar_oracles(
+    package: &CheckedPackageV2,
+    items: &[ExactScalarItem],
+) -> Result<
+    filament_contract_codegen::ExactScalarOracles,
+    filament_contract_codegen::OracleGenerationError,
+> {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    generate_exact_scalar_oracles_owned(package, items, &bounds, &storage)
+}
+
+fn derive_exact_scalar_items(
+    package: &CheckedPackageV2,
+    nodes: &[CheckedNodeId],
+) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    derive_exact_scalar_items_owned(package, nodes, &bounds, &storage)
+        .expect("bounded scalar claim derivation completes")
+}
+
 fn request<'a>(items: &'a [ObligationItem<'a>], _subject_path: &str) -> KaniObligationRequest<'a> {
     KaniObligationRequest {
         ceilings: crate::common::proof_ceilings::proof_ceilings_with_wall_clock(REAL_KANI_TIMEOUT),
@@ -77,6 +114,13 @@ fn emitted_scalar(
             ..
         } => (records, scalar_harnesses),
         KaniObligationOutcome::Rejected { records } => panic!("unexpected rejection: {records:#?}"),
+    }
+}
+
+fn owned_records(outcome: KaniObligationOutcome) -> Vec<ObligationRecord> {
+    match outcome {
+        KaniObligationOutcome::Emitted { records, .. }
+        | KaniObligationOutcome::Rejected { records } => records,
     }
 }
 
@@ -281,7 +325,17 @@ pub(crate) fn admitted_scalar_claims(
         filament_contract_model::CheckedNodeTag::Temporal,
         filament_contract_model::CheckedNodeTag::Protocol,
     ]);
-    let lowered = checked.lower(&requested, &profile);
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let lowered = checked
+        .lower(&requested, &profile, &bounds, &storage)
+        .expect("bounded scalar package lowering completes");
     match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -474,10 +528,11 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
     let healthy = run_scalar_under_real_kani("scalar-implies-healthy", &harness, &manifest);
     assert_eq!(healthy.outcome, KaniRunOutcome::Verified, "{healthy:?}");
     assert_eq!(healthy.symbolic_arguments.len(), 2);
-    assert!(healthy
-        .symbolic_arguments
-        .iter()
-        .all(|argument| { argument.bounds == filament_contract_codegen::SymbolicBounds::Boolean }));
+    assert!(
+        healthy.symbolic_arguments.iter().all(|argument| {
+            argument.bounds == filament_contract_codegen::SymbolicBounds::Boolean
+        })
+    );
     let covers = healthy
         .checks
         .iter()
@@ -526,17 +581,21 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
         mutated.rust.contents.contains(&oracle),
         "oracle source is unchanged"
     );
-    assert!(mutated
-        .rust
-        .contents
-        .contains("let native = (!left || right);"));
+    assert!(
+        mutated
+            .rust
+            .contents
+            .contains("let native = (!left || right);")
+    );
     let evidence = run_scalar_under_real_kani("scalar-implies-mutated", &mutated, &manifest);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("subject-only mutation must falsify: {evidence:?}");
     };
     assert!(counterexample.contains("kani::concrete_playback_run"));
-    assert!(counterexample
-        .contains("the compiled implication subject must equal the independent expectation"));
+    assert!(
+        counterexample
+            .contains("the compiled implication subject must equal the independent expectation")
+    );
     assert_implication_false_left_playback(counterexample);
 }
 
@@ -548,11 +607,13 @@ fn default_unwind_verifies_loop_free_rule() {
 
     let (harness, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
     assert_eq!(harness.identity.unwind, KaniUnwind::ToolchainDefault);
-    assert!(!harness
-        .identity
-        .options
-        .iter()
-        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
+    assert!(
+        !harness
+            .identity
+            .options
+            .iter()
+            .any(|argument| { argument == "--unwind" || argument == "--default-unwind" })
+    );
     assert!(!harness.rust.contents.contains("kani::unwind"));
     let verified = run_scalar_under_real_kani("toolchain-default-loop-free", &harness, &manifest);
     assert_eq!(verified.outcome, KaniRunOutcome::Verified, "{verified:?}");
@@ -567,8 +628,7 @@ fn default_unwind_user_loop_times_out_inconclusive() {
 
     let (base, manifest) = boolean_implies_scalar_with_unwind(KaniUnwind::ToolchainDefault);
     let mut looping = base;
-    let source_call =
-        "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);";
+    let source_call = "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);";
     assert!(looping.rust.contents.contains(source_call));
     looping.rust.contents = format!(
         "pub fn unbounded_user_function() -> bool {{ loop {{}} }}\n{}",
@@ -593,10 +653,12 @@ fn default_unwind_user_loop_times_out_inconclusive() {
     );
     assert_eq!(timed_out.ceilings.wall_clock, Duration::from_secs(2));
     assert_eq!(timed_out.unwind, KaniUnwind::ToolchainDefault);
-    assert!(!timed_out
-        .arguments
-        .iter()
-        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
+    assert!(
+        !timed_out
+            .arguments
+            .iter()
+            .any(|argument| { argument == "--unwind" || argument == "--default-unwind" })
+    );
     assert_ne!(timed_out.outcome, KaniRunOutcome::Verified);
 }
 
@@ -642,10 +704,12 @@ pub(super) fn assert_implication_false_left_playback(counterexample: &str) {
             let bytes = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
                 .parse2(bytes.mac.tokens.clone())
                 .unwrap();
-            let [syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Int(byte),
-                ..
-            })] = bytes.iter().collect::<Vec<_>>().as_slice()
+            let [
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(byte),
+                    ..
+                }),
+            ] = bytes.iter().collect::<Vec<_>>().as_slice()
             else {
                 panic!("one byte per Boolean: {counterexample}")
             };
@@ -702,13 +766,13 @@ fn scalar_records(
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         })
         .collect::<Vec<_>>();
-    negotiate_kani_obligations(
-        crate::generation_context::generation_context!(),
-        &request(&items, "crate::subject"),
+    owned_records(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
     )
-    .unwrap()
-    .records()
-    .to_vec()
 }
 
 // ---- default lane ------------------------------------------------------------
@@ -927,7 +991,7 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         source,
         &[&format!(
             "// Obligation: exact-scalar {} `filament.op.integer.add`",
-            message_safe_label(&node_key.to_string())
+            message_safe_label(&format!("{node_key:?}"))
         )],
     );
     assert!(
@@ -1184,13 +1248,13 @@ fn tc_025_scalar_source_lookup_preserves_multiple_occurrences_per_node() {
                 &filament_contract_codegen::ContractDriverResultSelection::NotApplicable,
         })
         .collect::<Vec<_>>();
-    let records = negotiate_kani_obligations(
-        crate::generation_context::generation_context!(),
-        &request(&items, "crate::subject"),
-    )
-    .unwrap()
-    .records()
-    .to_vec();
+    let records = owned_records(
+        negotiate_kani_obligations(
+            crate::generation_context::generation_context!(),
+            &request(&items, "crate::subject"),
+        )
+        .unwrap(),
+    );
     assert_eq!(records.len(), nodes.len());
     for (record, node_id) in records.iter().zip(&nodes) {
         let expected = admitted
@@ -1400,9 +1464,8 @@ fn tc_025_a_present_node_with_an_unrecognized_kind_is_refused_rather_than_silent
 }
 
 /// A scalar refusal of the byte ceiling or of an unrecognised lowering limit kind is reported as
-/// `OracleRefused` carrying that refusal unchanged, field for field, as a work-ceiling refusal
-/// is: never another `UnsupportedObligation` variant and never `LoweringWorkExhausted`. Each
-/// refusal is placed in a claim map by hand, as `ClaimMap` and `ExactScalarClaim` are fully
+/// `OracleRefused` carrying that refusal unchanged, field for field. Each refusal is placed in a
+/// claim map by hand, as `ClaimMap` and `ExactScalarClaim` are fully
 /// `pub`; the generator's own byte-ceiling refusal is FR-014-AC-40's.
 #[trace("FR-015-AC-50", "TC-025")]
 #[test]
@@ -2447,14 +2510,18 @@ fn native_scalar_increment_keeps_original_profile_and_checked_capacity() {
         (0, 9)
     );
     assert!(native.rust.contents.contains("nx::NativeIntegerPlan::new"));
-    assert!(native
-        .rust
-        .contents
-        .contains("nx::evaluate_native_integer_non_division"));
-    assert!(!native
-        .rust
-        .contents
-        .contains("nx::evaluate_native_integer_arithmetic"));
+    assert!(
+        native
+            .rust
+            .contents
+            .contains("nx::evaluate_native_integer_non_division")
+    );
+    assert!(
+        !native
+            .rust
+            .contents
+            .contains("nx::evaluate_native_integer_arithmetic")
+    );
     assert!(!general.rust.contents.contains("nx::NativeIntegerPlan::new"));
     let record: serde_json::Value =
         serde_json::from_str(&native.record.contents).expect("persisted harness record");
@@ -2772,7 +2839,7 @@ fn tc_027_attested_scalar_receipt_binds_real_proof_and_native_result() {
     assert_eq!(receipt.bounds_observation().limits(), &limits);
     assert_retained_scalar_content(&receipt, &harness, &artifacts);
     assert!(
-        matches!(receipt.native_outcome(), Outcome::Completed(value) if value.to_string() == "5")
+        matches!(receipt.native_outcome(), Outcome::Completed(value) if value.try_to_decimal_string(64).unwrap() == "5")
     );
     let mut constrained_limits = limits;
     constrained_limits.integer_bits = 0;
@@ -2827,11 +2894,13 @@ fn tc_027_attested_scalar_receipt_binds_real_proof_and_native_result() {
 fn tc_027_attested_scalar_subtraction_fixture_has_two_bounded_operands() {
     let (harness, _) = routed_scalar_binary_subtraction_with_artifacts();
     assert_eq!(harness.identity.arguments.len(), 2);
-    assert!(harness
-        .identity
-        .arguments
-        .iter()
-        .all(|argument| argument.minimum == 0 && argument.maximum == 9));
+    assert!(
+        harness
+            .identity
+            .arguments
+            .iter()
+            .all(|argument| argument.minimum == 0 && argument.maximum == 9)
+    );
 }
 
 #[trace("FR-017-AC-31", "FR-017-AC-47", "FR-017-AC-50")]
@@ -2842,11 +2911,13 @@ fn tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders() {
 
     let (harness, artifacts) = native_scalar_binary_subtraction_with_artifacts();
     assert_eq!(harness.identity.arguments.len(), 2);
-    assert!(harness
-        .identity
-        .arguments
-        .iter()
-        .all(|argument| argument.minimum == 0 && argument.maximum == 9));
+    assert!(
+        harness
+            .identity
+            .arguments
+            .iter()
+            .all(|argument| argument.minimum == 0 && argument.maximum == 9)
+    );
     let limits = attested_value_limits();
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
@@ -2902,10 +2973,10 @@ fn tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders() {
         "request operands are retained in each receipt but are not staged proof content"
     );
     assert!(
-        matches!(left_first_receipt.native_outcome(), Outcome::Completed(value) if value.to_string() == "3")
+        matches!(left_first_receipt.native_outcome(), Outcome::Completed(value) if value.try_to_decimal_string(64).unwrap() == "3")
     );
     assert!(
-        matches!(right_first_receipt.native_outcome(), Outcome::Completed(value) if value.to_string() == "-3")
+        matches!(right_first_receipt.native_outcome(), Outcome::Completed(value) if value.try_to_decimal_string(64).unwrap() == "-3")
     );
 }
 

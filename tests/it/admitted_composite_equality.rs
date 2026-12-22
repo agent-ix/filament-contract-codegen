@@ -10,11 +10,28 @@ use filament_contract_codegen::{
 };
 use ix_trace_rs::trace;
 
+fn value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
+
+fn key_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
 fn foreign_context() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -197,6 +214,7 @@ fn same_shaped_record_and_tuple_names_keep_distinct_repeatable_owner_identities(
 
 /// Retain source, complete package and capability together; no expressions are appended or rekeyed.
 pub(super) fn assert_authentic_recursive_item_generation() {
+    let (bounds, storage) = key_owners();
     let source = concat!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n",
         "record List { next: List?; }\nrecord Tree { kids: Sequence<Tree>[0, 3]; }\n",
@@ -209,12 +227,11 @@ pub(super) fn assert_authentic_recursive_item_generation() {
     let both = generate_items(&package, Some(compiled.context()), &batch, &[])
         .expect("both original recursive equalities lower together");
     assert_eq!(both.claim_map.items.len(), 2);
-    assert!(
-        both.claim_map
-            .items
-            .iter()
-            .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
-    );
+    assert!(both
+        .claim_map
+        .items
+        .iter()
+        .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
     let batch_source = &both
         .artifacts
         .iter()
@@ -242,10 +259,10 @@ pub(super) fn assert_authentic_recursive_item_generation() {
         assert_eq!(actual.form(), fsl_replay::AdmittedCompositeForm::Record);
         assert_eq!(
             actual.node(),
-            compiled
+            &compiled
                 .context()
                 .wire_graph()
-                .key(&item.left.source_type)
+                .key(&item.left.source_type, &bounds, &storage)
                 .expect("source type belongs to admitted graph")
         );
         assert_eq!(item.left.source_type, item.right.source_type);
@@ -388,6 +405,7 @@ fn genuine_composite_host_generation_preserves_closure_and_capability_ordering()
 #[trace("TC-029", "FR-018-AC-44")]
 #[test]
 fn genuine_union_host_generation_closes_nested_owner_declarations() {
+    let (bounds, storage) = key_owners();
     let compiled = fixture::compile(
         fixture::UNION_SOURCE,
         &fsl_replay::DependencyInput::default(),
@@ -428,6 +446,7 @@ fn genuine_union_host_generation_closes_nested_owner_declarations() {
                     .expect("original source declaration")
                     .node()
             })
+            .map(|key| key.clone())
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
             claim.declaration_keys.len(),
@@ -440,7 +459,7 @@ fn genuine_union_host_generation_closes_nested_owner_declarations() {
                 compiled
                     .context()
                     .wire_graph()
-                    .key(node)
+                    .key(node, &bounds, &storage)
                     .expect("declaration belongs to admitted graph")
             })
             .collect::<std::collections::BTreeSet<_>>();
@@ -508,10 +527,9 @@ fn genuine_union_capability_refusals_preserve_the_healthy_sibling() {
 #[test]
 fn reader_refuses_a_package_without_its_checked_term_sidecar() {
     use filament_contract_model::{
-        CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCause,
-        CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
+        encode_checked_package_v2, CheckedPackageEvidence, CheckedPackageReadLimits,
+        CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
         CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-        encode_checked_package_v2,
     };
     let compiled = fixture::compile(fixture::UNION_SOURCE, &Default::default());
     let original = checked(&compiled, &[]);
@@ -575,10 +593,7 @@ fn reader_refuses_a_package_without_its_checked_term_sidecar() {
 #[test]
 fn genuine_union_reconstruction_compiles_and_prepares_typed_members() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nunion Shape { Empty, Flag(Boolean) }\nfunction f using v(a: Shape,b: Shape): Boolean pure { a = b }\n";
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(

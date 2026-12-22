@@ -156,18 +156,28 @@ fn tc_025_the_record_wire_form_round_trips_including_nested_node_segments() {
 fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
     let twin = Twin::new();
     let fixture = emitted_fixture(&twin, BALANCE);
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let nest = |levels: usize| {
-        let mut key = filament_exact::NodeKey::new(
-            "deep",
+        let mut key = filament_exact::NodeKey::construct(
+            "deep".to_owned(),
             vec![filament_exact::PathSegment::Text("leaf".to_owned())],
             0,
+            &bounds,
+            &storage,
         )
         .expect("leaf key");
         for _ in 0..levels {
-            key = filament_exact::NodeKey::new(
-                "deep",
+            key = filament_exact::NodeKey::construct(
+                "deep".to_owned(),
                 vec![filament_exact::PathSegment::Node(key)],
                 0,
+                &bounds,
+                &storage,
             )
             .expect("wrapper key");
         }

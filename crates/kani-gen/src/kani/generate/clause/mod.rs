@@ -38,19 +38,19 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            option_payload, option_payload_in, option_shape, read_clause, union_members,
-            union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
-            ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, TuplePosition, TupleShape,
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, OPTION_PRESENT, OPTION_VALUE,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
+            ClauseInputSide, ClauseLeaf, ClauseTerm, OPTION_PRESENT, OPTION_VALUE, OptionLeaf,
+            OptionShape, TuplePosition, TupleShape, option_payload, option_payload_in,
+            option_shape, read_clause, union_members, union_payload_scalar,
         },
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver},
-        census::{dependency_readiness, ProofDependencyEdge, ProofExecutionState},
+        census::{ProofDependencyEdge, ProofExecutionState, dependency_readiness},
         generate::{
             outcome::{
-                node_label, KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
-                V2ClauseControlReason, V2ClauseFunctionRefusalReason,
+                KaniObligationRequest, OptionNotLoweredReason, UnsupportedObligation,
+                V2ClauseControlReason, V2ClauseFunctionRefusalReason, node_label,
             },
             record::{harness_path, record},
             render,
@@ -61,16 +61,15 @@ use crate::{
         },
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarObligationArgument,
-            SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationClaim,
-            V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead, V2ClauseSelection,
-            V2ClauseStateField, V2ClauseUnionPayloadComponent, V2ClauseUnionPayloadMember,
-            V2_INVARIANT_ASSERTION_MESSAGE,
+            SymbolicBounds, V2_INVARIANT_ASSERTION_MESSAGE, V2ClauseArgumentGroup,
+            V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseParameter, V2ClauseRead,
+            V2ClauseSelection, V2ClauseStateField, V2ClauseUnionPayloadComponent,
+            V2ClauseUnionPayloadMember,
         },
     },
     oracle::clause::{
-        admitted_literal_narrow, clause_operation_features,
+        V2ClauseOracle, admitted_literal_narrow, clause_operation_features,
         generate_v2_clause_native_oracle_with_view, generate_v2_clause_oracle_with_view,
-        V2ClauseOracle,
     },
 };
 
@@ -2275,9 +2274,12 @@ fn control_operands<'a>(
                     let CheckedTerm::Aggregate { members: parts, .. } = value.as_ref() else {
                         return None;
                     };
-                    let [CheckedTerm::Aggregate {
-                        members: binders, ..
-                    }, _] = parts.as_slice()
+                    let [
+                        CheckedTerm::Aggregate {
+                            members: binders, ..
+                        },
+                        _,
+                    ] = parts.as_slice()
                     else {
                         return None;
                     };
@@ -2634,10 +2636,12 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [CheckedTerm::Literal {
-                                value_kind: LiteralKind::Integer,
-                                ..
-                            }] => true,
+                            [
+                                CheckedTerm::Literal {
+                                    value_kind: LiteralKind::Integer,
+                                    ..
+                                },
+                            ] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -3705,7 +3709,9 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
     match (native, kind) {
         (true, OutcomeKind::CompletedTrue) => "Ok(true)",
         (true, OutcomeKind::Completed) => "Ok(_)",
-        (true, OutcomeKind::OutOfDomain) => "Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))))",
+        (true, OutcomeKind::OutOfDomain) => {
+            "Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))))"
+        }
         (false, OutcomeKind::CompletedTrue) => "Ok(rt::Outcome::Completed(true))",
         (false, OutcomeKind::Completed) => "Ok(rt::Outcome::Completed(_))",
         (false, OutcomeKind::OutOfDomain) => {
@@ -5956,12 +5962,20 @@ mod machine_integer_exact_agreement_tests {
             );
             for left in &values {
                 for right in &values {
-                    let left_exact = Integer::from(*left);
-                    let right_exact = Integer::from(*right);
+                    let left_exact: i128 = Integer::from(*left)
+                        .try_to_decimal_string(64)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let right_exact: i128 = Integer::from(*right)
+                        .try_to_decimal_string(64)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     let expected = match identity {
-                        "filament.op.integer.add" => left_exact.add(&right_exact),
-                        "filament.op.integer.sub" => left_exact.sub(&right_exact),
-                        "filament.op.integer.mul" => left_exact.mul(&right_exact),
+                        "filament.op.integer.add" => left_exact + right_exact,
+                        "filament.op.integer.sub" => left_exact - right_exact,
+                        "filament.op.integer.mul" => left_exact * right_exact,
                         _ => unreachable!(),
                     };
                     let machine = match identity {
@@ -5970,11 +5984,7 @@ mod machine_integer_exact_agreement_tests {
                         "filament.op.integer.mul" => i128::from(*left) * i128::from(*right),
                         _ => unreachable!(),
                     };
-                    assert_eq!(
-                        expected.to_string(),
-                        machine.to_string(),
-                        "{identity} {left} {right}"
-                    );
+                    assert_eq!(expected, machine, "{identity} {left} {right}");
                 }
             }
         }
@@ -6049,9 +6059,13 @@ mod machine_integer_exact_agreement_tests {
             "a wrong translation of negate fails this generated-expression control"
         );
         for value in boundary_values() {
-            let exact = Integer::from(value).neg();
+            let exact: i128 = Integer::from(value)
+                .try_to_decimal_string(64)
+                .unwrap()
+                .parse()
+                .unwrap();
             let machine = -i128::from(value);
-            assert_eq!(exact.to_string(), machine.to_string(), "negate {value}");
+            assert_eq!(-exact, machine, "negate {value}");
         }
 
         for (identity, expected_expression) in [
@@ -6285,7 +6299,7 @@ mod postcondition_signature_tests {
     #[trace("FR-015-AC-177", "TC-025")]
     #[test]
     fn funded_model_operation_census_propagates_native_denial_and_cancellation() {
-        use super::super::context::{test_context, GenerationContext};
+        use super::super::context::{GenerationContext, test_context};
         use filament_exact::{Cancel, CancelCause, Stop};
 
         let (package, clause) =
@@ -6360,6 +6374,8 @@ mod postcondition_signature_tests {
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
             |p, c| p.model_operations_bounded(c, &bounds, &storage),
+            &bounds,
+            &storage,
         );
         assert!(matches!(result, Err(ClauseLoweringError::Stopped(_))));
     }
@@ -6488,7 +6504,7 @@ mod postcondition_signature_tests {
 
 #[cfg(test)]
 mod native_probe_tests {
-    use super::{escape_message_label, native_term, NativeBinding, NativeTerm};
+    use super::{NativeBinding, NativeTerm, escape_message_label, native_term};
     use crate::core::ir::clause::ClauseTerm;
     use ix_trace_rs::trace;
 
@@ -6568,8 +6584,8 @@ mod native_probe_tests {
 #[cfg(test)]
 mod state_postcondition_shape_tests {
     use super::{
-        record_state_input, state_parameters, state_reads, MachineScalar, ResultParameter,
-        ResultPostcondition, StateFieldDomains, StateParameter,
+        MachineScalar, ResultParameter, ResultPostcondition, StateFieldDomains, StateParameter,
+        record_state_input, state_parameters, state_reads,
     };
     use crate::core::ir::clause::{ClauseInput, ClauseInputSide, ClauseLeaf};
     use filament_contract_model::CheckedNodeId;
@@ -6931,7 +6947,7 @@ mod control_shape_tests {
 #[cfg(test)]
 mod tuple_option_budget_tests {
     use super::*;
-    use crate::kani::generate::context::{test_context, GenerationContext};
+    use crate::kani::generate::context::{GenerationContext, test_context};
     use filament_exact::{Cancel, CancelCause, Stop};
     use ix_trace_rs::trace;
 

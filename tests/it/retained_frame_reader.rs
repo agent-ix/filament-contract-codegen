@@ -2,9 +2,9 @@
 
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
+use filament_contract_codegen::replay::retained_frame::replay_retained_frame;
 use filament_contract_codegen::{
     FrameReplay, ProofCeilings, RetainedFrameMember as Member, RetainedFrameReplayError as Error,
-    replay_retained_frame,
 };
 use filament_exact::{Cancel, CancelCause, Identifier, Origin, Role};
 use filament_semantic_value::catalog::Category;

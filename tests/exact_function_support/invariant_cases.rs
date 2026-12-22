@@ -1,25 +1,24 @@
 //! Execute the same emitted guards with genuine checked-owner inputs.
-use ix_trace_rs::trace;
-use fsl_replay::{
-    acquire_checked_closure, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
-    StageLimits,
-};
 use filament_contract_codegen::{CheckedFunctionResources, CheckedFunctionSource};
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
-use filament_eval::{BodyFailure, CallFailure, FamilyOutcome};
+use filament_eval::{BodyFailure, CallFailure, FamilyOutcome, StorageLimits};
 use filament_exact::{
-    CancelCause, CheckedInvariantCause, FieldValue, Integer, LimitKind, Meter, Outcome, Refusal,
-    ScalarLimits, Value, ValueType,
+    Bounds, Cancel, CancelCause, CheckedInvariantCause, FieldValue, Integer, Outcome, Refusal,
+    StorageBudget, StorageClass, Value, ValueType,
 };
 use filament_semantic_value::{
-    declaration::{
-        DeclarationCause, EnvironmentFailure, EnvironmentLimitKind, TypeEnvironmentLimits,
-    },
+    declaration::{DeclarationCause, EnvironmentFailure},
     location::{ExpressionLocation as Location, ExpressionOwner as Origin},
     object_closure::ObjectClosure,
 };
+use fsl_eval::context::{EvalContext, StorageSettings};
+use fsl_replay::{
+    CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    acquire_checked_closure,
+};
+use ix_trace_rs::trace;
 
 mod healthy {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/healthy.rs"));
@@ -32,9 +31,6 @@ mod undefined {
 }
 mod refused {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/refused.rs"));
-}
-mod incomplete {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/incomplete.rs"));
 }
 mod duplicate {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/duplicate.rs"));
@@ -114,8 +110,11 @@ fn selection(
         })
         .expect("actual callable")
         .node_id;
-    filament_contract_codegen::select_checked_callable(package, package, function, acquired)
-        .expect("same acquisition and owner")
+    let (bounds, storage) = owners();
+    filament_contract_codegen::select_checked_callable(
+        package, package, function, acquired, &bounds, &storage,
+    )
+    .expect("same acquisition and owner")
 }
 fn source(
     dependencies: &DependencyInput,
@@ -136,9 +135,11 @@ fn nominal_value() -> Value {
     let package = package();
     let acquired = acquired();
     let selected = selection(&acquired, &package, "eq");
-    let views =
-        filament_contract_codegen::checked_function_declarations(&package, &acquired, &selected)
-            .unwrap();
+    let (bounds, storage) = owners();
+    let views = filament_contract_codegen::checked_function_declarations(
+        &package, &acquired, &selected, &bounds, &storage,
+    )
+    .unwrap();
     assert_eq!(
         views.len(),
         3,
@@ -166,7 +167,8 @@ fn nominal_value() -> Value {
     let sv_shape = types
         .composite(named("Holder").key().clone())
         .expect("same Holder key");
-    let filament_semantic_value::declaration::CompositeShape::Record(fields) = sv_shape.shape() else {
+    let filament_semantic_value::declaration::CompositeShape::Record(fields) = sv_shape.shape()
+    else {
         panic!("checked record form");
     };
     assert_eq!(
@@ -214,35 +216,24 @@ fn objects() -> ObjectClosure {
     )
     .expect("empty object closure")
 }
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX, projection_bytes: u64::MAX,
-    })
+fn owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(filament_exact::ValueLimits::default(), Cancel::new()),
+        StorageBudget::new(StorageClass::Workspace, 1 << 24),
+    )
 }
-fn counters(meter: &Meter) -> Vec<u64> {
-    [
-        LimitKind::IntegerBits,
-        LimitKind::DecimalDigits,
-        LimitKind::ScaleExpansion,
-        LimitKind::TextInputBytes,
-        LimitKind::TextScalars,
-        LimitKind::NormalizedScalars,
-        LimitKind::UnitEdges,
-        LimitKind::ValueOccurrences,
-        LimitKind::WorkUnits,
-        LimitKind::ResultUnits,
-    ]
-    .map(|kind| meter.consumed(kind))
-    .to_vec()
+
+fn with_context<R>(operation: impl FnOnce(&mut EvalContext<'_>) -> R) -> R {
+    let (bounds, _) = owners();
+    let mut context = EvalContext::route_root(
+        &bounds,
+        StorageLimits::default(),
+        StorageSettings {
+            builder: "test.builder_bytes",
+            pending: "test.pending_bytes",
+        },
+    );
+    operation(&mut context)
 }
 fn invariant(evaluation: &filament_eval::Evaluation, expected: CheckedInvariantCause) {
     assert!(
@@ -253,21 +244,28 @@ fn invariant(evaluation: &filament_eval::Evaluation, expected: CheckedInvariantC
     );
 }
 
-#[trace("TC-057", "FR-042-AC-2", "FR-021-AC-38", "FR-021-AC-40", "FR-021-AC-43")]
+#[trace(
+    "TC-057",
+    "FR-042-AC-2",
+    "FR-021-AC-38",
+    "FR-021-AC-40",
+    "FR-021-AC-43"
+)]
 #[test]
-fn result_membership_uses_real_signature_and_preserves_stopped_arms_and_charges() {
+fn result_membership_uses_real_signature_and_preserves_stopped_arms() {
     let package = package();
     let dependencies = DependencyInput::default();
     let args = || vec![Value::Boolean(true), Value::Boolean(true)];
-    let mut baseline = meter();
-    let healthy = healthy::oracle_bool_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        args(),
-        objects(),
-        &mut baseline,
-    )
+    let healthy = with_context(|context| {
+        healthy::oracle_bool_eq(
+            source(&dependencies, Default::default()),
+            &package,
+            &package,
+            args(),
+            objects(),
+            context.exec_mut(),
+        )
+    })
     .unwrap()
     .unwrap();
     assert!(matches!(
@@ -279,16 +277,16 @@ fn result_membership_uses_real_signature_and_preserves_stopped_arms_and_charges(
         function: "bool_eq".into(),
         index: 1,
     }));
-    let expected = counters(&baseline);
-    let mut actual = meter();
-    let mismatch = wrong::oracle_bool_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        args(),
-        objects(),
-        &mut actual,
-    )
+    let mismatch = with_context(|context| {
+        wrong::oracle_bool_eq(
+            source(&dependencies, Default::default()),
+            &package,
+            &package,
+            args(),
+            objects(),
+            context.exec_mut(),
+        )
+    })
     .unwrap()
     .unwrap();
     invariant(&mismatch, CheckedInvariantCause::GeneratedUnexpectedOutcome);
@@ -299,33 +297,35 @@ fn result_membership_uses_real_signature_and_preserves_stopped_arms_and_charges(
             index: 1
         }))
     );
-    assert_eq!(counters(&actual), expected);
-    let mut actual = meter();
-    let stopped = undefined::oracle_bool_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        args(),
-        objects(),
-        &mut actual,
-    )
+    let stopped = with_context(|context| {
+        undefined::oracle_bool_eq(
+            source(&dependencies, Default::default()),
+            &package,
+            &package,
+            args(),
+            objects(),
+            context.exec_mut(),
+        )
+    })
     .unwrap()
     .unwrap();
     assert!(matches!(
         &stopped.outcome,
-        FamilyOutcome::Evaluated(Outcome::Undefined(filament_exact::Undefined::DivisionByZero))
+        FamilyOutcome::Evaluated(Outcome::Undefined(
+            filament_exact::Undefined::DivisionByZero
+        ))
     ));
     assert_eq!(stopped.location, result_location);
-    assert_eq!(counters(&actual), expected);
-    let mut actual = meter();
-    let stopped = refused::oracle_bool_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        args(),
-        objects(),
-        &mut actual,
-    )
+    let stopped = with_context(|context| {
+        refused::oracle_bool_eq(
+            source(&dependencies, Default::default()),
+            &package,
+            &package,
+            args(),
+            objects(),
+            context.exec_mut(),
+        )
+    })
     .unwrap()
     .unwrap();
     invariant(
@@ -333,33 +333,6 @@ fn result_membership_uses_real_signature_and_preserves_stopped_arms_and_charges(
         CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
     );
     assert_eq!(stopped.location, result_location);
-    assert_eq!(counters(&actual), expected);
-    let mut actual = meter();
-    let stopped = incomplete::oracle_bool_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        args(),
-        objects(),
-        &mut actual,
-    )
-    .unwrap()
-    .unwrap();
-    let FamilyOutcome::Evaluated(Outcome::Incomplete(record)) = &stopped.outcome else {
-        panic!("unchanged incomplete arm");
-    };
-    assert_eq!(
-        record,
-        &filament_exact::Incomplete {
-            limit_kind: LimitKind::WorkUnits,
-            limit: 9,
-            consumed: 9,
-            next_charge: Integer::from(1_i64),
-            charge_point: filament_exact::ChargePoint::BooleanResultRetain,
-        }
-    );
-    assert_eq!(stopped.location, result_location);
-    assert_eq!(counters(&actual), expected);
 }
 
 #[trace("TC-057", "FR-042-AC-3", "FR-021-AC-39")]
@@ -375,9 +348,11 @@ fn authentic_owner_declarations_construct_once_and_duplicate_keeps_original_diag
         panic!("genuine constructor refusal");
     };
     assert_eq!(invalid.cause, DeclarationCause::DuplicateKey);
-    let originals =
-        filament_contract_codegen::checked_function_declarations(&package, &acquired, &selected)
-            .unwrap();
+    let (bounds, storage) = owners();
+    let originals = filament_contract_codegen::checked_function_declarations(
+        &package, &acquired, &selected, &bounds, &storage,
+    )
+    .unwrap();
     let original_name = originals[0]
         .qualified_name()
         .iter()
@@ -387,15 +362,16 @@ fn authentic_owner_declarations_construct_once_and_duplicate_keeps_original_diag
     assert_eq!(invalid.declaration, original_name);
     let value = nominal_value();
     let dependencies = DependencyInput::default();
-    let mut actual = meter();
-    let rejection = duplicate::oracle_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        vec![value.clone(), value.clone()],
-        objects(),
-        &mut actual,
-    )
+    let rejection = with_context(|context| {
+        duplicate::oracle_eq(
+            source(&dependencies, Default::default()),
+            &package,
+            &package,
+            vec![value.clone(), value.clone()],
+            objects(),
+            context.exec_mut(),
+        )
+    })
     .unwrap()
     .unwrap();
     invariant(
@@ -408,27 +384,22 @@ fn authentic_owner_declarations_construct_once_and_duplicate_keeps_original_diag
             name: invalid.declaration
         }))
     );
-    let root_charge = counters(&actual);
-    let mut baseline = meter();
-    let healthy = healthy::oracle_eq(
-        source(&dependencies, Default::default()),
-        &package,
-        &package,
-        vec![value.clone(), value],
-        objects(),
-        &mut baseline,
-    )
+    let healthy = with_context(|context| {
+        healthy::oracle_eq(
+            source(&dependencies, Default::default()),
+            &package,
+            &package,
+            vec![value.clone(), value],
+            objects(),
+            context.exec_mut(),
+        )
+    })
     .unwrap()
     .unwrap();
     assert!(matches!(
         &healthy.outcome,
         FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(true)))
     ));
-    assert!(
-        root_charge[8] < counters(&baseline)[8],
-        "no equality operation charged after constructor rejection"
-    );
-    assert_eq!(root_charge[9], 0, "no retained body result");
 }
 
 fn environment_failure(
@@ -449,54 +420,34 @@ fn environment_failure(
 
 #[trace("TC-057", "FR-042-AC-3", "FR-021-AC-39")]
 #[test]
-fn real_constructor_work_and_storage_stops_never_become_declaration_rejections() {
+fn constructor_storage_stops_never_become_declaration_rejections() {
     let package = package();
     let dependencies = DependencyInput::default();
     let value = nominal_value();
-    for cancelled in [false, true] {
-        let mut resources = CheckedFunctionResources::default();
-        resources.environment_limits = TypeEnvironmentLimits {
-            work_units: 0,
-            ..resources.environment_limits
-        };
-        if cancelled {
-            resources.cancel.cancel(CancelCause::Requested);
-        }
-        let result = healthy::oracle_eq(
-            source(&dependencies, resources),
-            &package,
-            &package,
-            vec![value.clone(), value.clone()],
-            objects(),
-            &mut meter(),
-        )
-        .unwrap();
-        let (failure, cancellation) = environment_failure(result);
-        assert!(
-            matches!(failure, EnvironmentFailure::Limit(limit) if limit.kind() == EnvironmentLimitKind::WorkUnits)
-        );
-        assert_eq!(cancellation, cancelled.then_some(CancelCause::Requested));
-    }
     for capacity in [false, true] {
         let result = if capacity {
-            constructor_capacity::oracle_eq(
-                source(&dependencies, Default::default()),
-                &package,
-                &package,
-                vec![value.clone(), value.clone()],
-                objects(),
-                &mut meter(),
-            )
+            with_context(|context| {
+                constructor_capacity::oracle_eq(
+                    source(&dependencies, Default::default()),
+                    &package,
+                    &package,
+                    vec![value.clone(), value.clone()],
+                    objects(),
+                    context.exec_mut(),
+                )
+            })
             .unwrap()
         } else {
-            constructor_allocation::oracle_eq(
-                source(&dependencies, Default::default()),
-                &package,
-                &package,
-                vec![value.clone(), value.clone()],
-                objects(),
-                &mut meter(),
-            )
+            with_context(|context| {
+                constructor_allocation::oracle_eq(
+                    source(&dependencies, Default::default()),
+                    &package,
+                    &package,
+                    vec![value.clone(), value.clone()],
+                    objects(),
+                    context.exec_mut(),
+                )
+            })
             .unwrap()
         };
         let (failure, cancellation) = environment_failure(result);
@@ -517,29 +468,32 @@ fn primitive_membership_has_no_storage_failure_execution_credit() {
     let package = package();
     let dependencies = DependencyInput::default();
     for capacity in [false, true] {
-        let mut actual = meter();
         let result = if capacity {
             membership_capacity::REQUESTS.store(0, Ordering::SeqCst);
-            membership_capacity::oracle_bool_eq(
-                source(&dependencies, Default::default()),
-                &package,
-                &package,
-                vec![Value::Boolean(true), Value::Boolean(true)],
-                objects(),
-                &mut actual,
-            )
+            with_context(|context| {
+                membership_capacity::oracle_bool_eq(
+                    source(&dependencies, Default::default()),
+                    &package,
+                    &package,
+                    vec![Value::Boolean(true), Value::Boolean(true)],
+                    objects(),
+                    context.exec_mut(),
+                )
+            })
             .unwrap()
             .unwrap()
         } else {
             membership_allocation::REQUESTS.store(0, Ordering::SeqCst);
-            membership_allocation::oracle_bool_eq(
-                source(&dependencies, Default::default()),
-                &package,
-                &package,
-                vec![Value::Boolean(true), Value::Boolean(true)],
-                objects(),
-                &mut actual,
-            )
+            with_context(|context| {
+                membership_allocation::oracle_bool_eq(
+                    source(&dependencies, Default::default()),
+                    &package,
+                    &package,
+                    vec![Value::Boolean(true), Value::Boolean(true)],
+                    objects(),
+                    context.exec_mut(),
+                )
+            })
             .unwrap()
             .unwrap()
         };
@@ -548,31 +502,35 @@ fn primitive_membership_has_no_storage_failure_execution_credit() {
             FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(true)))
         ));
         let result = if capacity {
-            membership_capacity::oracle_add(
-                source(&dependencies, Default::default()),
-                &package,
-                &package,
-                vec![
-                    Value::Integer(Integer::from(1_i64)),
-                    Value::Integer(Integer::from(2_i64)),
-                ],
-                objects(),
-                &mut actual,
-            )
+            with_context(|context| {
+                membership_capacity::oracle_add(
+                    source(&dependencies, Default::default()),
+                    &package,
+                    &package,
+                    vec![
+                        Value::Integer(Integer::from(1_i64)),
+                        Value::Integer(Integer::from(2_i64)),
+                    ],
+                    objects(),
+                    context.exec_mut(),
+                )
+            })
             .unwrap()
             .unwrap()
         } else {
-            membership_allocation::oracle_add(
-                source(&dependencies, Default::default()),
-                &package,
-                &package,
-                vec![
-                    Value::Integer(Integer::from(1_i64)),
-                    Value::Integer(Integer::from(2_i64)),
-                ],
-                objects(),
-                &mut actual,
-            )
+            with_context(|context| {
+                membership_allocation::oracle_add(
+                    source(&dependencies, Default::default()),
+                    &package,
+                    &package,
+                    vec![
+                        Value::Integer(Integer::from(1_i64)),
+                        Value::Integer(Integer::from(2_i64)),
+                    ],
+                    objects(),
+                    context.exec_mut(),
+                )
+            })
             .unwrap()
             .unwrap()
         };
@@ -588,10 +546,6 @@ fn primitive_membership_has_no_storage_failure_execution_credit() {
             requests, 0,
             "primitive membership makes no actual reservation: no storage-failure execution credit"
         );
-        assert!(
-            actual.consumed(LimitKind::WorkUnits) > 0,
-            "real bodies executed"
-        );
     }
 }
 
@@ -601,9 +555,9 @@ fn native_argument_shape_guard_uses_its_exact_cause_without_a_body_charge() {
     let package = package();
     let acquired = acquired();
     let selected = selection(&acquired, &package, "bool_eq");
-    let mut actual = meter();
+    let mut live = filament_eval::LiveContext::new(u64::from(u32::MAX));
     let filament_eval::Transition::Done(rejected) =
-        healthy::invoke_native_body(&package, &acquired, &selected, vec![], &mut actual).unwrap()
+        healthy::invoke_native_body(&package, &acquired, &selected, vec![], &mut live).unwrap()
     else {
         panic!("terminal body guard");
     };
@@ -611,7 +565,6 @@ fn native_argument_shape_guard_uses_its_exact_cause_without_a_body_charge() {
         &rejected,
         CheckedInvariantCause::GeneratedArgumentShapeMismatch,
     );
-    assert_eq!(counters(&actual), vec![0; 10]);
 }
 
 #[trace("TC-057", "FR-042-AC-1")]
@@ -620,13 +573,13 @@ fn native_operand_kind_guard_uses_its_exact_cause_without_a_body_charge() {
     let package = package();
     let acquired = acquired();
     let selected = selection(&acquired, &package, "bool_eq");
-    let mut actual = meter();
+    let mut live = filament_eval::LiveContext::new(u64::from(u32::MAX));
     let filament_eval::Transition::Done(rejected) = healthy::invoke_native_body(
         &package,
         &acquired,
         &selected,
         vec![Value::String("wrong kind".into()), Value::Boolean(true)],
-        &mut actual,
+        &mut live,
     )
     .unwrap() else {
         panic!("terminal body guard");
@@ -635,5 +588,4 @@ fn native_operand_kind_guard_uses_its_exact_cause_without_a_body_charge() {
         &rejected,
         CheckedInvariantCause::GeneratedOperandKindUnsupported,
     );
-    assert_eq!(counters(&actual), vec![0; 10]);
 }

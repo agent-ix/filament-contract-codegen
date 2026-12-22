@@ -1,9 +1,9 @@
 //! Native generated-ABI acceptance uses genuine source compilation, never synthetic keys.
 use filament_contract_codegen::{
-    ClaimDisposition, CompositeEqualityItem, CompositeEqualityOracles, CompositeEqualityRefusal,
-    ContractDriverResultSelection, ContractRequestPosition, EqualityOperandDescriptor,
-    EqualityOperatorKind, IllTypedCauseKind, OracleGenerationError,
-    generate_composite_equality_oracles,
+    generate_composite_equality_oracles, ClaimDisposition, CompositeEqualityItem,
+    CompositeEqualityOracles, CompositeEqualityRefusal, ContractDriverResultSelection,
+    ContractRequestPosition, EqualityOperandDescriptor, EqualityOperatorKind, IllTypedCauseKind,
+    OracleGenerationError,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -14,11 +14,21 @@ use ix_trace_rs::trace;
 
 use super::admitted_enum_fixture as fixture;
 
+fn value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
+
 fn foreign_context() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -143,6 +153,9 @@ fn enum_items(
     context: &fsl_replay::AdmittedContext,
 ) -> Vec<CompositeEqualityItem> {
     let mut items = Vec::new();
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     for (function, name, operator) in CASES {
         let admitted = context
             .enums()
@@ -158,7 +171,12 @@ fn enum_items(
             .nodes
             .iter()
             .find(|node| {
-                context.wire_graph().key(&node.node_id).ok().as_ref() == Some(admitted.key())
+                context
+                    .wire_graph()
+                    .key(&node.node_id, &bounds, &storage)
+                    .ok()
+                    .as_ref()
+                    == Some(admitted.key())
             })
             .expect("IR retains that exact admitted enum declaration")
             .node_id
@@ -263,10 +281,7 @@ pub(super) fn generate_items_with_libraries(
         require_bounds: false,
     };
     let lowering_roots = roots.iter().chain(extra_roots).cloned().collect::<Vec<_>>();
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let lowered = checked
@@ -304,10 +319,7 @@ pub(super) fn generate_items_with_libraries(
         &positions,
         items,
         limits,
-        &filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
-            filament_exact::Cancel::new(),
-        ),
+        &filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
 }

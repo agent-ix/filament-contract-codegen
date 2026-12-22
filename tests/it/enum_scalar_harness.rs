@@ -1,9 +1,9 @@
 //! FR-049 enum scalar comparison harnesses over a genuine FSL source admitted through Contract IR.
 
 use filament_contract_codegen::{
+    decode_enum_falsification, generate_enum_scalar_harness, parse_assertion_playback,
     EnumCapability, EnumScalarHarness, EnumScalarOutcome, EnumScalarRefusal, EnumScalarRequest,
-    KaniRunOutcome, decode_enum_falsification, generate_enum_scalar_harness,
-    parse_assertion_playback,
+    KaniRunOutcome,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use ix_trace_rs::trace;
@@ -12,6 +12,19 @@ use super::admitted_enum_equality::application;
 use super::admitted_enum_equality::checked;
 use super::admitted_enum_fixture::compile;
 use super::routed_generation::{admitted_routing_input_with_context_roots, kani_parts, route};
+
+fn scalar_value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 profile v = \"filament.value.complete/v1\";\n\
@@ -46,10 +59,7 @@ fn corpus() -> Corpus {
     Corpus {
         compiled,
         package,
-        bounds: filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
-            filament_exact::Cancel::new(),
-        ),
+        bounds: filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new()),
         storage: filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 24,
@@ -293,10 +303,7 @@ fn sibling_corpus(with_division: bool) -> Corpus {
     );
     let packages = crate::empty_model_packages();
     let dependencies = fsl_replay::DependencyInput::default();
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -346,10 +353,7 @@ fn sibling_corpus(with_division: bool) -> Corpus {
     Corpus {
         compiled,
         package,
-        bounds: filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
-            filament_exact::Cancel::new(),
-        ),
+        bounds: filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new()),
         storage: filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 24,
@@ -553,10 +557,7 @@ fn domain_corresponds(proof: &str, count: i64) -> bool {
 fn bounded_owner_enum_comparisons_match_rank_semantics() {
     use filament_exact::{ComparisonOperator, NativeEnum, Outcome};
 
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
     for ordered in [false, true] {
         for left_rank in 0..3 {
             for right_rank in 0..3 {
@@ -680,13 +681,11 @@ fn the_record_retains_declaration_operator_encoding_unwind_and_options() {
         identity["options"].as_array().unwrap().len(),
         generated.harness.identity.options.len()
     );
-    assert!(
-        generated
-            .harness
-            .identity
-            .options
-            .contains(&"--unwind".to_owned())
-    );
+    assert!(generated
+        .harness
+        .identity
+        .options
+        .contains(&"--unwind".to_owned()));
 }
 
 // ---- witness decode (FR-049-AC-10) ----
@@ -1233,7 +1232,7 @@ fn the_classifier_reads_the_enum_harness_cover_as_unsatisfied_missing_or_unwound
 #[cfg(unix)]
 #[test]
 fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
-    use filament_contract_codegen::{KaniInconclusiveReason, run_terminal_value};
+    use filament_contract_codegen::{run_terminal_value, KaniInconclusiveReason};
     let timed = run_with_launcher(
         "enum-timeout",
         "exec sleep 30\n",

@@ -26,7 +26,7 @@ use crate::routed_generation::{admitted_routing_input, route};
 fn owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
         filament_exact::Bounds::new(
-            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
@@ -107,9 +107,7 @@ fn direct_outcome_guarded(code: u32, guard: Option<u32>) -> KaniObligationOutcom
         .next()
         .expect("one requested node is derived")
         .expect("the increment has a source-derived descriptor");
-    let claim_map = generate_exact_scalar_oracles(&checked, &[item])
-        .expect("the increment renders")
-        .claim_map;
+    let claim_map = generate_exact_scalar_oracles(&checked, &[item]).claim_map;
     let selection: &ContractDriverResultSelection = admitted
         .positions
         .iter()
@@ -320,7 +318,7 @@ impl Scenario {
             .iter()
             .map(|position| position.node_id().clone())
             .collect::<Vec<_>>();
-        let lowered = lower_checked(checked, &roots, profile);
+        let lowered = lower_checked(&checked, &roots, profile);
         let package = admit(&checked, &lowered);
         let mut routes = Vec::new();
         let mut requirements = Vec::new();
@@ -1816,9 +1814,7 @@ fn a_guard_inside_the_closure_but_not_a_requested_root_is_not_lowered() {
         .next()
         .expect("one requested node is derived")
         .expect("the increment has a source-derived descriptor");
-    let claim_map = generate_exact_scalar_oracles(checked, &[item])
-        .expect("the increment renders")
-        .claim_map;
+    let claim_map = generate_exact_scalar_oracles(checked, &[item]).claim_map;
     let selection = scenario
         .positions
         .iter()
@@ -2037,7 +2033,7 @@ fn a_value_validity_record_beside_the_narrow_does_not_make_the_node_ambiguous() 
         .next()
         .expect("one requested node is derived")
         .expect("the narrow's bound is the result bound");
-    generate_exact_scalar_oracles(&checked, &[item]).expect("the increment renders");
+    generate_exact_scalar_oracles(&checked, &[item]);
 }
 
 /// FR-014-AC-82: a claim that is not the `value_validity` record and uses the application beside

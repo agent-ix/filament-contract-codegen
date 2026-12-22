@@ -56,7 +56,7 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
         "deposit",
         "deposit_touching_audit",
     );
-    generate_state_frame_obligations(
+    Ok(generate_state_frame_obligations(
         &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
             filament_exact::Bounds::new(
                 filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
@@ -75,7 +75,7 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
     )
     .expect("state-frame generation completes")
     .expect("the native fixture produces both roles")
-    .frame
+    .frame)
 }
 
 /// Check the requested frame fixture's link against the same Rust module used by Kani.

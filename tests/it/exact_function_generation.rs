@@ -1382,9 +1382,9 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
                 panic!("expected a typed byte-ceiling failure, got {record:?}");
             };
             assert_eq!(node_id, expected_node);
-            assert_eq!(limit, ceiling);
-            assert!(consumed > ceiling);
-            consumed_seen.insert(consumed);
+            assert_eq!(*limit, ceiling);
+            assert!(*consumed > ceiling);
+            consumed_seen.insert(*consumed);
         }
         assert_eq!(consumed_seen.len(), 1);
         *consumed_seen.first().expect("one shared consumed count")

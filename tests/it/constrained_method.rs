@@ -160,11 +160,13 @@ fn constrained_method_request_preserves_explicit_and_default_unwind() {
 
     let explicit = emit_method_with_policy(&request, KaniUnwind::Explicit(8)).unwrap();
     assert_eq!(explicit.identity().unwind, KaniUnwind::Explicit(8));
-    assert!(explicit
-        .identity()
-        .options
-        .windows(2)
-        .any(|pair| pair == ["--unwind", "8"]));
+    assert!(
+        explicit
+            .identity()
+            .options
+            .windows(2)
+            .any(|pair| pair == ["--unwind", "8"])
+    );
 
     request.maximum_steps = 8;
     assert_eq!(
@@ -176,11 +178,13 @@ fn constrained_method_request_preserves_explicit_and_default_unwind() {
     let default = emit_method_with_policy(&request, KaniUnwind::ToolchainDefault).unwrap();
     assert_eq!(default.identity().unwind, KaniUnwind::ToolchainDefault);
     assert_eq!(default.identity().maximum_steps, 8);
-    assert!(!default
-        .identity()
-        .options
-        .iter()
-        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
+    assert!(
+        !default
+            .identity()
+            .options
+            .iter()
+            .any(|argument| { argument == "--unwind" || argument == "--default-unwind" })
+    );
     assert_eq!(
         serde_json::to_value(default.identity()).unwrap()["unwind"],
         serde_json::json!("toolchain_default")
@@ -189,7 +193,7 @@ fn constrained_method_request_preserves_explicit_and_default_unwind() {
 
 #[trace("TC-062", "FR-048-AC-2")]
 #[test]
-fn caller_projection_limit_is_bound_into_method_identity_and_evaluator() {
+fn caller_value_occurrence_limit_is_bound_into_method_identity_and_evaluator() {
     let f = fixture(
         &document(),
         "constrained-projection-limits",
@@ -199,28 +203,27 @@ fn caller_projection_limit_is_bound_into_method_identity_and_evaluator() {
     let initial = initial(0);
     let bindings = bindings(&f);
     let mut low_request = request(&f, &initial, &bindings);
-    low_request.evaluator_limits.projection_bytes = 17;
+    low_request.evaluator_limits.value_occurrences = 17;
     let mut high_request = request(&f, &initial, &bindings);
-    high_request.evaluator_limits.projection_bytes = 29;
+    high_request.evaluator_limits.value_occurrences = 29;
 
     let low = emit_method(&low_request).unwrap();
     let high = emit_method(&high_request).unwrap();
 
     assert_ne!(low.identity(), high.identity());
     assert_ne!(low.identity().module_symbol, high.identity().module_symbol);
-    assert_eq!(low.identity().evaluator_limits[10], 17);
-    assert_eq!(high.identity().evaluator_limits[10], 29);
+    assert_eq!(low.identity().evaluator_limits[7], 17);
+    assert_eq!(high.identity().evaluator_limits[7], 29);
     assert_eq!(
-        serde_json::to_value(low.identity()).unwrap()["evaluator_limits"][10],
+        serde_json::to_value(low.identity()).unwrap()["evaluator_limits"][7],
         "17"
     );
     assert_eq!(
-        serde_json::to_value(high.identity()).unwrap()["evaluator_limits"][10],
+        serde_json::to_value(high.identity()).unwrap()["evaluator_limits"][7],
         "29"
     );
-    assert!(low.rust().contents.contains("projection_bytes: 17u64"));
-    assert!(high.rust().contents.contains("projection_bytes: 29u64"));
-    assert!(!low.rust().contents.contains("projection_bytes: u64::MAX"));
+    assert!(low.rust().contents.contains("value_occurrences: 17u64"));
+    assert!(high.rust().contents.contains("value_occurrences: 29u64"));
 }
 
 #[trace("TC-062", "FR-048-AC-1", "FR-048-AC-11")]
@@ -315,8 +318,11 @@ fn native_conditions_stop_the_method_without_becoming_a_boundary() {
             "{stop}"
         );
     }
-    assert!(text
-        .contains("Err(safety::ClauseStop::Undefined) => panic!(\"undefined safety evaluation\")"));
+    assert!(
+        text.contains(
+            "Err(safety::ClauseStop::Undefined) => panic!(\"undefined safety evaluation\")"
+        )
+    );
     assert!(!text.contains("filament_exact::Outcome::Completed(false)"));
 }
 
@@ -433,8 +439,15 @@ fn installed_small_method_controls_retain_boundary_safety_and_no_boundary_succes
         let bindings = bindings(&f);
         let mut provisions = request(&f, &initial, &bindings);
         provisions.maximum_steps = 1;
-        generate_v2_clause_native_oracle(&f.package, &f.safety).expect("native safety condition");
-        generate_v2_clause_native_oracle(&f.package, &f.constraints[0])
+        let bounds = filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        generate_v2_clause_native_oracle(&f.package, &f.safety, &bounds, &storage)
+            .expect("native safety condition");
+        generate_v2_clause_native_oracle(&f.package, &f.constraints[0], &bounds, &storage)
             .expect("native constraint condition");
         let method = emit_method_with_unwind(&provisions, 3).unwrap();
         // Independently evaluate every state in this admitted domain, including every
@@ -561,10 +574,12 @@ fn boolean_and_partial_conditions_use_the_owner_oracle_and_unbounded_domains_ref
         let request = request(&f, &initial, &bindings);
         let method = emit_method(&request).expect("Boolean and partial integer owner conditions");
         if condition == "self.n mod self.aux = 0" {
-            assert!(method
-                .rust()
-                .contents
-                .contains("undefined constraint evaluation"));
+            assert!(
+                method
+                    .rust()
+                    .contents
+                    .contains("undefined constraint evaluation")
+            );
         }
         // FSL's owner evaluator at `n = 1`, `aux = 2`: `1 mod 2 = 0` is false, so a constant-true
         // owner would fail here. A zero `aux` is outside the `Positive` type, so the owner's
@@ -579,10 +594,12 @@ fn boolean_and_partial_conditions_use_the_owner_oracle_and_unbounded_domains_ref
         if condition == "self.n mod self.aux = 0" {
             // CG's own rendering: the modulo takes the left operand, then the right, then the
             // domain, so an operand swap fails here.
-            assert!(method
-                .rust()
-                .contents
-                .contains("rt::modulo(left, right, &domain, meter)"));
+            assert!(
+                method
+                    .rust()
+                    .contents
+                    .contains("rt::modulo(left, right, &domain, bounds, storage)")
+            );
         }
     }
     for slot in ["unread-field", "uncalled-parameter", "uncalled-result"] {
@@ -653,7 +670,14 @@ fn run_installed(method: &KaniConstrainedMethodHarness) -> ConstrainedBackendEvi
     let scratch = crate::scratch_crate::TemporaryDirectory::new("constrained-method-installed");
     std::fs::create_dir_all(scratch.path.as_path().join("src")).unwrap();
     std::fs::create_dir_all(scratch.path.as_path().join(".cargo")).unwrap();
-    crate::scratch_crate::write_manifest(scratch.path.as_path(),&format!("[package]\nname=\"constrained_method_control\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[workspace]\n[dependencies]\nfilament-exact={{{}}}\nfilament-contract-runtime={{{},features=[\"exact\"]}}\n",filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,filament_contract_codegen::RUNTIME_DEPENDENCY_SOURCE));
+    crate::scratch_crate::write_manifest(
+        scratch.path.as_path(),
+        &format!(
+            "[package]\nname=\"constrained_method_control\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[workspace]\n[dependencies]\nfilament-exact={{{}}}\nfilament-contract-runtime={{{},features=[\"exact\"]}}\n",
+            filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,
+            filament_contract_codegen::RUNTIME_DEPENDENCY_SOURCE
+        ),
+    );
     std::fs::write(
         scratch.path.as_path().join(".cargo/config.toml"),
         "[build]\njobs=2\n",
@@ -740,7 +764,9 @@ fn a_standalone_collection_constraint_remains_unsupported_without_a_harness() {
         .unwrap()
         .push(field);
     let bytes = filament_canonical::to_vec(&doc, filament_canonical::Limits::new(1 << 20)).unwrap();
-    let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ self.n <= 3 }}\nconstraint Limit using v on M::Node at current {{ forall(item in self.items: item >= 0) }}\n");
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ self.n <= 3 }}\nconstraint Limit using v on M::Node at current {{ forall(item in self.items: item >= 0) }}\n"
+    );
     let f = fixture_source(bytes, "constrained-standalone-collection", source);
     let quantifier = f.package.resolved_graph().nodes.iter().find(|node| matches!(f.package.term(&node.node_id),Some(filament_contract_model::CheckedTerm::Application {operation,..}) if operation.identity()==Some("filament.op.collection.forall"))).expect("FSL emitted forall");
     let items = [ObligationItem::CollectionClaim {
@@ -799,7 +825,9 @@ fn same_named_general_clause_bodies_and_preconditions_cannot_reuse_a_method() {
             } else {
                 "delta >= 0".into()
             };
-            let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ {safety} }}\nconstraint Limit0 using v on M::Node at current {{ {constraint} }}\npre Ready using v on M::Node::nudge {{ {precondition} }}\n");
+            let source = format!(
+                "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\ninvariant Safe using v on M::Node at current {{ {safety} }}\nconstraint Limit0 using v on M::Node at current {{ {constraint} }}\npre Ready using v on M::Node::nudge {{ {precondition} }}\n"
+            );
             let bytes = filament_canonical::to_vec(
                 &nonzero_aux_document(),
                 filament_canonical::Limits::new(1 << 20),

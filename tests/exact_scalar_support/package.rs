@@ -36,7 +36,7 @@ use filament_exact::{
     TextType,
 };
 use filament_semantic_value::declaration::EqualityOperator;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 #[path = "../checked_package_support/rekey.rs"]
 mod rekey;
@@ -1712,7 +1712,9 @@ fn integer(value: i64) -> Integer {
 }
 
 pub fn interval(lower: i64, upper: i64) -> IntegerInterval {
-    IntegerInterval::new(integer(lower), integer(upper)).expect("interval")
+    let (bounds, storage) = scalar_owners();
+    IntegerInterval::construct(integer(lower), integer(upper), &bounds, &storage)
+        .expect("bounded interval construction")
 }
 
 pub fn bounded(lower: i64, upper: i64) -> IntegerDomain {
@@ -1720,7 +1722,13 @@ pub fn bounded(lower: i64, upper: i64) -> IntegerDomain {
 }
 
 pub fn rational_domain(nl: i64, nu: i64, dl: i64, du: i64) -> RationalDomain {
-    RationalDomain::new(interval(nl, nu), interval(dl, du)).expect("domain")
+    let (bounds, storage) = scalar_owners();
+    let numerator = IntegerInterval::construct(integer(nl), integer(nu), &bounds, &storage)
+        .expect("bounded numerator interval");
+    let denominator = IntegerInterval::construct(integer(dl), integer(du), &bounds, &storage)
+        .expect("bounded denominator interval");
+    RationalDomain::construct(numerator, denominator, &bounds, &storage)
+        .expect("bounded rational domain construction")
 }
 
 pub fn decimal_type(
@@ -1730,7 +1738,30 @@ pub fn decimal_type(
     max: u64,
     rounding: RoundingMode,
 ) -> DecimalType {
-    DecimalType::new(integer(lower), integer(upper), min, max, rounding).expect("decimal type")
+    let (bounds, storage) = scalar_owners();
+    filament_exact::NativeDecimalType::new(i128::from(lower), i128::from(upper), min, max, rounding)
+        .expect("native decimal type")
+        .to_decimal_type(&bounds, &storage)
+        .expect("bounded decimal type construction")
+}
+
+fn scalar_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 1 << 20,
+                decimal_digits: 1 << 20,
+                scale_expansion: 1 << 20,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
 }
 
 /// One generated expression of the corpus.
@@ -3028,12 +3059,10 @@ fn corpus_package_with_expression_operand() -> PackageBuilder {
     alternate["body"]["target_unit_node_id"] = node_ref(&unit_type());
     let mut dependencies = [base_node_ids().dimension, unit_type()];
     dependencies.sort();
-    alternate["dependencies"] = json!(
-        dependencies
-            .iter()
-            .map(|key| node_ref(key))
-            .collect::<Vec<_>>()
-    );
+    alternate["dependencies"] = json!(dependencies
+        .iter()
+        .map(|key| node_ref(key))
+        .collect::<Vec<_>>());
     let alternate_key = "Example/other_pace".to_owned();
     alternate["node_id"] = node_ref(&alternate_key);
     builder.value["semantic_graph"]["nodes"]
@@ -5039,7 +5068,7 @@ pub fn corpus_cohorts() -> Vec<(CheckedPackageV2, Vec<ExactScalarItem>)> {
 
 #[cfg(test)]
 mod bound_tests {
-    use super::{Bound, DEC, INT, PackageBuilder, T_INTEGER, TEXT, aggregate, key};
+    use super::{aggregate, key, Bound, PackageBuilder, DEC, INT, TEXT, T_INTEGER};
     use filament_contract_model::CheckedPackageV2ReadResult;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -5229,11 +5258,9 @@ mod fixture_identity_tests {
         let raw_nodes = raw["semantic_graph"]["nodes"]
             .as_array()
             .expect("raw nodes");
-        assert!(
-            raw_nodes
-                .iter()
-                .any(|node| node["node_id"] == json!(provisional))
-        );
+        assert!(raw_nodes
+            .iter()
+            .any(|node| node["node_id"] == json!(provisional)));
         let dependent = code_id(DEPENDENT);
         let dependent_raw = raw_nodes
             .iter()
@@ -5267,13 +5294,11 @@ mod fixture_identity_tests {
         );
 
         let enum_id = id(&base_node_ids().enum_member);
-        assert!(
-            admitted
-                .resolved_graph()
-                .nodes
-                .iter()
-                .any(|node| node.node_id == enum_id)
-        );
+        assert!(admitted
+            .resolved_graph()
+            .nodes
+            .iter()
+            .any(|node| node.node_id == enum_id));
         assert_eq!(enum_id, id("Example/Phase/OPEN"));
         assert_ne!(enum_id, id("Example/Phase/SHUT"));
 

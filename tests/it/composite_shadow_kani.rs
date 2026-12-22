@@ -497,7 +497,6 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             refinement: None,
         },
         None,
-        &mut crate::test_output_owner(),
     )
     .unwrap();
     eprintln!("ROUTE verified -> {:?}", settled.terminal);
@@ -536,24 +535,18 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         evidence: &evidence,
         refinement: None,
     };
-    let driver = |pair_count| DriverFalsification {
+    let driver = DriverFalsification {
         artifact: &artifact,
         shadow: EqualityOutcome {
             equal: true,
-            pair_count,
+            pair_count: Some(4),
         },
         native: Some(NativeParityObservation::Completed(EqualityOutcome {
             equal: false,
-            pair_count,
+            pair_count: None,
         })),
     };
-    let probe = settle_composite_shadow(
-        &fx.claim(),
-        &run,
-        Some(&driver(0)),
-        &mut crate::test_output_owner(),
-    )
-    .unwrap();
+    let probe = settle_composite_shadow(&fx.claim(), &run, Some(&driver)).unwrap();
     let CompositeParityResult::Diverged { exact, shadow, .. } = result_of(&probe) else {
         panic!("diverged, not {:?}", result_of(&probe));
     };
@@ -563,16 +556,5 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
     );
     assert!(!exact.equal && shadow.equal);
     crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
-    let exact = *exact;
-    let counted = settle_composite_shadow(
-        &fx.claim(),
-        &run,
-        Some(&driver(exact.pair_count)),
-        &mut crate::test_output_owner(),
-    )
-    .unwrap();
-    assert!(matches!(
-        result_of(&counted),
-        CompositeParityResult::Diverged { .. }
-    ));
+    assert!(!exact.equal && shadow.equal);
 }

@@ -5,29 +5,42 @@ mod census;
 use std::{collections::BTreeSet, fs, path::Path};
 
 use crate::{kani_obligations, scratch_crate::TemporaryDirectory};
-use census::{controls, Claim, Compiled, Control, Refusal};
+use census::{Claim, Compiled, Control, Refusal, controls};
 use filament_contract_codegen::{
-    execute_kani_obligation, execute_kani_obligations, Artifact, KaniCheckClass, KaniCheckStatus,
-    KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
-    KaniScalarObligationHarness,
+    Artifact, KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence, KaniExecutionRequest,
+    KaniInstallation, KaniRunOutcome, KaniScalarObligationHarness, execute_kani_obligation,
+    execute_kani_obligations,
 };
 use ix_trace_rs::trace;
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction implication using v(left: Boolean, right: Boolean): Boolean pure { left implies right }\n";
 
 fn checked_source(source: &str) -> filament_contract_model::CheckedPackageV2 {
-    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "implication.native"),
-            package_name: "current-implication".to_owned(),
-            path: "implication.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_generation.claims"),
+    );
+    let compiled = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "implication.native"),
+                package_name: "current-implication".to_owned(),
+                path: "implication.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("authored implications compile through FSL");
     crate::admitted_enum_equality::checked(&compiled, &[])
 }
@@ -40,7 +53,9 @@ fn generated() -> (KaniScalarObligationHarness, Artifact) {
 }
 
 fn generated_pair() -> ([KaniScalarObligationHarness; 2], Artifact) {
-    let checked = checked_source(&format!("{SOURCE}function second_implication using v(left: Boolean, right: Boolean): Boolean pure {{ right implies left }}\n"));
+    let checked = checked_source(&format!(
+        "{SOURCE}function second_implication using v(left: Boolean, right: Boolean): Boolean pure {{ right implies left }}\n"
+    ));
     let nodes = [
         crate::admitted_enum_equality::application(&checked, "implication"),
         crate::admitted_enum_equality::application(&checked, "second_implication"),
@@ -66,9 +81,11 @@ fn current_claim_comes_from_authored_admitted_v2_implication() {
     assert!(harness.rust.contents.contains(
         "fn expected_boolean_implication(left: bool, right: bool) -> bool {\n(!left || right)"
     ));
-    assert!(declared
-        .module
-        .contains(harness.identity.module_symbol.as_str()));
+    assert!(
+        declared
+            .module
+            .contains(harness.identity.module_symbol.as_str())
+    );
     assert!(declared.end > declared.start);
     let mut renamed = harness.clone();
     renamed.rust.contents = renamed.rust.contents.replace(&declared.module, "unclaimed");
@@ -344,7 +361,11 @@ fn current_generated_claim_has_fresh_compiled_roots_and_falsifying_control() {
     assert_eq!(healthy.outcome, KaniRunOutcome::Verified, "{healthy:?}");
     compiled
         .require_positive(&declared, &healthy)
-        .unwrap_or_else(|refusal| panic!("{refusal:?}; claim={declared:?}; see current-claim-attempts/claim-healthy receipts"));
+        .unwrap_or_else(|refusal| {
+            panic!(
+                "{refusal:?}; claim={declared:?}; see current-claim-attempts/claim-healthy receipts"
+            )
+        });
     assert_eq!(second_healthy.outcome, KaniRunOutcome::Verified);
     let mut both_checks = healthy.checks.clone();
     both_checks.extend(second_healthy.checks.iter().cloned());
@@ -377,10 +398,12 @@ fn current_generated_claim_has_fresh_compiled_roots_and_falsifying_control() {
         shared, reviewed,
         "every observed shared helper needs its own source control"
     );
-    assert!(healthy
-        .checks
-        .iter()
-        .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied));
+    assert!(
+        healthy
+            .checks
+            .iter()
+            .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied)
+    );
     assert_eq!(
         compiled.qualify(&[], &healthy.checks),
         Err(Refusal::EmptyClaims)
@@ -416,10 +439,12 @@ fn current_generated_claim_has_fresh_compiled_roots_and_falsifying_control() {
         panic!("second module must falsify independently")
     };
     kani_obligations::assert_implication_false_left_playback(second_playback);
-    assert!(second_healthy
-        .checks
-        .iter()
-        .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied));
+    assert!(
+        second_healthy
+            .checks
+            .iter()
+            .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied)
+    );
 
     let second_shared = second_compiled.shared_helpers(&second_claim).unwrap();
     assert_eq!(second_shared, reviewed);

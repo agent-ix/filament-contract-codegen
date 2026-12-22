@@ -93,7 +93,7 @@ pub fn export_from_source_with_imports(
             fsl_replay::OccurrenceKey::new(clause.identity().clone(), clause.claim().clone())
         })
         .collect::<Vec<_>>();
-    fsl_package::export_bindings(&checked, &occurrences)
+    fsl_package::export_bindings(&checked, &occurrences, &bounds, &storage)
         .into_iter()
         .map(|bound| OwnedRuleFunctionLink {
             bound: bound.expect("fixture has its FSL link"),

@@ -2,9 +2,9 @@
 //! Contract IR, routed through `generate_routed`.
 
 use filament_contract_codegen::{
+    decode_float_falsification, generate_float_scalar_harness, parse_assertion_playback,
     FloatCapability, FloatScalarHarness, FloatScalarOutcome, FloatScalarRefusal,
     FloatScalarRequest, KaniRunOutcome, ObligationDisposition, UnsupportedObligation,
-    decode_float_falsification, generate_float_scalar_harness, parse_assertion_playback,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -15,6 +15,19 @@ use ix_trace_rs::trace;
 use super::routed_generation::{
     admitted_routing_input, generate_routed, kani_context, kani_parts, route,
 };
+
+fn scalar_value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 profile v = \"filament.value.complete/v1\";\n\
@@ -44,10 +57,7 @@ struct Corpus {
 }
 
 fn compiled_bytes() -> Vec<u8> {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -87,10 +97,7 @@ fn read_package(bytes: &[u8]) -> Option<CheckedPackageV2> {
 fn corpus() -> Corpus {
     Corpus {
         package: read_package(&compiled_bytes()).expect("Contract IR admits the FSL float source"),
-        bounds: filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
-            filament_exact::Cancel::new(),
-        ),
+        bounds: filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new()),
         storage: filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 24,
@@ -775,7 +782,7 @@ fn corpus_with_unpinned_operands(retype: bool, bogus_rounding: bool) -> (Corpus,
         Corpus {
             package,
             bounds: filament_exact::Bounds::new(
-                filament_exact::ValueLimits::default(),
+                scalar_value_limits(),
                 filament_exact::Cancel::new(),
             ),
             storage: filament_exact::StorageBudget::new(
@@ -1089,10 +1096,7 @@ fn bounded_owner_compare(
     left_bits: u64,
     right_bits: u64,
 ) -> bool {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
     let left = filament_exact::NativeFloat::new(width, left_bits).expect("left bits fit width");
     let right = filament_exact::NativeFloat::new(width, right_bits).expect("right bits fit width");
     match filament_exact::compare_native_float(comparison, left, right, &bounds)

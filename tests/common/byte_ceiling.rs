@@ -3,7 +3,7 @@
 //! Contract IR fails every requested record for `bytes` when the canonical length of the lowered
 //! contract package of a call exceeds the ceiling the checked package was read under. A package
 //! read under such a ceiling must still be admitted, so each fixture measures both lengths and
-//! uses a request set whose per-request accounting makes the lowered package longer. Contract IR
+//! uses a request set whose lowered package is longer. Contract IR
 //! V1 represents each reached graph node only once even when a record has a large closure.
 
 use std::collections::BTreeSet;
@@ -46,7 +46,6 @@ pub fn measuring_profile(require_bounds: bool, identity: &str) -> CompleteLoweri
             CheckedNodeTag::Correspondence,
         ]),
         require_bounds,
-        work_limit: 65_536,
     }
 }
 

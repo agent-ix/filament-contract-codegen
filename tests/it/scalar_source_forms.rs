@@ -4,8 +4,8 @@
 //! Genuine producer forms at the strict-reader and native scalar seams.
 
 use filament_contract_codegen::{
-    ClaimDisposition, ExactScalarOracles, OperationProvenance, derive_exact_scalar_items,
-    generate_exact_scalar_oracles,
+    derive_exact_scalar_items, generate_exact_scalar_oracles, ClaimDisposition, ExactScalarOracles,
+    OperationProvenance,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
@@ -13,15 +13,24 @@ use filament_contract_model::{
 };
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_replay::{
-    CompileRequest, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
-    compile_package,
+    compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
+    StageLimits,
 };
 use ix_trace_rs::trace;
 
 fn scalar_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
     (
         filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
             filament_exact::Cancel::new(),
         ),
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
@@ -221,7 +230,7 @@ fn genuine_ieee_equality_and_intrinsics_generate() {
                 "filament.op.ieee.bit_identical" => "BitIdentical",
                 _ => unreachable!("test cases name only IEEE relations"),
             };
-            calls.push_str(&format!("check(|a, b, meter| crate::case_{ordinal}::{symbol}(a, b, meter).map_err(|stop| format!(\"{{stop:?}}\")), rt::IeeeComparison::{comparison}, {});\n", width == "Float32"));
+            calls.push_str(&format!("check(|a, b, bounds, storage| crate::case_{ordinal}::{symbol}(a, b, bounds, storage).map_err(|stop| format!(\"{{stop:?}}\")), rt::IeeeComparison::{comparison}, {});\n", width == "Float32"));
             ordinal += 1;
         }
     }
@@ -251,7 +260,7 @@ fn genuine_carried_quantity_u01_conversion_generates() {
     let native = format!(
         "{source}\n{}",
         native_quantity_checks(
-            &format!("crate::{symbol}(operand, &m, &mut generated_meter)"),
+            &format!("crate::{symbol}(operand, &m, &bounds, &storage)"),
             "assert_eq!(actual.magnitude(), &expected); assert_eq!(actual.unit(), &m.id());",
         )
     );
@@ -307,12 +316,7 @@ fn native_ieee_checks(calls: &str) -> String {
 #[cfg(test)]
 mod native {
 use filament_exact as rt;
-const LIMITS: rt::ScalarLimits = rt::ScalarLimits {
-    integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
-    text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
-};
-fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &mut rt::Meter) -> Result<rt::Outcome<bool>, String>, comparison: rt::IeeeComparison, narrow: bool) {
+fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &rt::Bounds, &rt::StorageBudget) -> Result<rt::Outcome<bool>, String>, comparison: rt::IeeeComparison, narrow: bool) {
     let bits = if narrow {
         [0, 0x80000000, 0x3f800000, 0x40000000, 0x7f800000, 0xff800000, 0x7fc00001, 0x7fc00002]
     } else {
@@ -327,28 +331,18 @@ fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &mut rt::Meter) -> Result
         (6, 7, false, true, false), (7, 6, false, false, false),
     ] {
         let expected = match comparison { rt::IeeeComparison::NumericEqual => equal, rt::IeeeComparison::TotalOrder => ordered, rt::IeeeComparison::BitIdentical => identical, _ => panic!("unexpected owner comparison") };
-        for limits in [LIMITS, rt::ScalarLimits { work_units: 0, ..LIMITS }, rt::ScalarLimits { result_units: 0, projection_bytes: u64::MAX, ..LIMITS }] {
-            let mut direct_meter = rt::Meter::new(limits);
-            let mut generated_meter = rt::Meter::new(limits);
-            let direct = rt::compare_ieee(comparison, value(bits[a]), value(bits[b]), &mut direct_meter).unwrap();
-            let actual = oracle(value(bits[a]), value(bits[b]), &mut generated_meter).unwrap();
-            assert_eq!(actual, direct);
-            assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges());
-            for kind in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(kind), direct_meter.consumed(kind)); }
-            if limits == LIMITS {
-                assert_eq!(actual, rt::Outcome::Completed(expected), "{comparison:?} ({a}, {b})");
-                assert!(!generated_meter.admitted_charges().is_empty());
-            } else { assert!(matches!(actual, rt::Outcome::Incomplete(_))); }
-        }
+        let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
+        let direct = rt::compare_ieee(comparison, value(bits[a]), value(bits[b]), &bounds, &storage).unwrap();
+        let actual = oracle(value(bits[a]), value(bits[b]), &bounds, &storage).unwrap();
+        assert_eq!(actual, direct);
+        assert_eq!(actual, rt::Outcome::Completed(expected), "{comparison:?} ({a}, {b})");
     }
     let other_width = if narrow { rt::IeeeValue::binary64(0) } else { rt::IeeeValue::binary32(0) };
-    let mut direct_meter = rt::Meter::new(LIMITS);
-    let mut generated_meter = rt::Meter::new(LIMITS);
-    assert!(rt::compare_ieee(comparison, value(bits[0]), other_width, &mut direct_meter).is_err());
-    assert!(oracle(value(bits[0]), other_width, &mut generated_meter).is_err());
-    assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges());
-    assert!(generated_meter.admitted_charges().is_empty());
-    for kind in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(kind), direct_meter.consumed(kind)); }
+    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
+    assert!(rt::compare_ieee(comparison, value(bits[0]), other_width, &bounds, &storage).is_err());
+    assert!(oracle(value(bits[0]), other_width, &bounds, &storage).is_err());
 }
 #[test]
 fn values_and_ledgers() {
@@ -574,26 +568,20 @@ fn values_and_ledgers() {
     let rt::Value::Quantity(quantity) = &input else { panic!("owner's admitted carried quantity representation"); };
     let operand = context.unit_table().resolve(quantity).unwrap();
     assert_eq!(operand.quantity().unit(), carried.unit());
-    let limits = rt::ScalarLimits { integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096, text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096, unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096 };
-    for budget in [limits, rt::ScalarLimits { work_units: 0, ..limits }, rt::ScalarLimits { result_units: 0, projection_bytes: u64::MAX, ..limits }] {
-        let mut direct_meter = rt::Meter::new(budget);
-        let mut generated_meter = rt::Meter::new(budget);
-        let direct = owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &mut direct_meter).unwrap();
-        let actual = OPERATION_CALL.unwrap();
-        match (actual, direct) {
-            (rt::Outcome::Completed(actual), rt::Outcome::Completed(direct)) => {
-                let expected = rt::Rational::new(rt::Integer::from(5_i64), rt::Integer::from(2_i64)).unwrap();
-                ACTUAL_COMPLETED_ASSERTIONS
-                assert_eq!(direct.value(), &owner::ConvertedValue::Exact(expected));
-                assert_eq!(direct.source(), quantity);
-                assert_eq!(direct.unit(), m.unit());
-                assert_eq!(budget, limits);
-            }
-            (rt::Outcome::Incomplete(actual), rt::Outcome::Incomplete(direct)) => { assert_eq!(actual, direct); assert_ne!(budget, limits); }
-            other => panic!("generated and owner outcomes must agree: {other:?}"),
+    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
+    let direct = owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &bounds, &storage).unwrap();
+    let actual = OPERATION_CALL.unwrap();
+    match (actual, direct) {
+        (rt::Outcome::Completed(actual), rt::Outcome::Completed(direct)) => {
+            let expected = rt::Rational::new(rt::Integer::from(5_i64), rt::Integer::from(2_i64)).unwrap();
+            ACTUAL_COMPLETED_ASSERTIONS
+            assert_eq!(direct.value(), &owner::ConvertedValue::Exact(expected));
+            assert_eq!(direct.source(), quantity);
+            assert_eq!(direct.unit(), m.unit());
         }
-        assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges());
-        for kind in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(kind), direct_meter.consumed(kind)); }
+        (rt::Outcome::Stopped(actual), rt::Outcome::Stopped(direct)) => assert_eq!(actual, direct),
+        other => panic!("generated and owner outcomes must agree: {other:?}"),
     }
 }
 }
@@ -680,7 +668,7 @@ fn carried_input_native_harness_component_executes_owner_admission_and_conversio
         filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
     );
     let native = native_quantity_checks(
-        "owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &mut generated_meter)",
+        "owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &bounds, &storage)",
         "assert_eq!(actual, direct);",
     );
     run_native(

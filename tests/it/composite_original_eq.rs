@@ -16,37 +16,39 @@ use filament_contract_model::{
     CheckedScalarOperandChild, CheckedTerm, CheckedUnsupportedCompositeOperand,
     ContractSourceKeyV1,
 };
-use filament_exact::PathSegment;
 use fsl_replay::{
-    DependencyInput, Domain, DomainKey, DomainKind, EqualityOperator, FiniteBound,
-    InconclusiveCause, Integer, NodeKey, OperandIdentity, ParityBoundRefusal, ProofBound,
-    Refinement, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch,
-    SourceIdentity, StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow,
-    VerifiedShadowResult, compile_package, parity_obligation,
+    compile_package, parity_obligation, DependencyInput, Domain, DomainKey, DomainKind,
+    EqualityOperator, FiniteBound, InconclusiveCause, Integer, NodeKey, OperandIdentity,
+    ParityBoundRefusal, ProofBound, Refinement, ReplayLimits, ReplayRefusal, ReplayRequest,
+    ReplayTarget, ScalarIdentityMismatch, SourceIdentity, StageLimits, SuppliedLibrary,
+    TerminalValue, VerifiedShadow, VerifiedShadowResult,
 };
 use ix_trace_rs::trace;
 
-fn node_key(package: &CheckedPackageV2, id: &CheckedNodeId) -> NodeKey {
-    let key = ContractSourceKeyV1::from_v2_request(package, id)
-        .expect("admitted V2 graph resolves the requested key");
-    structural_node_key(key.structural_key()).expect("admitted structural node")
+fn value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
 }
 
-fn structural_node_key(id: &CheckedNodeId) -> Option<NodeKey> {
-    let path = id
-        .path
-        .iter()
-        .map(|segment| match segment {
-            CheckedNodePathSegment::Name(name) => Some(PathSegment::Text(name.to_string())),
-            CheckedNodePathSegment::Node(child) => {
-                Some(PathSegment::Node(structural_node_key(child)?))
-            }
-            CheckedNodePathSegment::Index(_)
-            | CheckedNodePathSegment::Operand(_)
-            | CheckedNodePathSegment::Dependency { .. } => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    NodeKey::new(id.package.to_string(), path, id.ordinal).ok()
+fn node_key(package: &CheckedPackageV2, id: &CheckedNodeId) -> NodeKey {
+    let (bounds, storage) = key_owners();
+    filament_contract_codegen::checked_function_key(package, id, &bounds, &storage)
+        .expect("admitted V2 graph resolves the requested key")
+}
+
+fn key_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
 }
 
 fn checked_operation_identity(body: &CheckedTerm) -> Option<&str> {
@@ -93,7 +95,7 @@ fn inputs(source: &str) -> ReplayInputs {
         },
         dependencies: Vec::new(),
         bounds: Arc::new(filament_exact::Bounds::new(
-            filament_exact::ValueLimits::default(),
+            value_limits(),
             filament_exact::Cancel::new(),
         )),
         storage: Arc::new(filament_exact::StorageBudget::new(
@@ -206,10 +208,7 @@ fn projected_operands(
     node: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> Result<CheckedCompositeOperands, CheckedCompositeOperandError> {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     package.composite_application_operands(node, occurrence, &bounds, &storage)
@@ -365,7 +364,6 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
             &occurrence,
             EqualityOperator::Equal,
             &supplied_bounds,
-            100_000,
         )
         .unwrap();
     assert_eq!(request.operands(), &original);
@@ -400,12 +398,10 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
         success_checks: 1,
         refinement: Refinement::NotExhausted,
     };
-    let report = request
-        .settle_verified(verified, &mut crate::test_output_owner())
-        .unwrap();
+    let report = request.settle_verified(verified).unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.sent().harness_bounds, bounds);
-    assert_eq!(report.sent().limits, limits());
+    assert_eq!(report.sent().limits, ReplayLimits::default());
     assert_eq!(report.report().claim(), report.sent());
     let settlement = report.settlement().unwrap();
     assert!(matches!(settlement.result(), VerifiedShadowResult::Tested));
@@ -421,7 +417,7 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
         let (node, occurrence) = application(&package, function);
         let original = context(package.clone(), function);
         let baseline = original
-            .request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+            .request(&node, &occurrence, EqualityOperator::Equal, &[])
             .unwrap();
         let bounds = baseline
             .operands()
@@ -443,13 +439,7 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
             })
             .collect::<Vec<_>>();
         let request = original
-            .request(
-                &node,
-                &occurrence,
-                EqualityOperator::Equal,
-                &bounds,
-                100_000,
-            )
+            .request(&node, &occurrence, EqualityOperator::Equal, &bounds)
             .unwrap();
         let mut measured_literals = 0;
         for (operand, argument) in request
@@ -486,13 +476,10 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
         }
         assert_eq!(measured_literals, literals);
         let report = baseline
-            .settle_verified(
-                VerifiedShadow {
-                    success_checks: 1,
-                    refinement: Refinement::NotExhausted,
-                },
-                &mut crate::test_output_owner(),
-            )
+            .settle_verified(VerifiedShadow {
+                success_checks: 1,
+                refinement: Refinement::NotExhausted,
+            })
             .unwrap();
         assert!(matches!(
             report.settlement().unwrap().result(),
@@ -510,13 +497,7 @@ fn original_ne_parameter_operands_keep_order_and_operator() {
     let original = projected_operands(&package, &node, &occurrence).unwrap();
     let bounds = parameter_bounds(&package, &node, &occurrence);
     let request = context(package.clone(), "n")
-        .request(
-            &node,
-            &occurrence,
-            EqualityOperator::NotEqual,
-            &bounds,
-            100_000,
-        )
+        .request(&node, &occurrence, EqualityOperator::NotEqual, &bounds)
         .unwrap();
     assert_eq!(request.operands(), &original);
     assert_eq!(request.preimage().arguments.len(), 2);
@@ -535,13 +516,10 @@ fn original_ne_parameter_operands_keep_order_and_operator() {
     );
     let obligation = parity_obligation(request.preimage()).unwrap();
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::NotExhausted,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::NotExhausted,
+        })
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(report.sent().obligation, obligation);
@@ -559,7 +537,7 @@ fn original_ne_literal_operand_keeps_empty_bounds() {
     let package = checked(SOURCE);
     let (node, occurrence) = application_with_operator(&package, "m", "filament.op.structural.ne");
     let request = context(package.clone(), "m")
-        .request(&node, &occurrence, EqualityOperator::NotEqual, &[], 100_000)
+        .request(&node, &occurrence, EqualityOperator::NotEqual, &[])
         .unwrap();
     assert_eq!(request.operands().operands.len(), 2);
     assert_eq!(
@@ -578,13 +556,10 @@ fn original_ne_literal_operand_keeps_empty_bounds() {
     };
     assert!(entries.entries().is_empty());
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::NotExhausted,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::NotExhausted,
+        })
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     assert_eq!(report.report().claim(), report.sent());
@@ -609,7 +584,7 @@ fn original_operator_mismatch_refuses_with_typed_operators() {
         };
         let (node, occurrence) = application_with_operator(&package, function, identity);
         assert!(matches!(
-            context(package.clone(), function).request(&node, &occurrence, requested, &[], 100_000),
+            context(package.clone(), function).request(&node, &occurrence, requested, &[]),
             Err(CompositeBuildError::OperatorMismatch { requested: actual_requested, actual })
                 if actual_requested == requested && actual == node_operator
         ));
@@ -633,7 +608,7 @@ fn assert_ineligible_operator(extra: &str, function: &str, identity: &str) {
         .unwrap();
     for requested in [EqualityOperator::Equal, EqualityOperator::NotEqual] {
         assert!(matches!(
-            context.request(&node, &occurrence, requested, &[], 100_000),
+            context.request(&node, &occurrence, requested, &[]),
             Err(CompositeBuildError::Operands(cause))
                 if matches!(*cause, CheckedCompositeOperandError::IneligibleOperator { .. })
         ));
@@ -673,13 +648,7 @@ fn repeated_requests_keep_each_nodes_original_operation() {
     let context = context(package.clone(), "f");
 
     let equal = context
-        .request(
-            &equal_node,
-            &equal_occurrence,
-            EqualityOperator::Equal,
-            &[],
-            100_000,
-        )
+        .request(&equal_node, &equal_occurrence, EqualityOperator::Equal, &[])
         .unwrap();
     let not_equal = context
         .request(
@@ -687,7 +656,6 @@ fn repeated_requests_keep_each_nodes_original_operation() {
             &not_equal_occurrence,
             EqualityOperator::NotEqual,
             &[],
-            100_000,
         )
         .unwrap();
 
@@ -702,7 +670,6 @@ fn repeated_requests_keep_each_nodes_original_operation() {
             &not_equal_occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         ),
         Err(CompositeBuildError::OperatorMismatch {
             requested: EqualityOperator::Equal,
@@ -718,7 +685,7 @@ fn self_comparison_keeps_two_positional_arguments() {
     let package = checked(SOURCE);
     let (node, occurrence) = application(&package, "same");
     let request = context(package.clone(), "same")
-        .request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .request(&node, &occurrence, EqualityOperator::Equal, &[])
         .unwrap();
     assert_eq!(request.preimage().arguments.len(), 2);
     assert_eq!(
@@ -726,13 +693,10 @@ fn self_comparison_keeps_two_positional_arguments() {
         request.preimage().arguments[1].identity
     );
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::NotExhausted,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::NotExhausted,
+        })
         .unwrap();
     assert!(matches!(
         report.settlement().unwrap().result(),
@@ -748,7 +712,7 @@ fn original_ne_literal_literal_keeps_two_empty_bounds_children() {
     let (node, occurrence) =
         application_with_operator(&package, "ne_lits", "filament.op.structural.ne");
     let request = context(package.clone(), "ne_lits")
-        .request(&node, &occurrence, EqualityOperator::NotEqual, &[], 100_000)
+        .request(&node, &occurrence, EqualityOperator::NotEqual, &[])
         .unwrap();
     assert_eq!(request.preimage().arguments.len(), 2);
     for (operand, argument) in request
@@ -775,13 +739,10 @@ fn original_ne_literal_literal_keeps_two_empty_bounds_children() {
         request.preimage().arguments[1].identity
     );
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::NotExhausted,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::NotExhausted,
+        })
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     crate::assert_terminal_value_eq!(
@@ -793,7 +754,6 @@ fn original_ne_literal_literal_keeps_two_empty_bounds_children() {
         &occurrence,
         EqualityOperator::Equal,
         &[],
-        100_000,
     );
     assert!(matches!(
         wrong,
@@ -811,17 +771,15 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
     let package = checked(SOURCE);
     let (node, occurrence) =
         application_with_operator(&package, "ne_same", "filament.op.structural.ne");
-    let bounds = vec![
-        ProofBound::new(
-            DomainKey::Node {
-                node: node_key(&package, &first_child(&package, &node, &occurrence)),
-                path: vec![0],
-            },
-            Some(DomainKind::Integer),
-            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
-        )
-        .unwrap(),
-    ];
+    let bounds = vec![ProofBound::new(
+        DomainKey::Node {
+            node: node_key(&package, &first_child(&package, &node, &occurrence)),
+            path: vec![0],
+        },
+        Some(DomainKind::Integer),
+        FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
+    )
+    .unwrap()];
     let mut bounds = bounds;
     bounds.push(
         ProofBound::new(
@@ -839,7 +797,6 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
         &occurrence,
         EqualityOperator::Equal,
         &bounds,
-        100_000,
     );
     assert!(matches!(
         wrong,
@@ -849,13 +806,7 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
         })
     ));
     let request = context(package.clone(), "ne_same")
-        .request(
-            &node,
-            &occurrence,
-            EqualityOperator::NotEqual,
-            &bounds,
-            100_000,
-        )
+        .request(&node, &occurrence, EqualityOperator::NotEqual, &bounds)
         .unwrap();
     let arguments = &request.preimage().arguments;
     assert_eq!(arguments.len(), 2);
@@ -865,21 +816,16 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
             panic!("bounds")
         };
         assert_eq!(entries.entries().len(), 1);
-        assert!(
-            entries
-                .entries()
-                .iter()
-                .all(|entry| matches!(entry.domain(), DomainKey::Node { .. }))
-        );
+        assert!(entries
+            .entries()
+            .iter()
+            .all(|entry| matches!(entry.domain(), DomainKey::Node { .. })));
     }
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::NotExhausted,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::NotExhausted,
+        })
         .unwrap();
     assert_eq!(report.sent().operator, EqualityOperator::NotEqual);
     crate::assert_terminal_value_eq!(
@@ -1014,7 +960,6 @@ fn inline_non_integer_operand_refuses_through_operands_without_a_request() {
         &occurrence,
         EqualityOperator::Equal,
         &[],
-        100_000,
     ) else {
         panic!("inline none operand refuses")
     };
@@ -1033,13 +978,9 @@ fn inline_non_integer_operand_refuses_through_operands_without_a_request() {
     let graph = checked(SOURCE);
     let (node, occurrence) =
         application_with_operator(&graph, "opt_none", "filament.op.structural.eq");
-    let Err(control) = context(graph, "opt_none").request(
-        &node,
-        &occurrence,
-        EqualityOperator::Equal,
-        &[],
-        100_000,
-    ) else {
+    let Err(control) =
+        context(graph, "opt_none").request(&node, &occurrence, EqualityOperator::Equal, &[])
+    else {
         panic!("graph none operand refuses")
     };
     assert!(matches!(
@@ -1105,7 +1046,7 @@ fn different_semantic_package_refuses_before_invocation() {
     assert_ne!(changed.lock(), original.lock());
     let (node, occurrence) = application(&changed, "f");
     assert!(matches!(
-        context(changed, "f").request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000),
+        context(changed, "f").request(&node, &occurrence, EqualityOperator::Equal, &[]),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }
@@ -1122,8 +1063,7 @@ fn another_raw_emission_refuses_before_invocation() {
         "the changed domain changes emitted bytes"
     );
     original.raw = substituted.raw;
-    let result =
-        context(original, "f").request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000);
+    let result = context(original, "f").request(&node, &occurrence, EqualityOperator::Equal, &[]);
     assert!(
         matches!(&result, Err(CompositeBuildError::ContextMismatch)),
         "another raw emission must refuse at context binding: {:?}",
@@ -1156,7 +1096,7 @@ fn retained_selection_and_recompiled_context_mismatch_refuse() {
     assert_ne!(changed.lock(), checked(SOURCE).lock());
     let (node, occurrence) = application(&changed, "f");
     assert!(matches!(
-        context(changed, "f").request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000),
+        context(changed, "f").request(&node, &occurrence, EqualityOperator::Equal, &[]),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }
@@ -1173,12 +1113,12 @@ fn wrong_node_and_occurrence_refuse_before_invocation() {
         .path
         .push(CheckedNodePathSegment::Name("absent".into()));
     assert!(
-        matches!(context.request(&absent, &occurrence, EqualityOperator::Equal, &[], 100_000), Err(CompositeBuildError::Operands(cause)) if matches!(*cause, CheckedCompositeOperandError::UnknownNode { .. }))
+        matches!(context.request(&absent, &occurrence, EqualityOperator::Equal, &[]), Err(CompositeBuildError::Operands(cause)) if matches!(*cause, CheckedCompositeOperandError::UnknownNode { .. }))
     );
     let mut wrong_occurrence = occurrence.clone();
     wrong_occurrence.ordinal = u64::MAX;
     assert!(
-        matches!(context.request(&node, &wrong_occurrence, EqualityOperator::Equal, &[], 100_000), Err(CompositeBuildError::Operands(cause)) if matches!(*cause, CheckedCompositeOperandError::MissingOccurrence { .. }))
+        matches!(context.request(&node, &wrong_occurrence, EqualityOperator::Equal, &[]), Err(CompositeBuildError::Operands(cause)) if matches!(*cause, CheckedCompositeOperandError::MissingOccurrence { .. }))
     );
 }
 
@@ -1190,7 +1130,7 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     let (node, occurrence) = application(&package, "f");
     let context = context(package.clone(), "f");
     let packet = context
-        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the original checked claim supplies a packet");
     let request = context
         .request_from_packet(
@@ -1199,7 +1139,6 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
             &occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         )
         .expect("the matching packet can build a request");
     assert_eq!(
@@ -1224,21 +1163,14 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         fsl_replay::Witness::parse("<<<assertion|h|c|>>>").expect("valid fixture witness"),
     ));
     assert!(matches!(
-        context.request_from_packet(
-            wrong_arm,
-            &node,
-            &occurrence,
-            EqualityOperator::Equal,
-            &[],
-            100_000,
-        ),
+        context.request_from_packet(wrong_arm, &node, &occurrence, EqualityOperator::Equal, &[],),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::SourceArm
         ))
     ));
 
     let mut wrong_subject = context
-        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
     wrong_subject.clause_node = Some(
         NodeKey::new(
@@ -1255,7 +1187,6 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
             &occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         ),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::Subject
@@ -1263,7 +1194,7 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     ));
 
     let mut wrong_occurrence = context
-        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
     wrong_occurrence.occurrence_key = Some(fsl_replay::OccurrenceKey::new(
         node_key(&package, &node),
@@ -1276,7 +1207,6 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
             &occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         ),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::Occurrence
@@ -1284,11 +1214,11 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     ));
 
     let mut wrong_target = context
-        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
     wrong_target.replay_target = fsl_replay::ReplayTargetMembers::function(
         fsl_replay::QualifiedName::new(vec![
-            fsl_replay::Identifier::new("g").expect("valid function name"),
+            fsl_replay::Identifier::new("g").expect("valid function name")
         ])
         .expect("valid function selection"),
     );
@@ -1299,7 +1229,6 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
             &occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         ),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::Target
@@ -1307,7 +1236,7 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     ));
 
     let mut wrong_obligation = context
-        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
     wrong_obligation.obligation_identity = Some(fsl_package::ObligationIdentity::new(
         node_key(&package, &node),
@@ -1321,7 +1250,6 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
             &occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         ),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::Obligation
@@ -1329,7 +1257,7 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
     ));
 
     let mut missing_key = context
-        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
     missing_key.occurrence_key = None;
     assert!(matches!(
@@ -1339,7 +1267,6 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
             &occurrence,
             EqualityOperator::Equal,
             &[],
-            100_000,
         ),
         Err(CompositeBuildError::PacketAdmission(ref cause))
             if matches!(**cause, fsl_replay::WitnessRefusal::MissingMember("occurrence_key"))
@@ -1375,10 +1302,10 @@ fn tc_035_original_composite_packets_bind_distinct_real_occurrences() {
         )
         .expect("the repeated source selects one checked function");
     let first_packet = context
-        .parity_packet(&node, &first, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &first, EqualityOperator::Equal, &[])
         .expect("the first checked occurrence produces a packet");
     let second_packet = context
-        .parity_packet(&node, &second, EqualityOperator::Equal, &[], 100_000)
+        .parity_packet(&node, &second, EqualityOperator::Equal, &[])
         .expect("the second checked occurrence produces a packet");
     assert_ne!(first_packet.occurrence_key, second_packet.occurrence_key);
     for (packet, occurrence) in [(&first_packet, &first), (&second_packet, &second)] {
@@ -1389,7 +1316,6 @@ fn tc_035_original_composite_packets_bind_distinct_real_occurrences() {
                 occurrence,
                 EqualityOperator::Equal,
                 &[],
-                100_000,
             )
             .expect("the matching independently produced packet is accepted");
         let readback = fsl_replay_certificate_check::request::decoder::decode(
@@ -1405,14 +1331,7 @@ fn tc_035_original_composite_packets_bind_distinct_real_occurrences() {
         );
     }
     assert!(matches!(
-        context.request_from_packet(
-            second_packet,
-            &node,
-            &first,
-            EqualityOperator::Equal,
-            &[],
-            100_000,
-        ),
+        context.request_from_packet(second_packet, &node, &first, EqualityOperator::Equal, &[],),
         Err(CompositeBuildError::PacketMismatch(
             CompositePacketMember::Occurrence
         ))
@@ -1426,17 +1345,14 @@ fn another_functions_node_reaches_binding_checked_fsl_refusal() {
     let package = checked(SOURCE);
     let (node, occurrence) = application(&package, "g");
     let request = context(package.clone(), "f")
-        .request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .request(&node, &occurrence, EqualityOperator::Equal, &[])
         .unwrap();
     let obligation = parity_obligation(request.preimage()).unwrap();
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::Disagreed,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::Disagreed,
+        })
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.report().claim(), report.sent());
@@ -1489,23 +1405,14 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
         .unwrap(),
     );
     let request = context(package.clone(), "f")
-        .request(
-            &node,
-            &occurrence,
-            EqualityOperator::Equal,
-            &bounds,
-            100_000,
-        )
+        .request(&node, &occurrence, EqualityOperator::Equal, &bounds)
         .unwrap();
     let obligation = parity_obligation(request.preimage()).unwrap();
     let report = request
-        .settle_verified(
-            VerifiedShadow {
-                success_checks: 1,
-                refinement: Refinement::Disagreed,
-            },
-            &mut crate::test_output_owner(),
-        )
+        .settle_verified(VerifiedShadow {
+            success_checks: 1,
+            refinement: Refinement::Disagreed,
+        })
         .unwrap();
     assert_eq!(report.sent().obligation, obligation);
     assert_eq!(report.sent().harness_bounds, bounds);
@@ -1520,17 +1427,6 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
     crate::assert_terminal_value_eq!(
         settlement.terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code()))
-    );
-}
-
-/// The projection's zero work budget stops in IR without traversing a CG-owned membership rule.
-#[trace("FR-033-AC-1", "FR-033-AC-11", "TC-048")]
-#[test]
-fn original_operand_projection_obeys_work_ceiling() {
-    let package = checked(SOURCE);
-    let (node, occurrence) = application(&package, "f");
-    assert!(
-        matches!(context(package.clone(), "f").request(&node, &occurrence, EqualityOperator::Equal, &[], 0), Err(CompositeBuildError::Operands(cause)) if matches!(*cause, CheckedCompositeOperandError::WorkLimit { limit: 0, consumed } if consumed > 0))
     );
 }
 
@@ -1551,7 +1447,7 @@ fn original_stage_limit_stops_recompile_before_invocation() {
         )
         .unwrap();
     assert!(
-        matches!(context.request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000), Err(CompositeBuildError::Recompile(cause)) if matches!(*cause, fsl_replay::AdmittedRefusal::Resource(fsl_replay::AdmittedResource::StageLimit(_))))
+        matches!(context.request(&node, &occurrence, EqualityOperator::Equal, &[]), Err(CompositeBuildError::Recompile(cause)) if matches!(*cause, fsl_replay::AdmittedRefusal::Resource(fsl_replay::AdmittedResource::StageLimit(_))))
     );
 }
 
@@ -1564,13 +1460,7 @@ fn duplicate_positional_bound_refuses_without_an_obligation() {
     let mut bounds = parameter_bounds(&package, &node, &occurrence);
     bounds.push(bounds[0].clone());
     assert!(matches!(
-        context(package.clone(), "f").request(
-            &node,
-            &occurrence,
-            EqualityOperator::Equal,
-            &bounds,
-            100_000
-        ),
+        context(package.clone(), "f").request(&node, &occurrence, EqualityOperator::Equal, &bounds),
         Err(CompositeBuildError::Identity(
             fsl_replay::IdentityEncodeError::DuplicateKey { .. }
         ))
@@ -1656,7 +1546,7 @@ fn original_request_retains_the_actual_compilation_context() {
     let (node, occurrence) = application(&package, "f");
     let expected_name = package.name().to_owned();
     let request = context(package.clone(), "f")
-        .request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000)
+        .request(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("authentic original request");
     assert_eq!(
         request.admitted_context().package_name().to_string(),
@@ -1676,7 +1566,7 @@ fn original_request_preserves_the_owning_reader_limit() {
         .into_context(&inputs(SOURCE).source, inputs(SOURCE), "f", read_limits)
         .expect("retaining already-admitted inputs does not re-read them");
     assert!(matches!(
-        original.request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000),
+        original.request(&node, &occurrence, EqualityOperator::Equal, &[]),
         Err(CompositeBuildError::PackageReadLimit(_))
     ));
 }
@@ -1700,7 +1590,7 @@ fn original_request_preserves_the_above_reader_resource_refusal() {
         )
         .expect("retain authentic source before request-stage validation");
     assert!(
-        matches!(original.request(&node, &occurrence, EqualityOperator::Equal, &[], 100_000),
+        matches!(original.request(&node, &occurrence, EqualityOperator::Equal, &[]),
         Err(CompositeBuildError::Recompile(cause))
             if matches!(*cause, fsl_replay::AdmittedRefusal::Resource(fsl_replay::AdmittedResource::AboveReader(_))))
     );
@@ -1737,13 +1627,7 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
             let mut expected_in_context = None;
             for _ in 0..requests {
                 let equal = retained
-                    .request(
-                        &equal_node,
-                        &equal_occurrence,
-                        EqualityOperator::Equal,
-                        &[],
-                        100_000,
-                    )
+                    .request(&equal_node, &equal_occurrence, EqualityOperator::Equal, &[])
                     .expect("equal request from the original admitted package");
                 let not_equal = retained
                     .request(
@@ -1751,7 +1635,6 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
                         &not_equal_occurrence,
                         EqualityOperator::NotEqual,
                         &[],
-                        100_000,
                     )
                     .expect("not-equal request retains its original operation");
                 for request in [&equal, &not_equal] {
@@ -1766,7 +1649,6 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
                         &equal_occurrence,
                         EqualityOperator::NotEqual,
                         &[],
-                        100_000,
                     )
                     .expect_err(
                         "a wrong operator must not inherit a healthy sibling's disposition",

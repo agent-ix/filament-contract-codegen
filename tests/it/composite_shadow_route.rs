@@ -207,7 +207,6 @@ fn settle_with(
             refinement,
         },
         None,
-        &mut crate::test_output_owner(),
     )
 }
 
@@ -455,7 +454,6 @@ fn tc_048_a_shadow_inconclusive_outcome_maps_through_the_ordinary_rows() {
             refinement: None,
         },
         None,
-        &mut crate::test_output_owner(),
     )
     .unwrap();
     crate::assert_terminal_value_eq!(
@@ -518,21 +516,18 @@ fn tc_048_a_harness_of_another_claim_refuses_with_no_value() {
                 evidence: &evidence,
                 refinement: EXHAUSTIVE,
             },
-            None,
-            &mut crate::test_output_owner()
+            None
         ),
         Err(CompositeShadowError::Build(_))
     ));
 }
 
-/// A stopped exact run.
-fn stopped() -> filament_exact::Incomplete {
-    filament_exact::Incomplete {
-        limit_kind: filament_exact::LimitKind::IntegerBits,
-        limit: 1,
-        consumed: 0,
-        next_charge: filament_exact::Integer::from(1_i64),
-        charge_point: filament_exact::ChargePoint::DecimalOperands,
+/// A size bound stops an exact run.
+fn stopped() -> filament_exact::Stop {
+    filament_exact::Stop::ValueLimit {
+        limit: filament_exact::LimitKind::IntegerBits,
+        bound: 1,
+        needed: filament_exact::Needed::Exact(2),
     }
 }
 
@@ -630,7 +625,6 @@ fn falsify(
             refinement,
         },
         driver,
-        &mut crate::test_output_owner(),
     )
 }
 
@@ -660,67 +654,44 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         shadow,
         native,
     };
-    let completed = |equal, pair_count| {
+    let completed = |equal| {
         Some(NativeParityObservation::Completed(EqualityOutcome {
             equal,
-            pair_count,
+            pair_count: None,
         }))
     };
 
     // F-7 divergence: the mutant shadow says equal where FSL's exact comparison says unequal.
     let lying = EqualityOutcome {
         equal: true,
-        pair_count: 0,
+        pair_count: Some(4),
     };
-    let probe = falsify(
-        &fx,
-        &outcome,
-        None,
-        Some(&driver(lying, completed(false, 0))),
-    )
-    .unwrap();
+    let probe = falsify(&fx, &outcome, None, Some(&driver(lying, completed(false)))).unwrap();
     crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
     let CompositeParityResult::Diverged { exact, .. } = result_of(&probe) else {
         panic!("diverged, not {:?}", result_of(&probe));
     };
     let exact = *exact;
-    assert!(!exact.equal && exact.pair_count > 0);
+    assert!(!exact.equal);
 
     // F-7 agreement: the shadow that matches the exact comparison does not reproduce.
     let agreeing = falsify(
         &fx,
         &outcome,
         EXHAUSTIVE,
-        Some(&driver(exact, completed(exact.equal, exact.pair_count))),
+        Some(&driver(exact, completed(exact.equal))),
     )
     .unwrap();
     assert!(matches!(
         agreeing.terminal,
         TerminalValue::Inconclusive(InconclusiveCause::ScalarAgrees(_))
     ));
-    // The pair count is compared too, with no early exit after an unequal pair.
-    let short = EqualityOutcome {
-        pair_count: exact.pair_count - 1,
-        ..exact
-    };
-    let counted = falsify(
-        &fx,
-        &outcome,
-        None,
-        Some(&driver(short, completed(false, 1))),
-    )
-    .unwrap();
-    assert!(matches!(
-        result_of(&counted),
-        CompositeParityResult::Diverged { .. }
-    ));
-
     // F-2: a native stop wins and is a generated-artifact fault.
     for native in [
         NativeParityObservation::Incomplete(fsl_replay::NativeCause::new("limit".into())),
         NativeParityObservation::ExecutionFault(fsl_replay::NativeCause::new("fault".into())),
     ] {
-        let stopped_artifact = authenticated(&fx, operands.clone(), Outcome::Incomplete(stopped()));
+        let stopped_artifact = authenticated(&fx, operands.clone(), Outcome::Stopped(stopped()));
         let settled = falsify(
             &fx,
             &outcome,
@@ -744,7 +715,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
         &fx,
         &outcome,
         Some(RefinementSummary::ReachedCeiling),
-        Some(&driver(exact, completed(exact.equal, exact.pair_count))),
+        Some(&driver(exact, completed(exact.equal))),
     )
     .unwrap();
     crate::assert_terminal_value_eq!(
@@ -763,7 +734,7 @@ fn tc_048_a_falsified_shadow_replays_through_fsl_from_a_cg_built_request() {
     crate::assert_terminal_value_eq!(disagreed.terminal, TerminalValue::Failed);
 
     // Nothing is a refutation.
-    for settled in [&probe, &agreeing, &counted, &ceiling, &disagreed] {
+    for settled in [&probe, &agreeing, &ceiling, &disagreed] {
         assert!(!matches!(
             settled.terminal.native_value(),
             TerminalValue::Refuted
@@ -783,7 +754,7 @@ fn tc_048_the_native_observation_is_tied_to_the_authenticated_artifact() {
     let artifact = authenticated(&fx, operands.clone(), Outcome::Completed(false));
     let shadow = EqualityOutcome {
         equal: false,
-        pair_count: 3,
+        pair_count: Some(3),
     };
     let observed = Some(NativeParityObservation::Completed(shadow));
     let with = |artifact, native| DriverFalsification {
@@ -802,7 +773,7 @@ fn tc_048_the_native_observation_is_tied_to_the_authenticated_artifact() {
     // The native run found equal operands where the authenticated artifact's run said unequal.
     let contradicting = Some(NativeParityObservation::Completed(EqualityOutcome {
         equal: true,
-        pair_count: 3,
+        pair_count: Some(3),
     }));
     assert!(matches!(
         falsify(
@@ -876,7 +847,6 @@ fn tc_048_the_evidence_of_another_harness_refuses_with_no_value() {
                 refinement: EXHAUSTIVE,
             },
             None,
-            &mut crate::test_output_owner(),
         )
     };
     crate::assert_terminal_value_eq!(
@@ -928,7 +898,7 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
     };
     let exact = EqualityOutcome {
         equal: false,
-        pair_count: 4,
+        pair_count: Some(4),
     };
     let natives = || {
         [
@@ -953,7 +923,7 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
         ("refused", Outcome::Refused(refusal()), &["refused"]),
         (
             "incomplete",
-            Outcome::Incomplete(stopped()),
+            Outcome::Stopped(stopped()),
             &["incomplete", "fault"],
         ),
         (
@@ -1001,7 +971,7 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
     let (outcome, operands) = falsified_outcome(&fx);
     let exact = EqualityOutcome {
         equal: false,
-        pair_count: 4,
+        pair_count: Some(4),
     };
     let native = NativeParityObservation::Completed(exact);
     let settle_artifact = |artifact: &filament_contract_codegen::AuthenticatedCompositeArtifact| {

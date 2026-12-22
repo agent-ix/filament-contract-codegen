@@ -4,12 +4,12 @@
 use filament_contract_codegen as cg;
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
+    AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines, analyze_items, value_item,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{
-    budget::{OutputAdmission, OutputAdmissionLimits},
     BackendId, RequestIndex, SourceIdentity,
+    budget::{OutputAdmission, OutputAdmissionLimits},
 };
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
@@ -17,8 +17,8 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 fn negotiate_item(
@@ -138,8 +138,16 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
             "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
             "extent": "closed", "origin": provenance()}]
     }).to_string().into_bytes();
-    let model_input = fsl_model_intake::package_input([model_document.as_slice()])
-        .expect("the model package input admits");
+    let cancel = Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        cancel,
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let model_input =
+        fsl_model_intake::package_input([model_document.as_slice()], &bounds, &storage)
+            .expect("the model package input admits");
     let source = "language \"ix:native\" edition \"1-draft\";\n\
         profile v = \"filament.value.complete/v1\";\n\
         profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
@@ -182,10 +190,10 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
 fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use std::{ffi::OsString, num::NonZeroUsize, path::Path, time::Duration};
 
-    use filament_exact::{Cancel, ScalarLimits};
+    use filament_exact::Cancel;
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
+        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -240,19 +248,6 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
                 expansion: fsl_eval::simulation::model::ExpansionLimits {
                     max_candidates: 100,
                 },
-                meter: ScalarLimits {
-                    integer_bits: 1 << 20,
-                    decimal_digits: 1 << 20,
-                    scale_expansion: 1 << 20,
-                    text_input_bytes: 1 << 20,
-                    text_scalars: 1 << 20,
-                    normalized_scalars: 1 << 20,
-                    unit_edges: 1 << 20,
-                    value_occurrences: 1 << 20,
-                    work_units: 1 << 30,
-                    result_units: 1 << 30,
-                    projection_bytes: u64::MAX,
-                },
                 emit: fsl_package::EmitLimits::fixture(),
             },
         },
@@ -280,6 +275,19 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     };
     let bound = BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request)
         .expect("the Codegen solver run binds to the exact FSL claim");
+    let cancel = Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        cancel.clone(),
+    );
+    let mut eval = fsl_eval::context::EvalContext::route_root(
+        &bounds,
+        filament_eval::StorageLimits::default(),
+        fsl_eval::context::StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    );
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
@@ -297,10 +305,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         },
         &CertificateCheckLimits::default(),
         &mut OutputAdmission::new(OutputAdmissionLimits {
-            work_units: 1_000_000,
-            output_bytes: 1_000_000,
+            projected_nodes: 1_000_000,
         }),
-        &Cancel::new(),
+        &mut eval,
+        &cancel,
     )
     .expect("the Codegen run returns typed solver settlement");
     let cg::smt::temporal::TemporalSmtProofResult::Settled(settlement) = settled else {
@@ -314,10 +322,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(settlement
-        .queries
-        .iter()
-        .all(|query| query.process().started));
+    assert!(
+        settlement
+            .queries
+            .iter()
+            .all(|query| query.process().started)
+    );
 }
 
 fn descriptor() -> BackendDescriptor {
@@ -718,7 +728,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
         "request": {
             "program": {"source": {"file": "program.fsl", "authority": "qsl", "identity": "qsl4148", "document": "BoundedValue", "formal_revision": 1}},
             "models": [],
-            "handoff": {"directory": "handoff", "package_name": "qsl4148", "native_join": {"work_units": 100000, "storage": 1048576}}
+            "handoff": {"directory": "handoff", "package_name": "qsl4148", "native_join": {"storage": 1048576}}
         }
     });
     let compile_path = workspace.join("compile.json");

@@ -5,12 +5,15 @@ use std::fmt::Debug;
 
 use filament_checked::node::Visit;
 use filament_contract_codegen::kani::generate::collection::render_native_collection_agreement_operations;
-use filament_eval::collection::{drop_first, remove_one, RemovalOutcome};
+use filament_eval::StorageLimits;
+use filament_eval::collection::{RemovalOutcome, drop_first, remove_one};
 use filament_exact::{
-    form_collection, planned_equality, CardinalityBound, CollectionKind, CollectionType,
-    CollectionValue, Integer, Meter, Outcome, ScalarLimits, Value, ValueArc, ValueType,
+    Bounds, Cancel, CardinalityBound, CollectionKind, CollectionType, CollectionValue, Integer,
+    Outcome, StorageBudget, StorageClass, Value, ValueArc, ValueType, form_collection,
+    planned_equality,
 };
 use filament_semantic_value::declaration::TypeEnvironment;
+use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_eval::value::collections::{
     self, Absorbed, Flow, Iteration, Shape, Spec, ValueCollectionHalt,
 };
@@ -25,20 +28,27 @@ const KINDS: [(CgKind, CollectionKind); 4] = [
     (CgKind::Bag, CollectionKind::Bag),
 ];
 
-fn meter() -> Meter {
-    Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            Cancel::new(),
+        ),
+        StorageBudget::new(StorageClass::Workspace, 1 << 24),
+    )
+}
+
+fn with_context<R>(operation: impl FnOnce(&mut EvalContext<'_>) -> R) -> R {
+    let (bounds, _) = owners();
+    let mut context = EvalContext::route_root(
+        &bounds,
+        StorageLimits::default(),
+        StorageSettings {
+            builder: "test.builder_bytes",
+            pending: "test.pending_bytes",
+        },
+    );
+    operation(&mut context)
 }
 
 fn exact_type<T: SmallElement, const N: usize>(
@@ -61,7 +71,8 @@ fn completed<T: Debug>(outcome: Outcome<T>) -> T {
 
 fn exact_formed<T: SmallElement>(ty: &CollectionType, items: &[T]) -> ValueArc<CollectionValue> {
     let occurrences = items.iter().copied().map(T::exact).collect();
-    match completed(form_collection(ty, occurrences, &mut meter()).unwrap()) {
+    let (bounds, storage) = owners();
+    match completed(form_collection(ty, occurrences, &bounds, &storage)) {
         Value::Collection(collection) => collection,
         other => panic!("expected a collection: {other:?}"),
     }
@@ -79,21 +90,22 @@ fn exact_query(
     reduce: bool,
     mut body: impl FnMut(Option<&Value>, Value) -> Value,
 ) -> Result<Value, ValueCollectionHalt> {
-    let meter = &mut meter();
-    let spec = Spec::new(shape, ty, false);
-    let mut iteration = Iteration::start(&spec, source.clone(), seed, reduce, meter)?;
-    while let Flow::Visit { element, .. } = iteration.next(&spec, meter)? {
-        let result = body(iteration.accumulator(), element);
-        let absorbed = iteration.absorb(&spec, result, |total, summand| {
-            collections::sum_exact(ty, total, summand, meter)
-                .expect("Exact integer sum")
-                .map(|(value, _)| value)
-        })?;
-        if let Absorbed::Exit { found } = absorbed {
-            return Ok(collections::retain_scalar(Value::Boolean(found), meter)?);
+    let spec = Spec::new(shape, ty);
+    with_context(|context| {
+        let mut iteration = Iteration::start(&spec, source.clone(), seed, reduce, context)?;
+        while let Flow::Visit { element, .. } = iteration.next(context)? {
+            let result = body(iteration.accumulator(), element);
+            let absorbed = iteration.absorb(&spec, result, |total, summand| {
+                collections::sum_exact(ty, total, summand)
+                    .expect("Exact integer sum")
+                    .map(|(value, _)| value)
+            })?;
+            if let Absorbed::Exit { found } = absorbed {
+                return Ok(Value::Boolean(found));
+            }
         }
-    }
-    Ok(iteration.finish(&spec, false, meter)?.value)
+        Ok(iteration.finish(&spec, false, context)?.value)
+    })
 }
 
 trait SmallElement: Copy + Default + Ord + Debug + 'static {
@@ -120,7 +132,7 @@ impl SmallElement for i64 {
 
     fn decode(value: &Value) -> Self {
         match value {
-            Value::Integer(value) => value.to_string().parse().unwrap(),
+            Value::Integer(value) => value.try_to_decimal_string(64).unwrap().parse().unwrap(),
             other => panic!("expected Exact integer: {other:?}"),
         }
     }
@@ -187,9 +199,10 @@ fn check_members<T: SmallElement, const N: usize>(
 
     assert_eq!(
         size_value(native),
-        i128::from(i64::decode(
-            &collections::size(exact, &mut meter()).unwrap()
-        ))
+        i128::from(i64::decode(&with_context(|context| collections::size(
+            exact, context
+        )
+        .unwrap())))
     );
     let only = exact_query(
         exact,
@@ -214,21 +227,30 @@ fn check_members<T: SmallElement, const N: usize>(
         assert_eq!(first_value(native), items.first().copied());
         assert_eq!(last_value(native), items.last().copied());
         let dropped = drop_first_value::<T, N, N>(kind, 0, native).unwrap();
-        assert_collection(dropped, completed(drop_first(exact, &mut meter()).unwrap()));
+        assert_collection(
+            dropped,
+            completed(with_context(|context| {
+                drop_first(exact, context.exec_mut()).unwrap()
+            })),
+        );
     }
     for &probe in T::DOMAIN {
         let exact_probe = probe.exact();
         assert_eq!(
             contains_value(native, probe),
-            bool::decode(&collections::contains(&exact_probe, exact, &mut meter()).unwrap())
+            bool::decode(&with_context(|context| {
+                collections::contains(&exact_probe, exact, context).unwrap()
+            }))
         );
-        let RemovalOutcome::Kernel(expected) = remove_one(
-            exact,
-            &exact_probe,
-            &TypeEnvironment::default(),
-            &mut meter(),
-        )
-        .unwrap() else {
+        let RemovalOutcome::Kernel(expected) = with_context(|context| {
+            remove_one(
+                exact,
+                &exact_probe,
+                &TypeEnvironment::default(),
+                context.exec_mut(),
+            )
+            .unwrap()
+        }) else {
             panic!("the test uses only available occurrences")
         };
         let found = remove_value::<T, N, N>(kind, 0, native, |item| item == probe).unwrap();
@@ -241,7 +263,9 @@ fn check_traversals<T: SmallElement, const N: usize>(
     native: &CgCollection<T, N>,
     exact: &ValueArc<CollectionValue>,
 ) {
-    let target = ValueType::collection(exact.collection_type().clone());
+    let (bounds, storage) = owners();
+    let target = ValueType::collection(exact.collection_type().clone(), &bounds, &storage)
+        .expect("bounded collection type");
     for mask in 0..1 << T::DOMAIN.len() {
         let predicate = |item: T| mask & (1 << item.rank()) != 0;
         let query = |visit, result_type: &ValueType| {
@@ -310,16 +334,19 @@ fn check_small_collections<T: SmallElement, const N: usize>() {
             check_traversals(kind, native, exact);
             for (target_kind, target_exact) in KINDS {
                 let target = exact_type::<T, N>(target_exact, 0);
-                let (expected, _) =
-                    collections::convert(&target, exact, false, &mut meter()).unwrap();
+                let (expected, _) = with_context(|context| {
+                    collections::convert(&target, exact, false, context).unwrap()
+                });
                 let found = convert_value::<T, N, N>(target_kind, 0, native).unwrap();
                 assert_collection(found, expected);
             }
             for (other_native, other_exact) in &formed {
+                let (bounds, storage) = owners();
                 let expected = completed(planned_equality(
                     &Value::Collection(exact.clone()),
                     &Value::Collection(other_exact.clone()),
-                    &mut meter(),
+                    &bounds,
+                    &storage,
                 ));
                 assert_eq!(structural_equal(native, other_native), expected);
             }
@@ -358,7 +385,9 @@ fn check_integer_accumulators<const N: usize>() {
                     let (Some(Value::Integer(acc)), Value::Integer(item)) = (acc, item) else {
                         panic!("the Integer fold has an Integer accumulator");
                     };
-                    Value::Integer(acc.sub(&item))
+                    let left: i64 = acc.try_to_decimal_string(64).unwrap().parse().unwrap();
+                    let right: i64 = item.try_to_decimal_string(64).unwrap().parse().unwrap();
+                    Value::Integer(Integer::from(left - right))
                 },
             );
             let found = fold_value(

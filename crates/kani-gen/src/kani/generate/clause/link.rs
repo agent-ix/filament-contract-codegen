@@ -15,16 +15,16 @@ use ix_trace_rs::implements;
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::union::{self, NominalUnion};
 use super::{
-    binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
-    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
-    TuplePosition, TupleShape, UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
+    Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause, MachineScalar,
+    ResultPostcondition, ScalarObligationArgument, StateRead, Statement, TuplePosition, TupleShape,
+    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField, binding, expression,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
-        check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
-        RuleFunctionLink,
+        RuleFunctionLink, check_declaring_object, check_receiver_object, crate_path, fits_width,
+        link_error,
     },
     identity::{InvariantPreservationInput, ObligationKind},
 };
@@ -98,12 +98,10 @@ impl LoweredV2Clause {
         let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
         let node_label = super::super::outcome::node_label(&self.node_id, bounds, storage)
             .map_err(super::ClauseLoweringError::Stopped)?;
-        let signature = self.result_postcondition.as_ref().ok_or_else(|| {
-            refuse(
-                ResolveCode::InvalidFunction,
-                &node_label,
-            )
-        })?;
+        let signature = self
+            .result_postcondition
+            .as_ref()
+            .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &node_label))?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
         self.linked = Some(LinkedClause::bind(
             package,
@@ -307,7 +305,7 @@ impl LinkedClause {
                         return Err(refuse(
                             ResolveCode::UnsupportedParameterAbi,
                             &parameter.name,
-                        ))
+                        ));
                     }
                 };
                 let aggregate = match &parameter.scalar {
@@ -678,12 +676,9 @@ impl LoweredV2Clause {
         if let Some(refusal) = &self.link_refusal {
             return Err(refusal.refusal());
         }
-        self.linked.as_ref().ok_or_else(|| {
-            refuse(
-                ResolveCode::MissingBinding,
-                &self.node_label,
-            )
-        })
+        self.linked
+            .as_ref()
+            .ok_or_else(|| refuse(ResolveCode::MissingBinding, &self.node_label))
     }
 }
 

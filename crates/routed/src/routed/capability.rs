@@ -57,7 +57,7 @@ mod exact_scalar_fixture;
 
 #[cfg(test)]
 mod scalar_cache_tests {
-    use super::{exact_scalar_fixture, CapabilityLookups, KaniFormFamily};
+    use super::{CapabilityLookups, KaniFormFamily, exact_scalar_fixture, scalar_owner};
     use ix_trace_rs::trace;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,7 +66,7 @@ mod scalar_cache_tests {
     #[test]
     fn two_scalar_families_share_one_package_walk_without_swapping_identity() {
         use exact_scalar_fixture::{
-            code_id, derivation_package, DERIVE_BOOLEAN_AND, DERIVE_INTEGER_GT,
+            DERIVE_BOOLEAN_AND, DERIVE_INTEGER_GT, code_id, derivation_package,
         };
 
         let (package, ids) = derivation_package().admit_resolved();
