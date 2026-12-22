@@ -13,24 +13,23 @@
 use std::cell::Cell;
 
 use filament_contract_codegen::{
-    KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationItem,
-    ReplayE9Result, ReplaySettlement, StateClauseHarness, StateClauseHarnessMember,
-    StateClauseReplay, StateClauseReplayError, StateFrameObligations, StateFrameRequest,
     negotiate_kani_native_obligations, negotiate_kani_obligations, parse_assertion_playback,
-    replay_settlement,
+    replay_settlement, KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
+    ObligationItem, ReplayE9Result, ReplaySettlement, StateClauseHarness, StateClauseHarnessMember,
+    StateClauseReplay, StateClauseReplayError, StateFrameObligations, StateFrameRequest,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::Category;
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
-    AnchorKind, ClauseName, ClauseSelectionInput, DisagreementCause, Identifier,
-    InvocationIdentityCause, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayRequestRefusal,
-    ReplayResult, StateClauseReplayResult, WitnessSettlement, replay_state_clause,
+    replay_state_clause, AnchorKind, ClauseName, ClauseSelectionInput, DisagreementCause,
+    Identifier, InvocationIdentityCause, ReplayLimits, ReplayRefusal, ReplayRequest,
+    ReplayRequestRefusal, ReplayResult, StateClauseReplayResult, WitnessSettlement,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_collection_operation as collection_operation;
-use super::kani_obligations_state_frame::native_twin::{Twin, playback_text_for_path};
+use super::kani_obligations_state_frame::native_twin::{playback_text_for_path, Twin};
 use ix_trace_rs::trace;
 
 /// The message of the generated invariant assertion, as Kani prints it between two quote layers.
@@ -271,7 +270,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
     assert!(replay.wire().invocation.is_none());
     assert!(replay.wire().source_invocation.is_none());
     fsl_replay_certificate_check::request::decoder::decode(
-        replay.wire().clone(),
+        replay.wire().fixture_copy(),
         ReplayLimits::default(),
     )
     .expect("FSL admits the state-clause request without function invocation references");
@@ -279,7 +278,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
     ] {
-        let mut wire = replay.wire().clone();
+        let mut wire = replay.wire().fixture_copy();
         if source {
             wire.source_invocation = Some(crate::test_invocation_ref());
         } else {
@@ -484,15 +483,13 @@ fn tc_035_unread_declared_field_is_completed_from_the_supplied_value() {
     .err()
     .expect("7 is outside Int[0, 5]");
     assert!(matches!(refused, StateClauseReplayError::OutOfDomain { field } if field == "audit"));
-    assert!(
-        StateClauseReplay::new_invariant(fixture.decoded_unread(
-            &narrowed,
-            &object,
-            -1,
-            &[("audit", 5)],
-        ))
-        .is_ok()
-    );
+    assert!(StateClauseReplay::new_invariant(fixture.decoded_unread(
+        &narrowed,
+        &object,
+        -1,
+        &[("audit", 5)],
+    ))
+    .is_ok());
 }
 
 /// Runs `replay` through `replay_through`, decoding the snapshot document and the transcript from
