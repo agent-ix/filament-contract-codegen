@@ -416,7 +416,7 @@ fn case_harness() -> KaniV2ClauseObligationHarness {
 #[test]
 fn tc_036_payload_case_preserves_nullary_wire_and_playback() {
     use filament_contract_codegen::{
-        Playback, V2ClauseArgumentGroup, WitnessDecodeLimits, decode_v2_clause_falsification,
+        Playback, V2ClauseArgumentGroup, WitnessDecodeLimits,
         kani::output::playback::RenderedValue,
     };
     use fsl_replay_base::witness::WitnessValue;
@@ -536,7 +536,7 @@ fn returned_payload_case_harness() -> KaniV2ClauseObligationHarness {
 #[test]
 fn tc_036_payload_case_preserves_checked_occurrence_and_sealed_positions() {
     use filament_contract_codegen::{
-        Playback, V2ClauseArgumentGroup, WitnessDecodeLimits, decode_v2_clause_falsification,
+        Playback, V2ClauseArgumentGroup, WitnessDecodeLimits,
         kani::output::playback::RenderedValue,
     };
     use fsl_replay_base::witness::WitnessValue;
@@ -775,7 +775,7 @@ fn tc_036_payload_case_reads_one_actual_return_and_refuses_wrong_component_famil
 #[ignore = "installed Kani proof and concrete playback"]
 fn tc_036_installed_payload_union_healthy_and_mutant() {
     use filament_contract_codegen::{
-        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
+        WitnessDecodeLimits, parse_assertion_playback,
     };
     use fsl_replay_base::witness::WitnessValue;
     const CLAUSE: &str = r#"
@@ -942,7 +942,7 @@ fn tc_025_installed_linked_case_healthy_verifies() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_linked_case_mutant_is_falsified_at_member_b() {
     use filament_contract_codegen::{
-        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
+        WitnessDecodeLimits, parse_assertion_playback,
     };
     use fsl_replay_base::witness::WitnessValue;
     let harness = arithmetic_case_harness();
@@ -1813,6 +1813,8 @@ fn imported_predicate_kani_harness(
         &mut Default::default(),
         fsl_package::V2ReadLimits::bounded(1 << 24),
         &Default::default(),
+        &bounds,
+        exec.storage().budget(),
     )
     .expect("admit the imported predicate interface");
     let unit = std::str::from_utf8(unit).expect("native unit");
@@ -2412,11 +2414,19 @@ fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
 fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
     let twin = Twin::with_bounded_amount_implication_condition(INTEGER_NARROW);
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let oracle = native_oracle_source(&package, &clause);
+    let mut context = crate::generation_context::generation_context!();
+    let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(
+        &package,
+        &clause,
+        context.bounds(),
+        context.storage(),
+    )
+    .expect("the native clause oracle is generated");
     let stop = oracle
+        .source
         .find("return Err(ClauseStop::IntegerOutOfDomain);")
         .expect("the conversion has its own range stop");
-    let signature = oracle[..stop]
+    let signature = oracle.source[..stop]
         .lines()
         .rev()
         .find_map(|line| line.strip_prefix("fn value_"))

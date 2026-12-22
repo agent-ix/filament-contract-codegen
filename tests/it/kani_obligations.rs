@@ -963,16 +963,26 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         .unwrap(),
     );
     let source = &scalar_harnesses[0].rust.contents;
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
     let graph = fsl_package::wire_id::WireGraph::new(
         scalar
             .resolved_graph()
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        &bounds,
+        &storage,
     )
     .expect("admitted graph has structural keys");
     let node_key = graph
-        .key(&node_1001)
+        .key(&node_1001, &bounds, &storage)
         .expect("scalar fixture node belongs to graph");
     crate::generated_headers::assert_header(
         &scalar_harnesses[0].rust.path,
@@ -2823,7 +2833,7 @@ fn tc_027_attested_scalar_receipt_binds_real_proof_and_native_result() {
     assert_eq!(receipt.bounds_observation().limits(), &limits);
     assert_retained_scalar_content(&receipt, &harness, &artifacts);
     assert!(
-        matches!(receipt.native_outcome(), Outcome::Completed(value) if value == &filament_exact::Integer::from(5))
+        matches!(receipt.native_outcome(), Outcome::Completed(value) if value == &filament_exact::Integer::from(5_i64))
     );
     let mut constrained_limits = limits;
     constrained_limits.integer_bits = 0;
@@ -2953,10 +2963,10 @@ fn tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders() {
         "request operands are retained in each receipt but are not staged proof content"
     );
     assert!(
-        matches!(left_first_receipt.native_outcome(), Outcome::Completed(value) if value == &filament_exact::Integer::from(3))
+        matches!(left_first_receipt.native_outcome(), Outcome::Completed(value) if value == &filament_exact::Integer::from(3_i64))
     );
     assert!(
-        matches!(right_first_receipt.native_outcome(), Outcome::Completed(value) if value == &filament_exact::Integer::from(-3))
+        matches!(right_first_receipt.native_outcome(), Outcome::Completed(value) if value == &filament_exact::Integer::from(-3_i64))
     );
 }
 

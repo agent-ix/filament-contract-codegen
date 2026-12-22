@@ -21,18 +21,18 @@ use std::{
 };
 
 use filament_contract_codegen::{
+    execute_kani_concrete_playback, execute_kani_obligation, negotiate_kani_native_obligations,
     KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
     KaniInconclusiveReason, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
     KaniRunOutcome, KaniV2ClauseObligationHarness, MemoryObservation, MemoryUnit, ObligationItem,
-    PeakMemorySource, PeakReading, ProofCeilings, execute_kani_concrete_playback,
-    execute_kani_obligation, negotiate_kani_native_obligations,
+    PeakMemorySource, PeakReading, ProofCeilings,
 };
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 use crate::scratch_crate::{
-    TemporaryDirectory, agreement_target, lock_agreement_build, resolve_seeded_lock,
-    runtime_dependency, write_manifest,
+    agreement_target, lock_agreement_build, resolve_seeded_lock, runtime_dependency,
+    write_manifest, TemporaryDirectory,
 };
 
 const DOMAIN_SIZE: usize = 1001;
@@ -629,12 +629,10 @@ fn assert_record_wording(printed: &str) {
     assert_eq!(value["symbolic_proof"], false);
     assert_eq!(value["domain"], "Int[0, 1000]");
     assert_eq!(value["domain_size"], 1001);
-    assert!(
-        value["wording"]
-            .as_str()
-            .unwrap()
-            .contains("enumeration evidence")
-    );
+    assert!(value["wording"]
+        .as_str()
+        .unwrap()
+        .contains("enumeration evidence"));
 }
 
 /// The enumeration of one scratch crate: builds it, runs the 1001 values, prints and returns its
@@ -1620,7 +1618,7 @@ abstraction Bindings using links {
 "#;
 
 fn invariant_domain(invariant: Option<&str>) -> Vec<u8> {
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     let twin = Twin::with_bounded_amount_implication().with_record_field_amount(false, false);
     let (_, _, _, bytes) = twin.link_fixture_inputs();
@@ -1787,8 +1785,8 @@ fn type_invariant_control_for(
         CheckedPackageV2BudgetedReadResult,
     };
     use fsl_replay::{
-        CallSiteInputs, CallSiteUnit, ClauseName, DependencyInput, Identifier, RequestClocks,
-        call_site,
+        call_site, CallSiteInputs, CallSiteUnit, ClauseName, DependencyInput, Identifier,
+        RequestClocks,
     };
 
     let twin = Twin::with_bounded_amount_implication();
@@ -1823,7 +1821,7 @@ fn type_invariant_control_for(
         &bounds,
         fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.v2_clause_control"),
     );
-    let locate = |clause| {
+    let locate = |clause: &str| {
         let clause_name = ClauseName(
             Identifier::construct(clause.to_owned(), &bounds, &storage)
                 .expect("clause name is bounded"),
@@ -2312,8 +2310,8 @@ fn the_matrix_status_of_the_enumeration_rows_says_enumeration_evidence_without_p
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measured_bad_multiply() {
     use filament_contract_codegen::{
-        GENERATOR_VERSION, GenerationOptions, IntegerRoute, KERNEL_VERSION,
-        negotiate_kani_obligations_with_options,
+        negotiate_kani_obligations_with_options, GenerationOptions, IntegerRoute,
+        GENERATOR_VERSION, KERNEL_VERSION,
     };
     let scratch = TemporaryDirectory::new("ir1526-kani-table");
     let table = scratch.path.join("table.json");
