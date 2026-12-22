@@ -126,6 +126,26 @@ fn replace_backend(
     descriptor
 }
 
+fn lower_package(
+    package: &CheckedPackageV2,
+    requested: &[CheckedNodeId],
+) -> filament_contract_model::CompleteLoweringResultV2 {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    package
+        .lower(
+            requested,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("the fixture package lowers within its owners")
+}
+
 #[trace("TC-030", "FR-019-AC-54")]
 #[test]
 fn reader_refusal_projection_preserves_every_public_field() {
@@ -259,10 +279,7 @@ fn refusal_adapter_preserves_reader_node_locus() {
 fn incomplete_adapter_preserves_present_count_limit_path() {
     use exact_function_fixture::{code_id, source_bound_call_package, SOURCE_CALL};
     let (checked, ids) = source_bound_call_package().admit_resolved();
-    let lowered = checked.lower(
-        &[ids.resolve(&code_id(SOURCE_CALL))],
-        &routed_contract_lowering_profile(),
-    );
+    let lowered = lower_package(&checked, &[ids.resolve(&code_id(SOURCE_CALL))]);
     let mut limits = CheckedPackageReadLimits::bounded();
     limits.nodes = 0;
     let reader = ContractPackageWireV1::read(
@@ -361,10 +378,7 @@ fn oversized_admitted_function_read_stops_the_envelope() {
         .body;
     let body_id = function_body_target(body_id).expect("body binding").clone();
     let call_id = ids.resolve(&code_id(SOURCE_CALL));
-    let lowered = package.lower(
-        &[body_id, call_id.clone()],
-        &routed_contract_lowering_profile(),
-    );
+    let lowered = lower_package(&package, &[body_id, call_id.clone()]);
     let bytes = lowered.package.canonical_bytes().expect("lowered bytes");
     assert!(u64::try_from(bytes.len()).unwrap() > CheckedPackageReadLimits::bounded().bytes);
     let direct = ContractPackageWireV1::read(
@@ -449,12 +463,12 @@ fn genuine_function_backend_refusals_stay_item_level() {
     )
     .expect("body id")
     .clone();
-    let lowered = too_large_to_render.0.lower(
+    let lowered = lower_package(
+        &too_large_to_render.0,
         &[
             body_id,
             too_large_to_render.1.resolve(&code_id(SOURCE_CALL)),
         ],
-        &routed_contract_lowering_profile(),
     );
     // The function's name is its structural identity, so the lowered package carries it in six
     // places: this control reads under a byte budget sized to that, not the 1 MiB default.
@@ -605,7 +619,7 @@ fn selected_scalar_form(package: CheckedPackageV2, node_id: CheckedNodeId) -> Ka
     if let Some(conversion) = &conversion {
         roots.push(conversion.clone());
     }
-    let lowered = package.lower(&roots, &routed_contract_lowering_profile());
+    let lowered = lower_package(&package, &roots);
     let contract = match ContractPackageWireV1::read_with_source(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -2447,7 +2461,7 @@ fn kani_selected_division_settles_and_renders() {
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = plain_source.lower(&roots, &routed_contract_lowering_profile());
+    let lowered = lower_package(&plain_source, &roots);
     let plain = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
