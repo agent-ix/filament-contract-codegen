@@ -32,7 +32,7 @@ filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-oracle = { path = "../oracle" }
 filament-codegen-user-source = { path = "../user-source" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", branch = "track/bounded-exec" }
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", branch = "track/bounded-exec" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "8374e2d44548ef2bfb0132a535cdc437f8d05519" }
 thiserror = "2"
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
 
