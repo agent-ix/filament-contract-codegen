@@ -387,6 +387,8 @@ fn metadata_pair() -> FrameReplay {
                     FiniteBound::integer_range(
                         Integer::from(0_i64),
                         Integer::from(7_i64 + index as i64),
+                        &bounds,
+                        &storage,
                     )
                     .unwrap(),
                 )
