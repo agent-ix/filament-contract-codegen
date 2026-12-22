@@ -23,9 +23,14 @@ type Graph<'a> = crate::oracle::checked_graph::CheckedGraph<'a, CheckedTerm>;
 /// One descriptor per catalogued identity the forward map can name.
 fn every_operation() -> Vec<ExactScalarOperation> {
     use ExactScalarOperation as Op;
-    let domain = IntegerDomain::Mathematical;
-    let decimal = DecimalType::new(0_i64.into(), 9_i64.into(), 0, 0, RoundingMode::NearestEven)
-        .expect("type");
+    let decimal_members = vec![
+        binding_member("coefficient_min", "0"),
+        binding_member("coefficient_max", "9"),
+        binding_member("scale_min", "0"),
+        binding_member("scale_max", "0"),
+        text_member("rounding", "nearest-even"),
+    ];
+    let decimal = super::read_decimal_range(&decimal_members).expect("checked decimal type");
     let text = TextType::new(0, 4, TextProfile::Nfc).expect("text");
     let mut all = Vec::new();
     for operator in [
@@ -52,19 +57,19 @@ fn every_operation() -> Vec<ExactScalarOperation> {
     ] {
         all.push(Op::IntegerArithmetic {
             operator,
-            domain: domain.clone(),
+            domain: IntegerDomain::Mathematical,
         });
     }
     for profile in DivisionProfile::ALL {
         all.push(Op::IntegerDivision {
             profile,
-            domain: domain.clone(),
+            domain: IntegerDomain::Mathematical,
         });
     }
     for profile in DivisionProfile::ALL {
         all.push(Op::IntegerRemainder {
             profile,
-            domain: domain.clone(),
+            domain: IntegerDomain::Mathematical,
         });
     }
     all.push(Op::IntegerModulo { domain });
@@ -109,7 +114,18 @@ fn every_operation() -> Vec<ExactScalarOperation> {
     ] {
         all.push(Op::DecimalArithmetic {
             operator,
-            target: decimal.clone(),
+            target: decimal
+                .checked_copy(
+                    &filament_exact::Bounds::new(
+                        fsl_foundation::setting::default_value_limits(),
+                        filament_exact::Cancel::new(),
+                    ),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        1 << 20,
+                    ),
+                )
+                .expect("bounded test descriptor copy"),
         });
     }
     for width in [IeeeWidth::Binary32, IeeeWidth::Binary64] {
@@ -166,6 +182,36 @@ fn every_operation() -> Vec<ExactScalarOperation> {
         all.push(Op::QuantityArithmetic { operator });
     }
     all
+}
+
+fn binding_member(name: &str, value: &str) -> CheckedTerm {
+    CheckedTerm::Binding {
+        binder: None,
+        name: name.into(),
+        value: Box::new(CheckedTerm::Literal {
+            type_id: node_id('1'),
+            value_kind: filament_contract_model::LiteralKind::Integer,
+            value: filament_contract_model::CheckedJson::from_serializable(&serde_json::json!(
+                value
+            ))
+            .expect("checked integer literal"),
+        }),
+    }
+}
+
+fn text_member(name: &str, value: &str) -> CheckedTerm {
+    CheckedTerm::Binding {
+        binder: None,
+        name: name.into(),
+        value: Box::new(CheckedTerm::Literal {
+            type_id: node_id('1'),
+            value_kind: filament_contract_model::LiteralKind::Text,
+            value: filament_contract_model::CheckedJson::from_serializable(&serde_json::json!(
+                value
+            ))
+            .expect("checked text literal"),
+        }),
+    }
 }
 
 /// The number of `ExactScalarOperation` variants: [`expected_family`]'s match names each, and
@@ -672,17 +718,20 @@ fn carried_conversion_private_mismatches_preserve_valid_sibling() {
     let record = |node: &FixtureNode| CompleteLoweringRecordV2::Lowered {
         node: Box::new(lowered_node(node)),
     };
-    let expected = ExactScalarOperation::CarriedQuantityConversion {
+    let expected = || ExactScalarOperation::CarriedQuantityConversion {
         unit: unit.node_id.clone(),
         carrier: filament_exact::QuantityCarrier::Integer {
-            domain: filament_exact::IntegerInterval::new((-2_i64).into(), 2_i64.into())
-                .expect("domain"),
+            domain: super::read_integer_range(&[
+                binding_member("min", "-2"),
+                binding_member("max", "2"),
+            ])
+            .expect("integer bound"),
             rounding: RoundingMode::NearestEven,
         },
     };
     assert_eq!(
         derive_operation(&graph, &good.node_id, &record(&good)),
-        Ok(expected.clone())
+        Ok(expected())
     );
     assert_eq!(
         derive_operation(&graph, &bad.node_id, &record(&bad)),
@@ -692,7 +741,7 @@ fn carried_conversion_private_mismatches_preserve_valid_sibling() {
     );
     assert_eq!(
         derive_operation(&graph, &good.node_id, &record(&good)),
-        Ok(expected)
+        Ok(expected())
     );
     let malformed = integer_bound("-3");
     let malformed_graph: Graph<'_> = [&unit, &malformed, &target, &good]

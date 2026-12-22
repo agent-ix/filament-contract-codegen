@@ -902,14 +902,15 @@ pub fn generate_composite_equality_oracles(
     };
 
     let structural_source_id = |id: &CheckedNodeId| {
-        let key = fsl_package::wire_id::structural_key(id, bounds, storage).map_err(|error| {
-            match error {
-                fsl_package::wire_id::WireIdError::Stopped(stop) => {
-                    OracleGenerationError::Stopped(stop)
-                }
-                _ => OracleGenerationError::InvalidPlanState,
-            }
-        })?;
+        let key =
+            fsl_package::wire_id::structural_key(id, bounds, storage).map_err(
+                |error| match error {
+                    fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                        OracleGenerationError::Stopped(stop)
+                    }
+                    _ => OracleGenerationError::InvalidPlanState,
+                },
+            )?;
         source_keys
             .get(&key)
             .map(|id| (*id).clone())
@@ -1555,9 +1556,7 @@ fn admit_environment(
 fn environment_error(error: sv::EnvironmentError) -> ItemCheckError {
     let failure = match error {
         sv::EnvironmentError::Failure(failure) => failure,
-        sv::EnvironmentError::Stopped(stop) => {
-            return OracleGenerationError::Stopped(stop).into()
-        }
+        sv::EnvironmentError::Stopped(stop) => return OracleGenerationError::Stopped(stop).into(),
     };
     match failure {
         sv::EnvironmentFailure::Refused(invalid) => match invalid.cause.try_into() {
@@ -2781,11 +2780,27 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    fn compile_test(
+        request: fsl_replay_spine::spine::compile::CompileRequest<'_>,
+    ) -> Result<
+        filament_codegen_core::core::fsl_replay::EmittedUnit<
+            fsl_replay_spine::admitted::AdmittedContext,
+        >,
+        filament_codegen_core::core::fsl_replay::AdmittedRefusal,
+    > {
+        let (bounds, storage) = reader_context();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.compile"),
+        );
+        filament_codegen_core::core::fsl_replay::compile_admitted(request, &exec)
+    }
+
     /// The owner context carries the package's `requirement_items`, so the re-encoding that the
     /// context comparison reads must carry them too (QSL-2938).
     #[test]
     fn original_package_encoding_equals_the_admitted_context_with_requirement_items() {
-        let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
+        let compiled = compile_test(
             fsl_replay_spine::spine::compile::CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "one-scalar.native"),
@@ -2979,7 +2994,7 @@ mod tests {
             include_str!("../../../../../tests/composite_equality_support/recursive.native"),
             "\nfunction integer_same using v(a: Integer,b: Integer): Boolean pure { a = b }\n"
         );
-        let compiled = compile_admitted(CompileRequest::new(
+        let compiled = compile_test(CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: SourceIdentity::new("a", "u"),
                 package_name: "recursive".to_owned(),
@@ -3055,20 +3070,18 @@ mod tests {
             "tuple Pair(Int[-100,100],Text[0,16;nfc],Decimal[-100,100;0,0;nearest-even],Rational[-10,10;1,1]);\n",
             "function f using v(a: Pair,b: Pair): Boolean pure { a = b }\n",
         );
-        let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
-            fsl_replay_spine::spine::compile::CompileRequest::new(
-                fsl_replay_spine::spine::compile::CompileUnit {
-                    source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
-                    package_name: "numeric-member".to_owned(),
-                    path: "numeric-member.native",
-                    bytes: source.as_bytes(),
-                },
-                &fsl_model_intake::ModelPackageInput::new(),
-                &fsl_replay_spine::spine::DependencyInput::default(),
-                fsl_replay_base::limits::spine_limits::StageLimits::default(),
-                fsl_replay_base::bounds::ReplayLimits::default(),
-            ),
-        )
+        let compiled = compile_test(fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
+                package_name: "numeric-member".to_owned(),
+                path: "numeric-member.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
+        ))
         .expect("the unchanged original numeric member source compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3417,13 +3430,19 @@ mod tests {
         };
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].name(), "kids");
+        let (bounds, storage) = reader_context();
         assert_eq!(
             fields[0].value_type(),
-            &ValueType::collection(CollectionType::new(
-                CollectionKind::Sequence,
-                ValueType::Composite(tree_key),
-                Some(CardinalityBound::new(0, 3).unwrap()),
-            ))
+            &ValueType::collection(
+                CollectionType::new(
+                    CollectionKind::Sequence,
+                    ValueType::Composite(tree_key),
+                    Some(CardinalityBound::new(0, 3).unwrap()),
+                ),
+                &bounds,
+                &storage
+            )
+            .expect("owner-bounded tree collection")
         );
     }
 
@@ -3495,7 +3514,7 @@ mod tests {
         eprintln!(
             "genuine large fixture records={records}; optional={optional}; source_bytes={source_bytes}; token_bound={token_bound}; syntax_nodes={syntax_nodes}"
         );
-        let admitted = compile_admitted(CompileRequest::new(
+        let admitted = compile_test(CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: SourceIdentity::new("test", "deep.native"),
                 package_name: "deep".to_owned(),
@@ -4043,14 +4062,11 @@ mod tests {
                     .expect("deep Option resolves within the type-node search bound");
                 assert_eq!(closure.searched_type_nodes, DEPTH as u64 + 1);
                 assert!(matches!(value_type, ValueType::Option(_)));
-                let copy = value_type.clone();
-                assert_eq!(copy, value_type);
                 let rendered = render_value_type(&value_type, &[], &BTreeMap::new())
                     .expect("deep Option renders");
                 assert_eq!(rendered.matches("exact::ValueType::option(").count(), DEPTH);
                 assert!(rendered.contains("exact::ValueType::Boolean"));
                 assert!(rendered.len() < MAX_GENERATED_SOURCE_BYTES);
-                drop(copy);
                 drop(value_type);
             })
             .expect("small-stack worker starts")
@@ -4442,15 +4458,26 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
 #[test]
 fn deep_matches_shallow() {
     let source = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/deep.native"));
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, __OUTPUT_BYTES___u64);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.deep_compile"),
+    );
     let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
-        fsl_replay_spine::spine::compile::CompileUnit {
-            source: fsl_foundation::SourceIdentity::new("test", "deep.native"),
-            package_name: "deep".to_owned(),
-            path: "deep.native",
-            bytes: source,
-        },
-        [], &fsl_replay_spine::spine::DependencyInput::default(),
-        {
+        fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "deep.native"),
+                package_name: "deep".to_owned(),
+                path: "deep.native",
+                bytes: source,
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
+            {
             let bytes = u64::try_from(source.len()).expect("finite retained source bytes");
             let tokens = bytes.checked_add(1).expect("finite byte-derived token allowance plus EOF");
             let nodes = (__RECORDS___u64).checked_mul(8).and_then(|n| n.checked_add(32))
@@ -4461,8 +4488,10 @@ fn deep_matches_shallow() {
                 .and_then(|limits| limits.with_named("s1.tokens", tokens))
                 .and_then(|limits| limits.with_named("s1.nodes", nodes))
                 .expect("public fixed-fixture intake settings")
-        },
-        fsl_replay_base::bounds::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
+            },
+            fsl_replay_base::bounds::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
+        ),
+        &exec,
     ).expect("same retained source must admit independently");
     assert_eq!(
         EXPECTED_PACKAGE_BYTES,
@@ -4477,12 +4506,6 @@ fn deep_matches_shallow() {
         let deep = environment_test0(Some(context)).expect("deep genuine prepared environment");
         let deep_value = deep.environment.record(key("Chain0"), vec![]).expect("absent optional field");
         let shallow_key = key("Shallow");
-        let shallow = sv::TypeEnvironment::new(vec![sv::CompositeDeclaration::new(
-            shallow_key.clone(), "Shallow", sv::CompositeShape::Record(vec![sv::FieldDeclaration::new(
-                "next", exact::ValueType::Boolean, exact::Presence::Optional,
-            )]),
-        )], core::iter::empty::<sv::ObjectTypeDeclaration>()).expect("shallow environment");
-        let shallow_value = shallow.record(shallow_key.clone(), vec![]).expect("absent optional field");
         let bounds = exact::Bounds::new(exact::ValueLimits {
             integer_bits: u64::MAX, decimal_digits: u64::MAX,
             scale_expansion: u64::MAX, text_input_bytes: u64::MAX,
@@ -4490,6 +4513,12 @@ fn deep_matches_shallow() {
             unit_edges: u64::MAX, value_occurrences: u64::MAX,
         }, exact::Cancel::new());
         let storage = exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX);
+        let shallow = sv::TypeEnvironment::bounded(vec![sv::CompositeDeclaration::new(
+            shallow_key.clone(), "Shallow", sv::CompositeShape::Record(vec![sv::FieldDeclaration::new(
+                "next", exact::ValueType::Boolean, exact::Presence::Optional,
+            )]),
+        )], core::iter::empty::<sv::ObjectTypeDeclaration>(), sv::TypeEnvironmentLimits::default(), &bounds, &storage).expect("shallow environment");
+        let shallow_value = shallow.record(shallow_key.clone(), vec![]).expect("absent optional field");
         let actual = oracle_test0(&deep, &deep_value, &deep_value, &bounds, &storage);
         let expected = shallow.check_equality(
             sv::EqualityOperator::Equal,
@@ -4621,13 +4650,19 @@ fn deep_matches_shallow() {
         assert_eq!(tree_fields.len(), 1);
         assert_eq!(tree_fields[0].name(), "kids");
         assert_eq!(tree_fields[0].presence(), Presence::Required);
+        let (bounds, storage) = reader_context();
         assert_eq!(
             tree_fields[0].value_type(),
-            &ValueType::collection(CollectionType::new(
-                CollectionKind::Sequence,
-                ValueType::Composite(tree_key),
-                Some(CardinalityBound::new(0, 3).unwrap()),
-            ))
+            &ValueType::collection(
+                CollectionType::new(
+                    CollectionKind::Sequence,
+                    ValueType::Composite(tree_key),
+                    Some(CardinalityBound::new(0, 3).unwrap()),
+                ),
+                &bounds,
+                &storage
+            )
+            .expect("owner-bounded tree collection")
         );
     }
 
@@ -4685,9 +4720,11 @@ fn deep_matches_shallow() {
             panic!("List is a record")
         };
         assert_eq!(fields[0].presence(), Presence::Required);
+        let (bounds, storage) = reader_context();
         assert_eq!(
             fields[0].value_type(),
-            &ValueType::option(ValueType::Composite(key))
+            &ValueType::option(ValueType::Composite(key), &bounds, &storage)
+                .expect("owner-bounded option")
         );
     }
 
@@ -4744,11 +4781,8 @@ fn deep_matches_shallow() {
     }
 
     fn interval_of(lower: &str, upper: &str) -> IntegerInterval {
-        IntegerInterval::new(
-            lower.parse().expect("integer"),
-            upper.parse().expect("integer"),
-        )
-        .expect("interval")
+        read_integer_range(&[member("min", lower), member("max", upper)])
+            .expect("checked integer interval")
     }
 
     fn member(name: &str, value: &str) -> CheckedTerm {
@@ -4881,20 +4915,32 @@ fn deep_matches_shallow() {
     }
 
     fn quantity() -> ValueType {
+        let (bounds, storage) = reader_context();
         ValueType::Quantity(
             filament_semantic_value::unit::compound_unit_id(
                 core::iter::empty::<(&exact::NodeKey, &exact::Integer)>(),
                 filament_semantic_value::semantic_node::IDENTITY_LIMITS,
+                &bounds,
+                &storage,
             )
+            .expect("bounded compound unit")
             .expect("the actual owner's empty compound unit is dimensionless"),
         )
     }
 
     fn reference() -> ValueType {
-        ValueType::Reference(exact::EffectiveId::new(
-            None,
-            exact::OriginalDeclarationKey::new("test", "reference"),
-        ))
+        let (bounds, storage) = reader_context();
+        let original = exact::OriginalDeclarationKey::construct(
+            "test".to_owned(),
+            "reference".to_owned(),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded original declaration");
+        ValueType::Reference(
+            exact::EffectiveId::construct(None, original, &bounds, &storage)
+                .expect("bounded effective identity"),
+        )
     }
 
     fn node_id(digit: char) -> CheckedNodeId {
@@ -4995,12 +5041,17 @@ fn deep_matches_shallow() {
                 render_value_type(&value_type, &[], &BTreeMap::new()),
                 expected
             );
+            let (bounds, storage) = reader_context();
+            let nested = ValueType::option(
+                value_type
+                    .checked_copy(&bounds, &storage)
+                    .expect("owner-bounded descriptor copy"),
+                &bounds,
+                &storage,
+            )
+            .expect("owner-bounded option descriptor");
             assert_eq!(
-                render_value_type(
-                    &ValueType::option(value_type.clone()),
-                    &[],
-                    &BTreeMap::new()
-                ),
+                render_value_type(&nested, &[], &BTreeMap::new()),
                 expected,
                 "{family} nested in an option"
             );
@@ -5090,7 +5141,7 @@ fn deep_matches_shallow() {
     ) {
         let requests = [request('1'), request('2')];
         let mut claims = vec![generated_claim('1'), generated_claim('2')];
-        let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
+        let admitted = compile_test(
             fsl_replay_spine::spine::compile::CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "render-boundary.native"),
@@ -5114,9 +5165,16 @@ fn deep_matches_shallow() {
             .next()
             .expect("original metre unit")
             .id();
-        let environment = TypeEnvironment::new([], [])
-            .expect("scalar environment")
-            .with_units(admitted.context().unit_table().clone());
+        let (bounds, storage) = reader_context();
+        let environment = TypeEnvironment::bounded(
+            Vec::new(),
+            Vec::new(),
+            sv::TypeEnvironmentLimits::default(),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded scalar environment")
+        .with_units(admitted.context().unit_table().clone());
         let pending = requests
             .iter()
             .zip(fails)
@@ -5132,17 +5190,27 @@ fn deep_matches_shallow() {
                 } else {
                     ValueType::Integer
                 };
+                let left_type = value_type
+                    .checked_copy(&bounds, &storage)
+                    .expect("left bounded type copy");
+                let right_type = value_type
+                    .checked_copy(&bounds, &storage)
+                    .expect("right bounded type copy");
                 let checked = environment
                     .check_equality(
                         item.operator.to_runtime(),
-                        EqualityOperand::typed(value_type.clone()),
-                        EqualityOperand::typed(value_type.clone()),
+                        EqualityOperand::typed(left_type),
+                        EqualityOperand::typed(right_type),
                         &filament_semantic_value::enumeration::EnumMemberIndex::default(),
+                        &bounds,
+                        &storage,
                     )
                     .expect("the owner admits this equality plan before rendering");
                 let prepared = CheckedItem {
                     checked,
-                    left_source: value_type.clone(),
+                    left_source: value_type
+                        .checked_copy(&bounds, &storage)
+                        .expect("bounded retained type copy"),
                     right_source: value_type,
                     left_target: None,
                     right_target: None,

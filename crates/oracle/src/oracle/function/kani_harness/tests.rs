@@ -542,7 +542,9 @@ fn composite_capability_scan_follows_type_wrappers_and_keeps_scalar_rows() {
         &storage,
     )
     .expect("fixture key");
-    let wrapped = filament_exact::ValueType::option(filament_exact::ValueType::Composite(key));
+    let composite = filament_exact::ValueType::Composite(key);
+    let wrapped = filament_exact::ValueType::option(composite, &bounds, &storage)
+        .expect("a bounded composite option fixture");
     let integer = filament_exact::ValueType::Integer;
     assert!(contains_composite_value_type(&wrapped));
     assert!(!contains_composite_value_type(&integer));

@@ -30,6 +30,20 @@ fn fsl_exec<'a>(bounds: &'a Bounds, storage: &filament_exact::StorageBudget) -> 
     )
 }
 
+fn checked_function_resources() -> super::super::application_support::CheckedFunctionResources {
+    super::super::application_support::CheckedFunctionResources {
+        environment_limits: filament_semantic_value::declaration::TypeEnvironmentLimits::default(),
+        bounds: Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        ),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
+    }
+}
+
 #[trace("FR-018-AC-33", "FR-021-AC-36")]
 #[test]
 fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
@@ -510,7 +524,7 @@ fn checked_owner_path_applies_a_genuine_source_callable() {
                 dependencies: &dependencies,
                 limits: StageLimits::default(),
                 replay_limits: ReplayLimits::default(),
-                body_resources: CheckedFunctionResources::default(),
+                body_resources: checked_function_resources(),
             },
             &package,
             &package,
@@ -556,7 +570,7 @@ fn checked_owner_path_applies_nested_callable_and_propagates_cancel() {
                 dependencies: &dependencies,
                 limits: StageLimits::default(),
                 replay_limits: ReplayLimits::default(),
-                body_resources: CheckedFunctionResources::default(),
+                body_resources: checked_function_resources(),
             },
             &unit,
             &library,
@@ -790,7 +804,7 @@ fn own_and_imported_callers_charge_their_checked_nested_site() {
             dependencies: &dependencies,
             limits: StageLimits::default(),
             replay_limits: ReplayLimits::default(),
-            body_resources: CheckedFunctionResources::default(),
+            body_resources: checked_function_resources(),
         };
         let argument = || vec![Value::Integer(Integer::from(6_u64))];
 
@@ -914,7 +928,7 @@ fn malformed_source_stops_at_acquisition() {
                 dependencies: &dependencies,
                 limits: StageLimits::default(),
                 replay_limits: ReplayLimits::default(),
-                body_resources: CheckedFunctionResources::default(),
+                body_resources: checked_function_resources(),
             },
             &package,
             &package,
@@ -956,7 +970,7 @@ fn genuine_other_unit_identity_stops_before_lookup_or_registration() {
                 dependencies: &dependencies,
                 limits: StageLimits::default(),
                 replay_limits: ReplayLimits::default(),
-                body_resources: CheckedFunctionResources::default(),
+                body_resources: checked_function_resources(),
             },
             &other,
             &package,

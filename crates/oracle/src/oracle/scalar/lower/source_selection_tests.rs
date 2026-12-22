@@ -54,18 +54,26 @@ fn first_reference(node: &CheckedSemanticNodeV2) -> Option<&CheckedNodeId> {
 }
 
 fn admitted_source(source: &str) -> CheckedPackageV2 {
-    let compiled = compile_package(CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "package-items.native"),
-            package_name: "package-items".to_owned(),
-            path: "package-items.native",
-            bytes: source.as_bytes(),
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let (bounds, storage) = test_owner();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.package_items_compile"),
+    );
+    let compiled = compile_package(
+        CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "package-items.native"),
+                package_name: "package-items".to_owned(),
+                path: "package-items.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles genuine scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");

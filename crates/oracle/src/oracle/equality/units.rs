@@ -27,12 +27,12 @@ mod tests {
     use filament_codegen_core::core::fsl_replay::compile_admitted;
     use filament_exact::{Integer, Quantity, Rational, ValueType};
     use filament_semantic_value::declaration::TypeEnvironment;
-    use fsl_foundation::exec::{Exec, StorageOwner};
     use fsl_foundation::SourceIdentity;
+    use fsl_foundation::exec::{Exec, StorageOwner};
     use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
     use fsl_replay_spine::spine::{
-        compile::{CompileRequest, CompileUnit},
         DependencyInput,
+        compile::{CompileRequest, CompileUnit},
     };
     use ix_trace_rs::trace;
 
@@ -69,7 +69,7 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
         )
         .expect("genuine owner quantity declarations compile");
         let context = compiled.context();
-        let original = TypeEnvironment::new([], []).expect("an empty environment");
+        let original = TypeEnvironment::default();
         let m = context
             .units()
             .find(|unit| unit.qualified_name().last().unwrap().as_str() == "m")
@@ -79,9 +79,19 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
             .find(|unit| unit.qualified_name().last().unwrap().as_str() == "km")
             .expect("the declared but unused kilometre unit");
         assert_ne!(m.id(), km.id());
-        assert!(m.converts_to(km));
+        assert!(
+            m.converts_to(km, &bounds, &storage)
+                .expect("bounded conversion")
+        );
         assert!(original.units().get(m.id()).is_none());
-        let metre = Quantity::new(Rational::from_integer(Integer::from(1_i64)), m.id());
+        let one = Rational::from_parts(
+            &Integer::from(1_i64),
+            &Integer::from(1_i64),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded rational");
+        let metre = Quantity::new(one, m.id());
         assert!(original.units().resolve(&metre).is_none());
 
         let (bounds, storage) = crate::core::ir::checked_term::reader_context();
@@ -109,7 +119,16 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
                 .expect("lookup uses the owner's node, not a fabricated unit id");
             assert_eq!(looked_up.id(), unit.id());
             assert_eq!(prepared.units().get(unit.id()), Some(unit.quantity_unit()));
-            let quantity = Quantity::new(Rational::from_integer(Integer::from(1_i64)), unit.id());
+            let quantity = Quantity::new(
+                Rational::from_parts(
+                    &Integer::from(1_i64),
+                    &Integer::from(1_i64),
+                    &bounds,
+                    &storage,
+                )
+                .expect("bounded rational"),
+                unit.id(),
+            );
             let resolved = prepared
                 .units()
                 .resolve(&quantity)
@@ -117,7 +136,7 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
             assert_eq!(resolved.quantity(), &quantity);
             assert_eq!(resolved.unit(), unit.quantity_unit());
             prepared
-                .try_check_type(&ValueType::Quantity(unit.id()))
+                .try_check_type(&ValueType::Quantity(unit.id()), &bounds, &storage)
                 .expect("quantity remains a recognized type");
         }
         let preserved = attach_owner_units(prepared, None, &bounds, &storage)

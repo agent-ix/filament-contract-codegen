@@ -8,8 +8,8 @@ use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult,
 };
-use fsl_replay::{call_site, ClauseName, DependencyInput, Identifier, SourceIdentity};
-use serde_json::{json, Value};
+use fsl_replay::{ClauseName, DependencyInput, Identifier, SourceIdentity, call_site};
+use serde_json::{Value, json};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -371,9 +371,8 @@ impl Twin {
             let original = format!(
                 "post {name} using v on Bank::Account::deposit {{ self.balance >= pre(self.balance) }}"
             );
-            let changed = format!(
-                "post {name} using v on Bank::Account::deposit {{ {condition} }}"
-            );
+            let changed =
+                format!("post {name} using v on Bank::Account::deposit {{ {condition} }}");
             let updated = source.replace(&original, &changed);
             assert_ne!(updated, source, "{name} condition changed");
             source = updated;
@@ -389,15 +388,33 @@ impl Twin {
     }
 
     pub fn emitted_package(&self, clause: &str) -> (CheckedPackageV2, CheckedNodeId) {
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 26);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.clause_admission"),
+        );
+        let packages = fsl_model_intake::package_input([self.domain.as_slice()])
+            .expect("the admission domain is valid");
+        let dependencies = DependencyInput::default();
+        let clocks = fsl_replay::RequestClocks::default();
+        let identifier =
+            Identifier::construct(clause.to_owned(), &bounds, &storage).expect("clause identifier");
         let located = call_site(
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new(AUTHORITY, IDENTITY),
             fsl_replay::CallSiteUnit::new(IDENTITY.to_owned(), IDENTITY, &self.unit),
-            &fsl_model_intake::package_input([self.domain.as_slice()])
-                .expect("the admission domain is valid"),
-            &DependencyInput::default(),
-            &fsl_replay::RequestClocks::default(),
-            &ClauseName(Identifier::new(clause).expect("clause identifier")),
+            fsl_replay::CallSiteInputs {
+                packages: &packages,
+                dependencies: &dependencies,
+                clocks: &clocks,
+            },
+            &ClauseName(identifier),
+            &exec,
         )
         .expect("authored clause is located");
         let mut evidence = CheckedPackageEvidence::new();

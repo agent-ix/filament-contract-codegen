@@ -69,11 +69,21 @@ fn closure<'ctx>(
     Ok(closure)
 }
 
-fn environment(closure: &TypeClosure<'_>) -> TypeEnvironment {
-    let (bounds, storage) = owners();
+fn environment(
+    closure: &TypeClosure<'_>,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> TypeEnvironment {
     match admit_environment(
         None,
-        closure.composites.values().cloned().collect(),
+        closure
+            .composites
+            .values()
+            .map(|item| {
+                item.checked_copy(&bounds, &storage)
+                    .expect("bounded declaration copy")
+            })
+            .collect(),
         &closure.composite_bindings,
         &bounds,
         &storage,
@@ -114,7 +124,7 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
         4,
         "Wrap, Shape, Other and Payload"
     );
-    let environment = environment(&closure);
+    let environment = environment(&closure, &bounds, &storage);
     let payload = declaration(&context, "Payload");
     let record = environment
         .record(
@@ -151,8 +161,9 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
             [ValueType::Composite(payload.key().clone())]
         );
         let CompositeShape::Union(rebuilt) = environment
-            .composite(actual.key().clone())
+            .composite(actual.key())
             .expect("closure")
+            .expect("union declaration")
             .shape()
         else {
             panic!("Union shape retained");
@@ -165,39 +176,45 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
         for (member, values) in members.iter().zip([
             vec![],
             vec![exact::Value::Boolean(true)],
-            vec![record.clone()],
+            vec![
+                record
+                    .checked_copy(&bounds, &storage)
+                    .expect("bounded record copy"),
+            ],
         ]) {
             let value = environment
                 .union(
                     actual.key().clone(),
                     member.variant(),
-                    values.clone(),
+                    values,
                     &bounds,
                     &storage,
                 )
                 .expect("every member constructs");
-            let independent = exact::UnionValue::from_admitted(member.member().clone(), values);
-            assert!(environment
-                .admits(
-                    &ValueType::Composite(actual.key().clone()),
-                    &independent,
-                    &bounds,
-                    &storage
-                )
-                .expect("owner binding admitted"));
-            let operand = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
+            assert!(
+                environment
+                    .admits(
+                        &ValueType::Composite(actual.key().clone()),
+                        &value,
+                        &bounds,
+                        &storage
+                    )
+                    .expect("owner binding admitted")
+            );
+            let operand_left = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
+            let operand_right = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
             let checked = environment
                 .check_equality(
                     sv::EqualityOperator::Equal,
-                    operand.clone(),
-                    operand,
+                    operand_left,
+                    operand_right,
                     &closure.enum_members,
                     &bounds,
                     &storage,
                 )
                 .expect("Union equality");
             assert_eq!(
-                checked.evaluate(&environment, &value, &independent, &bounds, &storage),
+                checked.evaluate(&environment, &value, &value, &bounds, &storage),
                 exact::Outcome::Completed(true)
             );
             nested.push(value);
@@ -207,9 +224,16 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     let other = declaration(&context, "Other");
     assert_ne!(shape.key(), other.key());
     assert_ne!(shape.node(), other.node());
-    assert!(!environment
-        .admits(&ValueType::Composite(other.key().clone()), &nested[0])
-        .expect("membership runs"));
+    assert!(
+        !environment
+            .admits(
+                &ValueType::Composite(other.key().clone()),
+                &nested[0],
+                &bounds,
+                &storage
+            )
+            .expect("membership runs")
+    );
     let wrap = declaration(&context, "Wrap");
     let members = wrap.union_members().expect("Wrap members");
     assert_eq!(
@@ -219,26 +243,80 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
             ValueType::Composite(other.key().clone())
         ]
     );
-    for (member, values) in members.iter().zip([
-        vec![],
-        vec![nested[1].clone()],
-        vec![nested[2].clone(), nested[5].clone()],
-    ]) {
+    for (index, member) in members.iter().enumerate() {
+        let values = match index {
+            0 => vec![],
+            1 => vec![
+                environment
+                    .union(
+                        shape.key().clone(),
+                        shape.union_members().unwrap()[1].variant(),
+                        vec![exact::Value::Boolean(true)],
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("shape flag"),
+            ],
+            _ => vec![
+                environment
+                    .union(
+                        shape.key().clone(),
+                        shape.union_members().unwrap()[2].variant(),
+                        vec![record.checked_copy(&bounds, &storage).expect("record copy")],
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("shape boxed"),
+                environment
+                    .union(
+                        other.key().clone(),
+                        other.union_members().unwrap()[2].variant(),
+                        vec![record.checked_copy(&bounds, &storage).expect("record copy")],
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("other boxed"),
+            ],
+        };
         let value = environment
-            .union(wrap.key().clone(), member.variant(), values)
+            .union(
+                wrap.key().clone(),
+                member.variant(),
+                values,
+                &bounds,
+                &storage,
+            )
             .expect("nested Union payload");
-        assert!(environment
-            .admits(&ValueType::Composite(wrap.key().clone()), &value)
-            .expect("nested membership"));
+        assert!(
+            environment
+                .admits(
+                    &ValueType::Composite(wrap.key().clone()),
+                    &value,
+                    &bounds,
+                    &storage
+                )
+                .expect("nested membership")
+        );
     }
-    let unsealed = TypeEnvironment::new(closure.composites.values().cloned(), [])
-        .expect("unsealed declarations");
+    let unsealed = TypeEnvironment::bounded(
+        closure.composites.values().map(|item| {
+            item.checked_copy(&bounds, &storage)
+                .expect("declaration copy")
+        }),
+        [],
+        Default::default(),
+        &bounds,
+        &storage,
+    )
+    .expect("unsealed declarations");
     assert!(
         unsealed
             .union(
                 shape.key().clone(),
                 shape.union_members().unwrap()[0].variant(),
-                vec![]
+                vec![],
+                &bounds,
+                &storage
             )
             .is_err(),
         "sealing is necessary"
@@ -282,7 +360,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
                 == Some(shape.node())
         })
         .unwrap();
-    let unchanged = environment(&healthy).union_key(shape.key().clone());
+    let unchanged = environment(&healthy, &bounds, &storage).union_key(shape.key().clone());
     for form in ["record", "tuple"] {
         let mut node = original.clone();
         node.semantic_form = form.into();
@@ -323,7 +401,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
             &unknown
         ),
         Err(CompositeEqualityRefusal::UnknownComposite {
-            declaration: unknown_key.to_string()
+            declaration: crate::core::ir::checked_term::KeySpelled(&unknown_key).to_string()
         })
     );
     let mut wrong_kind = original.clone();
@@ -348,7 +426,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
             &wrong_kind
         ),
         Err(CompositeEqualityRefusal::WrongAdmittedKind {
-            declaration: marker.key().to_string()
+            declaration: crate::core::ir::checked_term::KeySpelled(marker.key()).to_string()
         })
     );
     let library = fsl_replay_spine::spine::SuppliedLibrary {
@@ -358,6 +436,11 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         bytes: fixture::UNION_SOURCE.as_bytes().to_vec(),
     };
     let dependencies = fsl_replay_spine::spine::DependencyInput::new([library]).unwrap();
+    let (import_bounds, import_storage) = owners();
+    let import_exec = fsl_foundation::exec::Exec::route_root(
+        &import_bounds,
+        fsl_foundation::exec::StorageOwner::new(import_storage, "test.union_import"),
+    );
     let importer = filament_codegen_core::core::fsl_replay::compile_admitted(
         fsl_replay_spine::spine::compile::CompileRequest::new(
         fsl_replay_spine::spine::compile::CompileUnit {
@@ -374,6 +457,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         Default::default(),
         Default::default(),
         ),
+        &import_exec,
     )
     .expect("distinct authentic importer source");
     let owner = context.package_name();
@@ -384,7 +468,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
             original
         ),
         Err(CompositeEqualityRefusal::ForeignComposite {
-            declaration: shape.node().to_string(),
+            declaration: crate::core::ir::checked_term::KeySpelled(shape.node()).to_string(),
             package_name: owner.as_str().to_owned(),
         })
     );
@@ -398,7 +482,14 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     let (bounds, storage) = owners();
     let failure = admit_environment(
         None,
-        healthy.composites.values().cloned().collect(),
+        healthy
+            .composites
+            .values()
+            .map(|item| {
+                item.checked_copy(&bounds, &storage)
+                    .expect("bounded declaration copy")
+            })
+            .collect(),
         &bindings,
         &bounds,
         &storage,
@@ -413,7 +504,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         ))
     ));
     assert_eq!(
-        environment(&healthy).union_key(shape.key().clone()),
+        environment(&healthy, &bounds, &storage).union_key(shape.key().clone()),
         unchanged,
         "failed item leaves healthy closure unchanged"
     );

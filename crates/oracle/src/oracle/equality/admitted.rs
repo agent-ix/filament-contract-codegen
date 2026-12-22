@@ -259,10 +259,13 @@ mod tests {
                     declaration: KeySpelled(&wrong).to_string(),
                 }
             );
-            let unknown = NodeKey::new(
-                "test/unknown",
+            let (bounds, storage) = crate::core::ir::checked_term::reader_context();
+            let unknown = NodeKey::construct(
+                "test/unknown".to_owned(),
                 vec![filament_exact::PathSegment::Text("missing".to_owned())],
                 0,
+                &bounds,
+                &storage,
             )
             .expect("structural unknown key");
             let cause = context

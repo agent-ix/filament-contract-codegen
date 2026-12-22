@@ -10,11 +10,14 @@ use std::path::Path;
 use std::process::Command;
 
 fn int(text: &str) -> Integer {
-    text.parse().expect("canonical integer")
+    let (bounds, storage) = owners();
+    Integer::parse_canonical(text, &bounds, &storage).expect("canonical fixture integer")
 }
 
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
-    IntegerInterval::new(int(lower), int(upper)).expect("ordered interval")
+    let (bounds, storage) = owners();
+    IntegerInterval::construct(int(lower), int(upper), &bounds, &storage)
+        .expect("ordered bounded interval")
 }
 
 fn key(ordinal: u64) -> NodeKey {
@@ -65,58 +68,117 @@ fn owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
 }
 
 fn quantity(numerator: &str, denominator: &str, unit: UnitId) -> Quantity {
+    let (bounds, storage) = owners();
     Quantity::new(
-        Rational::new(int(numerator), int(denominator)).expect("rational"),
+        Rational::from_parts(&int(numerator), &int(denominator), &bounds, &storage)
+            .expect("bounded rational"),
         unit,
     )
 }
 
+fn variant(case: &str) -> VariantId {
+    let (bounds, storage) = owners();
+    VariantId::construct(key(9), case.to_owned(), &bounds, &storage).expect("bounded enum variant")
+}
+
+fn text_type(minimum: u64, maximum: u64, profile: TextProfile) -> TextType {
+    TextType::new(minimum, maximum, profile).expect("text type")
+}
+
 fn compound() -> UnitId {
-    UnitId::compound(vec![(key(5), int("-2")), (nested_key(), int("3"))])
+    let (bounds, storage) = owners();
+    let left = key(5);
+    let right = nested_key();
+    let left_exponent = int("-2");
+    let right_exponent = int("3");
+    filament_semantic_value::unit::compound_unit_id(
+        [(&left, &left_exponent), (&right, &right_exponent)],
+        filament_semantic_value::semantic_node::IDENTITY_LIMITS,
+        &bounds,
+        &storage,
+    )
+    .expect("bounded compound unit")
+    .expect("valid compound unit")
 }
 
 /// One value per `ValueType` variant (twenty), plus the distinct shapes inside a variant
 /// (carriers, units, bounds) and nested wrappers.
 fn every_variant() -> Vec<ValueType> {
-    let decimal = DecimalType::new(
+    let (bounds, storage) = owners();
+    let decimal = DecimalType::from_bounds(
         int("-100000000000000000000000000000000000000"),
         int("100"),
         0,
         2,
         RoundingMode::NearestEven,
+        &bounds,
+        &storage,
     )
-    .expect("decimal");
-    let rational = RationalDomain::new(interval("-3", "4"), interval("1", "9")).expect("domain");
-    let mut reference = EffectiveId::new(None, OriginalDeclarationKey::new("p", "n"));
-    reference = EffectiveId::new(Some(reference), OriginalDeclarationKey::new("q", "m\t"));
+    .expect("bounded decimal")
+    .expect("well-typed decimal");
+    let rational =
+        RationalDomain::construct(interval("-3", "4"), interval("1", "9"), &bounds, &storage)
+            .expect("bounded rational domain");
+    let original = OriginalDeclarationKey::construct("p".into(), "n".into(), &bounds, &storage)
+        .expect("bounded original declaration");
+    let reference = EffectiveId::construct(None, original, &bounds, &storage)
+        .expect("bounded effective identity");
+    let original = OriginalDeclarationKey::construct("q".into(), "m\t".into(), &bounds, &storage)
+        .expect("bounded original declaration");
+    let reference = EffectiveId::construct(Some(&reference), original, &bounds, &storage)
+        .expect("bounded effective identity");
     vec![
         ValueType::Boolean,
         ValueType::Integer,
         ValueType::Int(interval("-5", "100000000000000000000000000000000000000")),
-        ValueType::Rational(rational.clone()),
-        ValueType::Decimal(decimal.clone()),
+        ValueType::Rational(
+            rational
+                .checked_copy(&bounds, &storage)
+                .expect("bounded rational copy"),
+        ),
+        ValueType::Decimal(
+            decimal
+                .checked_copy(&bounds, &storage)
+                .expect("bounded decimal copy"),
+        ),
         ValueType::Float(FloatType::new(
             IeeeWidth::Binary32,
             RoundingMode::TowardZero,
         )),
         ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
-        ValueType::Quantity(UnitId::declared(key(6))),
+        ValueType::Quantity(UnitId::Declared(key(6))),
         ValueType::Quantity(compound()),
-        ValueType::carried_quantity(CarriedQuantityType::new(
-            UnitId::declared(key(7)),
-            QuantityCarrier::Decimal(decimal),
-        )),
-        ValueType::carried_quantity(CarriedQuantityType::new(
-            compound(),
-            QuantityCarrier::Integer {
-                domain: interval("0", "9"),
-                rounding: RoundingMode::TowardNegative,
-            },
-        )),
-        ValueType::carried_quantity(CarriedQuantityType::new(
-            UnitId::declared(key(8)),
-            QuantityCarrier::Rational(rational),
-        )),
+        ValueType::carried_quantity(
+            CarriedQuantityType::new(
+                compound(),
+                QuantityCarrier::Decimal(
+                    decimal
+                        .checked_copy(&bounds, &storage)
+                        .expect("bounded decimal copy"),
+                ),
+            ),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded carried quantity"),
+        ValueType::carried_quantity(
+            CarriedQuantityType::new(
+                compound(),
+                QuantityCarrier::Integer {
+                    domain: interval("0", "9"),
+                    rounding: RoundingMode::TowardNegative,
+                },
+            ),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded carried quantity"),
+        ValueType::carried_quantity(
+            CarriedQuantityType::new(compound(), QuantityCarrier::Rational(rational)),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded carried quantity"),
         ValueType::Text(TextType::new(0, 16, TextProfile::Nfc).expect("text")),
         ValueType::Text(TextType::new(2, 2, TextProfile::BinaryUtf8).expect("text")),
         ValueType::String,
@@ -124,52 +186,80 @@ fn every_variant() -> Vec<ValueType> {
         ValueType::JsonObject,
         ValueType::Uuid,
         ValueType::Timestamp,
-        ValueType::Enum(EnumShape::new(
-            true,
-            [
-                VariantId::new(key(9), "low").expect("variant"),
-                VariantId::new(key(9), "high").expect("variant"),
-            ],
-        )),
-        ValueType::option(ValueType::Boolean),
+        ValueType::Enum(
+            EnumShape::construct(
+                true,
+                vec![variant("low"), variant("high")],
+                &bounds,
+                &storage,
+            )
+            .expect("bounded enum shape"),
+        ),
+        ValueType::option(ValueType::Boolean, &bounds, &storage).expect("bounded option"),
         ValueType::Composite(nested_key()),
-        ValueType::collection(CollectionType::new(
-            CollectionKind::OrderedSet,
-            ValueType::Integer,
-            Some(CardinalityBound::new(1, 3).expect("bound")),
-        )),
-        ValueType::collection(CollectionType::new(
-            CollectionKind::Bag,
-            ValueType::Boolean,
-            None,
-        )),
+        ValueType::collection(
+            CollectionType::new(
+                CollectionKind::OrderedSet,
+                ValueType::Integer,
+                Some(CardinalityBound::new(1, 3).expect("bound")),
+            ),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded collection"),
+        ValueType::collection(
+            CollectionType::new(CollectionKind::Bag, ValueType::Boolean, None),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded collection"),
         ValueType::map(
             MapType::new(
                 ValueType::String,
-                ValueType::option(ValueType::Integer),
+                ValueType::option(ValueType::Integer, &bounds, &storage).expect("bounded option"),
                 Some(CardinalityBound::at_most(4)),
             )
             .expect("map"),
-        ),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded map"),
         ValueType::bounded_quantity(
             BoundedQuantityType::new(
-                UnitId::declared(key(10)),
-                Some(quantity("-1", "3", UnitId::declared(key(10)))),
+                UnitId::Declared(key(10)),
+                Some(quantity("-1", "3", UnitId::Declared(key(10)))),
                 None,
             )
             .expect("bounded"),
-        ),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded quantity"),
         ValueType::Reference(reference),
         ValueType::Population(Some(7)),
         ValueType::Population(None),
         ValueType::ClockReference,
-        ValueType::option(ValueType::collection(CollectionType::new(
-            CollectionKind::Sequence,
-            ValueType::map(
-                MapType::new(ValueType::Uuid, ValueType::Composite(key(11)), None).expect("map"),
-            ),
-            None,
-        ))),
+        ValueType::option(
+            ValueType::collection(
+                CollectionType::new(
+                    CollectionKind::Sequence,
+                    ValueType::map(
+                        MapType::new(ValueType::Uuid, ValueType::Composite(key(11)), None)
+                            .expect("map"),
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("bounded map"),
+                    None,
+                ),
+                &bounds,
+                &storage,
+            )
+            .expect("bounded collection"),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded option"),
     ]
 }
 
