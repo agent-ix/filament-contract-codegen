@@ -26,6 +26,10 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
+use filament_exact::Quantity;
+use filament_exact::{IllTyped, Integer, Meter, Outcome, ScalarLimits, Text};
+use filament_semantic_value::enumeration::EnumValue;
+use filament_semantic_value::quantity::{IdentifiedUnit, QuantityRefusal, UnitQuantity};
 use generated::{
     binary32_add, binary32_numeric_equal, binary32_subtract, binary64_bit_identical,
     binary64_divide, binary64_multiply, binary64_total_order, decimal_add, decimal_at_most,
@@ -41,10 +45,6 @@ use generated::{
     text_not_equal, OracleStop,
 };
 use ix_trace_rs::trace;
-use filament_exact::Quantity;
-use filament_exact::{IllTyped, Integer, Meter, Outcome, ScalarLimits, Text};
-use filament_semantic_value::enumeration::EnumValue;
-use filament_semantic_value::quantity::{IdentifiedUnit, QuantityRefusal, UnitQuantity};
 
 /// Generated oracles in `ComparisonOperator::ALL` order.
 type Compare<T> = fn(&T, &T, &mut Meter) -> Result<Outcome<bool>, OracleStop>;
@@ -124,7 +124,8 @@ fn integer_add_refuses_a_result_leaving_its_declared_domain() {
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
         work_units: u64::MAX,
-        result_units: u64::MAX, projection_bytes: u64::MAX,
+        result_units: u64::MAX,
+        projection_bytes: u64::MAX,
     });
     let outcome = integer_add(
         &Integer::from(1000_i64),
@@ -1212,8 +1213,14 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
     let cause = admission_refusal(rt::UnitGraph::from_checked_nodes(
         &dimensions(),
         &std::collections::BTreeMap::from([
-            (a.clone(), declaration(length.clone(), Some(b.clone()), one())),
-            (b.clone(), declaration(length.clone(), Some(a.clone()), one())),
+            (
+                a.clone(),
+                declaration(length.clone(), Some(b.clone()), one()),
+            ),
+            (
+                b.clone(),
+                declaration(length.clone(), Some(a.clone()), one()),
+            ),
         ]),
     ));
     assert_eq!(cause, rt::SemanticGraphCause::MissingRoot);
@@ -1222,7 +1229,10 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
         &dimensions(),
         &std::collections::BTreeMap::from([
             (root.clone(), declaration(length.clone(), None, one())),
-            (a.clone(), declaration(length.clone(), Some(b.clone()), one())),
+            (
+                a.clone(),
+                declaration(length.clone(), Some(b.clone()), one()),
+            ),
         ]),
     ));
     assert_eq!(cause, rt::SemanticGraphCause::UnknownTarget);
@@ -1232,7 +1242,10 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
         &std::collections::BTreeMap::from([
             (root.clone(), declaration(time.clone(), None, one())),
             (b.clone(), declaration(length.clone(), None, one())),
-            (a.clone(), declaration(length.clone(), Some(root.clone()), one())),
+            (
+                a.clone(),
+                declaration(length.clone(), Some(root.clone()), one()),
+            ),
         ]),
     ));
     assert_eq!(cause, rt::SemanticGraphCause::CrossDimensionTarget);
@@ -1241,7 +1254,10 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
         &dimensions(),
         &std::collections::BTreeMap::from([
             (root.clone(), declaration(length.clone(), None, one())),
-            (a.clone(), declaration(length.clone(), Some(a.clone()), one())),
+            (
+                a.clone(),
+                declaration(length.clone(), Some(a.clone()), one()),
+            ),
         ]),
     ));
     assert_eq!(cause, rt::SemanticGraphCause::TargetCycle);
@@ -1374,34 +1390,35 @@ fn tc_024_tc193_ieee_oracles_agree() {
 
 #[trace("FR-014-AC-9", "TC-024")]
 #[test]
-fn tc_024_operand_width_mismatch_is_a_typed_stop_before_any_charge() {
-    use filament_exact::{IeeeValue, Meter, ScalarLimits};
-    let mut meter = Meter::new(ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX, projection_bytes: u64::MAX,
-    });
+fn tc_024_operand_width_mismatch_is_a_typed_stop() {
+    use filament_exact::{Bounds, Cancel, IeeeValue, StorageBudget, StorageClass, ValueLimits};
+    let bounds = Bounds::new(
+        ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        Cancel::new(),
+    );
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     let (narrow, wide) = (IeeeValue::binary32(0), IeeeValue::binary64(0));
     assert_eq!(
-        binary32_add(narrow, wide, &mut meter),
+        binary32_add(narrow, wide, &bounds, &storage),
         Err(OracleStop::OperandWidth)
     );
     assert_eq!(
-        binary64_total_order(narrow, wide, &mut meter),
+        binary64_total_order(narrow, wide, &bounds, &storage),
         Err(OracleStop::OperandWidth)
     );
     assert_eq!(
-        narrow_to_binary32(narrow, &mut meter),
+        narrow_to_binary32(narrow, &bounds, &storage),
         Err(OracleStop::OperandWidth)
     );
-    assert!(meter.admitted_charges().is_empty());
 }
 
 #[trace("FR-014-AC-6", "TC-024")]
