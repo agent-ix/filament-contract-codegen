@@ -7,6 +7,8 @@ use super::{
     CompositeEqualityItem, EqualityOperandDescriptor, EqualityOperatorKind, RenderedItem,
     SourceBuilder,
 };
+use filament_exact as exact;
+use filament_exact as exact;
 use ix_trace_rs::trace;
 use std::{fs, process::Command};
 

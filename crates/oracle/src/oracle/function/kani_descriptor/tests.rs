@@ -225,12 +225,14 @@ fn every_variant() -> Vec<ValueType> {
         )
         .expect("bounded map"),
         ValueType::bounded_quantity(
-            BoundedQuantityType::new(
+            BoundedQuantityType::construct(
                 UnitId::Declared(key(10)),
                 Some(quantity("-1", "3", UnitId::Declared(key(10)))),
                 None,
+                &bounds,
+                &storage,
             )
-            .expect("bounded"),
+            .expect("bounded quantity type"),
             &bounds,
             &storage,
         )

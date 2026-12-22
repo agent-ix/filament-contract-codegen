@@ -161,7 +161,7 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
             [ValueType::Composite(payload.key().clone())]
         );
         let CompositeShape::Union(rebuilt) = environment
-            .composite(actual.key())
+            .composite(actual.key(), &bounds, &storage)
             .expect("closure")
             .expect("union declaration")
             .shape()
@@ -326,12 +326,14 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
 fn lookup_closure<'ctx>(
     context: &'ctx fsl_replay_spine::admitted::AdmittedContext,
     node: &CheckedNodeId,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> TypeClosure<'ctx> {
     TypeClosure {
         node_keys: std::sync::Arc::new(
             context
                 .wire_graph()
-                .key(node)
+                .key(node, bounds, storage)
                 .ok()
                 .map(|key| (node.clone(), key))
                 .into_iter()
@@ -367,7 +369,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         assert_eq!(
             admitted::resolve_composite(
                 &context,
-                &mut lookup_closure(&context, &node.node_id),
+                &mut lookup_closure(&context, &node.node_id, &bounds, &storage),
                 &node
             ),
             Err(CompositeEqualityRefusal::CompositeContextMismatch {
@@ -380,7 +382,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     assert!(matches!(
         admitted::resolve_composite(
             &context,
-            &mut lookup_closure(&context, &renamed.node_id),
+            &mut lookup_closure(&context, &renamed.node_id, &bounds, &storage),
             &renamed
         ),
         Err(CompositeEqualityRefusal::CompositeContextMismatch { .. })
@@ -397,7 +399,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     assert_eq!(
         admitted::resolve_composite(
             &context,
-            &mut lookup_closure(&context, &unknown.node_id),
+            &mut lookup_closure(&context, &unknown.node_id, &bounds, &storage),
             &unknown
         ),
         Err(CompositeEqualityRefusal::UnknownComposite {
@@ -422,7 +424,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     assert_eq!(
         admitted::resolve_composite(
             &context,
-            &mut lookup_closure(&context, &wrong_kind.node_id),
+            &mut lookup_closure(&context, &wrong_kind.node_id, &bounds, &storage),
             &wrong_kind
         ),
         Err(CompositeEqualityRefusal::WrongAdmittedKind {
@@ -439,7 +441,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     let (import_bounds, import_storage) = owners();
     let import_exec = fsl_foundation::exec::Exec::route_root(
         &import_bounds,
-        fsl_foundation::exec::StorageOwner::new(import_storage, "test.union_import"),
+        fsl_foundation::exec::StorageOwner::new(import_storage.clone(), "test.union_import"),
     );
     let importer = filament_codegen_core::core::fsl_replay::compile_admitted(
         fsl_replay_spine::spine::compile::CompileRequest::new(
@@ -464,7 +466,12 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     assert_eq!(
         admitted::resolve_composite(
             importer.context(),
-            &mut lookup_closure(importer.context(), &original.node_id),
+            &mut lookup_closure(
+                importer.context(),
+                &original.node_id,
+                &import_bounds,
+                &import_storage
+            ),
             original
         ),
         Err(CompositeEqualityRefusal::ForeignComposite {

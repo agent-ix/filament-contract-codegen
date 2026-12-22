@@ -72,7 +72,9 @@ fn every_operation() -> Vec<ExactScalarOperation> {
             domain: IntegerDomain::Mathematical,
         });
     }
-    all.push(Op::IntegerModulo { domain });
+    all.push(Op::IntegerModulo {
+        domain: IntegerDomain::Mathematical,
+    });
     for operator in [
         RationalOperator::Add,
         RationalOperator::Subtract,

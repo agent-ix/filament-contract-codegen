@@ -5174,7 +5174,13 @@ fn deep_matches_shallow() {
             &storage,
         )
         .expect("bounded scalar environment")
-        .with_units(admitted.context().unit_table().clone());
+        .with_units(
+            admitted
+                .context()
+                .unit_table()
+                .checked_copy(&bounds, &storage)
+                .expect("bounded unit table copy"),
+        );
         let pending = requests
             .iter()
             .zip(fails)

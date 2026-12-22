@@ -64,8 +64,20 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                      domain \"{MODEL}\";\n\
                      object Money {{ amount: Integer; {invariant} }}\n"
             );
-            packages = fsl_model_intake::package_input([model.as_bytes()])
-                .expect("the original model unit compiles");
+            let intake_bounds = Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                Cancel::new(),
+            );
+            let intake_storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                1 << 24,
+            );
+            packages = fsl_model_intake::package_input(
+                [model.as_bytes()],
+                &intake_bounds,
+                &intake_storage,
+            )
+            .expect("the original model unit compiles");
             model_document = Some(
                 serde_json::to_vec(packages.get(MODEL).expect("compiled model").tree())
                     .expect("the owner-produced model document serializes"),

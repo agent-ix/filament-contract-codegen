@@ -398,7 +398,7 @@ impl Twin {
             &bounds,
             fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.clause_admission"),
         );
-        let packages = fsl_model_intake::package_input([self.domain.as_slice()])
+        let packages = fsl_model_intake::package_input([self.domain.as_slice()], &bounds, &storage)
             .expect("the admission domain is valid");
         let dependencies = DependencyInput::default();
         let clocks = fsl_replay::RequestClocks::default();
