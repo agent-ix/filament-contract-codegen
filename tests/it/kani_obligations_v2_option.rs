@@ -1610,10 +1610,10 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
 
 // ---- kani lane (FR-054-AC-21) ----------------------------------------------------------------
 
-/// Execute a direct General/Exact oracle call in a compiled scratch crate.
+/// Execute a direct General/Exact oracle call with request-owned bounds and storage.
 pub(super) fn direct_oracle_result(label: &str, source: &str, call: &str) -> String {
     let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let bounds = rt::Bounds::new(rt::ValueLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }}, rt::Cancel::new());\n        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
     );
     let scratch = ScratchCrate::new(label, &format!("{source}{test}"), None);
     let (success, output) = scratch.host_test("stop_probe::stop_at");
@@ -1641,8 +1641,12 @@ fn direct_value_step(source: &str) -> String {
 fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_mutant() {
     let source = direct_oracle_source(&option_twin(GUARDED));
     let step = direct_value_step(&source);
-    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &mut meter)");
-    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &mut meter)");
+    let absent = format!(
+        "{step}(false, &nx::NativeInteger::new(0_i128), true, &bounds, &storage)"
+    );
+    let present = format!(
+        "{step}(true, &nx::NativeInteger::new(7_i128), true, &bounds, &storage)"
+    );
     assert_eq!(
         direct_oracle_result("ir1669-ac5-direct-absent", &source, &absent),
         "Err(Undefined)"
@@ -1666,7 +1670,7 @@ fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_m
 #[test]
 fn tc_068_direct_oracle_guarded_read_skips_absent_payload_and_eager_mutant_stops() {
     let source = direct_oracle_source(&option_twin(GUARDED));
-    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &mut meter)";
+    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &bounds, &storage)";
     assert_eq!(
         direct_oracle_result("ir1669-ac6-direct-guarded", &source, absent),
         "Ok(true)",
