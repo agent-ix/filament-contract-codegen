@@ -19,6 +19,29 @@ use std::{
     process::Command,
 };
 
+fn derive_bounded_scalar_items(
+    package: &filament_contract_model::CheckedPackageV2,
+    nodes: &[filament_contract_model::CheckedNodeId],
+) -> (
+    filament_exact::Bounds,
+    filament_exact::StorageBudget,
+    Vec<filament_contract_codegen::ExactScalarItem>,
+) {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let items =
+        filament_contract_codegen::derive_exact_scalar_items(package, nodes, &bounds, &storage)
+            .expect("checked scalar graph derives its requested items")
+            .into_iter()
+            .map(|item| item.expect("admitted scalar item derives"))
+            .collect();
+    (bounds, storage, items)
+}
+
 /// Development dependencies the agreement support modules use beyond the
 /// Contract Runtime the generated crate already depends on. Matching
 /// constraints from this repository's manifest use its seeded dependency
@@ -646,18 +669,15 @@ fn tc_024_generated_scalar_crate_agrees_with_direct_runtime() {
 #[trace("FR-014-AC-61", "TC-024")]
 #[test]
 fn admitted_compound_conversion_oracles_agree_with_runtime() {
-    use filament_contract_codegen::{derive_exact_scalar_items, generate_exact_scalar_oracles};
+    use filament_contract_codegen::generate_exact_scalar_oracles;
 
     let (package, ids) =
         super::exact_scalar_generation::package::compound_quantity_package().admit_resolved();
     let codes = [9902, 9904, 9905, 9906, 9907];
     let nodes =
         codes.map(|code| ids.resolve(&super::exact_scalar_generation::package::code_id(code)));
-    let items = derive_exact_scalar_items(&package, &nodes)
-        .into_iter()
-        .map(|item| item.expect("admitted compound conversion derives"))
-        .collect::<Vec<_>>();
-    let oracles = generate_exact_scalar_oracles(&package, &items)
+    let (bounds, storage, items) = derive_bounded_scalar_items(&package, &nodes);
+    let oracles = generate_exact_scalar_oracles(&package, &items, &bounds, &storage)
         .expect("admitted compound conversions generate");
     let aliases = nodes
         .iter()
@@ -822,7 +842,7 @@ fn tc_024_v2_boolean_and_equality_oracles_agree_with_direct_runtime() {
 #[trace("TC-024", "FR-014-AC-65")]
 #[test]
 fn carried_quantity_vectors_compile_and_agree_with_owner() {
-    use filament_contract_codegen::{derive_exact_scalar_items, generate_exact_scalar_oracles};
+    use filament_contract_codegen::generate_exact_scalar_oracles;
     let root =
         PathBuf::from(std::env::var_os("FSPEC_DIR").expect("FSPEC_DIR points at published FSpec"));
     let vectors: serde_json::Value = serde_json::from_slice(
@@ -845,12 +865,9 @@ fn carried_quantity_vectors_compile_and_agree_with_owner() {
             )
             .admit_resolved();
             let node = ids.resolve(&super::exact_scalar_generation::package::code_id(code));
-            let items = derive_exact_scalar_items(&package, &[node])
-                .into_iter()
-                .map(|item| item.expect("carried conversion derives"))
-                .collect::<Vec<_>>();
-            let oracles =
-                generate_exact_scalar_oracles(&package, &items).expect("carried generation");
+            let (bounds, storage, items) = derive_bounded_scalar_items(&package, &[node]);
+            let oracles = generate_exact_scalar_oracles(&package, &items, &bounds, &storage)
+                .expect("carried generation");
             let filament_contract_codegen::ClaimDisposition::Generated(generated) =
                 &oracles.claim_map.items[0].result
             else {
@@ -919,7 +936,7 @@ fn carried_quantity_vectors_compile_and_agree_with_owner() {
             else {
                 panic!("carried descriptor expected");
             };
-            assert_eq!(unit, member_target("unit"));
+            assert_eq!(unit.to_owned(), member_target("unit").to_owned());
             let names = names_file(
                 filament_contract_codegen::EXACT_SCALAR_CRATE_NAME,
                 &[(generated.symbol.clone(), "convert".to_owned())],
