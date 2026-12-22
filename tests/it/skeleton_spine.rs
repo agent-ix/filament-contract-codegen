@@ -768,17 +768,17 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
     let base = request_of(&package, ReplaySource::Input(Vec::new()));
     assert_eq!(base.dependencies.len(), 2);
 
-    let mut missing = base.clone();
+    let mut missing = request_of(&package, ReplaySource::Input(Vec::new()));
     missing.dependencies.pop();
-    let mut extra = base.clone();
+    let mut extra = request_of(&package, ReplaySource::Input(Vec::new()));
     extra.dependencies.push(fsl_replay::DependencyEntryWire {
         refinement_internals: None,
         identity: "test/other".to_owned(),
         sources: vec![(AUTHORITY.to_owned(), "lib-other".to_owned())],
     });
-    let mut reordered = base.clone();
+    let mut reordered = request_of(&package, ReplaySource::Input(Vec::new()));
     reordered.dependencies.swap(0, 1);
-    let mut changed = base.clone();
+    let mut changed = request_of(&package, ReplaySource::Input(Vec::new()));
     changed.dependencies[1].sources[0].1 = "lib-units-other".to_owned();
     changed.byte_provision.push((
         AUTHORITY.to_owned(),
@@ -786,7 +786,7 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
         units_library(BIG).bytes,
     ));
 
-    let mut changed_internals = base.clone();
+    let mut changed_internals = request_of(&package, ReplaySource::Input(Vec::new()));
     changed_internals.dependencies[1].refinement_internals = Some(Vec::new());
     for (case, wire, position) in [
         ("internal-step rows", changed_internals, 1),
