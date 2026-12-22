@@ -99,7 +99,7 @@ pub fn colors(
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let declaration = EnumDeclaration::new(
         graph
-            .key(&declared.node_id)
+            .key(&declared.node_id, &bounds, &storage)
             .expect("producer's original model declaration key"),
         false,
         witnesses.keys().cloned().collect(),
@@ -127,7 +127,7 @@ pub fn colors(
                 .member(
                     &case,
                     graph
-                        .key(&witness.member)
+                        .key(&witness.member, &bounds, &storage)
                         .expect("producer's selected member key"),
                     &bounds,
                     &storage,
