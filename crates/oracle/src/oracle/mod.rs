@@ -61,13 +61,6 @@ pub fn direct_unsupported_form<Body>(
 /// same fields, and converts through `From`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoweringFailure {
-    /// The lowering work ceiling was reached.
-    WorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
-    },
     /// The package's byte ceiling was exceeded.
     ByteLimitExceeded {
         /// The ceiling the package was read under.
@@ -86,9 +79,8 @@ pub enum LoweringFailure {
     },
 }
 
-/// The one place a `failed` lowering record's `limit_kind` is read (FR-014-AC-42): `work` is
-/// work exhaustion, `bytes` is the byte ceiling, and every other kind is unrecognised and keeps
-/// its own name. The match names every kind, so a kind Contract IR adds fails to compile here
+/// The one place a `failed` lowering record's `limit_kind` is read: `bytes` is the byte ceiling,
+/// and every other kind is unrecognised and keeps its own name. The match names every kind, so a kind Contract IR adds fails to compile here
 /// instead of reading as work exhaustion.
 ///
 /// Returns `None` for a record that is not a `failed` one.
@@ -109,7 +101,6 @@ pub fn classify_lowering_failure(record: &CompleteLoweringRecordV2) -> Option<Lo
         consumed,
     };
     Some(match limit_kind {
-        CheckedPackageLimit::Work => LoweringFailure::WorkExhausted { limit, consumed },
         CheckedPackageLimit::Bytes => LoweringFailure::ByteLimitExceeded { limit, consumed },
         CheckedPackageLimit::Nodes => unrecognised("nodes"),
         CheckedPackageLimit::Edges => unrecognised("edges"),
@@ -125,12 +116,12 @@ pub fn classify_lowering_failure(record: &CompleteLoweringRecordV2) -> Option<Lo
 pub mod failed_records {
     use filament_contract_model::{CheckedNodeId, CheckedPackageLimit, CompleteLoweringRecordV2};
 
-    /// The snake_case name FR-014 gives a limit kind that is neither `work` nor `bytes`, and
-    /// `None` for those two. The match names every kind with no wildcard arm, so a kind Contract
+    /// The snake_case name FR-014 gives a limit kind that is not `bytes`, and
+    /// `None` for that one. The match names every kind with no wildcard arm, so a kind Contract
     /// IR adds fails to compile here until it is classed.
     fn unrecognised_name(limit: CheckedPackageLimit) -> Option<&'static str> {
         match limit {
-            CheckedPackageLimit::Work | CheckedPackageLimit::Bytes => None,
+            CheckedPackageLimit::Bytes => None,
             CheckedPackageLimit::Nodes => Some("nodes"),
             CheckedPackageLimit::Edges => Some("edges"),
             CheckedPackageLimit::Occurrences => Some("occurrences"),
@@ -138,11 +129,10 @@ pub mod failed_records {
         }
     }
 
-    /// The limit kinds that are neither `work` nor `bytes`, each with the snake_case name
+    /// The limit kinds that are not `bytes`, each with the snake_case name
     /// FR-014 gives it, derived from every `CheckedPackageLimit` through [`unrecognised_name`].
     pub fn unrecognised_kinds() -> Vec<(CheckedPackageLimit, &'static str)> {
         [
-            CheckedPackageLimit::Work,
             CheckedPackageLimit::Bytes,
             CheckedPackageLimit::Nodes,
             CheckedPackageLimit::Edges,
@@ -181,19 +171,12 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
-    /// The classifier gives `work` its own outcome, `bytes` its own, and every other kind the
-    /// unrecognised outcome under its snake_case name, with the record's `limit` and `consumed`
+    /// The classifier gives `bytes` its own outcome, and every other kind the unrecognised outcome
+    /// under its snake_case name, with the record's `limit` and `consumed`
     /// unchanged; a record that did not fail is none of them.
     #[trace("FR-014-AC-41", "TC-024")]
     #[test]
     fn tc_024_the_classifier_reads_each_limit_kind_once() {
-        assert_eq!(
-            classify_lowering_failure(&failed_record(CheckedPackageLimit::Work, 5, 6)),
-            Some(LoweringFailure::WorkExhausted {
-                limit: 5,
-                consumed: 6
-            })
-        );
         assert_eq!(
             classify_lowering_failure(&failed_record(CheckedPackageLimit::Bytes, 7, 8)),
             Some(LoweringFailure::ByteLimitExceeded {

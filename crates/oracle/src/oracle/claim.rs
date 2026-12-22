@@ -72,6 +72,8 @@ pub struct ClaimMap<C> {
 /// result in doubt, not just the one that surfaced it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OracleGenerationError {
+    /// The caller-owned bounds stopped Contract IR lowering.
+    Stopped(filament_exact::Stop),
     /// The supplied owner context belongs to a different original checked package.
     ContextPackageMismatch {
         /// Original checked-package name retained by Contract IR.

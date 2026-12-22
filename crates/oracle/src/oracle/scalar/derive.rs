@@ -311,9 +311,15 @@ pub(super) fn family_of_identity(identity: &str) -> Option<Family> {
 pub(super) fn derive_exact_scalar_items(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    let lowering = package.lower(node_ids, &scalar_profile());
-    derive_exact_scalar_items_from_records(package, node_ids, &lowering.records)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<Result<ExactScalarItem, ExactScalarRefusal>>, filament_exact::Stop> {
+    let lowering = package.lower(node_ids, &scalar_profile(), bounds, storage)?;
+    Ok(derive_exact_scalar_items_from_records(
+        package,
+        node_ids,
+        &lowering.records,
+    ))
 }
 
 /// Classify each item under its original one-key lowering semantics while
@@ -321,9 +327,14 @@ pub(super) fn derive_exact_scalar_items(
 pub fn derive_exact_scalar_items_independent(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    let records = package.lower_independent_records(node_ids, &scalar_profile());
-    derive_exact_scalar_items_from_records(package, node_ids, &records)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<Result<ExactScalarItem, ExactScalarRefusal>>, filament_exact::Stop> {
+    let records =
+        package.lower_independent_records(node_ids, &scalar_profile(), bounds, storage)?;
+    Ok(derive_exact_scalar_items_from_records(
+        package, node_ids, &records,
+    ))
 }
 
 fn derive_exact_scalar_items_from_records(

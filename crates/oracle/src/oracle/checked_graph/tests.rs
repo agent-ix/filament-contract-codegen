@@ -239,7 +239,14 @@ fn published_source_associations_survive_lowering() {
             ));
             assert_eq!(source_graph.term(&node.node_id), source.term(&node.node_id));
         }
-        let lowered = source.lower(&roots(&source), &routed_contract_lowering_profile());
+        let lowered = source
+            .lower(
+                &roots(&source),
+                &routed_contract_lowering_profile(),
+                &bounds,
+                &storage,
+            )
+            .expect("caller bounds admit published fixture");
         let producer = lowered.package.wire().expect("producer's admitted package");
         assert_associations(&source, producer);
     }
@@ -254,7 +261,15 @@ fn reversed_and_duplicate_requests_keep_keyed_node_and_term_associations() {
         requested.len() > 1,
         "reversal must exercise multiple genuine roots"
     );
-    let baseline = source.lower(&requested, &routed_contract_lowering_profile());
+    let (bounds, storage) = test_owner();
+    let baseline = source
+        .lower(
+            &requested,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("caller bounds admit published fixture");
     let baseline_package = baseline.package.wire().expect("baseline package");
     assert_associations(&source, baseline_package);
     let mut reversed = requested.clone();
@@ -262,7 +277,14 @@ fn reversed_and_duplicate_requests_keep_keyed_node_and_term_associations() {
     let mut duplicated = reversed.clone();
     duplicated.extend(requested.iter().cloned());
     for reordered in [reversed, duplicated] {
-        let lowered = source.lower(&reordered, &routed_contract_lowering_profile());
+        let lowered = source
+            .lower(
+                &reordered,
+                &routed_contract_lowering_profile(),
+                &bounds,
+                &storage,
+            )
+            .expect("caller bounds admit reordered fixture");
         let reader = read_lowered(
             lowered
                 .package
@@ -294,8 +316,23 @@ fn reversed_and_duplicate_requests_keep_keyed_node_and_term_associations() {
 fn genuine_other_owner_and_unrepresented_source_keys_do_not_cross_package_authority() {
     let source_a = published_package("positive-two-owners-a.json");
     let source_b = published_package("positive-two-owners-b.json");
-    let lowered_a = source_a.lower(&roots(&source_a), &routed_contract_lowering_profile());
-    let lowered_b = source_b.lower(&roots(&source_b), &routed_contract_lowering_profile());
+    let (bounds, storage) = test_owner();
+    let lowered_a = source_a
+        .lower(
+            &roots(&source_a),
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("caller bounds admit owner A fixture");
+    let lowered_b = source_b
+        .lower(
+            &roots(&source_b),
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("caller bounds admit owner B fixture");
     let read_a = read_lowered(
         lowered_a.package.canonical_bytes().expect("owner A bytes"),
         &source_a,
@@ -350,10 +387,15 @@ fn genuine_other_owner_and_unrepresented_source_keys_do_not_cross_package_author
             )
         })
         .expect("published owner A has an arithmetic value root");
-    let subset = source_a.lower(
-        std::slice::from_ref(&value.node_id),
-        &routed_contract_lowering_profile(),
-    );
+    let (bounds, storage) = test_owner();
+    let subset = source_a
+        .lower(
+            std::slice::from_ref(&value.node_id),
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("caller bounds admit subset");
     let subset_reader = read_lowered(
         subset.package.canonical_bytes().expect("subset bytes"),
         &source_a,

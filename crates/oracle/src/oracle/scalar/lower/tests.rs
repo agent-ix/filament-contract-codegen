@@ -435,23 +435,12 @@ fn tc_024_invalid_and_incomplete_bodies_are_typed_refusals() {
     );
 }
 
-/// A `failed` record is refused by its limit kind through the one shared classifier: `work`
-/// as `LoweringWorkExhausted`, `bytes` as `LoweringByteLimitExceeded` with the record's own
-/// `limit` and `consumed` (the per-node case Contract IR's FR-038-AC-95 defines and CG's
-/// public API cannot reach), and every other kind as `LoweringLimitUnrecognised` under its
-/// snake_case name, never as work exhaustion and without a panic.
+/// A failed byte record retains its named size refusal and unknown kinds remain typed.
 #[trace("FR-014-AC-40", "FR-014-AC-41", "TC-024")]
 #[test]
-fn tc_024_a_failed_record_is_refused_by_its_limit_kind() {
+fn tc_024_a_failed_record_keeps_its_byte_or_unknown_limit_cause() {
     use crate::oracle::failed_records::{failed_record, unrecognised_kinds};
 
-    assert_eq!(
-        lowered(&failed_record(CheckedPackageLimit::Work, 65_536, 65_537)).err(),
-        Some(ExactScalarRefusal::LoweringWorkExhausted {
-            limit: 65_536,
-            consumed: 65_537
-        })
-    );
     assert_eq!(
         lowered(&failed_record(CheckedPackageLimit::Bytes, 1_000, 1_001)).err(),
         Some(ExactScalarRefusal::LoweringByteLimitExceeded {

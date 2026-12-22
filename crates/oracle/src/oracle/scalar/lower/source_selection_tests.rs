@@ -183,7 +183,15 @@ fn admitted_case(
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+    let (bounds, storage) = test_owner();
+    let lowered = checked
+        .lower(
+            &roots,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("caller bounds admit these selected roots");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -228,7 +236,10 @@ fn ir_1299_selected_scalar_key_uses_the_admitted_occurrence_frame() {
         .collect::<Vec<_>>();
     let mut profile = routed_contract_lowering_profile();
     profile.supported_tags.remove(&CheckedNodeTag::Function);
-    let lowered = checked.lower(&roots, &profile);
+    let (bounds, storage) = test_owner();
+    let lowered = checked
+        .lower(&roots, &profile, &bounds, &storage)
+        .expect("caller bounds admit selected siblings");
     let admitted = match ContractPackageWireV1::read(
         lowered
             .package

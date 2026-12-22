@@ -58,7 +58,7 @@ mod exact_scalar_fixture;
 
 #[cfg(test)]
 mod scalar_cache_tests {
-    use super::{CapabilityLookups, KaniFormFamily, exact_scalar_fixture};
+    use super::{exact_scalar_fixture, CapabilityLookups, KaniFormFamily};
     use ix_trace_rs::trace;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,7 +67,7 @@ mod scalar_cache_tests {
     #[test]
     fn two_scalar_families_share_one_package_walk_without_swapping_identity() {
         use exact_scalar_fixture::{
-            DERIVE_BOOLEAN_AND, DERIVE_INTEGER_GT, code_id, derivation_package,
+            code_id, derivation_package, DERIVE_BOOLEAN_AND, DERIVE_INTEGER_GT,
         };
 
         let (package, ids) = derivation_package().admit_resolved();
@@ -90,9 +90,13 @@ mod scalar_cache_tests {
                 scalar_families: BTreeMap::new(),
                 functions: BTreeMap::new(),
             };
+            let (bounds, storage) = scalar_owner();
             let _ = crate::oracle::scalar::derive::take_scalar_derive_graph_visits();
             for (node_id, expected) in order {
-                assert_eq!(lookups.scalar_family(&package, node_id), Some(expected));
+                assert_eq!(
+                    lookups.scalar_family(&package, node_id, &bounds, &storage),
+                    Ok(Some(expected))
+                );
             }
             assert_eq!(
                 crate::oracle::scalar::derive::take_scalar_derive_graph_visits(),
@@ -101,6 +105,17 @@ mod scalar_cache_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+fn scalar_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
 }
 
 struct CapabilityLookups<'a> {
@@ -154,22 +169,33 @@ impl<'a> CapabilityLookups<'a> {
         &mut self,
         package: &filament_contract_model::CheckedPackageV2,
         node_id: &CheckedNodeId,
-    ) -> Option<KaniFormFamily> {
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<KaniFormFamily>, Stop> {
         let package_key = std::ptr::from_ref(package);
-        let families = self.scalar_families.entry(package_key).or_insert_with(|| {
+        if !self.scalar_families.contains_key(&package_key) {
             let node_ids = self
                 .scalar_targets
                 .get(&package_key)
                 .into_iter()
                 .flat_map(|targets| targets.iter().cloned())
                 .collect::<Vec<_>>();
-            crate::oracle::scalar::derive::derive_exact_scalar_items_independent(package, &node_ids)
+            let derived = crate::oracle::scalar::derive::derive_exact_scalar_items_independent(
+                package, &node_ids, bounds, storage,
+            )?;
+            let families = derived
                 .into_iter()
                 .zip(node_ids)
                 .map(|(result, id)| (id, result.ok().map(scalar_family_from_item)))
-                .collect()
-        });
-        families.get(node_id).copied().flatten()
+                .collect();
+            self.scalar_families.insert(package_key, families);
+        }
+        Ok(self
+            .scalar_families
+            .get(&package_key)
+            .and_then(|families| families.get(node_id))
+            .copied()
+            .flatten())
     }
 
     fn checked_node(
@@ -368,14 +394,16 @@ fn checked_node_family<'a>(
     package: &'a filament_contract_model::CheckedPackageV2,
     node_id: &CheckedNodeId,
     lookups: &mut CapabilityLookups<'a>,
-) -> KaniFormFamily {
-    if let Some(family) = lookups.scalar_family(package, node_id) {
-        return family;
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<KaniFormFamily, Stop> {
+    if let Some(family) = lookups.scalar_family(package, node_id, bounds, storage)? {
+        return Ok(family);
     }
     let identity = lookups
         .checked_node(package, node_id)
         .and_then(|_| checked_operation_identity(package, node_id));
-    match identity {
+    Ok(match identity {
         Some(
             "filament.op.boolean.and"
             | "filament.op.boolean.or"
@@ -395,7 +423,7 @@ fn checked_node_family<'a>(
         ) => KaniFormFamily::BoundedCollection,
         Some("filament.op.graph.reachability") => KaniFormFamily::BoundedGraph,
         _ => KaniFormFamily::OutsideSet,
-    }
+    })
 }
 
 fn checked_function_call_matches(
@@ -488,8 +516,13 @@ fn resolve_checked_reference<'a>(
 }
 
 impl KaniForm {
-    fn identity<'a>(&'a self, lookups: &mut CapabilityLookups<'a>) -> KaniFormIdentity {
-        match self {
+    fn identity<'a>(
+        &'a self,
+        lookups: &mut CapabilityLookups<'a>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<KaniFormIdentity, Stop> {
+        Ok(match self {
             Self::V2ScalarClaim {
                 package, node_id, ..
             } => {
@@ -503,7 +536,8 @@ impl KaniForm {
                         &*node.node_tag == "state" && &*node.semantic_form == "state_clause"
                     })
                     .and_then(|_| checked_state_clause_role(package, node_id));
-                let identity_family = checked_node_family(package, node_id, lookups);
+                let identity_family =
+                    checked_node_family(package, node_id, lookups, bounds, storage)?;
                 KaniFormIdentity {
                     family: if state_clause_role.is_some() {
                         KaniFormFamily::StateFrame
@@ -570,7 +604,7 @@ impl KaniForm {
                 role: None,
                 state_frame_role: None,
             },
-        }
+        })
     }
 
     #[implements("FR-019-AC-55")]
@@ -586,7 +620,14 @@ impl KaniForm {
         if let Some((_, _, request_index)) = admitted {
             PACKAGE_CLASSIFIER_INDICES.with(|indices| indices.borrow_mut().push(request_index));
         }
-        let identity = self.identity(lookups);
+        let identity = match self.identity(lookups, context.bounds(), context.storage()) {
+            Ok(identity) => identity,
+            Err(stop) => {
+                return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                    EnvelopeRefusal::ScalarPreflightStopped { stop },
+                ));
+            }
+        };
         match self {
             Self::V2ScalarClaim {
                 package,
@@ -817,9 +858,20 @@ impl KaniForm {
                         backend: backend.identity().to_owned(),
                     }));
                 };
-                if lookups.scalar_family(package, node_id).is_some()
-                    || &*node.semantic_form == "state_clause"
-                {
+                let scalar = match lookups.scalar_family(
+                    package,
+                    node_id,
+                    context.bounds(),
+                    context.storage(),
+                ) {
+                    Ok(scalar) => scalar,
+                    Err(stop) => {
+                        return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ));
+                    }
+                };
+                if scalar.is_some() || &*node.semantic_form == "state_clause" {
                     Err(Box::new(Cause::KaniFormInvalid {
                         form: identity,
                         refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
@@ -891,6 +943,12 @@ pub struct BackendProviderEnvelope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "code", content = "cause")]
 pub enum EnvelopeRefusal {
+    /// Scalar form derivation stopped under the caller's bounds or cancellation.
+    ScalarPreflightStopped {
+        /// The owner-issued stop record.
+        #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
+        stop: Stop,
+    },
     /// The original caller budget or cancellation stopped value-clause preflight.
     ValueClausePreflightStopped {
         /// The owner's stop: a limit, storage refusal or cancellation.

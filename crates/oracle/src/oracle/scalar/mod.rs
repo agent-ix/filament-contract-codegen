@@ -119,9 +119,6 @@ impl ClaimDerivationRefusal {
 /// The operation identity of a quantity conversion.
 pub const QUANTITY_CONVERT_IDENTITY: &str = "filament.op.quantity.convert";
 
-/// Work budget for lowering one requested scalar node and its closure.
-pub const SCALAR_LOWERING_WORK_LIMIT: u64 = 65_536;
-
 /// Name of the generated crate.
 pub const EXACT_SCALAR_CRATE_NAME: &str = "filament-exact-scalar-oracles";
 
@@ -638,14 +635,6 @@ pub enum ExactScalarRefusal {
         /// The stopped node.
         body_node_id: CheckedNodeId,
     },
-    /// Lowering exceeded [`SCALAR_LOWERING_WORK_LIMIT`]; the refusal of the work ceiling and of
-    /// nothing else.
-    LoweringWorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
-    },
     /// The package's byte ceiling failed the lowering (Contract IR FR-038-AC-95).
     LoweringByteLimitExceeded {
         /// The ceiling the package was read under.
@@ -884,16 +873,20 @@ impl ExactScalarPlan {
 pub fn derive_exact_scalar_items(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    derive::derive_exact_scalar_items(package, node_ids)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<Result<ExactScalarItem, ExactScalarRefusal>>, filament_exact::Stop> {
+    derive::derive_exact_scalar_items(package, node_ids, bounds, storage)
 }
 
 /// Build the complete checked scalar plan without publishing generated artifacts.
 pub fn plan_exact_scalar_oracles(
     package: &CheckedPackageV2,
     items: &[ExactScalarItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarPlan, OracleGenerationError> {
-    lower::plan_exact_scalar_oracles(package, items)
+    lower::plan_exact_scalar_oracles(package, items, bounds, storage)
 }
 
 /// Render an already checked scalar plan into oracle artifacts.
@@ -913,8 +906,10 @@ pub fn render_exact_scalar_plan(
 pub fn generate_exact_scalar_oracles(
     package: &CheckedPackageV2,
     items: &[ExactScalarItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarOracles, OracleGenerationError> {
-    render_exact_scalar_plan(plan_exact_scalar_oracles(package, items)?)
+    render_exact_scalar_plan(plan_exact_scalar_oracles(package, items, bounds, storage)?)
 }
 
 /// A whole-call failure before admitted scalar claims can be published.

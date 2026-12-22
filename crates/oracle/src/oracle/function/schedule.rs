@@ -256,15 +256,10 @@ impl Schedule {
 /// Typed refusal before any schedule is published.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum ScheduleRefusal {
+    /// Contract IR lowering stopped under the caller-owned execution bounds.
+    Stopped(filament_exact::Stop),
     /// The caller selected `u64::MAX`, whose first denied visit cannot be represented.
     InvalidVisitLimit,
-    /// Contract IR refused one Scalar/Equality body under a lowering ceiling.
-    LoweringWorkExhausted {
-        /// Contract IR work ceiling.
-        limit: u64,
-        /// First denied work count.
-        consumed: u64,
-    },
     /// Contract IR refused one Scalar/Equality body under its source-byte ceiling.
     LoweringByteLimitExceeded {
         /// Contract IR source-byte ceiling.

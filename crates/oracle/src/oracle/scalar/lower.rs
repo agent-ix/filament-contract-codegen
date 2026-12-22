@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     ExactScalarClaim, ExactScalarItem, ExactScalarPlan, PendingOraclePlan,
-    SCALAR_LOWERING_SUPPORTED_TAGS, SCALAR_LOWERING_WORK_LIMIT,
+    SCALAR_LOWERING_SUPPORTED_TAGS,
 };
 use crate::core::contract_package::{
     ContractDriverResultSelection, ContractRequestPosition, PackageItem, PackageItems,
@@ -275,9 +275,6 @@ pub(super) fn lowered(
 impl From<LoweringFailure> for ExactScalarRefusal {
     fn from(failure: LoweringFailure) -> Self {
         match failure {
-            LoweringFailure::WorkExhausted { limit, consumed } => {
-                Self::LoweringWorkExhausted { limit, consumed }
-            }
             LoweringFailure::ByteLimitExceeded { limit, consumed } => {
                 Self::LoweringByteLimitExceeded { limit, consumed }
             }
@@ -2935,6 +2932,8 @@ pub(super) fn plan_contract_scalar_oracles(
 pub(super) fn plan_exact_scalar_oracles(
     package: &CheckedPackageV2,
     items: &[ExactScalarItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarPlan, OracleGenerationError> {
     let mut requests: BTreeMap<&CheckedNodeId, Vec<&ExactScalarOperation>> = BTreeMap::new();
     for item in items {
@@ -2944,7 +2943,9 @@ pub(super) fn plan_exact_scalar_oracles(
             .push(&item.operation);
     }
     let requested = requests.keys().map(|id| (*id).clone()).collect::<Vec<_>>();
-    let lowering = package.lower(&requested, &scalar_profile());
+    let lowering = package
+        .lower(&requested, &scalar_profile(), bounds, storage)
+        .map_err(OracleGenerationError::Stopped)?;
     let graph = Graph::from_checked(package);
 
     let mut claims = Vec::with_capacity(requests.len());
@@ -3110,7 +3111,6 @@ pub fn scalar_profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: BTreeSet::from(SCALAR_LOWERING_SUPPORTED_TAGS),
         require_bounds: true,
-        work_limit: SCALAR_LOWERING_WORK_LIMIT,
     }
 }
 

@@ -256,6 +256,8 @@ pub fn generate_function_schedules(
     declarations: &[FunctionScheduleDeclaration],
     items: &[FunctionScheduleItem],
     visit_limit: u64,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
     generate_function_schedules_with_limits(
         package,
@@ -265,6 +267,8 @@ pub fn generate_function_schedules(
             max_body_visits: visit_limit,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         },
+        bounds,
+        storage,
     )
 }
 
@@ -278,6 +282,8 @@ pub fn generate_function_schedules_with_limits(
     declarations: &[FunctionScheduleDeclaration],
     items: &[FunctionScheduleItem],
     limits: FunctionScheduleLimits,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
     // Reject the unrepresentable setting before package indexing or graph projection begins.
     let _ = schedule::VisitCounter::new(limits.max_body_visits)?;
@@ -315,7 +321,9 @@ pub fn generate_function_schedules_with_limits(
     let lowering_failures = if scalar_roots.is_empty() {
         BTreeMap::new()
     } else {
-        let lowered_scalars = package.lower(&scalar_roots, &lowering_profile());
+        let lowered_scalars = package
+            .lower(&scalar_roots, &lowering_profile(), bounds, storage)
+            .map_err(schedule::ScheduleRefusal::Stopped)?;
         scalar_roots
             .iter()
             .zip(&lowered_scalars.records)
@@ -336,7 +344,9 @@ pub fn generate_function_schedules_with_limits(
     let call_lowering_failures = if call_nodes.is_empty() {
         BTreeMap::new()
     } else {
-        let lowered_calls = package.lower(&call_nodes, &lowering_profile());
+        let lowered_calls = package
+            .lower(&call_nodes, &lowering_profile(), bounds, storage)
+            .map_err(schedule::ScheduleRefusal::Stopped)?;
         call_nodes
             .iter()
             .zip(&lowered_calls.records)
@@ -1108,9 +1118,6 @@ fn schedule_term_value_kind(
         .ok_or(schedule::ScheduleRefusal::MissingNode(type_node_id))
 }
 
-/// Work budget for lowering one requested function body or call node.
-pub const EXACT_FUNCTION_LOWERING_WORK_LIMIT: u64 = 65_536;
-
 /// Name of the generated crate.
 pub const EXACT_FUNCTION_CRATE_NAME: &str = "filament-exact-function-oracles";
 
@@ -1328,14 +1335,6 @@ pub enum ExactFunctionRefusal {
         expected: usize,
         /// Requested argument count.
         found: usize,
-    },
-    /// Lowering exceeded [`EXACT_FUNCTION_LOWERING_WORK_LIMIT`]; the refusal of the work ceiling
-    /// and of nothing else.
-    LoweringWorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
     },
     /// The package's byte ceiling failed the lowering (Contract IR FR-038-AC-95).
     LoweringByteLimitExceeded {
@@ -2324,7 +2323,14 @@ pub fn checked_integer_function_application_is_supported_with_graph(
             };
             (package, positions, [body_index], [request_index])
         } else {
-            let lowered = checked.lower(&requested_ids, &routed_contract_lowering_profile());
+            let lowered = checked
+                .lower(
+                    &requested_ids,
+                    &routed_contract_lowering_profile(),
+                    bounds,
+                    storage,
+                )
+                .map_err(FunctionPackageReadFailure::Stopped)?;
             let Some(bytes) = lowered.package.canonical_bytes() else {
                 return Ok(false);
             };
@@ -2652,7 +2658,6 @@ fn lowering_profile() -> CompleteLoweringProfileV2 {
             CheckedNodeTag::Correspondence,
         ]),
         require_bounds: false,
-        work_limit: EXACT_FUNCTION_LOWERING_WORK_LIMIT,
     }
 }
 
@@ -2660,9 +2665,6 @@ fn schedule_lowering_failure(
     record: &CompleteLoweringRecordV2,
 ) -> Option<schedule::ScheduleRefusal> {
     classify_lowering_failure(record).map(|failure| match failure {
-        LoweringFailure::WorkExhausted { limit, consumed } => {
-            schedule::ScheduleRefusal::LoweringWorkExhausted { limit, consumed }
-        }
         LoweringFailure::ByteLimitExceeded { limit, consumed } => {
             schedule::ScheduleRefusal::LoweringByteLimitExceeded { limit, consumed }
         }
@@ -3929,10 +3931,15 @@ mod tests {
             .expect("source-backed imported call root")
             .node_id
             .clone();
-        let lowered = checked.lower(
-            std::slice::from_ref(&call_id),
-            &routed_contract_lowering_profile(),
-        );
+        let (bounds, storage) = test_owner();
+        let lowered = checked
+            .lower(
+                std::slice::from_ref(&call_id),
+                &routed_contract_lowering_profile(),
+                &bounds,
+                &storage,
+            )
+            .map_err(|stop| format!("lowering stopped: {stop:?}"))?;
         let mut contract_dependencies = ContractDependencies::new();
         contract_dependencies.insert(
             "test/selected-library",
@@ -4473,18 +4480,10 @@ mod tests {
         }
     }
 
-    /// The public flat scheduler preserves Contract IR's per-record limit details for its
-    /// separate call-item batch as well as the function-body batch.
+    /// A failed byte-limit record retains its size refusal details.
     #[trace("FR-021-AC-23", "TC-031")]
     #[test]
-    fn schedule_call_item_lowering_failure_keeps_its_own_limit_details() {
-        assert_eq!(
-            schedule_lowering_failure(&failed_record(CheckedPackageLimit::Work, 23, 24)),
-            Some(schedule::ScheduleRefusal::LoweringWorkExhausted {
-                limit: 23,
-                consumed: 24,
-            })
-        );
+    fn schedule_call_item_lowering_failure_keeps_its_byte_limit_details() {
         assert_eq!(
             schedule_lowering_failure(&failed_record(CheckedPackageLimit::Bytes, 31, 32)),
             Some(schedule::ScheduleRefusal::LoweringByteLimitExceeded {
