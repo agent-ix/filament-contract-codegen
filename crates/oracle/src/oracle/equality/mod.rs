@@ -78,8 +78,10 @@ use crate::core::composite_authority::{
 use crate::core::contract_package::{
     ContractRequestPosition, PackageItem, PackageItems, PackageRequestError,
 };
+#[cfg(test)]
+use crate::core::ir::checked_term::reader_context;
 use crate::core::ir::checked_term::{
-    aggregate_members, bound_members, literal_count, reader_context, KeySpelled, Spelled,
+    aggregate_members, bound_members, literal_count, KeySpelled, Spelled,
 };
 use crate::core::ir::node_key::render_checked_node_id;
 use crate::core::ir::scalar_bounds::{
@@ -118,9 +120,6 @@ mod resolution;
 #[cfg(test)]
 mod union_tests;
 mod units;
-
-/// Work budget for lowering one requested equality expression node.
-pub const COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT: u64 = 65_536;
 
 /// Maximum type-graph entries searched for one equality item.
 pub const COMPOSITE_EQUALITY_MAX_TYPE_NODES: u64 = 65_536;
@@ -469,14 +468,6 @@ pub enum CompositeEqualityRefusal {
         /// The stopped node.
         body_node_id: CheckedNodeId,
     },
-    /// Lowering exceeded [`COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT`]; the refusal of the work
-    /// ceiling and of nothing else.
-    LoweringWorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
-    },
     /// The package's byte ceiling failed the lowering (Contract IR FR-038-AC-95).
     LoweringByteLimitExceeded {
         /// The ceiling the package was read under.
@@ -484,7 +475,7 @@ pub enum CompositeEqualityRefusal {
         /// The canonical byte count the encoder needed.
         consumed: u64,
     },
-    /// A `failed` lowering record names a limit kind that is neither `work` nor `bytes`.
+    /// A lowering record names a limit kind the generator does not recognize.
     LoweringLimitUnrecognised {
         /// The snake_case name of the `CheckedPackageLimit` variant.
         limit_kind: &'static str,
@@ -629,7 +620,6 @@ fn map_refusal_nodes(
         | NotExpression { .. }
         | FormMismatch { .. }
         | BodyMismatch
-        | LoweringWorkExhausted { .. }
         | LoweringByteLimitExceeded { .. }
         | LoweringLimitUnrecognised { .. }
         | TypeSearchLimitExceeded { .. }
@@ -798,8 +788,8 @@ pub fn encode_original_package(
 /// and source occurrences are read at that exact index. A mismatch refuses
 /// the whole call before publication.
 ///
-/// Fails as a whole for an invalid work-limit setting, generated-source or
-/// publication bounds, claim-map serialization, or an unknown Contract Runtime
+/// Fails as a whole for generated-source or publication bounds, claim-map
+/// serialization, or an unknown Contract Runtime
 /// `#[non_exhaustive]` variant. Item-specific problems are refusals in the
 /// claim map.
 #[implements("FR-039-AC-13")]
@@ -855,7 +845,14 @@ pub fn generate_composite_equality_oracles(
             },
         ));
     }
-    let graph = Graph::new(package);
+    let graph = Graph::new(package, bounds, storage).map_err(|error| match error {
+        crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+            OracleGenerationError::Stopped(stop)
+        }
+        crate::oracle::checked_graph::CheckedGraphError::Refused => {
+            OracleGenerationError::InvalidPlanState
+        }
+    })?;
     let source_frame = fsl_package::wire_id::WireGraph::new(
         source
             .resolved_graph()
@@ -904,9 +901,11 @@ pub fn generate_composite_equality_oracles(
     };
 
     let structural_source_id = |id: &CheckedNodeId| {
-        fsl_package::wire_id::structural_key(id)
-            .ok()
-            .and_then(|key| source_keys.get(&key).map(|id| (*id).clone()))
+        let key = fsl_package::wire_id::structural_key(id, bounds, storage)
+            .map_err(OracleGenerationError::Stopped)?;
+        source_keys
+            .get(&key)
+            .map(|id| (*id).clone())
             .ok_or(OracleGenerationError::InvalidPlanState)
     };
 
@@ -1033,6 +1032,8 @@ pub fn generate_composite_equality_oracles(
                         closure.root,
                         &selected,
                         limits.max_type_nodes,
+                        bounds,
+                        storage,
                     )
                 })() {
                     Ok(mut generated) => {
@@ -1307,7 +1308,7 @@ impl DescriptorKey {
 // ---------------------------------------------------------------------------
 
 /// A checked, admitted item ready to emit.
-struct CheckedItem {
+struct CheckedItem<'ctx> {
     checked: sv::CheckedEquality,
     left_source: ValueType,
     left_target: Option<ValueType>,
@@ -1318,7 +1319,7 @@ struct CheckedItem {
     composites: Vec<CompositeDeclaration>,
     declaration_keys: Vec<CheckedNodeId>,
     enums: Vec<admitted::EnumBinding>,
-    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding<'ctx>>,
 }
 
 /// Why [`check_item`] produced no [`CheckedItem`]: a per-item refusal, or an
@@ -1341,14 +1342,16 @@ impl From<OracleGenerationError> for ItemCheckError {
     }
 }
 
-fn check_item<Body: GraphBody>(
-    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+fn check_item<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
     node: &CheckedSemanticNodeV2<Body>,
     item: &CompositeEqualityItem,
     max_type_nodes: u64,
-) -> Result<CheckedItem, ItemCheckError> {
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> Result<CheckedItem<'ctx>, ItemCheckError> {
     if let Some(node_tag) = direct_unsupported_form(node, graph.term(&node.node_id)) {
         return Err(CompositeEqualityRefusal::Unsupported {
             unsupported_node_id: node.node_id.clone(),
@@ -1390,36 +1393,59 @@ fn check_item<Body: GraphBody>(
         max_type_nodes: max_type_nodes,
         ..TypeClosure::default()
     };
-    let left_source = resolve_type(
+    let left_source = resolve_type_bounded(
         admitted,
         graph,
         bounds_by_type,
         &mut closure,
         &item.left.source_type,
+        bounds,
+        storage,
     )?;
     let left_target = item
         .left
         .conversion_target
         .as_ref()
-        .map(|target| resolve_type(admitted, graph, bounds_by_type, &mut closure, target))
+        .map(|target| {
+            resolve_type_bounded(
+                admitted,
+                graph,
+                bounds_by_type,
+                &mut closure,
+                target,
+                bounds,
+                storage,
+            )
+        })
         .transpose()?;
-    let right_source = resolve_type(
+    let right_source = resolve_type_bounded(
         admitted,
         graph,
         bounds_by_type,
         &mut closure,
         &item.right.source_type,
+        bounds,
+        storage,
     )?;
     let right_target = item
         .right
         .conversion_target
         .as_ref()
-        .map(|target| resolve_type(admitted, graph, bounds_by_type, &mut closure, target))
+        .map(|target| {
+            resolve_type_bounded(
+                admitted,
+                graph,
+                bounds_by_type,
+                &mut closure,
+                target,
+                bounds,
+                storage,
+            )
+        })
         .transpose()?;
 
     let mut declaration_keys = closure.node_ids.clone();
     declaration_keys.sort();
-    let (bounds, storage) = reader_context();
     let exceeded = |_: exact::Stop| OracleGenerationError::ReaderBoundsExceeded;
     let copy_type = |value: &ValueType| value.checked_copy(&bounds, &storage).map_err(exceeded);
     let copy_composites = || {
@@ -1482,7 +1508,7 @@ fn check_item<Body: GraphBody>(
 fn admit_environment(
     admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     composites: Vec<CompositeDeclaration>,
-    bindings: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    bindings: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
     bounds: &exact::Bounds,
     storage: &exact::StorageBudget,
 ) -> Result<TypeEnvironment, ItemCheckError> {
@@ -1496,7 +1522,10 @@ fn admit_environment(
         )
         .map_err(environment_error)?,
         admitted,
-    );
+        bounds,
+        storage,
+    )
+    .map_err(environment_error)?;
     for (key, binding) in bindings {
         if let Some(members) = binding.declaration.union_members() {
             environment
@@ -1649,20 +1678,20 @@ fn check_operand_types<Body: GraphBody>(
 // Type and declaration-closure reconstruction
 // ---------------------------------------------------------------------------
 
-struct TypeClosure {
+struct TypeClosure<'ctx> {
     composites: BTreeMap<NodeKey, CompositeDeclaration>,
     in_progress: BTreeSet<NodeKey>,
     searched_type_nodes: u64,
     max_type_nodes: u64,
     enum_members: filament_semantic_value::enumeration::EnumMemberIndex,
     enums: Vec<admitted::EnumBinding>,
-    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding<'ctx>>,
     node_keys: std::sync::Arc<BTreeMap<CheckedNodeId, NodeKey>>,
     /// Every V2 node id whose declaration entered the closure, ascending.
     node_ids: Vec<CheckedNodeId>,
 }
 
-impl Default for TypeClosure {
+impl<'ctx> Default for TypeClosure<'ctx> {
     fn default() -> Self {
         Self {
             composites: BTreeMap::new(),
@@ -1725,29 +1754,61 @@ fn is_option_node<Body>(node: &CheckedSemanticNodeV2<Body>) -> bool {
 
 /// Resolve `type_id` to a `ValueType`, registering every reachable
 /// nominal composite declaration into `closure`.
-fn resolve_type<Body: GraphBody>(
-    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+fn resolve_type_bounded<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
-    closure: &mut TypeClosure,
+    closure: &mut TypeClosure<'ctx>,
     type_id: &CheckedNodeId,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> Result<ValueType, ItemCheckError> {
     if closure.node_keys.is_empty() {
         closure.node_keys = graph.node_keys();
     }
-    resolution::resolve_type(admitted, graph, bounds_by_type, closure, type_id)
+    resolution::resolve_type(
+        admitted,
+        graph,
+        bounds_by_type,
+        closure,
+        type_id,
+        bounds,
+        storage,
+    )
+}
+
+#[cfg(test)]
+fn resolve_type<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
+    graph: &Graph<'_, Body>,
+    bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
+    closure: &mut TypeClosure<'ctx>,
+    type_id: &CheckedNodeId,
+) -> Result<ValueType, ItemCheckError> {
+    let (bounds, storage) = reader_context();
+    resolve_type_bounded(
+        admitted,
+        graph,
+        bounds_by_type,
+        closure,
+        type_id,
+        &bounds,
+        &storage,
+    )
 }
 
 /// Resolve a scalar type: `node` is the base `scalar_type` and `bounds` the `bounded_domain`
 /// nodes that bound it for this reference (every one over the scalar, or the one the member
 /// names); `type_id` is the member's type node, for refusals.
-fn resolve_scalar<Body: GraphBody>(
-    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+fn resolve_scalar<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
-    closure: &mut TypeClosure,
+    closure: &mut TypeClosure<'ctx>,
     bounds: &[&CheckedSemanticNodeV2<Body>],
     type_id: &CheckedNodeId,
     node: &CheckedSemanticNodeV2<Body>,
+    owner_bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> Result<ValueType, ItemCheckError> {
     let bound = |form: &'static str| -> Result<&[CheckedTerm], CompositeEqualityRefusal> {
         let candidates: Vec<_> = bounds
@@ -1838,6 +1899,8 @@ fn resolve_scalar<Body: GraphBody>(
             closure,
             node,
             graph.term(&node.node_id),
+            owner_bounds,
+            storage,
         ),
         other => Err(CompositeEqualityRefusal::Unsupported {
             unsupported_node_id: type_id.clone(),
@@ -2001,7 +2064,7 @@ impl RenderedItem {
     }
 }
 
-fn render_item(generated: &CheckedItem) -> Result<RenderedItem, RenderError> {
+fn render_item(generated: &CheckedItem<'_>) -> Result<RenderedItem, RenderError> {
     // Every reachable nominal composite declaration, in the same `NodeKey`
     // order `TypeEnvironment::new` admitted at generation time.
     let declared = generated.declaration_keys.iter().collect::<BTreeSet<_>>();
@@ -2403,7 +2466,7 @@ fn source_too_large(limit: usize) -> OracleGenerationError {
 fn render_composite_declaration(
     declaration: &CompositeDeclaration,
     enums: &[admitted::EnumBinding],
-    composites: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composites: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
 ) -> Result<String, RenderError> {
     let shape = match declaration.shape() {
         CompositeShape::Record(fields) => {
@@ -2482,7 +2545,7 @@ fn presence_path(presence: Presence) -> &'static str {
 fn render_value_type(
     value_type: &ValueType,
     enums: &[admitted::EnumBinding],
-    composites: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composites: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
 ) -> Result<String, RenderError> {
     enum Task<'a> {
         Value(&'a ValueType),
@@ -2637,7 +2700,7 @@ fn render_decimal_type(decimal: &DecimalType) -> Result<String, OracleGeneration
 
 fn render_composite_key(
     key: &NodeKey,
-    composites: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composites: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
 ) -> Result<String, RenderError> {
     let binding = composites
         .get(key)
@@ -3271,6 +3334,7 @@ mod tests {
     #[test]
     fn tc_029_fsl_recursive_package_uses_the_reader_shapes() {
         let (package, context) = fsl_recursive_admission();
+        let (owner_bounds, owner_storage) = reader_context();
         let retained = fixture_nodes(&package);
         let nodes = &retained;
         let named = |name: &str| {
@@ -3286,12 +3350,35 @@ mod tests {
         };
         let list = named("List");
         let tree = named("Tree");
-        assert!(resolve_shape_with_context(Some(&context), nodes, &list.node_id).is_ok());
-        assert!(resolve_shape_with_context(Some(&context), nodes, &tree.node_id).is_ok());
-        let list_closure =
-            resolve_shape_with_context(Some(&context), nodes, &list.node_id).unwrap();
+        assert!(resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &list.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .is_ok());
+        assert!(resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &tree.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .is_ok());
+        let list_closure = resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &list.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .unwrap();
         let list_key = context
-            .composite_declaration(&fsl_package::wire_id::structural_key(&list.node_id).unwrap())
+            .composite_declaration(
+                &fsl_package::wire_id::structural_key(&list.node_id, &owner_bounds, &owner_storage)
+                    .unwrap(),
+            )
             .unwrap()
             .key()
             .clone();
@@ -3302,10 +3389,19 @@ mod tests {
         assert_eq!(fields[0].name(), "next");
         assert_eq!(fields[0].presence(), Presence::Optional);
         assert_eq!(fields[0].value_type(), &ValueType::Composite(list_key));
-        let tree_closure =
-            resolve_shape_with_context(Some(&context), nodes, &tree.node_id).unwrap();
+        let tree_closure = resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &tree.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .unwrap();
         let tree_key = context
-            .composite_declaration(&fsl_package::wire_id::structural_key(&tree.node_id).unwrap())
+            .composite_declaration(
+                &fsl_package::wire_id::structural_key(&tree.node_id, &owner_bounds, &owner_storage)
+                    .unwrap(),
+            )
             .unwrap()
             .key()
             .clone();
@@ -3422,10 +3518,6 @@ mod tests {
                 .and_then(|value| value.checked_add(128))
                 .expect("finite occurrence bound"),
             diagnostics: count.checked_add(32).expect("finite diagnostic bound"),
-            work: count
-                .checked_mul(1024)
-                .and_then(|value| value.checked_add(1024))
-                .expect("finite read-work bound"),
         };
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3473,7 +3565,7 @@ mod tests {
     fn resolve_component(
         graph: &Graph<'_>,
         bounds: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>>,
-        closure: &mut TypeClosure,
+        closure: &mut TypeClosure<'static>,
         root: &CheckedNodeId,
     ) -> Result<ValueType, CompositeEqualityRefusal> {
         resolve_type(None, graph, bounds, closure, root).map_err(|error| match error {
@@ -3487,7 +3579,7 @@ mod tests {
     fn resolve_nominal_component(
         graph: &Graph<'_>,
         bounds: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>>,
-        closure: &mut TypeClosure,
+        closure: &mut TypeClosure<'static>,
         root: &CheckedNodeId,
     ) -> Result<ValueType, CompositeEqualityRefusal> {
         resolve_type(Some(&recursive_fixture().1), graph, bounds, closure, root).map_err(|error| {
@@ -3503,34 +3595,50 @@ mod tests {
     fn resolve_shape(
         nodes: &[FixtureNode],
         type_id: &CheckedNodeId,
-    ) -> Result<TypeClosure, CompositeEqualityRefusal> {
-        resolve_shape_with_context(Some(&recursive_fixture().1), nodes, type_id)
+    ) -> Result<TypeClosure<'static>, CompositeEqualityRefusal> {
+        let (bounds, storage) = reader_context();
+        resolve_shape_with_context(
+            Some(&recursive_fixture().1),
+            nodes,
+            type_id,
+            &bounds,
+            &storage,
+        )
     }
 
-    fn resolve_shape_with_context(
-        context: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+    fn resolve_shape_with_context<'ctx>(
+        context: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
         nodes: &[FixtureNode],
         type_id: &CheckedNodeId,
-    ) -> Result<TypeClosure, CompositeEqualityRefusal> {
+        owner_bounds: &filament_exact::Bounds,
+        owner_storage: &filament_exact::StorageBudget,
+    ) -> Result<TypeClosure<'ctx>, CompositeEqualityRefusal> {
         let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
-        let mut bounds = BTreeMap::new();
+        let mut bounds_by_type = BTreeMap::new();
         for node in nodes {
             if CheckedNodeTag::from_wire(&node.node_tag) == Some(CheckedNodeTag::BoundedDomain) {
-                bounds
+                bounds_by_type
                     .entry(&node.semantic_type)
                     .or_insert_with(Vec::new)
                     .push(&node.metadata);
             }
         }
         let mut closure = TypeClosure::default();
-        resolve_type(context, &graph, &bounds, &mut closure, type_id).map_err(
-            |error| match error {
-                ItemCheckError::Refusal(refusal) => refusal,
-                ItemCheckError::Generation(error) => {
-                    panic!("unexpected private shape generation error: {error:?}")
-                }
-            },
-        )?;
+        resolve_type_bounded(
+            context,
+            &graph,
+            &bounds_by_type,
+            &mut closure,
+            type_id,
+            owner_bounds,
+            owner_storage,
+        )
+        .map_err(|error| match error {
+            ItemCheckError::Refusal(refusal) => refusal,
+            ItemCheckError::Generation(error) => {
+                panic!("unexpected private shape generation error: {error:?}")
+            }
+        })?;
         Ok(closure)
     }
 
@@ -3639,6 +3747,7 @@ mod tests {
             Some(context) => context.package_name().as_str().into(),
             None => "test".into(),
         });
+        let (owner_bounds, storage) = reader_context();
         let outcomes = items
             .iter()
             .enumerate()
@@ -3650,6 +3759,8 @@ mod tests {
                     graph.node(&item.node_id).expect("synthetic node"),
                     item,
                     limits.max_type_nodes,
+                    &owner_bounds,
+                    &storage,
                 ) {
                     Ok(checked) => {
                         let rendered = render_item(&checked).expect("healthy item renders");
@@ -3745,18 +3856,18 @@ mod tests {
 
     #[trace("FR-018-AC-25", "TC-029")]
     #[test]
-    fn tc_029_type_resolution_charges_each_entry_and_the_first_over_limit_entry() {
-        const TEST_NAME: &str = "oracle::equality::tests::tc_029_type_resolution_charges_each_entry_and_the_first_over_limit_entry";
-        if std::env::var_os("FILAMENT_CG_TC029_WORK_CHILD").is_none() {
+    fn tc_029_type_resolution_observes_the_search_bound_at_first_over_limit_entry() {
+        const TEST_NAME: &str = "oracle::equality::tests::tc_029_type_resolution_observes_the_search_bound_at_first_over_limit_entry";
+        if std::env::var_os("FILAMENT_CG_TC029_SEARCH_CHILD").is_none() {
             let outcome = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--exact")
                 .arg(TEST_NAME)
-                .env("FILAMENT_CG_TC029_WORK_CHILD", "1")
+                .env("FILAMENT_CG_TC029_SEARCH_CHILD", "1")
                 .output()
-                .expect("work-bound subprocess starts");
+                .expect("search-bound subprocess starts");
             assert!(
                 outcome.status.success(),
-                "work-bound subprocess failed or aborted: {} {}",
+                "search-bound subprocess failed or aborted: {} {}",
                 String::from_utf8_lossy(&outcome.stdout),
                 String::from_utf8_lossy(&outcome.stderr)
             );
@@ -3813,8 +3924,7 @@ mod tests {
         );
 
         // Four roots in one item (left source/target, then right source/target)
-        // consume exactly the limit: the first 65,533-node walk plus three
-        // cached-root entries. The item must still be generated.
+        // fit the retained type-search bound. The item must still be generated.
         let at_limit_operand = EqualityOperandDescriptor::converted(ids[4].clone(), ids[4].clone());
         let (at_limit_outcomes, at_limit_source) = check_component_items_with_context(
             Some(&context),
@@ -3825,11 +3935,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        // This work-accounting fixture already selected an unlimited source
-        // allowance above; do not reapply the unrelated default while inspecting it.
+        // This fixture selected an unlimited source allowance above; do not
+        // reapply the unrelated default while inspecting it.
         let at_limit_source = at_limit_source
             .finish(usize::MAX)
-            .expect("the selected work fixture source allowance admits its output")
+            .expect("the selected source allowance admits its output")
             .into_iter()
             .find(|artifact| artifact.path == "src/lib.rs")
             .expect("the at-limit item emits a library")

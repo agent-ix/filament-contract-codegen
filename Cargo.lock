@@ -130,7 +130,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 [[package]]
 name = "arch-lint"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-walk",
  "fsl-string-edge",
@@ -814,19 +814,6 @@ dependencies = [
 [[package]]
 name = "filament-checked"
 version = "0.1.7"
-source = "git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec#8374e2d44548ef2bfb0132a535cdc437f8d05519"
-dependencies = [
- "filament-exact",
- "filament-semantic-value",
- "filament-walk",
- "ix-trace-rs",
- "serde",
- "thiserror",
-]
-
-[[package]]
-name = "filament-checked"
-version = "0.1.7"
 source = "git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519#8374e2d44548ef2bfb0132a535cdc437f8d05519"
 dependencies = [
  "filament-exact",
@@ -918,7 +905,7 @@ dependencies = [
  "filament-codegen-user-source",
  "filament-contract-ir",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
+ "filament-eval",
  "filament-exact",
  "filament-process-runner",
  "filament-semantic-value",
@@ -950,7 +937,7 @@ dependencies = [
  "filament-canonical",
  "filament-codegen-core",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "filament-verification-contracts",
@@ -1003,7 +990,7 @@ name = "filament-codegen-routed"
 version = "0.1.2"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
+ "filament-checked",
  "filament-codegen-core",
  "filament-codegen-kani-gen",
  "filament-codegen-kani-run",
@@ -1094,7 +1081,7 @@ dependencies = [
 name = "filament-codegen-verus-gen"
 version = "0.1.2"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
+ "filament-checked",
  "filament-codegen-core",
  "filament-codegen-rule-function",
  "filament-contract-model",
@@ -1151,7 +1138,7 @@ version = "0.1.2"
 dependencies = [
  "arch-lint",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
+ "filament-checked",
  "filament-codegen-core",
  "filament-codegen-function-runner",
  "filament-codegen-kani-gen",
@@ -1163,7 +1150,7 @@ dependencies = [
  "filament-contract-ir",
  "filament-contract-model",
  "filament-contract-runtime",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
+ "filament-eval",
  "filament-exact",
  "filament-process-runner",
  "filament-semantic-value",
@@ -1206,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "filament-contract-ir"
 version = "0.1.7"
-source = "git+https://github.com/agent-ix/filament-contract-ir?branch=track%2Fbounded-exec#7d639f817ca25313df5f59fb7f94230be2cc44d0"
+source = "git+https://github.com/agent-ix/filament-contract-ir?branch=track%2Fbounded-exec#a4bc517f1a9df07d92bf4b4b13bc91d2921cf9dd"
 dependencies = [
  "filament-contract-model",
  "ix-trace-rs",
@@ -1218,7 +1205,7 @@ dependencies = [
 [[package]]
 name = "filament-contract-model"
 version = "0.1.3"
-source = "git+https://github.com/agent-ix/filament-contract-ir?branch=track%2Fbounded-exec#7d639f817ca25313df5f59fb7f94230be2cc44d0"
+source = "git+https://github.com/agent-ix/filament-contract-ir?branch=track%2Fbounded-exec#a4bc517f1a9df07d92bf4b4b13bc91d2921cf9dd"
 dependencies = [
  "filament-canonical",
  "filament-exact",
@@ -1256,23 +1243,10 @@ dependencies = [
 [[package]]
 name = "filament-eval"
 version = "0.1.7"
-source = "git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec#8374e2d44548ef2bfb0132a535cdc437f8d05519"
-dependencies = [
- "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?branch=track%2Fbounded-exec)",
- "filament-exact",
- "filament-semantic-value",
- "ix-trace-rs",
- "thiserror",
-]
-
-[[package]]
-name = "filament-eval"
-version = "0.1.7"
 source = "git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519#8374e2d44548ef2bfb0132a535cdc437f8d05519"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-semantic-value",
  "ix-trace-rs",
@@ -1436,13 +1410,13 @@ dependencies = [
 [[package]]
 name = "fsl-analyze"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "base64 0.22.1",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -1486,12 +1460,12 @@ dependencies = [
 [[package]]
 name = "fsl-command"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "filament-walk",
@@ -1528,7 +1502,7 @@ dependencies = [
 [[package]]
 name = "fsl-cst"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-exact",
  "filament-semantic-value",
@@ -1541,9 +1515,9 @@ dependencies = [
 [[package]]
 name = "fsl-engine-arms"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -1562,12 +1536,12 @@ dependencies = [
 [[package]]
 name = "fsl-engine-explicit"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "filament-walk",
@@ -1593,10 +1567,10 @@ dependencies = [
 [[package]]
 name = "fsl-engine-kernel"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -1619,9 +1593,9 @@ dependencies = [
 [[package]]
 name = "fsl-engine-plan"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-semantic-value",
  "fsl-engine-kernel",
@@ -1638,11 +1612,11 @@ dependencies = [
 [[package]]
 name = "fsl-engine-probabilistic"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "filament-walk",
@@ -1663,12 +1637,12 @@ dependencies = [
 [[package]]
 name = "fsl-engine-protocol"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "fsl-engine-kernel",
@@ -1689,10 +1663,10 @@ dependencies = [
 [[package]]
 name = "fsl-engine-statistical"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "fsl-engine-kernel",
@@ -1712,9 +1686,9 @@ dependencies = [
 [[package]]
 name = "fsl-engine-zone"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-semantic-value",
  "fsl-engine-kernel",
@@ -1736,12 +1710,12 @@ dependencies = [
 [[package]]
 name = "fsl-eval"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -1763,10 +1737,10 @@ dependencies = [
 [[package]]
 name = "fsl-eval-kernel"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-semantic-value",
  "filament-walk",
@@ -1781,11 +1755,11 @@ dependencies = [
 [[package]]
 name = "fsl-export"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "filament-walk",
@@ -1809,7 +1783,7 @@ dependencies = [
 [[package]]
 name = "fsl-forms"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-exact",
  "filament-semantic-value",
@@ -1822,7 +1796,7 @@ dependencies = [
 [[package]]
 name = "fsl-foundation"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
  "filament-exact",
@@ -1839,9 +1813,9 @@ dependencies = [
 [[package]]
 name = "fsl-hybrid-reference"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-semantic-value",
  "filament-walk",
@@ -1855,10 +1829,10 @@ dependencies = [
 [[package]]
 name = "fsl-inspect"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -1877,15 +1851,15 @@ dependencies = [
 [[package]]
 name = "fsl-jit"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "fsl-eval",
@@ -1898,12 +1872,12 @@ dependencies = [
 [[package]]
 name = "fsl-model-intake"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "agent-ix-extraction-frontend",
  "agent-ix-semantic-ir",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "fsl-forms",
  "fsl-foundation",
@@ -1917,10 +1891,10 @@ dependencies = [
 [[package]]
 name = "fsl-monitor"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -1947,7 +1921,7 @@ dependencies = [
 [[package]]
 name = "fsl-package"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-contract-model",
  "fsl-foundation",
@@ -1959,10 +1933,10 @@ dependencies = [
 [[package]]
 name = "fsl-package-base"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -1978,10 +1952,10 @@ dependencies = [
 [[package]]
 name = "fsl-package-read"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2000,10 +1974,10 @@ dependencies = [
 [[package]]
 name = "fsl-package-write"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2021,13 +1995,13 @@ dependencies = [
 [[package]]
 name = "fsl-replay"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "base64 0.22.1",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -2067,11 +2041,11 @@ dependencies = [
 [[package]]
 name = "fsl-replay-base"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "base64 0.22.1",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2095,13 +2069,13 @@ dependencies = [
 [[package]]
 name = "fsl-replay-certificate-check"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "base64 0.22.1",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "filament-specification-qualification",
@@ -2130,12 +2104,12 @@ dependencies = [
 [[package]]
 name = "fsl-replay-clause"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -2161,12 +2135,12 @@ dependencies = [
 [[package]]
 name = "fsl-replay-engine"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -2194,11 +2168,11 @@ dependencies = [
 [[package]]
 name = "fsl-replay-outcome"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "base64 0.22.1",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2224,12 +2198,12 @@ dependencies = [
 [[package]]
 name = "fsl-replay-planner"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "fsl-eval",
@@ -2254,12 +2228,12 @@ dependencies = [
 [[package]]
 name = "fsl-replay-settle"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-semantic-value",
  "fsl-engine-arms",
@@ -2284,13 +2258,13 @@ dependencies = [
 [[package]]
 name = "fsl-replay-spine"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "base64 0.22.1",
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
- "filament-eval 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-eval",
  "filament-exact",
  "filament-observation",
  "filament-semantic-value",
@@ -2316,9 +2290,9 @@ dependencies = [
 [[package]]
 name = "fsl-route"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-exact",
  "filament-semantic-value",
  "fsl-foundation",
@@ -2330,7 +2304,7 @@ dependencies = [
 [[package]]
 name = "fsl-semantics"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "fsl-semantics-check",
  "fsl-semantics-library",
@@ -2342,10 +2316,10 @@ dependencies = [
 [[package]]
 name = "fsl-semantics-check"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2365,7 +2339,7 @@ dependencies = [
 [[package]]
 name = "fsl-semantics-library"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-contract-model",
  "filament-exact",
@@ -2382,10 +2356,10 @@ dependencies = [
 [[package]]
 name = "fsl-semantics-model"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2405,10 +2379,10 @@ dependencies = [
 [[package]]
 name = "fsl-semantics-value"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-canonical",
- "filament-checked 0.1.7 (git+https://github.com/agent-ix/filament-eval?rev=8374e2d44548ef2bfb0132a535cdc437f8d05519)",
+ "filament-checked",
  "filament-contract-model",
  "filament-exact",
  "filament-semantic-value",
@@ -2422,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "fsl-source"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "fsl-foundation",
  "ix-trace-rs",
@@ -2435,7 +2409,7 @@ dependencies = [
 [[package]]
 name = "fsl-string-edge"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#e8e6cf0f17cb9841c1b76df5c564c034637e231e"
+source = "git+https://github.com/agent-ix/filament-spec-language?branch=track%2Fbounded-exec#af804054c810eb779c4da7c09a6dcaecdd87761f"
 dependencies = [
  "filament-walk",
  "ix-trace-rs",
@@ -3643,15 +3617,15 @@ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

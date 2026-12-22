@@ -278,7 +278,7 @@ fn settle_with(
         });
     }
     let context = authenticated(request)?;
-    let declaration = owner_enum(context, &graph, &left_type)
+    let declaration = owner_enum(context, &graph, &left_type, request.bounds, request.storage)
         .map_err(|refusal| unsupported(&left_type, &refusal))?;
     // A second declaration is admitted by the owner route in its own right; operands of different
     // declarations carry different tags, which `compare_native_enum` refuses as ill-typed.
@@ -286,8 +286,14 @@ fn settle_with(
         None
     } else {
         Some(
-            owner_enum(context, &graph, &right_type)
-                .map_err(|refusal| unsupported(&right_type, &refusal))?,
+            owner_enum(
+                context,
+                &graph,
+                &right_type,
+                request.bounds,
+                request.storage,
+            )
+            .map_err(|refusal| unsupported(&right_type, &refusal))?,
         )
     };
     let count = carrier_count(declaration.members.len(), &declaration.qualified.join("."))?;
@@ -691,7 +697,8 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 .expect("IR retains the declaration")
                 .node_id
                 .clone();
-            owner_enum(Some(context), &graph, &node).expect("the owner admits the enum")
+            owner_enum(Some(context), &graph, &node, &bounds, &storage)
+                .expect("the owner admits the enum")
         };
         (resolve("Level"), resolve("Color"))
     }
@@ -961,7 +968,14 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .expect("the integer scalar type")
             .node_id
             .clone();
-        let refusal = owner_enum(Some(compiled.context()), &graph, &integer).unwrap_err();
+        let refusal = owner_enum(
+            Some(compiled.context()),
+            &graph,
+            &integer,
+            &bounds,
+            &storage,
+        )
+        .unwrap_err();
         assert!(matches!(
             unsupported(&integer, &refusal),
             EnumScalarRefusal::Unsupported {

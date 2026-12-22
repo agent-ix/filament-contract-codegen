@@ -141,7 +141,7 @@ pub(super) fn recorded_type(value: &ValueType) -> RecordedType {
 /// `declaration_keys`). `bindings` maps each kernel key to its V2 node.
 pub(super) fn recorded_declarations(
     composites: &[CompositeDeclaration],
-    bindings: &BTreeMap<NodeKey, CompositeBinding>,
+    bindings: &BTreeMap<NodeKey, CompositeBinding<'_>>,
     node_id: impl Fn(&CheckedNodeId) -> CheckedNodeId,
 ) -> Option<Vec<RecordedDeclaration>> {
     let mut declarations = composites
@@ -191,7 +191,7 @@ pub(super) fn recorded_declarations(
             };
             Some(RecordedDeclaration {
                 node_id: node_id(&binding.node),
-                key: KeySpelled(declaration.key()).to_string(),
+                key: KeySpelled(&declaration.key()).to_string(),
                 form,
                 members,
             })

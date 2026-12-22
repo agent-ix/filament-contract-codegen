@@ -40,11 +40,13 @@ fn declaration<'a>(
         .expect("original declaration")
 }
 
-fn closure(
+fn closure<'ctx>(
     package: &CheckedPackageV2,
-    context: &fsl_replay_spine::admitted::AdmittedContext,
-) -> TypeClosure {
-    let graph = Graph::from_checked(package);
+    context: &'ctx fsl_replay_spine::admitted::AdmittedContext,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> Result<TypeClosure<'ctx>, crate::oracle::checked_graph::CheckedGraphError> {
+    let graph = Graph::from_checked(package, bounds, storage)?;
     let root = declaration(context, "Wrap");
     let id = package
         .resolved_graph()
@@ -64,14 +66,17 @@ fn closure(
         matches!(resolve_type(Some(context), &graph, &BTreeMap::new(), &mut closure, &id),
         Ok(ValueType::Composite(ref key)) if key == root.key())
     );
-    closure
+    Ok(closure)
 }
 
-fn environment(closure: &TypeClosure) -> TypeEnvironment {
+fn environment(closure: &TypeClosure<'_>) -> TypeEnvironment {
+    let (bounds, storage) = owners();
     match admit_environment(
         None,
         closure.composites.values().cloned().collect(),
         &closure.composite_bindings,
+        &bounds,
+        &storage,
     ) {
         Ok(environment) => environment,
         _ => panic!("authentic closure must admit and seal"),
@@ -101,8 +106,9 @@ fn owners() -> (exact::Bounds, exact::StorageBudget) {
 #[test]
 fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     let (package, context) = compilation();
-    let closure = closure(&package, &context);
     let (bounds, storage) = owners();
+    let closure =
+        closure(&package, &context, &bounds, &storage).expect("bounded checked source frame");
     assert_eq!(
         closure.composites.len(),
         4,
@@ -239,10 +245,10 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     );
 }
 
-fn lookup_closure(
-    context: &fsl_replay_spine::admitted::AdmittedContext,
+fn lookup_closure<'ctx>(
+    context: &'ctx fsl_replay_spine::admitted::AdmittedContext,
     node: &CheckedNodeId,
-) -> TypeClosure {
+) -> TypeClosure<'ctx> {
     TypeClosure {
         node_keys: std::sync::Arc::new(
             context
@@ -261,7 +267,9 @@ fn lookup_closure(
 #[test]
 fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     let (package, context) = compilation();
-    let healthy = closure(&package, &context);
+    let (bounds, storage) = owners();
+    let healthy =
+        closure(&package, &context, &bounds, &storage).expect("bounded checked source frame");
     let shape = declaration(&context, "Shape");
     let original = package
         .resolved_graph()
@@ -385,12 +393,15 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     // kernel refuses the forged settlement as a duplicate key before it reaches the member
     // binding comparison.
     let mut bindings = healthy.composite_bindings.clone();
-    bindings.get_mut(shape.key()).unwrap().declaration = declaration(&context, "Wrap").clone();
+    bindings.get_mut(shape.key()).unwrap().declaration = declaration(&context, "Wrap");
     bindings.remove(declaration(&context, "Wrap").key());
+    let (bounds, storage) = owners();
     let failure = admit_environment(
         None,
         healthy.composites.values().cloned().collect(),
         &bindings,
+        &bounds,
+        &storage,
     );
     assert!(matches!(
         failure,

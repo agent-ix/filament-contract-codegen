@@ -1,5 +1,6 @@
 //! Attach the original admitted owner's unit metadata to a checked environment.
 
+use filament_exact::{Bounds, Stop, StorageBudget};
 use filament_semantic_value::declaration::TypeEnvironment;
 use fsl_replay_spine::admitted::AdmittedContext;
 
@@ -9,10 +10,14 @@ use fsl_replay_spine::admitted::AdmittedContext;
 pub(super) fn attach_owner_units(
     environment: TypeEnvironment,
     context: Option<&AdmittedContext>,
-) -> TypeEnvironment {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<TypeEnvironment, Stop> {
     match context {
-        Some(context) => environment.with_units(context.unit_table().clone()),
-        None => environment,
+        Some(context) => {
+            Ok(environment.with_units(context.unit_table().checked_copy(bounds, storage)?))
+        }
+        None => Ok(environment),
     }
 }
 
@@ -68,14 +73,24 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
         let metre = Quantity::new(Rational::from_integer(Integer::from(1_i64)), m.id());
         assert!(original.units().resolve(&metre).is_none());
 
-        let context_free = super::super::admit_environment(None, Vec::new(), &Default::default())
-            .unwrap_or_else(|_| panic!("context-free production preparation failed"));
+        let (bounds, storage) = crate::core::ir::checked_term::reader_context();
+        let context_free = super::super::admit_environment(
+            None,
+            Vec::new(),
+            &Default::default(),
+            &bounds,
+            &storage,
+        )
+        .unwrap_or_else(|_| panic!("context-free production preparation failed"));
         assert_eq!(context_free.units(), original.units());
-        let prepared =
-            super::super::admit_environment(Some(context), Vec::new(), &Default::default())
-                .unwrap_or_else(|_| {
-                    panic!("production preparation lost the admitted owner's units")
-                });
+        let prepared = super::super::admit_environment(
+            Some(context),
+            Vec::new(),
+            &Default::default(),
+            &bounds,
+            &storage,
+        )
+        .unwrap_or_else(|_| panic!("production preparation lost the admitted owner's units"));
         assert_eq!(prepared.units(), context.unit_table());
         for unit in [m, km] {
             let looked_up = context
@@ -94,7 +109,8 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
                 .try_check_type(&ValueType::Quantity(unit.id()))
                 .expect("quantity remains a recognized type");
         }
-        let preserved = attach_owner_units(prepared, None);
+        let preserved = attach_owner_units(prepared, None, &bounds, &storage)
+            .expect("context-free owner table remains available");
         assert_eq!(preserved.units(), context.unit_table());
     }
 }
