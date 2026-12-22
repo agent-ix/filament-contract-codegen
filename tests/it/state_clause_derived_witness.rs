@@ -24,7 +24,8 @@ fn replayed(pre: (i64, i64), post: (i64, i64)) -> bool {
     replay
         .replay_through(|wire, packages, envelope, limits, cancel| {
             let result = replay_state_clause(wire, packages, envelope, limits, cancel);
-            let expected = envelope.family_payload().witness;
+            let payload = envelope.family_payload();
+            let expected = &payload.witness;
             let actual = match &result {
                 Ok(result) => match result.result() {
                     ReplayResult::Witness(arm) => arm.record(),
