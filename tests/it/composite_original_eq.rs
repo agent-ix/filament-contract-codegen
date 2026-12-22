@@ -1660,17 +1660,10 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
                         actual: EqualityOperator::Equal
                     }
                 ));
-                // Typed equality checks include every positional operand and consumed_work.
-                // Debug additionally retains the private claim/limits in the native snapshot;
-                // it is neither wire serialization nor an assertion of solver origin.
-                let snapshot = (
-                    equal.preimage().clone(),
-                    equal.operands().clone(),
-                    not_equal.preimage().clone(),
-                    not_equal.operands().clone(),
-                    format!("{equal:?}"),
-                    format!("{not_equal:?}"),
-                );
+                // The owned debug snapshots retain typed claim, limits, operands and preimages;
+                // this compares the full request without borrowing non-Clone records past each
+                // request's lifetime. It is neither wire serialization nor solver evidence.
+                let snapshot = (format!("{equal:?}"), format!("{not_equal:?}"));
                 if let Some(expected) = &expected_in_context {
                     assert_eq!(&snapshot, expected);
                 } else {
