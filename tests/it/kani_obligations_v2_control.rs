@@ -1528,7 +1528,7 @@ fn imported_package_from_libraries(
     }
     let dependency = DependencyInput::new(supplied)
         .expect("the source selects the admitted dependency libraries");
-    let packages = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+    let packages = fsl_model_intake::package_input([domain], &bounds, &storage)
         .expect("the selected model package is valid");
     let clocks = fsl_replay::RequestClocks::default();
     let located = call_site(
@@ -1711,7 +1711,7 @@ fn nested_imported_predicate_package(
         1,
     );
     assert_ne!(unit, original_unit);
-    let packages = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+    let packages = fsl_model_intake::package_input([domain], &bounds, &storage)
         .expect("the selected model package is valid");
     let clocks = fsl_replay::RequestClocks::default();
     let located = call_site(
