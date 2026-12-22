@@ -19,17 +19,17 @@ use filament_contract_codegen::oracle::function::kani_harness::{
     KaniReaderEvidence, KaniSourceUnit,
 };
 use filament_contract_codegen::{
-    CheckedFunctionErrorCode, CheckedFunctionResources, KaniFunctionHarness, KaniFunctionRequest,
-    OracleGenerationError, checked_composite_declarations, checked_function_declarations,
-    generate_kani_function_harness, select_checked_callable,
+    checked_composite_declarations, checked_function_declarations, generate_kani_function_harness,
+    select_checked_callable, CheckedFunctionErrorCode, KaniFunctionHarness, KaniFunctionRequest,
+    OracleGenerationError,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
     CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult,
 };
 use fsl_replay::{
-    CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
-    acquire_checked_closure,
+    acquire_checked_closure, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
+    StageLimits, SuppliedLibrary,
 };
 use ix_trace_rs::trace;
 
@@ -90,6 +90,18 @@ fn host_prepared(
     source: &str,
     name: &str,
 ) -> (String, CheckedNodeId, Vec<u8>, CheckedPackageEvidence) {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_function_harness.host"),
+    );
     let compiled = acquire_checked_closure(
         CompileUnit {
             source: identity(),
@@ -101,6 +113,7 @@ fn host_prepared(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("genuine checked source");
     let bytes = compiled.package().package().bytes().to_vec();
@@ -125,15 +138,30 @@ fn host_prepared(
         .expect("named function")
         .node_id
         .clone();
-    let selection =
-        select_checked_callable(&package, &package, &function, &compiled).expect("selection");
-    let owner = checked_function_declarations(&package, &compiled, &selection).expect("owner");
-    let resources = CheckedFunctionResources::default();
-    let environment = filament_semantic_value::declaration::TypeEnvironment::bounded_with_cancel(
-        checked_composite_declarations(&owner).expect("declarations"),
+    let selection = select_checked_callable(
+        &package,
+        &package,
+        &function,
+        &compiled,
+        &bounds,
+        exec.storage().budget(),
+    )
+    .expect("selection");
+    let owner = checked_function_declarations(
+        &package,
+        &compiled,
+        &selection,
+        &bounds,
+        exec.storage().budget(),
+    )
+    .expect("owner");
+    let environment = filament_semantic_value::declaration::TypeEnvironment::bounded(
+        checked_composite_declarations(&owner, &bounds, exec.storage().budget())
+            .expect("declarations"),
         [],
-        resources.environment_limits,
-        &resources.cancel,
+        filament_semantic_value::declaration::TypeEnvironmentLimits::default(),
+        &bounds,
+        exec.storage().budget(),
     )
     .and_then(|mut environment| {
         for view in &owner {
@@ -152,6 +180,8 @@ fn host_prepared(
                     view.key().clone(),
                     view.node().clone(),
                     bindings,
+                    &bounds,
+                    exec.storage().budget(),
                 )?;
             }
         }
@@ -372,8 +402,24 @@ fn linked_request() -> KaniFunctionRequest {
     const LIBRARY_PATH: &str = "function-library.native";
     const MODEL: &str = "acme/colors";
     let model_document = filament_specification::ACME_COLORS_DOMAIN_PACKAGE.as_bytes();
-    let model_packages = fsl_model_intake::package_input_from_documents([model_document])
-        .expect("genuine domain package document");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_function_harness.linked"),
+    );
+    let model_packages = fsl_model_intake::package_input_from_documents(
+        [model_document],
+        &bounds,
+        exec.storage().budget(),
+    )
+    .expect("genuine domain package document");
     let library_source = SourceIdentity::new("agent-ix", "function-library");
     let library = acquire_checked_closure(
         CompileUnit {
@@ -386,6 +432,7 @@ fn linked_request() -> KaniFunctionRequest {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("genuine library package");
     let dependencies = DependencyInput::new([SuppliedLibrary {
@@ -411,6 +458,7 @@ fn linked_request() -> KaniFunctionRequest {
         &dependencies,
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("genuine checked source with a library import and selected model");
 
@@ -488,7 +536,7 @@ fn linked_request() -> KaniFunctionRequest {
 #[test]
 fn generated_harness_preserves_retained_inputs() {
     let mut request = linked_request();
-    request.read_limits.work = 2_000_000;
+    request.read_limits.bytes = 2_000_000;
     request.source.limits.insert("s1.tokens".to_owned(), 12_345);
     request.source.replay_input_bytes = 900_000;
     request.source.body_resources.ancestor_steps = 7;
