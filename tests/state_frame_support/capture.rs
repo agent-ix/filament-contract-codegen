@@ -89,7 +89,7 @@ pub(crate) fn frame_link(
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; }};
     population Bank::accounts to "accounts";
     operation Bank::Account::{operation} to "Account::{method}" receiver "self" ();
 }}

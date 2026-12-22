@@ -92,9 +92,9 @@ fn withdraw_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLin
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "subject::Account" { balance to "balance"; };
+    type Bank::Account to "subject::Account" { balance to "balance" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::withdraw to "subject::Account::check" receiver "self" (amount to "amount");
+    operation Bank::Account::withdraw to "subject::Account::check" receiver "self" (amount to "amount" means Int[0, 1000]);
 }
 "#,
         std::path::Path::new(concat!(

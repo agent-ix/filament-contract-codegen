@@ -213,15 +213,51 @@ pub(super) fn initial_positive_aux(n: i64) -> BTreeMap<String, SnapshotValue> {
 }
 pub(super) fn bindings(f: &Fixture) -> Vec<ConstrainedOperationBinding<'_>> {
     let links = f.links.get_or_init(|| {
+        let document: Value = serde_json::from_slice(&f.document).expect("fixture model JSON");
+        let field_type = |name: &str| {
+            document["types"]
+                .as_array()
+                .expect("fixture types")
+                .iter()
+                .find(|ty| ty["identity"] == OBJECT)
+                .and_then(|ty| ty["fields"].as_array())
+                .and_then(|fields| fields.iter().find(|field| field["name"] == name))
+                .and_then(|field| field["typeRef"].as_str())
+                .expect("fixture field type")
+        };
+        let parameter_type = |operation: &str, name: &str| {
+            document["types"]
+                .as_array()
+                .expect("fixture types")
+                .iter()
+                .find(|ty| ty["identity"] == OBJECT)
+                .and_then(|ty| ty["operations"].as_array())
+                .and_then(|operations| operations.iter().find(|op| op["name"] == operation))
+                .and_then(|op| op["params"].as_array())
+                .and_then(|params| params.iter().find(|param| param["name"] == name))
+                .and_then(|param| param["typeRef"].as_str())
+                .expect("fixture operation parameter type")
+        };
+        let view = |type_ref: &str| match type_ref {
+            SMALL => "Int[0, 3]",
+            POSITIVE => "Int[1, 3]",
+            "ix://filament/native/Boolean" => "Boolean",
+            _ => panic!("fixture model type has no authored FSL view: {type_ref}"),
+        };
+        let n_view = view(field_type("n"));
+        let flag_view = view(field_type("flag"));
+        let aux_view = view(field_type("aux"));
+        let enabled_view = view(parameter_type("idle", "enabled"));
+        let delta_view = view(parameter_type("nudge", "delta"));
         let source = format!(
             r#"{}
 post LinkedIdle using v on M::Node::idle {{ self.n >= 0 }}
 post LinkedNudge using v on M::Node::nudge {{ self.n >= 0 }}
 abstraction LinkedOperations using v {{
-    type M::Node to "subject::Node" {{ n to "n"; flag to "flag"; aux to "aux"; }};
+    type M::Node to "subject::Node" {{ n to "n" means {n_view}; flag to "flag" means {flag_view}; aux to "aux" means {aux_view}; }};
     population M::nodes to "nodes";
-    operation M::Node::idle to "subject::Node::idle" receiver "self" (enabled to "enabled");
-    operation M::Node::nudge to "subject::Node::nudge" receiver "self" (delta to "delta");
+    operation M::Node::idle to "subject::Node::idle" receiver "self" (enabled to "enabled" means {enabled_view});
+    operation M::Node::nudge to "subject::Node::nudge" receiver "self" (delta to "delta" means {delta_view});
 }}
 "#,
             f.source

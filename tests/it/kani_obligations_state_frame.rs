@@ -1968,7 +1968,7 @@ fn checked_rule_deposit_link(
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
@@ -2483,9 +2483,9 @@ fn amount_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRul
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance"; audit to "audit"; }};
+    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; }};
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::{method}" receiver "self" (amount to "amount");
+    operation Bank::Account::deposit to "Account::{method}" receiver "self" (amount to "amount" means Int[0, 1000]);
 }}
 "#
     );
@@ -4159,7 +4159,7 @@ fn out_of_line_link(
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "account::Account" { balance to "balance"; audit to "audit"; };
+    type Bank::Account to "account::Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
 }
@@ -5726,7 +5726,7 @@ fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_na
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
@@ -5830,7 +5830,7 @@ abstraction Bindings using links {
     let missing_audit_mapping = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance"; };
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
@@ -9102,10 +9102,10 @@ mod invariant_preservation {
                     r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance"; }};
+    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; }};
     {populations}
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount");
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount" means Int[0, 1000]);
 }}
 "#
                 ),
