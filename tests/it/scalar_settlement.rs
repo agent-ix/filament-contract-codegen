@@ -54,6 +54,20 @@ fn sent_of(completed: CompletedScalarReplay) -> (VerifiedScalarSend, ScalarSentR
     )
 }
 
+fn fsl_parts(
+    sent: ScalarSentRequest,
+) -> (
+    fsl_replay::ReplayRequestWire,
+    fsl_replay::OperatorClaim,
+    ReplayLimits,
+) {
+    let wire = std::sync::Arc::try_unwrap(sent.wire)
+        .unwrap_or_else(|_| panic!("the facade request owns its wire"));
+    let claim = std::sync::Arc::try_unwrap(sent.claim)
+        .unwrap_or_else(|_| panic!("the facade request owns its claim"));
+    (wire, claim, sent.replay_limits)
+}
+
 fn settle(
     verified: VerifiedScalarSend,
     report: Option<OperatorParityReport>,
@@ -109,11 +123,12 @@ fn reachable_reports(
         driver.outcome = outcome;
         let completed = original.complete(driver).unwrap();
         let (verified, sent) = sent_of(completed);
+        let (wire, claim, replay_limits) = fsl_parts(sent);
         let report = fsl_replay::replay_operator_parity(
-            sent.wire,
+            wire,
             &crate::empty_model_packages(),
-            sent.claim,
-            sent.replay_limits,
+            claim,
+            replay_limits,
             &Cancel::new(),
         );
         reports.push((label, verified, report));
@@ -143,9 +158,7 @@ fn step_10_settlement_wraps_the_genuine_report_result_and_reads_the_fr032_table(
 fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine_reports() {
     let fixture = sum_fixture();
     let (_verified, sent) = completed_sum(&fixture);
-    let limits = sent.replay_limits;
-    let mut out_of_range = sent.claim;
-    let wire = sent.wire;
+    let (wire, mut out_of_range, limits) = fsl_parts(sent);
     let (_, incomplete_sent) = completed_sum(&fixture);
     let (_, occurrence_sent) = completed_sum(&fixture);
     let fsl_replay::ScalarOperation::Add { left, .. } = &mut out_of_range.operation else {
@@ -168,10 +181,10 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::InvalidRuntimeInput))
     );
 
-    let mut exhausted = incomplete_sent.claim;
+    let (incomplete_wire, mut exhausted, _) = fsl_parts(incomplete_sent);
     exhausted.limits.integer_bits = 0;
     let incomplete = fsl_replay::replay_operator_parity(
-        incomplete_sent.wire,
+        incomplete_wire,
         &crate::empty_model_packages(),
         exhausted,
         limits,
@@ -186,13 +199,13 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
 
-    let mut occurrence = occurrence_sent.claim;
+    let (occurrence_wire, mut occurrence, _) = fsl_parts(occurrence_sent);
     occurrence.occurrence = fsl_replay::Origin::new(
         fsl_replay::Role::new("expression"),
         occurrence.occurrence.ordinal() + 1,
     );
     let refused = fsl_replay::replay_operator_parity(
-        occurrence_sent.wire,
+        occurrence_wire,
         &crate::empty_model_packages(),
         occurrence,
         limits,
@@ -220,11 +233,12 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
 fn step_10_settlement_consumes_a_verified_send_and_requires_a_report() {
     let fixture = sum_fixture();
     let (verified, sent) = completed_sum(&fixture);
+    let (wire, claim, replay_limits) = fsl_parts(sent);
     let report = fsl_replay::replay_operator_parity(
-        sent.wire,
+        wire,
         &crate::empty_model_packages(),
-        sent.claim,
-        sent.replay_limits,
+        claim,
+        replay_limits,
         &Cancel::new(),
     );
     assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
@@ -240,11 +254,12 @@ fn step_10_settlement_consumes_a_verified_send_and_requires_a_report() {
 fn settlement_consumes_verified_request_and_genuine_report() {
     let fixture = sum_fixture();
     let (verified, sent) = completed_sum(&fixture);
+    let (wire, claim, replay_limits) = fsl_parts(sent);
     let report = fsl_replay::replay_operator_parity(
-        sent.wire,
+        wire,
         &crate::empty_model_packages(),
-        sent.claim,
-        sent.replay_limits,
+        claim,
+        replay_limits,
         &Cancel::new(),
     );
     assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
@@ -551,11 +566,12 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
     let (verified, _sent) = completed_sum(&fixture);
     let (other_verified, other) =
         completed_sum_with_outcome(&fixture, NativeOutcome::Completed(Integer::from(7_i64)));
+    let (wire, claim, replay_limits) = fsl_parts(other);
     let other_report = fsl_replay::replay_operator_parity(
-        other.wire,
+        wire,
         &crate::empty_model_packages(),
-        other.claim,
-        other.replay_limits,
+        claim,
+        replay_limits,
         &Cancel::new(),
     );
     assert!(matches!(
@@ -873,11 +889,12 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
     let (verified, _sent) = completed_sum(&fixture);
     let (_other_verified, other) =
         completed_sum_with_outcome(&fixture, NativeOutcome::Completed(Integer::from(7_i64)));
+    let (wire, claim, replay_limits) = fsl_parts(other);
     let other_report = fsl_replay::replay_operator_parity(
-        other.wire,
+        wire,
         &crate::empty_model_packages(),
-        other.claim,
-        other.replay_limits,
+        claim,
+        replay_limits,
         &Cancel::new(),
     );
     let report = CompletedScalarReplay::settlement(verified, Some(other_report)).unwrap_err();
@@ -1221,11 +1238,12 @@ fn increment_fixture_has_no_out_of_result_range_value_and_agrees_natively() {
     );
     let completed = original.complete(observation).unwrap();
     let (verified, sent) = sent_of(completed);
+    let (wire, claim, replay_limits) = fsl_parts(sent);
     let report = fsl_replay::replay_operator_parity(
-        sent.wire,
+        wire,
         &crate::empty_model_packages(),
-        sent.claim,
-        sent.replay_limits,
+        claim,
+        replay_limits,
         &Cancel::new(),
     );
     let settlement = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
