@@ -2345,6 +2345,12 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
     use std::time::Duration;
 
     let (package, _, _) = crate::kani_obligations::scalar_package();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let node_id = package
         .resolved_graph()
         .nodes
@@ -2356,14 +2362,22 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
     let item = filament_contract_codegen::derive_exact_scalar_items(
         &package,
         std::slice::from_ref(&node_id),
+        &bounds,
+        &storage,
     )
+    .expect("checked graph derives its scalar item")
     .into_iter()
     .next()
     .expect("one requested node is derived")
     .expect("integer division has a source-derived descriptor");
-    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(&package, &[item])
-        .expect("source-derived division plan renders")
-        .claim_map;
+    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(
+        &package,
+        &[item],
+        &bounds,
+        &storage,
+    )
+    .expect("source-derived division plan renders")
+    .claim_map;
     let generated = match &claim_map.items[0].result {
         filament_contract_codegen::ClaimDisposition::Generated(generated) => generated,
         other => panic!("derived integer division must generate its upstream oracle: {other:?}"),
@@ -2899,6 +2913,12 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
     use std::time::Duration;
 
     let (package, _, _) = crate::kani_obligations::scalar_package();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let node_ids = package
         .resolved_graph()
         .nodes
@@ -2906,14 +2926,25 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
         .filter(|node| &*node.node_tag == "expression")
         .map(|node| node.node_id.clone())
         .collect::<Vec<_>>();
-    let derived = filament_contract_codegen::derive_exact_scalar_items(&package, &node_ids);
+    let derived = filament_contract_codegen::derive_exact_scalar_items(
+        &package,
+        &node_ids,
+        &bounds,
+        &storage,
+    )
+    .expect("checked graph derives its scalar items");
     let derivable = derived
         .into_iter()
         .filter_map(Result::ok)
         .collect::<Vec<_>>();
-    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(&package, &derivable)
-        .expect("source-derived scalar plan renders")
-        .claim_map;
+    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(
+        &package,
+        &derivable,
+        &bounds,
+        &storage,
+    )
+    .expect("source-derived scalar plan renders")
+    .claim_map;
     let contract = exact_function_fixture::admitted_function_contract(&package, &node_ids);
     let result_selection = filament_contract_codegen::ContractDriverResultSelection::NotApplicable;
     let kani_items = claim_map
