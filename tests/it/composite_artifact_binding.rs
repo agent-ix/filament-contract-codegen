@@ -269,7 +269,8 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         },
         replay_limits,
         &cancel,
-    );
+    )
+    .expect("the supplied bounded evidence settles against the genuine request");
     assert!(matches!(
         report.result(),
         fsl_replay::VerifiedShadowResult::Tested
