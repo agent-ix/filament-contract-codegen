@@ -5,12 +5,12 @@
 //! Native controls only: no Kani proof or backend falsification.
 
 use super::kani_obligations::boolean_implies_scalar;
-use super::scalar_playback::{replay_fixture, routed_implies_fixture, transcript, ReplayFixture};
+use super::scalar_playback::{ReplayFixture, replay_fixture, routed_implies_fixture, transcript};
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    scalar_run_terminal_value, CompletedScalarReplay, KaniRunOutcome, ScalarAuthorityError,
-    ScalarBuildError, TerminalPairError, SCALAR_PLAYBACK_BYTES,
+    CompletedScalarReplay, KaniRunOutcome, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
+    ScalarBuildError, TerminalPairError, scalar_run_terminal_value,
 };
 use filament_exact::{
     Bounds, Cancel, Integer, IntegerInterval, PathSegment, StorageBudget, StorageClass,
@@ -76,13 +76,9 @@ fn copy_range(
     bounds: &Bounds,
     storage: &StorageBudget,
 ) -> IntegerInterval {
-    IntegerInterval::construct(
-        range.lower().try_clone().expect("lower endpoint copies"),
-        range.upper().try_clone().expect("upper endpoint copies"),
-        bounds,
-        storage,
-    )
-    .expect("copied interval is ordered")
+    range
+        .checked_copy(bounds, storage)
+        .expect("copied interval is ordered")
 }
 
 fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
@@ -375,7 +371,7 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
                 let ScalarOperation::Add { left, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
-                left.identity = OperandIdentity::GraphChild(claim.node.clone());
+                left.identity = OperandIdentity::GraphChild(changed.node.clone());
             }
             _ => unreachable!(),
         }
@@ -422,11 +418,10 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     ));
 
     let (bounds, storage) = test_owners();
-    let source_path = vec![PathSegment::Text("0".to_owned())];
     let nodes = [
         fixture_node(
             "other-package",
-            source_path.clone(),
+            vec![PathSegment::Text("0".to_owned())],
             source.ordinal(),
             &bounds,
             &storage,

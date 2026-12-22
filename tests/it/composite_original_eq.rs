@@ -410,8 +410,51 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
             u32::try_from(occurrence.ordinal).expect("admitted occurrence ordinal fits"),
         )
     );
-    let mut changed_body = (*request.preimage()).clone();
-    changed_body.obligation_kind = "other_kind".to_owned();
+    let source_body = request.preimage();
+    let (copy_bounds, copy_storage) = key_owners();
+    let changed_body = ParityPreimage {
+        node: source_body
+            .node
+            .checked_copy(&copy_bounds, &copy_storage)
+            .unwrap(),
+        occurrence: Origin::construct(
+            source_body.occurrence.role().clone(),
+            source_body.occurrence.ordinal(),
+            &copy_bounds,
+            &copy_storage,
+        )
+        .unwrap(),
+        obligation_kind: "other_kind".to_owned(),
+        arguments: source_body
+            .arguments
+            .iter()
+            .map(|argument| ParityArgument {
+                identity: match &argument.identity {
+                    OperandIdentity::GraphChild(node) => OperandIdentity::GraphChild(
+                        node.checked_copy(&copy_bounds, &copy_storage).unwrap(),
+                    ),
+                    OperandIdentity::InlineLiteral => OperandIdentity::InlineLiteral,
+                },
+                domain: match &argument.domain {
+                    Domain::Range(range) => {
+                        Domain::Range(range.checked_copy(&copy_bounds, &copy_storage).unwrap())
+                    }
+                    Domain::Bounds(entries) => Domain::Bounds(
+                        fsl_replay::BoundEntries::new(
+                            entries
+                                .entries()
+                                .iter()
+                                .map(|entry| {
+                                    entry.checked_copy(&copy_bounds, &copy_storage).unwrap()
+                                })
+                                .collect(),
+                        )
+                        .unwrap(),
+                    ),
+                },
+            })
+            .collect(),
+    };
     assert_eq!(parity_obligation(&changed_body).unwrap(), obligation);
     let verified = VerifiedShadow {
         success_checks: 1,
