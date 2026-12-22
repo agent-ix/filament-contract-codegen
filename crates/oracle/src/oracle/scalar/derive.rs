@@ -5,7 +5,7 @@
 
 use super::lower::{
     division_operand_bound_refusal, lowered, operand_form, scalar_profile, scalar_type_form,
-    BoundView, Bounds, DivisionBounds,
+    BoundView, BoundsForNode, DivisionBounds,
 };
 use super::{
     BooleanOperator, BoundForm, ClaimDerivationRefusal, DecimalOperator, EqualityOperandKind,
@@ -433,7 +433,7 @@ impl<Body: GraphBody, NodeBody, BoundBody> Derivation<'_, '_, '_, Body, NodeBody
         form: BoundForm,
         read: fn(&[CheckedTerm]) -> Option<T>,
     ) -> Result<T, ExactScalarRefusal> {
-        let bounds = Bounds {
+        let bounds = BoundsForNode {
             graph: self.graph,
             node: self.bounds.clone(),
         };
@@ -490,7 +490,7 @@ impl<Body: GraphBody, NodeBody, BoundBody> Derivation<'_, '_, '_, Body, NodeBody
     }
 
     fn integer_domain(&self) -> Result<IntegerDomain, ExactScalarRefusal> {
-        let bounds = Bounds {
+        let bounds = BoundsForNode {
             graph: self.graph,
             node: self.bounds.clone(),
         };
@@ -592,7 +592,7 @@ pub(super) fn derive_operation_from_view<'g, Body: GraphBody, NodeBody, BoundBod
         Family::IntegerDivision => Op::IntegerDivision {
             profile: derivation.division_profile()?,
             domain: IntegerDomain::Bounded(
-                Bounds {
+                BoundsForNode {
                     graph,
                     node: derivation.bounds.clone(),
                 }
@@ -605,7 +605,7 @@ pub(super) fn derive_operation_from_view<'g, Body: GraphBody, NodeBody, BoundBod
             Op::IntegerRemainder {
                 profile,
                 domain: IntegerDomain::Bounded(
-                    Bounds {
+                    BoundsForNode {
                         graph,
                         node: derivation.bounds.clone(),
                     }
@@ -616,7 +616,7 @@ pub(super) fn derive_operation_from_view<'g, Body: GraphBody, NodeBody, BoundBod
         }
         Family::IntegerModulo => Op::IntegerModulo {
             domain: IntegerDomain::Bounded(
-                Bounds {
+                BoundsForNode {
                     graph,
                     node: derivation.bounds.clone(),
                 }

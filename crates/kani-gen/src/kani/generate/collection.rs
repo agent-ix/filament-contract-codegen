@@ -370,6 +370,55 @@ impl LoweredCollectionClaim {
     }
 }
 
+struct CollectionNodeLabels {
+    function: String,
+    quantifier: String,
+    projection: String,
+    declaration: String,
+    element_type: String,
+    predicate: String,
+    operation_clause: Option<String>,
+}
+
+#[derive(Debug)]
+enum CollectionNodeLabelError {
+    Stopped(filament_exact::Stop),
+    Refused,
+}
+
+fn node_labels(
+    lowered: &LoweredCollectionClaim,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<CollectionNodeLabels, CollectionNodeLabelError> {
+    let field = lowered.field.as_ref();
+    let fallback = field
+        .map(|field| &field.function)
+        .or_else(|| {
+            lowered
+                .operation
+                .as_ref()
+                .map(|operation| &operation.clause)
+        })
+        .ok_or(CollectionNodeLabelError::Refused)?;
+    let label = |node: &CheckedNodeId| {
+        super::outcome::node_label(node, bounds, storage).map_err(CollectionNodeLabelError::Stopped)
+    };
+    Ok(CollectionNodeLabels {
+        function: label(field.map_or(fallback, |field| &field.function))?,
+        quantifier: label(field.map_or(fallback, |field| &field.quantifier))?,
+        projection: label(field.map_or(fallback, |field| &field.projection))?,
+        declaration: label(field.map_or(fallback, |field| &field.declaration))?,
+        element_type: label(field.map_or(fallback, |field| &field.element_type))?,
+        predicate: label(field.map_or(fallback, |field| &field.predicate_id))?,
+        operation_clause: lowered
+            .operation
+            .as_ref()
+            .map(|operation| label(&operation.clause))
+            .transpose()?,
+    })
+}
+
 pub(super) fn render_collection_with_context(
     context: &mut super::context::GenerationContext,
     index: usize,
@@ -379,8 +428,17 @@ pub(super) fn render_collection_with_context(
     Result<KaniCollectionObligationHarness, UnsupportedObligation>,
     super::outcome::KaniObligationError,
 > {
+    let labels = match node_labels(lowered, context.bounds(), context.storage()) {
+        Ok(labels) => labels,
+        Err(CollectionNodeLabelError::Stopped(stop)) => {
+            return Err(super::outcome::KaniObligationError::Stopped(stop));
+        }
+        Err(CollectionNodeLabelError::Refused) => {
+            return Ok(Err(UnsupportedObligation::RenderFailed));
+        }
+    };
     context.render(index, "render Kani collection", || {
-        render_collection(request, lowered)
+        render_collection(request, lowered, &labels)
     })
 }
 
@@ -406,17 +464,27 @@ pub(super) fn render_collection_operation_with_context(
                 .map_err(super::outcome::KaniObligationError::Stopped)?;
         }
     }
+    let labels = match node_labels(lowered, context.bounds(), context.storage()) {
+        Ok(labels) => labels,
+        Err(CollectionNodeLabelError::Stopped(stop)) => {
+            return Err(super::outcome::KaniObligationError::Stopped(stop));
+        }
+        Err(CollectionNodeLabelError::Refused) => {
+            return Ok(Err(UnsupportedObligation::RenderFailed));
+        }
+    };
     context.render(index, form, || {
-        render_collection_operation(request, lowered)
+        render_collection_operation(request, lowered, &labels)
     })
 }
 
 /// Render one supported admitted collection claim as a symbolic Kani harness.
-pub(super) fn render_collection(
+fn render_collection(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredCollectionClaim,
+    labels: &CollectionNodeLabels,
 ) -> Result<KaniCollectionObligationHarness, UnsupportedObligation> {
-    let (spec, identity) = prepare_collection(request, lowered)?;
+    let (spec, identity) = prepare_collection(request, lowered, labels)?;
     let rust = render_collection_artifact(&spec, &identity)?;
     let record = record(&spec.path().module.to_string(), &identity, &rust)?;
     let harness = KaniCollectionObligationHarness::generated(identity, rust, record);
@@ -431,6 +499,7 @@ pub(super) fn render_collection(
 fn prepare_collection(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredCollectionClaim,
+    labels: &CollectionNodeLabels,
 ) -> Result<(HarnessSpec, CollectionObligationIdentity), UnsupportedObligation> {
     let field = lowered
         .field
@@ -525,10 +594,10 @@ fn prepare_collection(
         (
             &lowered.package,
             subject_path,
-            super::outcome::node_label(&field.function).to_string(),
-            super::outcome::node_label(&field.quantifier).to_string(),
-            super::outcome::node_label(&field.projection).to_string(),
-            super::outcome::node_label(&field.declaration).to_string(),
+            &labels.function,
+            &labels.quantifier,
+            &labels.projection,
+            &labels.declaration,
             &field.field_name,
             minimum_length,
             maximum_length,
@@ -536,9 +605,9 @@ fn prepare_collection(
         ),
         (
             &element_domain,
-            super::outcome::node_label(&field.element_type).to_string(),
+            &labels.element_type,
             &field.quantifier_operation,
-            super::outcome::node_label(&field.predicate_id).to_string(),
+            &labels.predicate,
             &field.predicate,
             KaniSolver::Cadical,
             request.unwind,
@@ -664,9 +733,10 @@ fn render_collection_artifact(
 
 /// Render a source-backed collection clause as its one whole-object operation harness.
 /// The shared collection domain is validated before the operation-clause source is rendered.
-pub(super) fn render_collection_operation(
+fn render_collection_operation(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredCollectionClaim,
+    labels: &CollectionNodeLabels,
 ) -> Result<KaniV2ClauseObligationHarness, UnsupportedObligation> {
     let operation = lowered
         .operation
@@ -684,14 +754,17 @@ pub(super) fn render_collection_operation(
         .map_or("", |method| method.function.as_str())
         .to_owned();
     let (spec, rust, collection) = if lowered.field.is_some() {
-        let (spec, collection) = prepare_collection(request, lowered)?;
+        let (spec, collection) = prepare_collection(request, lowered, labels)?;
         let spec = spec.into_collection_operation(operation_spec)?;
         let rust = render_collection_artifact(&spec, &collection)?;
         (spec, rust, Some(collection))
     } else {
         let digest = collection_symbol_digest(&(
             &lowered.package,
-            super::outcome::node_label(&operation.clause).to_string(),
+            labels
+                .operation_clause
+                .as_deref()
+                .ok_or(UnsupportedObligation::RenderFailed)?,
             &subject_path,
             context,
             request.unwind,
@@ -1568,6 +1641,21 @@ pub mod tests {
     use proptest::{prelude::*, prop_assert_eq, proptest};
     use std::{cell::Cell, cmp::Ordering, rc::Rc};
 
+    fn render_collection_for_test(
+        request: &KaniObligationRequest<'_>,
+        lowered: &LoweredCollectionClaim,
+    ) -> Result<KaniCollectionObligationHarness, UnsupportedObligation> {
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let labels = node_labels(lowered, &bounds, &storage)
+            .expect("small checked fixture labels fit the test owners");
+        render_collection(request, lowered, &labels)
+    }
+
     proptest! {
         #[test]
         #[trace("FR-015-AC-96", "TC-025")]
@@ -1661,14 +1749,14 @@ pub mod tests {
             unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
         };
         assert!(matches!(
-            render_collection(&request(2, 1 << 20), &claim),
+            render_collection_for_test(&request(2, 1 << 20), &claim),
             Err(UnsupportedObligation::CollectionClaimNotRendered {
                 reason: CollectionUnsupportedReason::UnwindBelowCollectionBound { .. },
                 ..
             })
         ));
         assert!(matches!(
-            render_collection(&request(8, 16), &claim),
+            render_collection_for_test(&request(8, 16), &claim),
             Err(UnsupportedObligation::CollectionClaimNotRendered {
                 reason: CollectionUnsupportedReason::SymbolicDomainExceedsMemoryCeiling { .. },
                 ..
@@ -1679,7 +1767,7 @@ pub mod tests {
             maximum: i128::from(i64::MAX) + 1,
         };
         assert!(matches!(
-            render_collection(&request(8, 1 << 20), &claim),
+            render_collection_for_test(&request(8, 1 << 20), &claim),
             Err(UnsupportedObligation::CollectionClaimNotRendered {
                 reason: CollectionUnsupportedReason::DomainNotRepresentableInI64,
                 ..
@@ -1900,7 +1988,7 @@ pub mod tests {
             items: &[],
             unwind: crate::kani::abi::KaniUnwind::Explicit(unwind),
         };
-        render_collection(&request, claim)
+        render_collection_for_test(&request, claim)
             .expect("the base collection renders")
             .identity
             .module_symbol
@@ -2064,7 +2152,7 @@ pub mod tests {
             unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
         assert!(matches!(
-            render_collection(&request, &claim),
+            render_collection_for_test(&request, &claim),
             Err(UnsupportedObligation::CollectionClaimNotRendered {
                 node_id,
                 reason: CollectionUnsupportedReason::DomainNotRepresentableInI64,
@@ -2085,8 +2173,8 @@ pub mod tests {
             items: &[],
             unwind: crate::kani::abi::KaniUnwind::Explicit(8),
         };
-        let harness =
-            render_collection(&request, &base_claim()).expect("the base collection renders");
+        let harness = render_collection_for_test(&request, &base_claim())
+            .expect("the base collection renders");
         assert!(harness.has_valid_provenance());
         assert_ne!(harness.identity.options, harness.identity.witness_options);
         let mut witness = harness.clone();

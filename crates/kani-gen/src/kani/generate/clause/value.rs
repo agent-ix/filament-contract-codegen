@@ -454,45 +454,49 @@ fn check_machine_population(
     Ok(())
 }
 
-fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> UnsupportedObligation {
+fn operator_refusal(
+    root: &CheckedNodeId,
+    refusal: ClauseRefusal,
+) -> Result<UnsupportedObligation, ValueClauseReadError> {
     match refusal {
-        ClauseRefusal::RequiresBound(_) => not_rendered(root),
+        ClauseRefusal::RequiresBound(_) => Ok(not_rendered(root)),
+        ClauseRefusal::Stopped(stop) => Err(ValueClauseReadError::Stopped(stop)),
         ClauseRefusal::Operator {
             operation_identity,
             node: operator_node_id,
-        } => UnsupportedObligation::V2ClauseOperatorNotSupported {
+        } => Ok(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: root.clone(),
             operator_node_id,
             operation_identity,
-        },
+        }),
         ClauseRefusal::Control {
             reason,
             operation_identity,
             node,
-        } => UnsupportedObligation::V2ClauseControlNotSupported {
+        } => Ok(UnsupportedObligation::V2ClauseControlNotSupported {
             node_id: root.clone(),
             control_node_id: node.unwrap_or_else(|| root.clone()),
             operation_identity,
             reason,
-        },
+        }),
         ClauseRefusal::Option {
             reason,
             detail,
             node,
-        } => UnsupportedObligation::OptionNotLowered {
+        } => Ok(UnsupportedObligation::OptionNotLowered {
             node_id: root.clone(),
             option_node_id: node.unwrap_or_else(|| root.clone()),
             reason,
             detail,
-        },
+        }),
         ClauseRefusal::Function {
             function_name,
             reason,
-        } => UnsupportedObligation::V2ClauseFunctionNotSupported {
+        } => Ok(UnsupportedObligation::V2ClauseFunctionNotSupported {
             node_id: root.clone(),
             function_name,
             reason,
-        },
+        }),
     }
 }
 
@@ -522,7 +526,10 @@ fn plan(
         .ok_or_else(|| not_rendered(root))?;
     if let Some(refusal) = unsupported_condition_operator(view, term, Some(root), parameters, true)
     {
-        return Err(operator_refusal(root, refusal));
+        return match operator_refusal(root, refusal) {
+            Ok(refusal) => Err(ValueClauseReadError::Unsupported(refusal)),
+            Err(error) => Err(error),
+        };
     }
     let mut union_members = BTreeMap::new();
     let inputs = parameters

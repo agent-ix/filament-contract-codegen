@@ -7,7 +7,7 @@ use filament_contract_model::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageV2,
     CheckedSourceMapEntry, ContractPackageV1, TypeInvariantFormRow,
 };
-use filament_exact::Stop;
+use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
@@ -40,38 +40,33 @@ pub const MAX_OBLIGATION_ITEMS: usize = 256;
 /// Largest accepted loop unwind bound.
 pub const MAX_OBLIGATION_UNWIND: u32 = 1024;
 
-/// Render the complete structural node path without recursive formatting.
+/// Render the complete structural node path with the caller's output owner.
 #[implements("FR-039-AC-13")]
-pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
-    struct Label<'a>(&'a CheckedNodeId);
-
-    impl std::fmt::Display for Label<'_> {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            if let Ok(key) = fsl_package::wire_id::structural_key(self.0) {
-                write!(formatter, "{key}")
-            } else {
-                write!(
-                    formatter,
-                    "{}:[invalid path]:{}",
-                    self.0.package, self.0.ordinal
-                )
-            }
-        }
+pub(super) fn node_label(
+    node: &CheckedNodeId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<String, Stop> {
+    match fsl_package::wire_id::structural_key(node, bounds, storage) {
+        Ok(key) => Ok(key.to_identity_text(bounds, storage)?.as_str().to_owned()),
+        Err(fsl_package::wire_id::WireIdError::Stopped(stop)) => Err(stop),
+        Err(_) => Ok(format!("{}:[invalid path]:{}", node.package, node.ordinal)),
     }
-
-    Label(node)
 }
 
 #[cfg(test)]
 mod structural_label_tests {
     use super::node_label;
     use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_exact::{Bounds, Cancel, StorageBudget, ValueLimits};
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
     #[trace("FR-039-AC-13")]
     #[test]
     fn structural_labels_preserve_keys_and_keep_the_invalid_path_text() {
+        let bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let storage = StorageBudget::new(filament_exact::StorageClass::Builder, 1_000_000);
         use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};
         let id = |path| CheckedNodeId {
             package: "root".into(),
@@ -84,11 +79,16 @@ mod structural_label_tests {
             ordinal: 11,
         });
         assert_eq!(
-            node_label(&id(vec![Name("name".into())])).to_string(),
+            node_label(&id(vec![Name("name".into())]), &bounds, &storage).unwrap(),
             "root:[\"name\",]:7"
         );
         assert_eq!(
-            node_label(&id(vec![Node(Arc::clone(&child)), Node(child)])).to_string(),
+            node_label(
+                &id(vec![Node(Arc::clone(&child)), Node(child)]),
+                &bounds,
+                &storage
+            )
+            .unwrap(),
             "root:[node(child:[\"leaf\",]:11),node(child:[\"leaf\",]:11),]:7"
         );
         for segment in [
@@ -103,7 +103,10 @@ mod structural_label_tests {
                 vec![segment.clone()],
                 vec![Node(Arc::new(id(vec![segment])))],
             ] {
-                assert_eq!(node_label(&id(path)).to_string(), "root:[invalid path]:7");
+                assert_eq!(
+                    node_label(&id(path), &bounds, &storage).unwrap(),
+                    "root:[invalid path]:7"
+                );
             }
         }
     }
@@ -1380,7 +1383,6 @@ fn serialize_limit_kind<S: Serializer>(
         CheckedPackageLimit::Edges => "edges",
         CheckedPackageLimit::Occurrences => "occurrences",
         CheckedPackageLimit::Diagnostics => "diagnostics",
-        CheckedPackageLimit::Work => "work",
     })
 }
 
@@ -1602,13 +1604,17 @@ impl std::fmt::Display for StateFrameRefusal {
                 write!(formatter, "clause kind `{clause}` is not a postcondition")
             }
             Self::MalformedClause { at } => {
-                write!(formatter, "malformed clause at {}", node_label(at))
+                write!(
+                    formatter,
+                    "malformed clause at {}:[checked path omitted]:{}",
+                    at.package, at.ordinal
+                )
             }
             Self::ConditionNotSupported { at } => {
                 write!(
                     formatter,
                     "condition is outside the supported shape at {}",
-                    node_label(at)
+                    format_args!("{}:[checked path omitted]:{}", at.package, at.ordinal)
                 )
             }
             Self::ObservationsDiffer { left, right } => {
@@ -1624,7 +1630,7 @@ impl std::fmt::Display for StateFrameRefusal {
                 write!(
                     formatter,
                     "frame {} has unsupported effect {effect:?}",
-                    node_label(frame)
+                    format_args!("{}:[checked path omitted]:{}", frame.package, frame.ordinal)
                 )
             }
             Self::BoundNotResolved { field, cause } => {
@@ -1640,7 +1646,7 @@ impl std::fmt::Display for StateFrameRefusal {
                 write!(
                     formatter,
                     "frame {} grants every state field",
-                    node_label(frame)
+                    format_args!("{}:[checked path omitted]:{}", frame.package, frame.ordinal)
                 )
             }
             Self::ResourceLimitExceeded { bytes } => {

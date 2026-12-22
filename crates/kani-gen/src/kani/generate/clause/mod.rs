@@ -464,6 +464,12 @@ impl From<UnsupportedObligation> for ClauseLoweringError {
     }
 }
 
+impl From<Stop> for ClauseLoweringError {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
 pub(super) fn lower(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
@@ -480,6 +486,8 @@ pub(super) fn lower(
         super::context::GenerationContext::locus(index, "read Kani option record"),
     )
     .map_err(ClauseLoweringError::Stopped)?;
+    let bounds = generation.bounds().clone();
+    let storage = generation.storage().clone();
     lower_with_census(
         view,
         clause,
@@ -488,8 +496,8 @@ pub(super) fn lower(
         route,
         decider,
         |package, object| generation.model_operations(index, package, object),
-        generation.bounds(),
-        generation.storage(),
+        &bounds,
+        &storage,
     )
 }
 
@@ -4692,6 +4700,7 @@ fn render_state_postcondition(
     };
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
     let signature = lowered.result_postcondition.as_ref().ok_or_else(refusal)?;
+    let direct = lowered.oracle.descriptor.operation_identities.is_empty();
     if !lowered.native_integer {
         return Err(refusal());
     }

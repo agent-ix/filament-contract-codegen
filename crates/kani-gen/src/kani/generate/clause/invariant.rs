@@ -154,9 +154,11 @@ impl<'a> InvariantFacts<'a> {
     pub(in crate::kani::generate) fn read(
         package: &'a CheckedPackageV2,
         budget: &mut Budget<'_>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<Self, TypeInvariantRefusal> {
         let forms = package
-            .type_invariant_forms_with_budget(budget)
+            .type_invariant_forms_bounded(bounds, storage)
             .map_err(|error| match error {
                 CheckedReferenceTraversalError::Budget(source) => budget_refusal(source),
                 CheckedReferenceTraversalError::Allocation { requested } => {

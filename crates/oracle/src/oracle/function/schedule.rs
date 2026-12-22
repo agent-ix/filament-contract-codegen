@@ -256,8 +256,6 @@ impl Schedule {
 /// Typed refusal before any schedule is published.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum ScheduleRefusal {
-    /// Contract IR lowering stopped under the caller-owned execution bounds.
-    Stopped(filament_exact::Stop),
     /// The admitted package could not produce a structural graph frame.
     CheckedGraphRefused,
     /// The caller selected `u64::MAX`, whose first denied visit cannot be represented.
@@ -378,6 +376,21 @@ pub enum ScheduleRefusal {
     },
     /// Typed schedule tables could not be serialized into generated source.
     SerializationFailure,
+}
+
+/// Failure while generating schedules, with execution stops preserved as control flow.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScheduleGenerationError {
+    /// Caller-owned cancellation, deadline, or size bound stopped generation.
+    Stopped(filament_exact::Stop),
+    /// A non-stop schedule refusal prevented generation.
+    Refused(ScheduleRefusal),
+}
+
+impl From<ScheduleRefusal> for ScheduleGenerationError {
+    fn from(refusal: ScheduleRefusal) -> Self {
+        Self::Refused(refusal)
+    }
 }
 
 #[derive(Clone, Copy)]

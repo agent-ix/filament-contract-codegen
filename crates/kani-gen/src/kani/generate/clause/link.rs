@@ -91,15 +91,17 @@ impl LoweredV2Clause {
         link: Option<RuleFunctionLink<'_>>,
         bounds: &Bounds,
         storage: &StorageBudget,
-    ) -> Result<(), UnsupportedObligation> {
+    ) -> Result<(), super::ClauseLoweringError> {
         if self.kind != ObligationKind::Postcondition {
             return Ok(());
         }
         let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
+        let node_label = super::super::outcome::node_label(&self.node_id, bounds, storage)
+            .map_err(super::ClauseLoweringError::Stopped)?;
         let signature = self.result_postcondition.as_ref().ok_or_else(|| {
             refuse(
                 ResolveCode::InvalidFunction,
-                &super::super::outcome::node_label(&self.node_id).to_string(),
+                &node_label,
             )
         })?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
@@ -109,6 +111,8 @@ impl LoweredV2Clause {
             signature,
             (&self.argument_groups, self.result_union.as_ref()),
             budget,
+            bounds,
+            storage,
             |facts| {
                 link.resolve_for_occurrence(
                     package,
@@ -137,13 +141,16 @@ impl LinkedClause {
             Option<&V2ClauseArgumentGroup>,
         ),
         budget: &mut Budget<'_>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
         resolve: impl FnOnce(&RangeFacts) -> Result<ResolvedPreservationFunction, ResolveError>,
     ) -> Result<Self, UnsupportedObligation> {
         let invariant_refused = |reason| UnsupportedObligation::TypeInvariant {
             operation: signature.operation.clone(),
             reason,
         };
-        let invariant_facts = InvariantFacts::read(package, budget).map_err(invariant_refused)?;
+        let invariant_facts =
+            InvariantFacts::read(package, budget, bounds, storage).map_err(invariant_refused)?;
         let model_fields = package
             .model_object_fields(&signature.context)
             .map_err(|_| refuse(ResolveCode::InvalidReceiver, &signature.operation))?;
@@ -1360,8 +1367,8 @@ fn tuple_shape_rust_types(
     invariant::poll_cancellation(budget)?;
     let max_types = rust_type.len().saturating_add(1) / 2;
     let bytes = max_types.saturating_mul(std::mem::size_of::<&str>());
-    invariant::reserve(budget, locus, bytes)?;
-    invariant::own(budget, locus, bytes)?;
+    invariant::admit(budget, bytes)?;
+    invariant::admit(budget, bytes)?;
     let Some(types) = tuple_types(rust_type) else {
         return Ok(None);
     };
@@ -1394,8 +1401,8 @@ fn tuple_shape_rust_types(
         std::mem::size_of::<String>().saturating_mul(types.len()),
         |bytes, ty| bytes.saturating_add(ty.len()),
     );
-    invariant::reserve(budget, locus, retained_bytes)?;
-    invariant::own(budget, locus, retained_bytes)?;
+    invariant::admit(budget, retained_bytes)?;
+    invariant::admit(budget, retained_bytes)?;
     Ok(Some(types.into_iter().map(str::to_owned).collect()))
 }
 
@@ -1465,14 +1472,14 @@ fn invariant_fields<'a>(
         form: "kani_invariant_field_bindings",
     };
     let bytes = fields.len() * std::mem::size_of::<InvariantField<'_>>();
-    invariant::own(budget, locus, bytes)?;
-    invariant::reserve(budget, locus, bytes)?;
+    invariant::admit(budget, bytes)?;
+    invariant::admit(budget, bytes)?;
     let mut linked = Vec::new();
     linked
         .try_reserve_exact(fields.len())
         .map_err(|_| TypeInvariantRefusal::Allocation { bytes })?;
     for field in fields {
-        invariant::own(budget, locus, value.len() + 1 + field.rust.len())?;
+        invariant::admit(budget, value.len() + 1 + field.rust.len())?;
         linked.push(InvariantField {
             declaring: &field.declaring,
             model_name: &field.model,
@@ -1613,10 +1620,11 @@ fn field_read_refusal<T>(
     match error {
         CheckedModelFieldReadError::Budget(source) => Err(invariant::budget_refusal(source)),
         CheckedModelFieldReadError::Compare(source) => Err(invariant::comparison_refusal(source)),
-        CheckedModelFieldReadError::Allocation { requested } => {
-            Err(TypeInvariantRefusal::Allocation { bytes: requested })
-        }
         CheckedModelFieldReadError::Object(_) | CheckedModelFieldReadError::Record(_) => Ok(None),
+        CheckedModelFieldReadError::AmbiguousObjectField(_)
+        | CheckedModelFieldReadError::AmbiguousRecordField(_)
+        | CheckedModelFieldReadError::MissingDeclaringNode { .. }
+        | CheckedModelFieldReadError::AmbiguousDeclaringNode { .. } => Ok(None),
     }
 }
 

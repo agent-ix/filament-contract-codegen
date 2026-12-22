@@ -62,7 +62,7 @@ use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
     CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
     CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1,
-    StateClauseKind, Stop,
+    StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -347,27 +347,39 @@ fn admit_rule_terms(
     root: &CheckedNodeId,
 ) -> Result<(), KaniObligationError> {
     let locus = GenerationContext::locus(index, form);
-    let mut pending = vec![root];
+    let reference_bytes = u64::try_from(std::mem::size_of::<&CheckedNodeId>())
+        .expect("a pointer size fits in a storage byte count");
+    let mut pending = vec![(
+        root,
+        context
+            .storage()
+            .reserve(reference_bytes)
+            .map_err(KaniObligationError::Stopped)?,
+    )];
     let mut seen = BTreeSet::new();
-    while let Some(node) = pending.pop() {
+    let mut seen_storage = Vec::new();
+    while let Some((node, _pending_storage)) = pending.pop() {
         context
             .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         if !seen.insert(node) {
             continue;
         }
+        seen_storage.push(
+            context
+                .storage()
+                .reserve(reference_bytes)
+                .map_err(KaniObligationError::Stopped)?,
+        );
         let Some(term) = package.term(node) else {
             continue;
         };
-        term.visit_reference_targets_with_budget(
-            &mut context.traversal(),
-            locus,
-            |target, budget| {
-                traversal::admit_bytes(&*budget, std::mem::size_of::<&CheckedNodeId>() as u128)?;
-                pending.push(target);
-                Ok(())
-            },
-        )
+        term.visit_reference_targets_bounded(context.bounds(), context.storage(), |target| {
+            context.bounds().poll()?;
+            let storage = context.storage().reserve(reference_bytes)?;
+            pending.push((target, storage));
+            Ok(())
+        })
         .map_err(|error| match error {
             CheckedReferenceTraversalError::Budget(stop) => KaniObligationError::Stopped(stop),
             CheckedReferenceTraversalError::Allocation { requested } => {
@@ -376,6 +388,23 @@ fn admit_rule_terms(
         })?;
     }
     Ok(())
+}
+
+fn structural_node_key(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+    context: &GenerationContext,
+) -> Result<Option<filament_exact::NodeKey>, KaniObligationError> {
+    let Some(structural) = package.structural_key(node) else {
+        return Ok(None);
+    };
+    match fsl_package::wire_id::structural_key(structural, context.bounds(), context.storage()) {
+        Ok(key) => Ok(Some(key)),
+        Err(fsl_package::wire_id::WireIdError::Stopped(stop)) => {
+            Err(KaniObligationError::Stopped(stop))
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 /// Reuse admitted scalar graph lookups within one borrowed package instance. The cache key
@@ -1524,10 +1553,7 @@ fn classify_checked_value_clause<'a>(
         node_id: root.clone(),
         source_map: vec![source.clone()],
     };
-    let node = rule
-        .package
-        .structural_key(root)
-        .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
+    let node = structural_node_key(rule.package, root, context)?;
     if node.as_ref() != Some(obligation.node()) || obligation.model().is_some() {
         state.outcome = Outcome::Unsupported(UnsupportedObligation::V2ClauseNodeKeyMismatch {
             node_id: root.clone(),
@@ -1616,10 +1642,7 @@ fn lower_checked_rule<'a>(
         ),
         CheckedRuleInputs::Frame { obligation, link } => {
             let origin = link.bound.item.origin();
-            let node = rule
-                .package
-                .structural_key(clause)
-                .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
+            let node = structural_node_key(rule.package, clause, context)?;
             if node.as_ref() != Some(obligation.node())
                 || node.as_ref() != Some(link.bound.item.node())
                 || origin.role().as_str() != rule.occurrence.role.as_wire()
@@ -2041,7 +2064,7 @@ fn refuse_invariant_operation_link(
 }
 
 fn rule_function_match(
-    result: Result<bool, super::rule_function::ResolveError>,
+    result: Result<bool, filament_codegen_rule_function::ResolveError>,
 ) -> Result<bool, KaniObligationError> {
     match result {
         Ok(matches) => Ok(matches),
@@ -2279,6 +2302,11 @@ fn classify_v2_clause<'a>(
             StateClauseKind::Invariant => Some(ObligationKind::Invariant),
             _ => None,
         });
+    let clause_node_key = if kind.is_some() {
+        structural_node_key(package, clause, context)?
+    } else {
+        None
+    };
     let mut outcome = match graph_node {
         None => Outcome::Invalid(InvalidObligationItem::UnknownNode),
         Some(node) if &*node.node_tag != "state" || &*node.semantic_form != "state_clause" => {
@@ -2294,13 +2322,7 @@ fn classify_v2_clause<'a>(
             // order; running before a lowering or collection-domain refusal is also pinned by
             // `a_key_mismatch_precedes_a_lowering_refusal`. The record holds no NodeKey, so it
             // cannot bind the identity.
-            Some(_)
-                if package
-                    .structural_key(clause)
-                    .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
-                    .as_ref()
-                    != Some(claim.obligation.node()) =>
-            {
+            Some(_) if clause_node_key.as_ref() != Some(claim.obligation.node()) => {
                 Outcome::Unsupported(UnsupportedObligation::V2ClauseNodeKeyMismatch {
                     node_id: clause.clone(),
                 })

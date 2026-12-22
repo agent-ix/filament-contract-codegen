@@ -11,7 +11,8 @@ use std::{
 
 use filament_checked::{key::DeclarationKey, model::state_clause::CheckedStateClause};
 use filament_codegen_core::core::artifact::Artifact;
-use filament_contract_model::{CheckedUseLocationSlot, NativeJoinChargeKind};
+use filament_contract_model::CheckedUseLocationSlot;
+use filament_exact::{Bounds, Stop, StorageBudget};
 use filament_semantic_value::{provenance::OccurrenceKey, temporal::StateClauseKind};
 use fsl_foundation::source::provenance::SourceRegion;
 use fsl_package::{export_bindings, BoundItem, CheckedPackage};
@@ -27,8 +28,8 @@ mod target;
 
 pub use lower::{IntegerParameter, IntegerRepresentation, ReceiverInhabitant};
 pub use refusal::{
-    SourceUseDenial, UnsupportedPostcondition, UnsupportedPrecondition, VerusGenerationRefusal,
-    VerusItemRefusal,
+    UnsupportedPostcondition, UnsupportedPrecondition, VerusGenerationError,
+    VerusGenerationRefusal, VerusItemRefusal,
 };
 
 /// A local emission selection for one checked occurrence.
@@ -139,7 +140,7 @@ impl VerusArtifact {
 
 /// Generate the selected postcondition on the original Rust method.
 ///
-/// The caller's original allowance funds selection and advancement of checked source uses.
+/// The caller-owned bounds and storage budget govern checked source traversal and exports.
 #[implements(
     "FR-059-AC-1",
     "FR-059-AC-2",
@@ -150,18 +151,20 @@ impl VerusArtifact {
     "FSpec-FR-350-AC-7",
     "FSpec-FR-350-AC-8"
 )]
-pub fn generate_verus_operation_contract<B: SourceUseBudget>(
+pub fn generate_verus_operation_contract(
     request: VerusGenerationRequest<'_>,
-    allowance: &mut B,
-) -> Result<VerusArtifact, VerusGenerationRefusal<B::Error>> {
-    generate(request, allowance, &lower::ExactRules)
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<VerusArtifact, VerusGenerationError> {
+    generate(request, bounds, storage, &lower::ExactRules)
 }
 
-fn generate<B: SourceUseBudget>(
+fn generate(
     request: VerusGenerationRequest<'_>,
-    allowance: &mut B,
+    bounds: &Bounds,
+    storage: &StorageBudget,
     rules: &impl lower::Rules,
-) -> Result<VerusArtifact, VerusGenerationRefusal<B::Error>> {
+) -> Result<VerusArtifact, VerusGenerationError> {
     let clause = find_clause(request.package, request.occurrence)?;
     let owner = request.package.checker_record();
     let locus = owner
@@ -171,7 +174,8 @@ fn generate<B: SourceUseBudget>(
     let (bindings, requires) = match request.emission {
         VerusEmissionKind::Postcondition { bindings } => (bindings, request.requires.as_ref()),
         VerusEmissionKind::RustLoopInvariant { method_occurrence } => {
-            return Err(refuse_loop(&request, clause, method_occurrence, locus)?.into());
+            let refusal = refuse_loop(&request, clause, method_occurrence, locus, bounds, storage)?;
+            return Err(refusal.into());
         }
     };
     if clause.kind() != StateClauseKind::Postcondition {
@@ -182,7 +186,7 @@ fn generate<B: SourceUseBudget>(
         .into());
     }
 
-    let fresh = original_bindings(request.package, request.occurrence, &locus)?;
+    let fresh = original_bindings(request.package, request.occurrence, &locus, bounds, storage)?;
     if &fresh != bindings {
         return Err(VerusItemRefusal::BindingMismatch { locus }.into());
     }
@@ -208,7 +212,7 @@ fn generate<B: SourceUseBudget>(
         .into());
     }
 
-    let mut budget = LocatedBudget(allowance);
+    let mut budget = LocatedBudget(bounds);
     let mut uses = owner
         .use_locations(
             clause.identity(),
@@ -241,13 +245,17 @@ fn generate<B: SourceUseBudget>(
             owner,
             object,
             object_key,
+            bounds,
+            storage,
             frame.binding(),
             request.occurrence,
             &locus,
             rules,
         )?
     } else {
-        lower::Projection::new(clause, owner, object, object_key, &locus, rules)?
+        lower::Projection::new(
+            clause, owner, object, object_key, bounds, storage, &locus, rules,
+        )?
     };
     let condition = projection.lower(clause.body().root())?;
     let field = projection.into_field()?;
@@ -260,8 +268,13 @@ fn generate<B: SourceUseBudget>(
     if let Some(selection) = requires {
         let (precondition, pre_locus) = selected_precondition(request.package, clause, selection)?;
         let checked = precondition;
-        let fresh =
-            original_precondition_bindings(request.package, selection.occurrence, &pre_locus)?;
+        let fresh = original_precondition_bindings(
+            request.package,
+            selection.occurrence,
+            &pre_locus,
+            bounds,
+            storage,
+        )?;
         if &fresh != selection.bindings {
             return Err(VerusItemRefusal::PreconditionBindingMismatch {
                 occurrence: selection.occurrence.clone(),
@@ -309,6 +322,8 @@ fn generate<B: SourceUseBudget>(
             selection.occurrence,
             &pre_locus,
             &mut budget,
+            bounds,
+            storage,
             pre_frame.binding(),
             rules,
         )?;
@@ -344,6 +359,8 @@ fn generate<B: SourceUseBudget>(
         &condition,
         requires_clause.as_deref(),
         &locus,
+        bounds,
+        storage,
         rules,
     )?;
     Ok(VerusArtifact {
@@ -384,14 +401,17 @@ fn original_bindings(
     package: &CheckedPackage,
     occurrence: &OccurrenceKey,
     locus: &SourceRegion,
-) -> Result<BoundItem, VerusItemRefusal> {
-    export_bindings(package, std::slice::from_ref(occurrence))
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<BoundItem, VerusGenerationError> {
+    export_bindings(package, std::slice::from_ref(occurrence), bounds, storage)?
         .pop()
         .expect("one export per requested occurrence")
         .map_err(|refusal| VerusItemRefusal::Export {
             refusal,
             locus: locus.clone(),
         })
+        .map_err(Into::into)
 }
 
 #[implements("FR-059-AC-7")]
@@ -440,8 +460,10 @@ fn original_precondition_bindings(
     package: &CheckedPackage,
     occurrence: &OccurrenceKey,
     locus: &SourceRegion,
-) -> Result<BoundItem, VerusItemRefusal> {
-    export_bindings(package, std::slice::from_ref(occurrence))
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<BoundItem, VerusGenerationError> {
+    export_bindings(package, std::slice::from_ref(occurrence), bounds, storage)?
         .pop()
         .expect("one export per requested occurrence")
         .map_err(|refusal| VerusItemRefusal::PreconditionExport {
@@ -449,6 +471,7 @@ fn original_precondition_bindings(
             refusal,
             locus: locus.clone(),
         })
+        .map_err(Into::into)
 }
 
 #[implements("FR-059-AC-7")]
@@ -505,17 +528,19 @@ fn bound_precondition_object<'a>(
 }
 
 #[implements("FR-059-AC-7")]
-fn lower_precondition<B: SourceUseBudget>(
+fn lower_precondition(
     owner: &SourceCheckedGraph,
     clause: &CheckedStateClause,
     object: &ObjectBinding,
     object_key: &DeclarationKey,
     occurrence: &OccurrenceKey,
     locus: &SourceRegion,
-    allowance: &mut LocatedBudget<'_, B>,
+    allowance: &mut LocatedBudget<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
     frame: &fsl_semantics::check::FrameBinding,
     rules: &impl lower::Rules,
-) -> Result<lower::LoweredPrecondition, VerusGenerationRefusal<B::Error>> {
+) -> Result<lower::LoweredPrecondition, VerusGenerationError> {
     let mut uses = owner
         .use_locations(
             clause.identity(),
@@ -540,11 +565,11 @@ fn lower_precondition<B: SourceUseBudget>(
     }
     let projection = if clause.parameters().len() > 1 {
         lower::Projection::new_unit(
-            clause, owner, object, object_key, frame, occurrence, locus, rules,
+            clause, owner, object, object_key, bounds, storage, frame, occurrence, locus, rules,
         )?
     } else {
         lower::Projection::new_precondition(
-            clause, owner, object, object_key, occurrence, locus, rules,
+            clause, owner, object, object_key, bounds, storage, occurrence, locus, rules,
         )?
     };
     let lowered = projection.lower_precondition(clause.body().root())?;
@@ -654,22 +679,31 @@ fn refuse_loop(
     invariant: &CheckedStateClause,
     method_occurrence: &OccurrenceKey,
     locus: SourceRegion,
-) -> Result<VerusItemRefusal, VerusItemRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<VerusItemRefusal, VerusGenerationError> {
     if !invariant.is_invariant() {
-        return Err(VerusItemRefusal::BindingMismatch { locus });
+        return Err(VerusItemRefusal::BindingMismatch { locus }.into());
     }
     let owner = request.package.checker_record();
     let method_locus = owner
         .occurrence_region(method_occurrence.node().clone(), method_occurrence.origin())
         .unwrap_or_else(|| locus.clone());
-    let method = original_bindings(request.package, method_occurrence, &method_locus)?;
+    let method = original_bindings(
+        request.package,
+        method_occurrence,
+        &method_locus,
+        bounds,
+        storage,
+    )?;
     let (declaring, frame) = bound_frame(&method, request, &method_locus)?;
     if !owns_context(request, invariant, declaring) || frame.frame_nodes().is_none() {
         return Err(invalid_rust_binding(
             frame.binding().function.as_str(),
             request.library_root,
             &method_locus,
-        ));
+        )
+        .into());
     }
     Ok(VerusItemRefusal::RustLoopInvariant { locus })
 }
@@ -682,40 +716,32 @@ fn invalid_rust_binding(binding: &str, target: &Path, locus: &SourceRegion) -> V
     }
 }
 
-struct LocatedBudget<'a, B>(&'a mut B);
+struct LocatedBudget<'a>(&'a Bounds);
 
-impl<B: SourceUseBudget> SourceUseBudget for LocatedBudget<'_, B> {
-    type Error = SourceUseDenial<B::Error>;
+impl SourceUseBudget for LocatedBudget<'_> {
+    type Error = Stop;
 
-    fn charge(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        locus: SourceUseLocus,
-    ) -> Result<(), Self::Error> {
-        self.0
-            .charge(kind, amount, locus)
-            .map_err(|cause| SourceUseDenial {
-                cause,
-                kind,
-                amount,
-                locus,
-            })
+    fn visit(&mut self, _amount: u128, _locus: SourceUseLocus) -> Result<(), Self::Error> {
+        self.0.poll()
     }
 }
 
 #[implements("FR-059-AC-7")]
-fn source_use_failure<E>(
-    refusal: SourceUseRefusal<SourceUseDenial<E>>,
+fn source_use_failure(
+    refusal: SourceUseRefusal<Stop>,
     occurrence: &OccurrenceKey,
     form: &'static str,
     locus: &SourceRegion,
-) -> VerusGenerationRefusal<E> {
-    VerusGenerationRefusal::SourceUse {
-        occurrence: occurrence.clone(),
-        form,
-        refusal: Box::new(refusal),
-        locus: locus.clone(),
+) -> VerusGenerationError {
+    match refusal {
+        SourceUseRefusal::Budget(stop) => VerusGenerationError::Stopped(stop),
+        refusal => VerusGenerationRefusal::SourceUse {
+            occurrence: occurrence.clone(),
+            form,
+            refusal: Box::new(refusal),
+            locus: locus.clone(),
+        }
+        .into(),
     }
 }
 

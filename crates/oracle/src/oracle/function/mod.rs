@@ -258,7 +258,7 @@ pub fn generate_function_schedules(
     visit_limit: u64,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
+) -> Result<FunctionScheduleGeneration, schedule::ScheduleGenerationError> {
     generate_function_schedules_with_limits(
         package,
         declarations,
@@ -284,16 +284,18 @@ pub fn generate_function_schedules_with_limits(
     limits: FunctionScheduleLimits,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
+) -> Result<FunctionScheduleGeneration, schedule::ScheduleGenerationError> {
     // Reject the unrepresentable setting before package indexing or graph projection begins.
     let _ = schedule::VisitCounter::new(limits.max_body_visits)?;
     let source_nodes =
         Graph::from_checked(package, bounds, storage).map_err(|error| match error {
             crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
-                schedule::ScheduleRefusal::Stopped(stop)
+                schedule::ScheduleGenerationError::Stopped(stop)
             }
             crate::oracle::checked_graph::CheckedGraphError::Refused => {
-                schedule::ScheduleRefusal::CheckedGraphRefused
+                schedule::ScheduleGenerationError::Refused(
+                    schedule::ScheduleRefusal::CheckedGraphRefused,
+                )
             }
         })?;
     let mut type_kinds = BTreeMap::new();
@@ -331,7 +333,7 @@ pub fn generate_function_schedules_with_limits(
     } else {
         let lowered_scalars = package
             .lower(&scalar_roots, &lowering_profile(), bounds, storage)
-            .map_err(schedule::ScheduleRefusal::Stopped)?;
+            .map_err(schedule::ScheduleGenerationError::Stopped)?;
         scalar_roots
             .iter()
             .zip(&lowered_scalars.records)
@@ -354,7 +356,7 @@ pub fn generate_function_schedules_with_limits(
     } else {
         let lowered_calls = package
             .lower(&call_nodes, &lowering_profile(), bounds, storage)
-            .map_err(schedule::ScheduleRefusal::Stopped)?;
+            .map_err(schedule::ScheduleGenerationError::Stopped)?;
         call_nodes
             .iter()
             .zip(&lowered_calls.records)
@@ -378,7 +380,8 @@ pub fn generate_function_schedules_with_limits(
         if function_node.node_tag.as_ref() != "function" {
             return Err(schedule::ScheduleRefusal::MalformedTerm(
                 declaration.function_node_id.clone(),
-            ));
+            )
+            .into());
         }
         if decode_reference(
             source_nodes.term(&function_node.node_id).ok_or_else(|| {
@@ -390,7 +393,8 @@ pub fn generate_function_schedules_with_limits(
             return Err(schedule::ScheduleRefusal::WrongBodyBinding {
                 function: declaration.function_node_id.clone(),
                 expected: declaration.body_node_id.clone(),
-            });
+            }
+            .into());
         }
         if declaration
             .parameters

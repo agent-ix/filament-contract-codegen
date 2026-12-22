@@ -141,6 +141,8 @@ fn lower(
             &signature,
             (&[], None),
             &mut budget,
+            context.bounds(),
+            context.storage(),
             |facts| {
                 entry.link.resolve_for_operation(
                     package,

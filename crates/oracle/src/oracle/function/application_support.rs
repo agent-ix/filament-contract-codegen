@@ -13,8 +13,8 @@ use filament_contract_model::{
 use filament_eval::{Admission, BodyFactory, CallFailure, Evaluation, Exec};
 use filament_exact::{NodeKey, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
-use fsl_foundation::SourceIdentity;
 use fsl_foundation::exec::{Exec as FslExec, StorageOwner};
+use fsl_foundation::SourceIdentity;
 use fsl_replay::acquire_checked_closure;
 use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
 use fsl_replay_engine::application::{
@@ -181,13 +181,12 @@ pub fn checked_function_key(
 ) -> Result<NodeKey, CheckedFunctionError> {
     let key = ContractSourceKeyV1::from_v2_request(package, node)
         .ok_or(CheckedFunctionError::InvalidIdentity)?;
-    fsl_package::wire_id::structural_key(key.structural_key(), bounds, storage)
-        .map_err(|error| match error {
-            fsl_package::wire_id::WireIdError::Stopped(stop) => {
-                CheckedFunctionError::Stopped(stop)
-            }
+    fsl_package::wire_id::structural_key(key.structural_key(), bounds, storage).map_err(|error| {
+        match error {
+            fsl_package::wire_id::WireIdError::Stopped(stop) => CheckedFunctionError::Stopped(stop),
             _ => CheckedFunctionError::InvalidIdentity,
-        })
+        }
+    })
 }
 
 #[expect(

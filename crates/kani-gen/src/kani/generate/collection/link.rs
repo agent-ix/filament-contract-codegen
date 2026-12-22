@@ -30,7 +30,7 @@ fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
     }
 }
 
-pub(super) enum CollectionLinkError {
+pub(in crate::kani::generate) enum CollectionLinkError {
     Stopped(filament_exact::Stop),
     Refused(UnsupportedObligation),
 }

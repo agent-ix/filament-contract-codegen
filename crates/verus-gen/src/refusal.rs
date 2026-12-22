@@ -2,39 +2,51 @@
 
 use std::path::PathBuf;
 
-use filament_contract_model::NativeJoinChargeKind;
+use filament_exact::Stop;
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_foundation::{source::provenance::SourceRegion, Code};
 use fsl_package::ExportRefusal;
-use fsl_semantics::check::{SourceUseLocus, SourceUseRefusal};
+use fsl_semantics::check::SourceUseRefusal;
 use ix_trace_rs::implements;
-
-/// The original budget denial and exact attempted owner charge.
-#[derive(Debug)]
-pub struct SourceUseDenial<E> {
-    pub cause: E,
-    pub kind: NativeJoinChargeKind,
-    pub amount: u128,
-    pub locus: SourceUseLocus,
-}
 
 /// A refusal from one individual annotation request.
 #[derive(Debug, thiserror::Error)]
-pub enum VerusGenerationRefusal<E> {
+pub enum VerusGenerationRefusal {
     #[error(transparent)]
     Item(Box<VerusItemRefusal>),
     #[error("the selected checked occurrence's source-use projection failed")]
     SourceUse {
         occurrence: OccurrenceKey,
         form: &'static str,
-        refusal: Box<SourceUseRefusal<SourceUseDenial<E>>>,
+        refusal: Box<SourceUseRefusal<Stop>>,
         locus: SourceRegion,
     },
 }
 
-impl<E> From<VerusItemRefusal> for VerusGenerationRefusal<E> {
+impl From<VerusItemRefusal> for VerusGenerationRefusal {
     fn from(value: VerusItemRefusal) -> Self {
         Self::Item(Box::new(value))
+    }
+}
+
+/// A bounded execution stop, kept distinct from a generation refusal.
+#[derive(Debug, thiserror::Error)]
+pub enum VerusGenerationError {
+    #[error("bounded execution stopped")]
+    Stopped(Stop),
+    #[error(transparent)]
+    Refused(#[from] VerusGenerationRefusal),
+}
+
+impl From<Stop> for VerusGenerationError {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
+impl From<VerusItemRefusal> for VerusGenerationError {
+    fn from(value: VerusItemRefusal) -> Self {
+        Self::Refused(VerusGenerationRefusal::from(value))
     }
 }
 
