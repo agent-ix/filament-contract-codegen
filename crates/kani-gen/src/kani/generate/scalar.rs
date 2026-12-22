@@ -1706,6 +1706,9 @@ mod tests {
             Err(ScalarLoweringRefusal::ResultUnreachable { .. }) => {
                 panic!("the domain does not fit i64, so no reachability is computed")
             }
+            Err(ScalarLoweringRefusal::Stopped(stop)) => {
+                panic!("the small test request must admit these scalar bounds: {stop}")
+            }
             Err(
                 ScalarLoweringRefusal::GuardNotLowered(_)
                 | ScalarLoweringRefusal::PathConditionUnsatisfiable(_),
