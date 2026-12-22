@@ -5310,18 +5310,18 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
     };
     assert_eq!(records.len(), items.len());
     let invalid = |record: &ObligationRecord| match &record.disposition {
-        ObligationDisposition::InvalidRequest { reason } => reason.clone(),
+        ObligationDisposition::InvalidRequest { reason } => reason,
         other => panic!("expected invalid_request, got {other:?}"),
     };
     assert!(is_supported(&records[0]), "accounted though withheld");
-    assert_eq!(invalid(&records[1]), InvalidObligationItem::UnknownNode);
+    assert_eq!(invalid(&records[1]), &InvalidObligationItem::UnknownNode);
     assert_eq!(
         invalid(&records[2]),
-        InvalidObligationItem::DuplicateItem { first_index: 0 }
+        &InvalidObligationItem::DuplicateItem { first_index: 0 }
     );
     assert_eq!(
         invalid(&records[3]),
-        InvalidObligationItem::MixedStatePackages
+        &InvalidObligationItem::MixedStatePackages
     );
 }
 
