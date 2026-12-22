@@ -1,22 +1,22 @@
 //! Bound operation preservation of one checked context invariant.
 
 use filament_contract_model::{
-    CheckedModelOperation, CheckedModelPopulationCatalogError,
-    CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits, CheckedNodeId,
-    CheckedOccurrence, CheckedTraversalFootprint,
+    CheckedModelOperation, CheckedModelPopulationCatalogBoundedError, CheckedNodeId,
+    CheckedOccurrence,
 };
+use filament_exact::Stop;
 use ix_trace_rs::implements;
 
 use super::{
-    append_arithmetic_probes, binding, expression, harness_path, machine_scalar, native_term,
-    read_clause, render as rust, ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec,
-    Init, KaniObligationRequest, KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness,
-    LoweredV2Clause, MachineScalar, NativeBinding, NativeTerm, ProofKind, ResultParameter,
-    ResultPostcondition, ScalarObligationArgument, Statement, UnsupportedObligation,
-    V2ClauseObligationIdentity, V2_INVARIANT_ASSERTION_MESSAGE,
+    ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec, Init, KaniObligationRequest,
+    KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness, LoweredV2Clause, MachineScalar,
+    NativeBinding, NativeTerm, ProofKind, ResultParameter, ResultPostcondition,
+    ScalarObligationArgument, Statement, UnsupportedObligation, V2_INVARIANT_ASSERTION_MESSAGE,
+    V2ClauseObligationIdentity, append_arithmetic_probes, binding, expression, harness_path,
+    machine_scalar, native_term, read_clause, render as rust,
 };
 use crate::kani::{
-    census::{dependency_readiness, ProofExecutionState},
+    census::{ProofExecutionState, dependency_readiness},
     generate::{
         checked_rule::CheckedInvariantOperationLink, context::GenerationContext,
         outcome::KaniObligationError,
@@ -44,6 +44,17 @@ pub(super) struct Preservation {
     playback_inputs: Vec<InvariantPreservationInput>,
 }
 
+enum PreservationLoweringError {
+    Stopped(Stop),
+    Unsupported(UnsupportedObligation),
+}
+
+impl From<UnsupportedObligation> for PreservationLoweringError {
+    fn from(value: UnsupportedObligation) -> Self {
+        Self::Unsupported(value)
+    }
+}
+
 impl LoweredV2Clause {
     #[implements("FR-015-AC-178", "FR-015-AC-179", "FR-196-AC-8")]
     pub(in crate::kani::generate) fn preserve_operation(
@@ -52,23 +63,22 @@ impl LoweredV2Clause {
         operation: &CheckedModelOperation<'_>,
         entry: CheckedInvariantOperationLink<'_>,
         clauses: PreservationClauses<'_>,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
     ) -> Result<Result<Self, UnsupportedObligation>, KaniObligationError> {
         let form = "lower Kani invariant operation";
         context
-            .index_entry(
-                index,
-                form,
-                CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: self.oracle.source.len() as u128,
-                },
-            )
+            .index_entry(index, form, self.oracle.source.len() as u128)
             .map_err(KaniObligationError::Stopped)?;
-        let generated = lower(self, view, operation, entry, clauses, context, index);
+        let generated = match lower(self, view, operation, entry, clauses, context, index) {
+            Ok(generated) => Ok(generated),
+            Err(PreservationLoweringError::Stopped(stop)) => {
+                return Err(KaniObligationError::Stopped(stop));
+            }
+            Err(PreservationLoweringError::Unsupported(refusal)) => Err(refusal),
+        };
         context
-            .work(index, form, 0)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
         Ok(generated)
     }
@@ -80,9 +90,9 @@ fn lower(
     operation: &CheckedModelOperation<'_>,
     entry: CheckedInvariantOperationLink<'_>,
     clauses: PreservationClauses<'_>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
-) -> Result<LoweredV2Clause, UnsupportedObligation> {
+) -> Result<LoweredV2Clause, PreservationLoweringError> {
     let package = view.package();
     let refuse = |node_id: &CheckedNodeId| UnsupportedObligation::InvariantOperationPredicate {
         operation: operation.name().to_owned(),
@@ -123,6 +133,8 @@ fn lower(
         result_node_id: None,
         parameters,
     };
+    let bounds = context.bounds().clone();
+    let storage = context.storage().clone();
     let linked = {
         let mut budget = context.traversal();
         super::link::LinkedClause::bind(
@@ -131,6 +143,8 @@ fn lower(
             &signature,
             (&[], None),
             &mut budget,
+            &bounds,
+            &storage,
             |facts| {
                 entry.link.resolve_for_operation(
                     package,
@@ -138,6 +152,8 @@ fn lower(
                     operation,
                     operation.context(),
                     facts,
+                    &bounds,
+                    &storage,
                 )
             },
         )?
@@ -178,7 +194,7 @@ fn lower(
             MachineScalar::Aggregate { .. } => continue,
             MachineScalar::Option { .. }
             | MachineScalar::Tuple { .. }
-            | MachineScalar::Union { .. } => return Err(refuse(entry.operation)),
+            | MachineScalar::Union { .. } => return Err(refuse(entry.operation).into()),
         };
         let identifier = format!("preservation_argument_{position}");
         body.push(Statement::Input {
@@ -219,14 +235,16 @@ fn lower(
         }
     };
     let predicate = |node: &CheckedNodeId, allow_parameters: bool, object: &str| {
-        let condition = read_clause(node, view).ok_or_else(|| refuse(node))?;
+        let condition = read_clause(node, view, context.bounds(), context.storage())
+            .map_err(PreservationLoweringError::Stopped)?
+            .ok_or_else(|| PreservationLoweringError::from(refuse(node)))?;
         let mut slots = Vec::new();
         for input in &condition.inputs {
             // A selected state constraint is pointwise over each object. A field read that is
             // not one of this operation context's own fields would depend on another object or
             // on population structure, so the one-other-object argument does not apply.
             if input.leaf != ClauseLeaf::Whole {
-                return Err(refuse(node));
+                return Err(PreservationLoweringError::from(refuse(node)));
             }
             let value = match input.side {
                 ClauseInputSide::Current => input.declaring_node_id.as_ref().and_then(|owner| {
@@ -235,7 +253,7 @@ fn lower(
                 ClauseInputSide::Parameter if allow_parameters => argument(&input.name),
                 _ => None,
             }
-            .ok_or_else(|| refuse(node))?;
+            .ok_or_else(|| PreservationLoweringError::from(refuse(node)))?;
             slots.push(value);
         }
         let bindings = condition
@@ -252,11 +270,12 @@ fn lower(
         let mut arithmetic = Vec::new();
         let expectation = native_term(&condition.term, &bindings, &[], &mut arithmetic, &mut None)
             .and_then(NativeTerm::boolean)
-            .ok_or_else(|| refuse(node))?;
+            .ok_or_else(|| PreservationLoweringError::from(refuse(node)))?;
         // Completion is part of the predicate. It short-circuits before reading an undefined
         // intermediate in either the premises or the assertions.
-        let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)?;
-        Ok::<_, UnsupportedObligation>((completed, expectation))
+        let completed = append_arithmetic_probes(&mut Vec::new(), &arithmetic)
+            .map_err(PreservationLoweringError::from)?;
+        Ok::<_, PreservationLoweringError>((completed, expectation))
     };
     if let Some((constraint, _)) = clauses.constraint {
         // Admit only self-local constraints before lowering the predicate into the harness. In
@@ -308,7 +327,10 @@ fn lower(
         let (completed, expectation) = predicate(node, false, "linked_state")?;
         let undefined_assertion = format!(
             "selected state constraint {} is undefined before operation {}",
-            super::message_safe_node_label(node),
+            super::message_safe_node_label(
+                &super::super::outcome::node_label(&node, context.bounds(), context.storage(),)
+                    .map_err(PreservationLoweringError::Stopped)?,
+            ),
             super::escape_message_label(operation.name())
         );
         let completion_guard = expression(completed)?;
@@ -385,11 +407,36 @@ fn lower(
         });
     }
 
+    let constraint = clauses
+        .constraint
+        .map(|(node, occurrence)| {
+            let label =
+                super::super::outcome::node_label(node, context.bounds(), context.storage())
+                    .map_err(PreservationLoweringError::Stopped)?;
+            Ok::<_, PreservationLoweringError>(
+                crate::kani::identity::InvariantPreservationConstraint {
+                    node: node.clone(),
+                    occurrence: occurrence.clone(),
+                    undefined_assertion: format!(
+                        "selected state constraint {} is undefined before operation {}",
+                        super::message_safe_node_label(&label),
+                        super::escape_message_label(operation.name())
+                    ),
+                },
+            )
+        })
+        .transpose()?;
     Ok(LoweredV2Clause {
         dependencies: lowered.dependencies.clone(),
         module_identity: lowered.module_identity.clone(),
         package: lowered.package.clone(),
         node_id: lowered.node_id.clone(),
+        node_label: super::super::outcome::node_label(
+            &lowered.node_id,
+            context.bounds(),
+            context.storage(),
+        )
+        .map_err(PreservationLoweringError::Stopped)?,
         kind: ObligationKind::Invariant,
         oracle: lowered.oracle.clone(),
         native_integer: true,
@@ -424,17 +471,7 @@ fn lower(
             arguments,
             fields,
             requires: clauses.preconditions.into_iter().cloned().collect(),
-            constraint: clauses.constraint.map(|(node, occurrence)| {
-                crate::kani::identity::InvariantPreservationConstraint {
-                    node: node.clone(),
-                    occurrence: occurrence.clone(),
-                    undefined_assertion: format!(
-                        "selected state constraint {} is undefined before operation {}",
-                        super::message_safe_node_label(node),
-                        super::escape_message_label(operation.name())
-                    ),
-                }
-            }),
+            constraint,
             playback_inputs,
         }),
         module_symbol: lowered.module_symbol.clone(),
@@ -452,9 +489,9 @@ fn another_object_may_exist(
     constraint: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     operation: &str,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
-) -> Result<bool, UnsupportedObligation> {
+) -> Result<bool, PreservationLoweringError> {
     let refuse = |population: String| UnsupportedObligation::InvariantConstraintPopulation {
         operation: operation.to_owned(),
         node_id: constraint.clone(),
@@ -467,29 +504,29 @@ fn another_object_may_exist(
     let mut selected = None;
     for row in &mut rows {
         context
-            .work(index, "census state-constraint populations", 1)
-            .map_err(|_| refuse("constraint population census".to_owned()))?;
+            .poll_cancellation(index, "census state-constraint populations")
+            .map_err(PreservationLoweringError::Stopped)?;
         if &row.clause == constraint && &row.occurrence == occurrence {
             if selected.is_some() {
-                return Err(refuse("duplicate constraint population census".to_owned()));
+                return Err(refuse("duplicate constraint population census".to_owned()).into());
             }
             selected = Some(row);
         }
     }
     let Some(census) = selected else {
-        return Err(refuse("constraint population census".to_owned()));
+        return Err(refuse("constraint population census".to_owned()).into());
     };
 
     let mut total = 0u8;
     for domain in &census.domains {
         context
-            .work(index, "sum state-constraint populations", 1)
-            .map_err(|_| refuse(domain.population.to_string()))?;
+            .poll_cancellation(index, "sum state-constraint populations")
+            .map_err(PreservationLoweringError::Stopped)?;
         match domain.maximum.as_deref() {
             None => return Ok(true),
             Some(value) => {
                 let Some(maximum) = canonical_population_maximum(value) else {
-                    return Err(refuse(domain.population.to_string()));
+                    return Err(refuse(domain.population.to_string()).into());
                 };
                 total = total.saturating_add(maximum.min(2));
                 if total >= 2 {
@@ -500,66 +537,21 @@ fn another_object_may_exist(
     }
 
     // The census cannot decide below two unless every catalog population is represented. The
-    // existing catalog reader returns no partial value, so fund each bounded attempt in the
-    // caller's shared ledger before invoking it, doubling the exact limits until it completes.
-    let mut work_limit = 1_u64;
-    let mut entry_limit = 1_u64;
-    let catalog = loop {
-        let retained_bytes = catalog_storage_bound(work_limit, entry_limit);
-        context
-            .work(
-                index,
-                "read selected-model population catalog",
-                u128::from(work_limit),
-            )
-            .map_err(|_| refuse("selected model population catalog".to_owned()))?;
-        context
-            .index_entry(
-                index,
-                "read selected-model population catalog",
-                CheckedTraversalFootprint {
-                    logical_units: retained_bytes,
-                    owned_bytes: retained_bytes,
-                },
-            )
-            .map_err(|_| refuse("selected model population catalog".to_owned()))?;
-        match package.selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
-            work: work_limit,
-            entries: entry_limit,
-        }) {
-            Ok(catalog) => break catalog,
-            Err(CheckedModelPopulationCatalogError::Limit { kind, locus, .. }) => {
-                let next_work = (work_limit.saturating_mul(2)).min(16_384);
-                let next_entries = (entry_limit.saturating_mul(2)).min(8_192);
-                let can_grow = match kind {
-                    CheckedModelPopulationCatalogLimitKind::Work => next_work > work_limit,
-                    CheckedModelPopulationCatalogLimitKind::Entries => next_entries > entry_limit,
-                };
-                if !can_grow {
-                    return Err(refuse(
-                        locus.population.unwrap_or(locus.model_identity).to_owned(),
-                    ));
-                }
-                work_limit = next_work;
-                entry_limit = next_entries;
+    // IR owner reads the complete catalog under this request's shared bounds and storage budget.
+    let catalog = package
+        .selected_model_population_catalog_bounded(context.bounds(), context.storage())
+        .map_err(|error| match error {
+            CheckedModelPopulationCatalogBoundedError::Stopped(stop) => {
+                PreservationLoweringError::Stopped(stop)
             }
-            Err(error) => {
-                let population = match error {
-                    CheckedModelPopulationCatalogError::MissingMembers { locus }
-                    | CheckedModelPopulationCatalogError::UnresolvedMember { locus, .. } => {
-                        locus.population.unwrap_or(locus.model_identity).to_owned()
-                    }
-                    CheckedModelPopulationCatalogError::MissingRoot { model_identity } => {
-                        model_identity.to_owned()
-                    }
-                    CheckedModelPopulationCatalogError::Limit { .. } => {
-                        unreachable!("catalog limits are handled by the retry branch")
-                    }
-                };
-                return Err(refuse(population));
+            CheckedModelPopulationCatalogBoundedError::MissingRoot { model_identity } => {
+                refuse(model_identity.to_owned()).into()
             }
-        }
-    };
+            CheckedModelPopulationCatalogBoundedError::MissingMembers { locus }
+            | CheckedModelPopulationCatalogBoundedError::UnresolvedMember { locus, .. } => {
+                refuse(locus.population.unwrap_or(locus.model_identity).to_owned()).into()
+            }
+        })?;
 
     let mut domain_index = 0;
     for root in catalog.roots() {
@@ -568,8 +560,8 @@ fn another_object_may_exist(
             let mut covered = false;
             while let Some(domain) = census.domains.get(domain_index) {
                 context
-                    .work(index, "match state-constraint census population", 1)
-                    .map_err(|_| refuse(population.original_identity().to_owned()))?;
+                    .poll_cancellation(index, "match state-constraint census population")
+                    .map_err(PreservationLoweringError::Stopped)?;
                 let domain_key = (domain.model.as_ref(), domain.population.as_ref());
                 match domain_key.cmp(&catalog_key) {
                     std::cmp::Ordering::Less => domain_index += 1,
@@ -582,33 +574,11 @@ fn another_object_may_exist(
                 }
             }
             if !covered {
-                return Err(refuse(population.original_identity().to_owned()));
+                return Err(refuse(population.original_identity().to_owned()).into());
             }
         }
     }
     Ok(false)
-}
-
-fn catalog_storage_bound(work: u64, entries: u64) -> u128 {
-    let descriptor_bytes = [
-        std::mem::size_of::<filament_contract_model::CheckedSelectedModelPopulations>(),
-        std::mem::size_of::<filament_contract_model::CheckedModelPopulation>(),
-        std::mem::size_of::<filament_contract_model::CheckedModelPopulationMember>(),
-    ]
-    .into_iter()
-    .max()
-    .unwrap_or(0);
-    let work = u128::from(work);
-    let entries = u128::from(entries);
-    // Each of the catalog's descriptor vectors can start at four slots and grow by doubling.
-    // Four slots per charged entry covers the capacity across every nested vector.
-    let descriptors = entries.saturating_mul(4 * descriptor_bytes as u128);
-    // Catalog work pays for both copied identity strings and one key per member. The key's
-    // EffectiveId stores it in a fresh vector, so allow three more slots for each payable key.
-    let key_bytes = std::mem::size_of::<filament_exact::OriginalDeclarationKey>() as u128;
-    let keys = entries.min(work / key_bytes);
-    let spare_keys = keys.saturating_mul(3 * key_bytes);
-    descriptors.saturating_add(work).saturating_add(spare_keys)
 }
 
 fn canonical_population_maximum(value: &str) -> Option<u8> {
@@ -636,7 +606,7 @@ pub(super) fn render(
     let spec = HarnessSpec::new_without_oracle(
         format!(
             "V2 invariant {} after operation {label}",
-            super::message_safe_node_label(&lowered.node_id)
+            super::message_safe_node_label(&lowered.node_label)
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
         ProofKind::Proof,
@@ -692,18 +662,14 @@ pub(super) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::another_object_may_exist;
-    use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::{
-        CheckedSelectedModelPopulations, CheckedTraversalBudgetError, CheckedTraversalFootprint,
-        NativeJoinBudget, NativeJoinChargeKind,
-    };
+    use super::{PreservationLoweringError, another_object_may_exist};
+    use crate::kani::generate::context::test_context;
     use filament_exact::Cancel;
     use ix_trace_rs::trace;
 
     #[trace("FR-196-AC-8")]
     #[test]
-    fn singleton_population_catalog_admits_exact_shared_storage() {
+    fn singleton_population_catalog_obeys_storage_bound() {
         let twin = super::super::native_twin::Twin::with_preservation_contract("self.balance >= 0")
             .with_preservation_constraint("self.balance >= 1")
             .without_populations();
@@ -718,24 +684,8 @@ mod tests {
         assert!(census.domains.is_empty());
 
         let cancel = Cancel::new();
-        let prior_storage = 17;
-        // One root, no child vectors or copied identity. The initial root vector reserves four
-        // descriptors and the catalog allowance includes one work unit.
-        let catalog_storage = 4 * std::mem::size_of::<CheckedSelectedModelPopulations>() as u64 + 1;
-        let exact = prior_storage + catalog_storage;
-        for storage_limit in [exact, exact - 1] {
-            let mut budget = NativeJoinBudget::new(64, storage_limit);
-            let mut context = GenerationContext::new(&mut budget, &cancel);
-            context
-                .index_entry(
-                    0,
-                    "prior request storage",
-                    CheckedTraversalFootprint {
-                        logical_units: prior_storage.into(),
-                        owned_bytes: prior_storage.into(),
-                    },
-                )
-                .expect("the shared budget admits earlier request storage");
+        for storage_limit in [1_000_000, 0] {
+            let mut context = test_context(cancel.clone(), storage_limit);
             let result = another_object_may_exist(
                 &package,
                 &node,
@@ -744,25 +694,10 @@ mod tests {
                 &mut context,
                 1,
             );
-            let boundary = context.work(1, "finish request", 0);
-            if storage_limit == exact {
-                assert_eq!(result, Ok(false));
-                assert_eq!(boundary, Ok(()));
-                assert_eq!(budget.consumed().storage, exact);
+            if storage_limit > 0 {
+                assert!(matches!(result, Ok(false)));
             } else {
-                assert!(result.is_err());
-                assert!(
-                    matches!(
-                        boundary,
-                        Err(CheckedTraversalBudgetError::Exhausted { denied, bound, paid, locus })
-                            if denied.kind == NativeJoinChargeKind::Storage
-                                && denied.amount == u128::from(catalog_storage)
-                                && bound == storage_limit
-                                && paid.storage == prior_storage
-                                && locus == GenerationContext::locus(1, "read selected-model population catalog")
-                    ),
-                    "{boundary:?}"
-                );
+                assert!(matches!(result, Err(PreservationLoweringError::Stopped(_))));
             }
         }
     }

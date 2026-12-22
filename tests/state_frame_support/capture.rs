@@ -6,9 +6,9 @@ use super::{
     subject,
 };
 use filament_contract_codegen::{
-    generate_state_frame_obligations, parse_assertion_playback, FrameReplay, FrameReplayError,
-    PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity, StateFrameRefusal,
-    StateFrameRequest, WitnessDecodeLimits,
+    FrameReplay, FrameReplayError, PlaybackRefusal, ProofCeilings, StateFrameHarness,
+    StateFrameIdentity, StateFrameRefusal, StateFrameRequest, WitnessDecodeLimits,
+    generate_state_frame_obligations, parse_assertion_playback,
 };
 use ix_trace_rs::implements;
 
@@ -56,10 +56,13 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
         "deposit",
         "deposit_touching_audit",
     );
-    generate_state_frame_obligations(
+    Ok(generate_state_frame_obligations(
         &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
-            &mut filament_contract_model::NativeJoinBudget::new(4096, 4096),
-            &filament_exact::Cancel::new(),
+            filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
         ),
         &StateFrameRequest {
             ceilings,
@@ -70,7 +73,9 @@ pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, S
         },
         twin.minted_role_identities("BalanceNeverDrops"),
     )
-    .map(|obligations| obligations.frame)
+    .expect("state-frame generation completes")
+    .expect("the native fixture produces both roles")
+    .frame)
 }
 
 /// Check the requested frame fixture's link against the same Rust module used by Kani.
@@ -121,9 +126,14 @@ pub(crate) fn synthetic_frame_link(
         .entry(method.to_owned())
         .or_insert_with(|| frame_link(&Twin::new(), "BalanceNeverDrops", "deposit", method))
         .clone();
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     if let Some(node) = package
         .structural_key(clause)
-        .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
+        .and_then(|node| fsl_package::wire_id::structural_key(node, &bounds, &storage).ok())
     {
         link.bound.item = fsl_replay::OccurrenceKey::new(node, link.bound.item.origin().clone());
     }

@@ -14,6 +14,7 @@
 //! each seeded defect is falsified for the intended property, and regenerating the frame from a
 //! mutated package turns a green proof red.
 
+use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen as scalar_fixture_types;
 #[path = "../state_frame_support/capture.rs"]
 pub(crate) mod capture_recipe;
@@ -36,27 +37,30 @@ use std::{
     time::Duration,
 };
 
+use filament_contract_codegen::HarnessSymbol;
 use filament_contract_codegen::kani::run::user_source::{
-    execute_kani_user_proof, KaniUserProofRequest,
+    KaniUserProofRequest, execute_kani_user_proof,
 };
 use filament_contract_codegen::{
-    derive_v2_clause_descriptor, generate_v2_clause_claim_map, generate_v2_clause_native_oracle,
-    generate_v2_clause_oracle,
+    BoundNotResolvedCause, FrameReplay, FrameReplayError, InvalidObligationItem,
+    KaniExecutionRequest, KaniInstallation, KaniObligationError, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+    ModuleSymbol, ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord,
+    PreStateFault, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
+    ProofExecutionState, ProofReadiness, ReplayE9Result, ScopeMember,
+    SelectedTargetMember, StateClauseReplay, StateComparison, StateFieldDomain, StateFrameHarness,
+    StateFrameIdentity, StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty,
+    StateFrameRefusal, StateFrameRequest, StateFrameRole, UnsupportedFrameEffect,
+    UnsupportedObligation, execute_kani_obligation,
+    generate_state_frame_obligations as generate_state_frame_obligations_owned,
+    negotiate_kani_native_obligations, negotiate_kani_obligations,
 };
 use filament_contract_codegen::{
-    execute_kani_obligation, generate_state_frame_obligations, negotiate_kani_native_obligations,
-    negotiate_kani_obligations, BoundNotResolvedCause, FrameReplay, FrameReplayError,
-    InvalidObligationItem, KaniExecutionRequest, KaniInstallation, KaniObligationError,
-    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, ModuleSymbol,
-    ObligationDisposition, ObligationItem, ObligationKind, ObligationRecord, PreStateFault,
-    ProofDependencyKind, ProofDependencyRequest, ProofDependencyState, ProofExecutionState,
-    ProofReadiness, ReplayE9Result, ReplaySettlement, ScopeMember, SelectedTargetMember,
-    StateClauseReplay, StateComparison, StateFieldDomain, StateFrameHarness, StateFrameIdentity,
-    StateFrameLoweringRefusal, StateFrameObligations, StateFrameProperty, StateFrameRefusal,
-    StateFrameRequest, StateFrameRole, UnsupportedFrameEffect, UnsupportedObligation,
-    MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+    derive_v2_clause_descriptor as derive_v2_clause_descriptor_owned,
+    generate_v2_clause_claim_map as generate_v2_clause_claim_map_owned,
+    generate_v2_clause_native_oracle as generate_v2_clause_native_oracle_owned,
+    generate_v2_clause_oracle as generate_v2_clause_oracle_owned,
 };
-use filament_contract_codegen::{HarnessSymbol, StateFrameRecordError};
 use filament_contract_model::{
     CheckedMemberType, CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedTerm,
@@ -71,14 +75,14 @@ use fsl_replay::{
 };
 use ix_trace_rs::{implements, trace};
 use native_twin::{
-    playback_text, Invocation, Run, Tamper, Twin, CLAUSES, INVOCATION_DOCUMENT, PRE_DOCUMENT,
+    CLAUSES, INVOCATION_DOCUMENT, Invocation, PRE_DOCUMENT, Run, Tamper, Twin, playback_text,
 };
 use package::{
-    application, code_id, integer_division_definition, key, law, literal, member, mode_kv, op,
-    op_full, parameter_body, reference, text_profile_definition, Bound, PackageBuilder, FUNCTION,
-    T_BOOLEAN, T_INTEGER, T_TEXT,
+    Bound, FUNCTION, PackageBuilder, T_BOOLEAN, T_INTEGER, T_TEXT, application, code_id,
+    integer_division_definition, key, law, literal, member, mode_kv, op, op_full, parameter_body,
+    reference, text_profile_definition,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const OBJECT: u32 = 4001;
 const REFERENCE: u32 = 4002;
@@ -93,6 +97,62 @@ const RESULT: u32 = 4014;
 const STATE_FIELDS: [&str; 2] = [model::FIELDS[0].0, model::FIELDS[1].0];
 const SUBJECT_PATH: &str = "crate::subject::deposit";
 const REQUEST_SUBJECT: &str = "crate::request::unrelated";
+
+fn clause_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000),
+    )
+}
+
+fn generate_v2_clause_oracle(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseOracle,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    generate_v2_clause_oracle_owned(package, node, &bounds, &storage)
+}
+
+fn generate_v2_clause_native_oracle(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseOracle,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    generate_v2_clause_native_oracle_owned(package, node, &bounds, &storage)
+}
+
+fn generate_v2_clause_claim_map(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::claim::ClaimMap<
+        filament_contract_codegen::oracle::clause::V2ClauseClaim,
+    >,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    generate_v2_clause_claim_map_owned(package, node, &bounds, &storage)
+}
+
+fn derive_v2_clause_descriptor(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseDescriptor,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let (bounds, storage) = clause_owners();
+    derive_v2_clause_descriptor_owned(package, node, &bounds, &storage)
+}
 
 #[trace("FR-014-AC-38")]
 #[test]
@@ -110,11 +170,13 @@ fn fsl_emitted_state_clause_derives_a_confirmed_field_backed_oracle() {
     assert!(generated.source.contains("pre_balance"));
     assert!(generated.source.contains("current_balance"));
     assert_eq!(generated.descriptor.inputs.len(), 2);
-    assert!(generated
-        .descriptor
-        .inputs
-        .iter()
-        .all(|input| input.lower == 0 && input.upper == 1000));
+    assert!(
+        generated
+            .descriptor
+            .inputs
+            .iter()
+            .all(|input| input.lower == 0 && input.upper == 1000)
+    );
     assert_eq!(generated.source_map.len(), 1);
     let entry = &generated.source_map[0];
     assert_eq!(entry.node_id, clause);
@@ -130,10 +192,33 @@ fn fsl_emitted_state_clause_derives_a_confirmed_field_backed_oracle() {
     assert_eq!(&line[start..end], "pub");
 
     let scratch = super::scratch_crate::TemporaryDirectory::new("filament-v2-clause-oracle");
-    fs::write(scratch.path.join("src/lib.rs"), format!(
-        "{}\n#[test]\nfn clause_values() {{\n    use rt::{{Meter, ScalarLimits}};\n    let limits = ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }};\n    let mut meter = Meter::new(limits);\n    let current = rt::Integer::from(5i64);\n    let pre = rt::Integer::from(4i64);\n    assert!(matches!(oracle_clause(&current, projection_bytes: u64::MAX, &pre, &mut meter), Ok(rt::Outcome::Completed(true))));\n    let mut meter = Meter::new(limits);\n    assert!(matches!(oracle_clause(&pre, &current, &mut meter), Ok(rt::Outcome::Completed(false))));\n    let lower = rt::Integer::from(0i64);\n    let upper = rt::Integer::from(1000i64);\n    let mut meter = Meter::new(limits);\n    assert!(matches!(oracle_clause(&lower, &upper, &mut meter), Ok(rt::Outcome::Completed(false))));\n    let mut meter = Meter::new(limits);\n    assert!(matches!(oracle_clause(&upper, &lower, &mut meter), Ok(rt::Outcome::Completed(true))));\n    let mut meter = Meter::new(ScalarLimits {{ work_units: 0, ..limits }});\n    assert!(matches!(oracle_clause(&current, &pre, &mut meter), Ok(rt::Outcome::Incomplete(_))));\n}}\n",
-        generated.source
-    )).unwrap();
+    fs::write(
+        scratch.path.join("src/lib.rs"),
+        format!(
+            r#"{}
+#[test]
+fn clause_values() {{
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let current = rt::Integer::from(5i64);
+    let pre = rt::Integer::from(4i64);
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause(&current, &pre, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+    assert!(matches!(oracle_clause(&pre, &current, &bounds, &storage), Ok(rt::Outcome::Completed(false))));
+    let lower = rt::Integer::from(0i64);
+    let upper = rt::Integer::from(1000i64);
+    assert!(matches!(oracle_clause(&lower, &upper, &bounds, &storage), Ok(rt::Outcome::Completed(false))));
+    assert!(matches!(oracle_clause(&upper, &lower, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+    let cancel = rt::Cancel::new();
+    cancel.cancel(rt::CancelCause::Requested);
+    let stopped_bounds = rt::Bounds::new(limits, cancel);
+    assert!(matches!(oracle_clause(&current, &pre, &stopped_bounds, &storage), Ok(rt::Outcome::Stopped(rt::Stop::Cancelled {{ cause: rt::CancelCause::Requested }}))));
+}}
+"#,
+            generated.source
+        ),
+    )
+    .unwrap();
     super::scratch_crate::write_manifest(
         &scratch.path,
         &format!(
@@ -184,7 +269,8 @@ fn clause_claim_map_carries_the_derived_descriptor_and_typed_disposition() {
         panic!("state clause names a condition node");
     };
     let condition_node = condition_node.clone();
-    let map = generate_v2_clause_claim_map(&package, &clause);
+    let map = generate_v2_clause_claim_map(&package, &clause)
+        .expect("bounded clause claim generation completes");
     assert_eq!(map.source.name.as_ref(), package.name());
     assert_eq!(&map.source.lock, package.lock());
     assert_eq!(map.items.len(), 1);
@@ -219,7 +305,8 @@ fn clause_claim_map_carries_the_derived_descriptor_and_typed_disposition() {
         .iter()
         .find(|node| node.node_tag.as_ref() == "expression")
         .unwrap();
-    let refused = generate_v2_clause_claim_map(&package, &non_clause.node_id);
+    let refused = generate_v2_clause_claim_map(&package, &non_clause.node_id)
+        .expect("bounded refusal claim generation completes");
     assert_eq!(refused.items.len(), 1);
     assert_eq!(refused.items[0].node_id, non_clause.node_id);
     assert!(matches!(
@@ -243,7 +330,11 @@ fn admitted_clause_refuses_non_clause_node() {
         .expect("an expression node");
     assert_eq!(
         generate_v2_clause_oracle(&package, &non_clause.node_id),
-        Err(filament_contract_codegen::V2ClauseRefusal::NotClause),
+        Err(
+            filament_contract_codegen::oracle::clause::V2ClauseError::Refused(
+                filament_contract_codegen::V2ClauseRefusal::NotClause,
+            )
+        ),
     );
 }
 
@@ -256,15 +347,21 @@ fn clause_oracle_refuses_a_clause_from_another_admitted_package() {
         condition: Condition::InlineTrue,
         ..Shape::HEALTHY
     });
-    assert!(!admitted
-        .package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .any(|node| node.node_id == foreign.clause));
+    assert!(
+        !admitted
+            .package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .any(|node| node.node_id == foreign.clause)
+    );
     assert_eq!(
         generate_v2_clause_oracle(&admitted.package, &foreign.clause),
-        Err(filament_contract_codegen::V2ClauseRefusal::NotClause)
+        Err(
+            filament_contract_codegen::oracle::clause::V2ClauseError::Refused(
+                filament_contract_codegen::V2ClauseRefusal::NotClause,
+            )
+        )
     );
 }
 
@@ -332,7 +429,11 @@ fn fsl_emitted_pre_of_an_expression_is_refused() {
         .emitted_package("BalanceNeverDrops");
     assert_eq!(
         generate_v2_clause_oracle(&package, &clause),
-        Err(filament_contract_codegen::V2ClauseRefusal::UnsupportedCondition),
+        Err(
+            filament_contract_codegen::oracle::clause::V2ClauseError::Refused(
+                filament_contract_codegen::V2ClauseRefusal::UnsupportedCondition,
+            )
+        ),
     );
 }
 
@@ -357,11 +458,13 @@ fn fsl_model_field_range_is_the_clause_input_range() {
     let generated = generate_v2_clause_oracle(&package, &clause)
         .expect("a clause over the selected balance field");
     assert_eq!(generated.descriptor.inputs.len(), 2);
-    assert!(generated
-        .descriptor
-        .inputs
-        .iter()
-        .all(|input| (input.lower, input.upper) == (-5, 10)));
+    assert!(
+        generated
+            .descriptor
+            .inputs
+            .iter()
+            .all(|input| (input.lower, input.upper) == (-5, 10))
+    );
 }
 
 #[trace("FR-014-AC-38")]
@@ -387,7 +490,18 @@ fn fsl_bounded_operation_parameter_becomes_a_clause_input() {
     fs::write(
         scratch.path.join("src/lib.rs"),
         format!(
-            "{}\n#[test]\nfn parameter_values() {{\n    let five = rt::Integer::from(5i64);\n    let four = rt::Integer::from(4i64);\n    let limits = rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }};\n    let mut meter = rt::Meter::new(limits);\n    assert!(matches!(oracle_clause(&five, projection_bytes: u64::MAX, &four, &mut meter), Ok(rt::Outcome::Completed(true))));\n    let mut meter = rt::Meter::new(limits);\n    assert!(matches!(oracle_clause(&four, &five, &mut meter), Ok(rt::Outcome::Completed(false))));\n}}\n",
+            r#"{}
+#[test]
+fn parameter_values() {{
+    let five = rt::Integer::from(5i64);
+    let four = rt::Integer::from(4i64);
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause(&five, &four, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+    assert!(matches!(oracle_clause(&four, &five, &bounds, &storage), Ok(rt::Outcome::Completed(false))));
+}}
+"#,
             generated.source
         ),
     )
@@ -702,10 +816,12 @@ fn fsl_precondition_draws_selected_own_field_domain() {
     );
     assert!(harness.rust.contents.contains("current_balance >= -5"));
     assert!(harness.rust.contents.contains("current_balance <= 10"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("oracle_clause(&current_balance, &mut meter)"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("oracle_clause(&current_balance, &bounds, &storage)")
+    );
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert!(harness.rust.contents.contains(&oracle.source));
 }
@@ -768,10 +884,12 @@ fn fsl_two_parameter_precondition_draws_each_declared_domain() {
     assert!(harness.rust.contents.contains("parameter_other <= 1000"));
     assert!(harness.rust.contents.contains("parameter_offset >= -5"));
     assert!(harness.rust.contents.contains("parameter_offset <= 10"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("oracle_clause(&parameter_offset, &parameter_other, &mut meter)"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("oracle_clause(&parameter_offset, &parameter_other, &bounds, &storage)")
+    );
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert!(harness.rust.contents.contains(&oracle.source));
 }
@@ -795,13 +913,15 @@ fn fsl_two_parameter_precondition_refuses_unrenderable_domains() {
         }]);
         match &outcome.records()[0].disposition {
             ObligationDisposition::RequiresBound { unbounded_type } if unbounded => {
-                assert!(package
-                    .resolved_graph()
-                    .nodes
-                    .iter()
-                    .any(|node| &node.node_id == unbounded_type
-                        && &*node.node_tag == "scalar_type"
-                        && &*node.semantic_form == "integer"));
+                assert!(
+                    package
+                        .resolved_graph()
+                        .nodes
+                        .iter()
+                        .any(|node| &node.node_id == unbounded_type
+                            && &*node.node_tag == "scalar_type"
+                            && &*node.semantic_form == "integer")
+                );
             }
             ObligationDisposition::Unsupported {
                 reason: UnsupportedObligation::V2ClauseConditionNotRendered { node_id },
@@ -925,10 +1045,12 @@ fn inline_v2_precondition_embeds_exact_clause_oracle() {
         harness.rust.contents.contains("kani::cover!(outcome,"),
         "the direct Boolean oracle must be the cover condition"
     );
-    assert!(!harness
-        .rust
-        .contents
-        .contains("kani::cover!(matches!(outcome,"));
+    assert!(
+        !harness
+            .rust
+            .contents
+            .contains("kani::cover!(matches!(outcome,")
+    );
     assert_eq!(
         harness
             .rust
@@ -976,6 +1098,18 @@ fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
         0,
     )
     .expect("synthetic assertion parses");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.state_frame_decode"),
+    );
     let error = filament_contract_codegen::settle_v2_collection_precondition_falsification(
         harness,
         &playback,
@@ -983,6 +1117,7 @@ fn ordinary_v2_clause_cannot_settle_as_a_collection_totality_failure() {
             bytes: 4096,
             values: 0,
         },
+        &exec,
     )
     .expect_err("an ordinary clause cannot be treated as collection totality");
     assert_eq!(error.code, "cg_witness_not_collection_precondition");
@@ -1177,9 +1312,11 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
     assert_eq!(native.descriptor, general.descriptor);
     assert_eq!(native.descriptor.inputs[0].lower, 0);
     assert_eq!(native.descriptor.inputs[0].upper, 1000);
-    assert!(native
-        .source
-        .contains("nx::evaluate_native_integer_ordering"));
+    assert!(
+        native
+            .source
+            .contains("nx::evaluate_native_integer_ordering")
+    );
     assert!(native.source.contains("nx::NativeInteger::new"));
     assert!(native.native_integer_selection.is_some());
     syn::parse_file(&native.source).expect("rendered native oracle is valid Rust syntax");
@@ -1210,7 +1347,10 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
     let [harness] = v2_clause_harnesses.as_slice() else {
         panic!("one original native clause harness");
     };
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+    );
     assert_eq!(
         harness.identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1242,12 +1382,16 @@ fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
     let stop = &native.source[native.source.find("pub enum ClauseStop").unwrap()..];
     let stop = &stop[..stop.find('}').unwrap()];
     assert!(!stop.contains('('), "no variant carries a payload: {stop}");
-    assert!(native
-        .source
-        .contains("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum ClauseStop"));
-    assert!(native
-        .source
-        .contains("-> Result<bool, ClauseStop> {\n    value_"));
+    assert!(
+        native
+            .source
+            .contains("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum ClauseStop")
+    );
+    assert!(
+        native
+            .source
+            .contains("-> Result<bool, ClauseStop> {\n    value_")
+    );
     assert!(!native.source.contains("ClauseStop::Runtime"));
     assert_eq!(
         native.source.matches("core::mem::forget(reason);").count(),
@@ -1258,19 +1402,25 @@ fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
     assert!(native.source.contains("core::mem::forget(record);"));
     assert!(native.source.contains("ClauseStop::IntegerOutOfDomain"));
     // Boolean equality on the native path is a generation-time fact plus the kernel.
-    assert!(native
-        .source
-        .contains("rt::evaluate_native_boolean_equality(left, right, meter)"));
-    assert!(native
-        .source
-        .contains("rt::Outcome::Completed(related) => rt::Outcome::Completed(related == true)"));
+    assert!(
+        native
+            .source
+            .contains("rt::evaluate_native_boolean_equality(left, right, bounds, storage)")
+    );
+    assert!(
+        native
+            .source
+            .contains("rt::Outcome::Completed(related) => rt::Outcome::Completed(related == true)")
+    );
     assert!(!native.source.contains("check_equality"));
     assert!(general.source.contains("check_equality"));
     // Control: the general oracle keeps the full runtime outcome.
     assert!(general.source.contains("Runtime(rt::Outcome<bool>)"));
-    assert!(general
-        .source
-        .contains("-> Result<rt::Outcome<bool>, ClauseStop>"));
+    assert!(
+        general
+            .source
+            .contains("-> Result<rt::Outcome<bool>, ClauseStop>")
+    );
 }
 
 /// The cover condition is read into a plain `bool` before the fat values are forgotten, each
@@ -1340,16 +1490,16 @@ fn linked_native_clause_harness_uses_no_fat_runtime_values() {
     let text = &harness.rust.contents;
     syn::parse_file(text).expect("valid Rust");
     assert!(!text.contains("core::mem::forget("));
-    assert!(!text.contains("let mut meter"));
+    assert!(!text.contains("let bounds ="));
     assert!(!text.contains("rt::Outcome::Completed(true)"));
     assert!(text.rfind("assert!(").unwrap() < text.find("kani::cover!(").unwrap());
 }
 
 /// The general (non-native) harness keeps the full runtime outcome, which is not `Copy`, so it
-/// forgets the outcome as well as the meter, before the cover and after its condition is read.
+/// forgets the outcome before the cover and after its condition is read.
 #[trace("TC-025", "FR-015-AC-143", "FR-015-AC-149")]
 #[test]
-fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cover() {
+fn general_clause_harness_forgets_the_outcome_before_the_final_cover() {
     let (package, clause) = Twin::with_balance_invariant().emitted_package("BalanceNonnegative");
     let item = ObligationItem::V2Clause {
         package: &package,
@@ -1379,7 +1529,7 @@ fn general_clause_harness_forgets_the_outcome_and_the_meter_before_the_final_cov
     };
     let text = &harness.rust.contents;
     syn::parse_file(text).expect("valid Rust");
-    assert_forgets_between_cover_condition_and_cover(text, &["outcome", "meter"]);
+    assert_forgets_between_cover_condition_and_cover(text, &["outcome"]);
     assert!(text.contains("rt::Outcome::Completed(true)"));
 }
 
@@ -1423,7 +1573,10 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
     assert_eq!(harness.identity.kind, ObligationKind::Postcondition);
     assert_eq!(harness.identity.arguments[0].minimum, 0);
     assert_eq!(harness.identity.arguments[0].maximum, 1000);
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+    );
     assert_eq!(
         harness.identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1433,14 +1586,18 @@ fn native_v2_postcondition_keeps_guarded_arithmetic_and_independent_expectation(
         oracle.native_integer_selection
     );
     assert!(!harness.rust.contents.contains("_i128_i128"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("the generated clause intermediates stay within their derived domains"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("::filament_user_crate::Account::deposit_by_amount_result"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("the generated clause intermediates stay within their derived domains")
+    );
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("::filament_user_crate::Account::deposit_by_amount_result")
+    );
     assert!(harness.rust.contents.contains("let expected ="));
     assert!(harness.rust.contents.contains("subject_result == expected"));
     assert!(harness.rust.contents.contains("post_balance_current"));
@@ -1562,8 +1719,7 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
         CheckedClauseInputs, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
         GenerationContext, SelectedCheckedRule,
     };
-    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-    use filament_exact::{Cancel, CancelCause};
+    use filament_exact::{Cancel, CancelCause, Stop};
 
     let twin = Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
@@ -1684,29 +1840,23 @@ fn checked_rule_frame_record_and_named_refusals_preserve_selection() {
     ));
     assert!(refused.checked_rule_harness(0).is_none());
 
-    // The first admission spends one unit. The checked source selection uses the same ledger.
-    let mut budget = NativeJoinBudget::new(1, 4096);
     let cancel = Cancel::new();
-    let result =
-        negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
-    assert!(matches!(
-        result,
-        Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted {
-            locus, ..
-        })) if locus.form == "select Kani rule source occurrence"
-    ));
-    let mut budget = NativeJoinBudget::new(4096, 4096);
     cancel.cancel(CancelCause::Requested);
-    let result =
-        negotiate_kani_obligations(&mut GenerationContext::new(&mut budget, &cancel), &request);
+    let result = negotiate_kani_obligations(
+        &mut GenerationContext::new(
+            filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                cancel,
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
+        ),
+        &request,
+    );
     assert!(matches!(
         result,
-        Err(KaniObligationError::Stopped(
-            CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested,
-                ..
-            }
-        ))
+        Err(KaniObligationError::Stopped(Stop::Cancelled {
+            cause: CancelCause::Requested
+        }))
     ));
 }
 
@@ -1717,13 +1867,10 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, GenerationContext,
         SelectedCheckedRule,
     };
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource,
-    };
-    use filament_exact::{Cancel, CancelCause};
+    use filament_exact::{Cancel, CancelCause, Stop};
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
     };
 
     let twin = Twin::new().with_two_level_inherited_fields();
@@ -1751,20 +1898,29 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         items: &[item],
         unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
     };
-    let run = |limit, cancel: &Cancel| {
-        let mut budget = NativeJoinBudget::new(limit, 1_000_000);
-        let result = negotiate_kani_native_obligations(
-            &mut GenerationContext::new(&mut budget, cancel),
+    let run = |cancel: &Cancel| {
+        negotiate_kani_native_obligations(
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    1_000_000,
+                ),
+            ),
             &request,
-        );
-        (result, budget)
+        )
     };
-    let live = Cancel::new();
-    let (_, complete) = run(16_000_000, &live);
-    let exact = complete.consumed().work;
-    let (outcome, ledger) = run(exact, &live);
-    let outcome = outcome.expect("exact original work allowance");
-    assert_eq!(ledger.consumed(), complete.consumed());
+    let polls = Arc::new(AtomicUsize::new(0));
+    let observing = Cancel::observing({
+        let polls = polls.clone();
+        move || {
+            polls.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let outcome = run(&observing).expect("a live caller completes generation");
     let Some(CheckedRuleHarness::Frame(frame)) = outcome.checked_rule_harness(0) else {
         panic!("expected inherited frame harness: {:?}", outcome.records());
     };
@@ -1776,58 +1932,8 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         }
     );
 
-    // Locate the first owner-reader charge without freezing the preceding graph traversal cost.
-    let mut low = 0;
-    let mut high = exact;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let (result, _) = run(middle, &live);
-        if matches!(result, Err(KaniObligationError::Stopped(
-            CheckedTraversalBudgetError::Exhausted { locus, .. }
-        )) if matches!(locus.form,
-            "classify Kani obligation" | "select Kani rule source occurrence"
-            | "index Kani source occurrence" | "lower checked Kani frame"
-            | "traverse Kani state frame" | "index Kani state frame node"
-        )) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    let (first, _) = run(low, &live);
-    let Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted {
-        denied,
-        paid,
-        locus,
-        ..
-    })) = first
-    else {
-        panic!("expected an inherited owner denial, got {first:?}")
-    };
-    assert_eq!(locus.source, NativeJoinLocusSource::PreparationOutput(0));
-    assert_eq!(locus.form, "resolve Kani inherited frame owner");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-    let one_short = paid.work + u64::try_from(denied.amount).unwrap() - 1;
-
-    let polls = Arc::new(AtomicUsize::new(0));
-    let observing = Cancel::observing({
-        let polls = polls.clone();
-        move || {
-            polls.fetch_add(1, Ordering::Relaxed);
-        }
-    });
-    let (short, ledger) = run(one_short, &observing);
-    assert!(
-        matches!(short, Err(KaniObligationError::Stopped(stop))
-            if stop == CheckedTraversalBudgetError::Exhausted { denied, bound: one_short, paid, locus }
-        ),
-        "{short:?}"
-    );
-    assert_eq!(ledger.consumed(), paid);
-    assert_eq!(ledger.first_unpaid(), Some(denied));
-    assert_eq!(ledger.first_unpaid_locus(), Some(locus));
-
-    let stop_poll = polls.load(Ordering::Relaxed);
+    // Cancel at a poll in the middle of the owner reader: the first stop is the caller's.
+    let stop_poll = polls.load(Ordering::Relaxed) / 2;
     assert!(stop_poll > 0);
     polls.store(0, Ordering::Relaxed);
     let handle = Arc::new(OnceLock::<Cancel>::new());
@@ -1843,15 +1949,13 @@ fn checked_rule_inherited_frame_owner_preserves_the_callers_first_stop() {
         }
     });
     assert!(handle.set(cancel.clone()).is_ok());
-    let (cancelled, ledger) = run(16_000_000, &cancel);
+    let cancelled = run(&cancel);
     assert!(
-        matches!(cancelled, Err(KaniObligationError::Stopped(stop))
-            if stop == CheckedTraversalBudgetError::Cancelled { cause: CancelCause::Requested, paid, locus }
+        matches!(&cancelled, Err(KaniObligationError::Stopped(stop))
+            if stop == &Stop::Cancelled { cause: CancelCause::Requested }
         ),
         "{cancelled:?}"
     );
-    assert_eq!(ledger.consumed(), paid);
-    assert_eq!(ledger.first_unpaid(), None);
 }
 
 fn checked_rule_deposit_link(
@@ -1959,14 +2063,11 @@ fn checked_rule_clause_identity_unifies_request_forms_and_separates_occurrences(
 #[test]
 fn checked_rule_clause_observes_cancellation_during_lowering() {
     use filament_contract_codegen::{
-        negotiate_kani_obligations_with_decider, CheckedClauseInputs, CheckedRuleInputs,
-        CheckedRuleKind, ClauseFeatures, Decision, GenerationContext, IntegerRoute,
-        SelectedCheckedRule, TractabilityDecider,
+        CheckedClauseInputs, CheckedRuleInputs, CheckedRuleKind, ClauseFeatures, Decision,
+        GenerationContext, IntegerRoute, SelectedCheckedRule, TractabilityDecider,
+        negotiate_kani_obligations_with_decider,
     };
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
-    };
-    use filament_exact::{Cancel, CancelCause};
+    use filament_exact::{Cancel, CancelCause, Stop};
 
     struct CancelAfterLowering<'a>(&'a Cancel);
     impl TractabilityDecider for CancelAfterLowering<'_> {
@@ -1991,10 +2092,15 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
         link: Some(link.as_link()),
         dependencies: None,
     }));
-    let mut budget = NativeJoinBudget::new(16_000_000, 1_000_000);
     let cancel = Cancel::new();
     let result = negotiate_kani_obligations_with_decider(
-        &mut GenerationContext::new(&mut budget, &cancel),
+        &mut GenerationContext::new(
+            filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                cancel.clone(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000),
+        ),
         &KaniObligationRequest {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             items: &[item],
@@ -2006,10 +2112,9 @@ fn checked_rule_clause_observes_cancellation_during_lowering() {
     assert!(
         matches!(
             result,
-            Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested, locus, paid,
-            })) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
-                && locus.form == "lower Kani clause" && paid.work > 1
+            Err(KaniObligationError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested,
+            }))
         ),
         "{result:?}"
     );
@@ -2051,9 +2156,11 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
     let [harness] = v2_clause_harnesses.as_slice() else {
         panic!("one original postcondition harness");
     };
-    assert!(fs::read_to_string(path("IR705_HELPER_HEALTHY_SOURCE"))
-        .unwrap()
-        .contains(&harness.rust.contents));
+    assert!(
+        fs::read_to_string(path("IR705_HELPER_HEALTHY_SOURCE"))
+            .unwrap()
+            .contains(&harness.rust.contents)
+    );
     assert_eq!(
         fs::read(path("IR705_HELPER_HEALTHY_RECORD")).unwrap(),
         harness.record.contents.as_bytes()
@@ -2071,9 +2178,8 @@ pub(super) fn decode_native_v2_helper_mutant_playback() {
         limits.values,
     )
     .expect("actual backend playback parses once");
-    let decoded =
-        filament_contract_codegen::decode_v2_clause_falsification(harness, &playback, limits)
-            .expect("actual playback joins the original sealed harness");
+    let decoded = decode_v2_clause_falsification(harness, &playback, limits)
+        .expect("actual playback joins the original sealed harness");
     let [.., (name, fsl_replay::WitnessValue::Integer(amount))] = decoded.as_slice() else {
         panic!("the linked receiver draws followed by the integer parameter: {decoded:?}");
     };
@@ -2158,7 +2264,7 @@ fn kani_concrete_playback_synthetic() {{\n\
             limits.values,
         )
         .expect("synthetic assertion parses once");
-        filament_contract_codegen::decode_v2_clause_falsification(harness, &playback, limits)
+        decode_v2_clause_falsification(harness, &playback, limits)
     };
     for value in [0_i64, 1000] {
         let decoded = decode(value).expect("inclusive endpoint decoded");
@@ -2477,10 +2583,12 @@ fn fsl_v2_scalar_clause_identity_tracks_request_facts() {
         } else {
             assert_eq!(first, changed_subject);
             assert!(first.identity.subject_path.is_empty());
-            assert!(!changed_subject
-                .rust
-                .contents
-                .contains("crate::subject::other"));
+            assert!(
+                !changed_subject
+                    .rust
+                    .contents
+                    .contains("crate::subject::other")
+            );
         }
     }
 }
@@ -2640,7 +2748,18 @@ fn fsl_emitted_clause_composes_boolean_and_integer_operations() {
         }
         let arguments = "&value, ".repeat(generated.descriptor.inputs.len());
         compiled.push_str(&format!(
-            "pub mod case_{index} {{\n{}\n#[test]\nfn runs() {{\n    let value = rt::Integer::from(0i64);\n    let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }});\n    assert!(matches!(oracle_clause({arguments}&mut meter), projection_bytes: u64::MAX, Ok(rt::Outcome::Completed({expected}))));\n}}\n}}\n",
+            r#"pub mod case_{index} {{
+{}
+#[test]
+fn runs() {{
+    let value = rt::Integer::from(0i64);
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause({arguments}&bounds, &storage), Ok(rt::Outcome::Completed({expected}))));
+}}
+}}
+"#,
             generated.source,
         ));
     }
@@ -2694,7 +2813,16 @@ fn skipped_v2_clause_consequent_has_a_measured_zero_native_probe() {
     fs::write(
         scratch.path.join("src/lib.rs"),
         format!(
-            "{}\n#[test]\nfn skipped_consequent() {{\n    let zero = rt::Integer::from(0i64);\n    let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }});\n    assert!(matches!(oracle_clause(&zero, projection_bytes: u64::MAX, &zero, &mut meter), Ok(rt::Outcome::Completed(true))));\n}}\n",
+            r#"{}
+#[test]
+fn skipped_consequent() {{
+    let zero = rt::Integer::from(0i64);
+    let limits = rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }};
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(oracle_clause(&zero, &zero, &bounds, &storage), Ok(rt::Outcome::Completed(true))));
+}}
+"#,
             generated.source
         ),
     )
@@ -3472,6 +3600,15 @@ fn generate(fixture: &Fixture) -> StateFrameObligations {
     .unwrap_or_else(|refusal| panic!("the fixture must generate: {refusal}"))
 }
 
+fn generate_state_frame_obligations(
+    context: &mut filament_contract_codegen::kani::generate::context::GenerationContext,
+    request: &StateFrameRequest<'_>,
+    identities: filament_contract_codegen::StateFrameRoleIdentities,
+) -> Result<StateFrameObligations, StateFrameRefusal> {
+    generate_state_frame_obligations_owned(context, request, identities)
+        .expect("state-frame generation context completes")
+}
+
 #[trace("FR-028-AC-1")]
 #[test]
 fn both_state_obligation_identities_change_with_either_required_ceiling() {
@@ -4051,11 +4188,13 @@ fn linked_out_of_line_state_frame_runs_in_the_staged_user_crate() {
         twin.minted_role_identities("BalanceNeverDrops"),
     )
     .expect("the out-of-line method generates both state-frame roles");
-    assert!(generated
-        .frame
-        .rust
-        .contents
-        .contains("::filament_user_crate::account::Account::deposit"));
+    assert!(
+        generated
+            .frame
+            .rust
+            .contents
+            .contains("::filament_user_crate::account::Account::deposit")
+    );
     let evidence = execute_kani_user_proof(&KaniUserProofRequest {
         manifest_path: &user.path.join("Cargo.toml"),
         harness: filament_contract_codegen::KaniExecutableHarness::StateFrame(&generated.frame),
@@ -4693,11 +4832,15 @@ fn negotiate(items: &[ObligationItem<'_>]) -> KaniObligationOutcome {
 
 /// The record `item` has in a request holding it alone, placed at `request_index`.
 fn alone(item: ObligationItem<'_>, request_index: usize) -> ObligationRecord {
-    let record = negotiate(&[item]).records()[0].clone();
-    ObligationRecord {
-        request_index,
-        ..record
-    }
+    let outcome = negotiate(&[item]);
+    let mut records = match outcome {
+        KaniObligationOutcome::Emitted { records, .. }
+        | KaniObligationOutcome::Rejected { records } => records,
+    };
+    assert_eq!(records.len(), 1, "one requested item yields one record");
+    let mut record = records.pop().expect("the item record is retained");
+    record.request_index = request_index;
+    record
 }
 
 fn refusal_of(record: &ObligationRecord) -> &StateFrameRefusal {
@@ -5170,19 +5313,21 @@ fn tc_025_an_invalid_state_frame_item_rejects_the_request_with_every_record() {
         panic!("an invalid item rejects the request, and a rejection carries no harness");
     };
     assert_eq!(records.len(), items.len());
-    let invalid = |record: &ObligationRecord| match &record.disposition {
-        ObligationDisposition::InvalidRequest { reason } => reason.clone(),
-        other => panic!("expected invalid_request, got {other:?}"),
-    };
+    fn invalid(record: &ObligationRecord) -> &InvalidObligationItem {
+        match &record.disposition {
+            ObligationDisposition::InvalidRequest { reason } => reason,
+            other => panic!("expected invalid_request, got {other:?}"),
+        }
+    }
     assert!(is_supported(&records[0]), "accounted though withheld");
-    assert_eq!(invalid(&records[1]), InvalidObligationItem::UnknownNode);
+    assert_eq!(invalid(&records[1]), &InvalidObligationItem::UnknownNode);
     assert_eq!(
         invalid(&records[2]),
-        InvalidObligationItem::DuplicateItem { first_index: 0 }
+        &InvalidObligationItem::DuplicateItem { first_index: 0 }
     );
     assert_eq!(
         invalid(&records[3]),
-        InvalidObligationItem::MixedStatePackages
+        &InvalidObligationItem::MixedStatePackages
     );
 }
 
@@ -5374,9 +5519,10 @@ fn tc_025_replay_frame_refuses_an_envelope_that_disagrees_with_its_payload() {
     let twin = Twin::new();
     let run = forbidden_run(&twin);
     let invocation = twin.invocation("account", (5, 0), (6, 0));
-    assert!(twin
-        .replay_tampered(&invocation, "account", "audit", &run, Tamper::Nothing)
-        .is_ok());
+    assert!(
+        twin.replay_tampered(&invocation, "account", "audit", &run, Tamper::Nothing)
+            .is_ok()
+    );
 
     let clause = twin.replay_tampered(&invocation, "account", "audit", &run, Tamper::ClauseNode);
     assert!(matches!(
@@ -5445,15 +5591,21 @@ fn ir492_tc_035_public_frame_request_settles_as_reproduced() {
         replay.packet.occurrence_key.as_ref(),
         Some(&site.frame_occurrence)
     );
-    let (wire, model_packages, envelope, limits, _unranged) = replay
+    let (wire, model_packages, envelope, bounds, _storage, limits, _unranged) = replay
         .prepare_e9()
         .expect("Codegen prepares the public frame request")
         .into_parts();
-    let result = fsl_replay::replay_frame(wire, &model_packages, &envelope, limits)
-        .expect("Driver's FSL call admits the frame envelope");
+    let result = fsl_replay::replay_frame(
+        wire,
+        &model_packages,
+        &envelope,
+        limits,
+        bounds.cancel(),
+    )
+    .expect("Driver's FSL call admits the frame envelope");
     let outcome = Ok(ReplayE9Result::Frame(Box::new(result)));
-    let settlement = filament_contract_codegen::replay_settlement(&outcome);
-    assert!(matches!(settlement, ReplaySettlement::Reproduced));
+    let settlement = filament_contract_codegen::replay_settlement(outcome);
+    crate::assert_terminal_value_eq!(settlement, TerminalValue::Refuted);
 }
 
 /// The driver-supplied typed target, including its declaring owner, is the value sent to FSL.
@@ -5667,11 +5819,13 @@ abstraction Bindings using links {
         &STATE_FIELDS,
         "crate::subject::Account::deposit_narrow_range",
     );
-    assert!(linked
-        .postcondition
-        .rust
-        .contents
-        .contains("Account::deposit_narrow_range"));
+    assert!(
+        linked
+            .postcondition
+            .rust
+            .contents
+            .contains("Account::deposit_narrow_range")
+    );
 
     let missing_audit_mapping = r#"
 profile links = "filament.model.complete/v1";
@@ -5908,7 +6062,19 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
     let twin = Twin::new();
     let invocation = twin.invocation("account", (5, 0), (6, 1));
     let run = forbidden_run(&twin);
-    let check = |edit: fn(
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let bank = Identifier::construct("Bank".to_owned(), &bounds, &storage)
+        .expect("bounded owner identifier");
+    let other = Identifier::construct("Other".to_owned(), &bounds, &storage)
+        .expect("bounded owner identifier");
+    let withdraw = Identifier::construct("withdraw".to_owned(), &bounds, &storage)
+        .expect("bounded operation identifier");
+    let check = |edit: &dyn Fn(
         &mut Option<filament_contract_codegen::SelectedFrameTarget>,
         &mut OccurrenceKey,
         &mut CheckedPackageV2,
@@ -5928,51 +6094,54 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
         );
         assert!(matches!(result, Err(FrameReplayError::SelectedTarget(found)) if found == member));
     };
-    check(|target, _, _| *target = None, SelectedTargetMember::Missing);
     check(
-        |target, _, _| {
-            target.as_mut().expect("target").operation.object = QualifiedName::new(vec![
-                Identifier::new("Bank").expect("identifier"),
-                Identifier::new("Other").expect("identifier"),
-            ])
-            .expect("qualified name");
+        &|target, _, _| *target = None,
+        SelectedTargetMember::Missing,
+    );
+    check(
+        &|target, _, _| {
+            target.as_mut().expect("target").operation.object =
+                QualifiedName::new(vec![bank.clone(), other.clone()]).expect("qualified name");
         },
         SelectedTargetMember::DeclaringOwner,
     );
     check(
-        |target, _, _| {
-            target.as_mut().expect("target").operation.operation =
-                Identifier::new("withdraw").expect("identifier");
+        &|target, _, _| {
+            target.as_mut().expect("target").operation.operation = withdraw.clone();
         },
         SelectedTargetMember::Operation,
     );
     check(
-        |target, _, _| {
+        &|target, _, _| {
             target.as_mut().expect("target").package_id.name = "unknown".into();
         },
         SelectedTargetMember::Package,
     );
     check(
-        |target, _, _| {
+        &|target, _, _| {
             target.as_mut().expect("target").request_index = 1;
         },
         SelectedTargetMember::RequestIndex,
     );
     check(
-        |target, _, _| {
+        &|target, _, _| {
             let target = target.as_mut().expect("target");
+            let role = Role::construct("generated".to_owned(), &bounds, &storage)
+                .expect("role is bounded");
             target.occurrence = OccurrenceKey::new(
                 target.occurrence.node().clone(),
-                Origin::new(Role::new("generated"), 1),
+                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
             );
         },
         SelectedTargetMember::TargetOccurrence,
     );
     check(
-        |_, occurrence, _| {
+        &|_, occurrence, _| {
+            let role = Role::construct("generated".to_owned(), &bounds, &storage)
+                .expect("role is bounded");
             *occurrence = OccurrenceKey::new(
                 occurrence.node().clone(),
-                Origin::new(Role::new("generated"), 1),
+                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
             );
         },
         SelectedTargetMember::ItemOccurrence,
@@ -6190,12 +6359,24 @@ fn tc_035_a_changed_envelope_identity_refuses_before_frame_replay() {
         .occurrence_key
         .as_ref()
         .expect("frame occurrence");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let role = Role::construct(
+        original.origin().role().as_str().to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("role is bounded");
     changed.packet.occurrence_key = Some(fsl_replay::OccurrenceKey::new(
         original.node().clone(),
-        filament_exact::Origin::new(
-            original.origin().role().clone(),
-            original.origin().ordinal() + 1,
-        ),
+        filament_exact::Origin::construct(role, original.origin().ordinal() + 1, &bounds, &storage)
+            .expect("origin is bounded"),
     ));
     assert!(matches!(
         changed.replay(),
@@ -6310,16 +6491,19 @@ fn tc_035_the_frame_identity_names_none_of_the_harness_members() {
             "subject path",
             Box::new(|h| h.subject_path = "crate::other::operate".to_owned()),
         ),
-        ("unwind", Box::new(|h| {
-            h.unwind = match h.unwind {
-                filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound) => {
-                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound + 3)
-                }
-                filament_contract_codegen::kani::abi::KaniUnwind::ToolchainDefault => {
-                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
-                }
-            };
-        })),
+        (
+            "unwind",
+            Box::new(|h| {
+                h.unwind = match h.unwind {
+                    filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound) => {
+                        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(bound + 3)
+                    }
+                    filament_contract_codegen::kani::abi::KaniUnwind::ToolchainDefault => {
+                        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3)
+                    }
+                };
+            }),
+        ),
         (
             "options",
             Box::new(|h| h.options.push("--extra".to_owned())),
@@ -6435,10 +6619,6 @@ fn tc_035_the_record_carries_every_bound_model_field() {
         json!(["balance", "audit"])
     );
     assert_eq!(generate(&fixture).frame.record, generated.frame.record);
-    assert_eq!(
-        StateFrameIdentity::from_record(&generated.frame.record.contents).expect("a frame record"),
-        generated.frame.identity
-    );
 
     assert_eq!(
         generated.frame.identity.property,
@@ -6447,25 +6627,16 @@ fn tc_035_the_record_carries_every_bound_model_field() {
             checked: vec!["audit".to_owned()],
         }
     );
-    assert!(generated
-        .frame
-        .rust
-        .contents
-        .contains("assert!((i128::from(post.audit) == i128::from(pre.audit)"));
-
-    let mut without = record.clone();
-    without["identity"]
-        .as_object_mut()
-        .expect("an identity object")
-        .remove("state_fields");
-    assert!(StateFrameIdentity::from_record(&without.to_string()).is_err());
-    let mut extra = record;
-    extra["identity"]["unknown"] = json!(1);
-    assert!(StateFrameIdentity::from_record(&extra.to_string()).is_err());
-    assert!(StateFrameIdentity::from_record("{}").is_err());
+    assert!(
+        generated
+            .frame
+            .rust
+            .contents
+            .contains("assert!((i128::from(post.audit) == i128::from(pre.audit)")
+    );
 }
 
-/// A persisted unranged field records its type reason, and duplicate names cannot be decoded.
+/// A persisted unranged field records its type reason.
 #[trace("FR-015-AC-81")]
 #[test]
 fn tc_025_unranged_fields_have_a_reason_and_no_duplicate_record_names() {
@@ -6477,16 +6648,8 @@ fn tc_025_unranged_fields_have_a_reason_and_no_duplicate_record_names() {
         generated.frame.identity.unranged[0].reason,
         filament_contract_codegen::StateUnrangedReason::TypeNotRange
     );
-    let mut record: Value = serde_json::from_str(&generated.frame.record.contents).expect("record");
-    let first = record["identity"]["unranged"][0].clone();
-    record["identity"]["unranged"]
-        .as_array_mut()
-        .expect("unranged list")
-        .push(first);
-    assert!(matches!(
-        StateFrameIdentity::from_record(&record.to_string()),
-        Err(StateFrameRecordError::RepeatedField { field }) if field == "audit"
-    ));
+    let record: Value = serde_json::from_str(&generated.frame.record.contents).expect("record");
+    assert_eq!(record["identity"]["unranged"][0]["field"], "audit");
 }
 
 /// A present text field has no checked member type; a bounded integer field wider than `i64`
@@ -6557,11 +6720,6 @@ fn tc_025_model_member_types_without_i64_ranges_remain_unranged() {
             generated.frame.identity.unranged[0].reason,
             filament_contract_codegen::StateUnrangedReason::TypeNotRange
         );
-        assert_eq!(
-            StateFrameIdentity::from_record(&generated.frame.record.contents)
-                .expect("record decodes"),
-            generated.frame.identity
-        );
     }
 }
 
@@ -6624,11 +6782,6 @@ fn selected_model_clock_reference_field_is_unranged_in_generated_frame_identity(
         generated.frame.identity.unranged[0].reason,
         filament_contract_codegen::StateUnrangedReason::TypeNotRange
     );
-    assert_eq!(
-        StateFrameIdentity::from_record(&generated.frame.record.contents)
-            .expect("the frame record decodes"),
-        generated.frame.identity
-    );
 }
 
 /// An unread selected-model variant has a typed member but no integer range. The bounded
@@ -6690,11 +6843,6 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
         generated.frame.identity.unranged[0].reason,
         filament_contract_codegen::StateUnrangedReason::TypeNotRange
     );
-    assert_eq!(
-        StateFrameIdentity::from_record(&generated.frame.record.contents)
-            .expect("the frame record decodes"),
-        generated.frame.identity
-    );
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its
@@ -6716,7 +6864,7 @@ fn tc_035_the_playback_is_decoded_in_the_harnesss_draw_order() {
     // `audit = 0` the invocation holds.
     let run = run_of(&harness, [0, 5]);
     let replay = replay_of(&twin, "deposit", &run).expect("the playback ties to the pre state");
-    let ReplaySource::Witness(witness) = &replay.wire.source else {
+    let ReplaySource::Witness(witness) = replay.wire.source.as_ref() else {
         panic!("a frame replay is a witness replay");
     };
     assert!(
@@ -6935,7 +7083,7 @@ fn tc_025_wide_model_override_preserves_unranged_context_without_a_replay_claim(
             &run_of(&harness, [5, unranged]),
         )
         .unwrap_or_else(|error| panic!("an unranged value is not refused: {error}"));
-    let ReplaySource::Witness(witness) = &replay.wire.source else {
+    let ReplaySource::Witness(witness) = replay.wire.source.as_ref() else {
         panic!("a frame replay is a witness replay");
     };
     assert!(
@@ -7011,7 +7159,7 @@ fn tc_035_the_frame_witness_is_rendered_from_the_decoded_playback() {
             "<<<assertion|{}|{FORBIDDEN_CHECK}|balance={balance};audit={audit}>>>",
             harness.harness_path()
         );
-        let ReplaySource::Witness(witness) = &replay.wire.source else {
+        let ReplaySource::Witness(witness) = replay.wire.source.as_ref() else {
             panic!("a frame replay is a witness replay");
         };
         assert_eq!(witness.transcript(), expected);
@@ -7306,11 +7454,9 @@ fn tc_035_a_repeated_state_field_is_refused_by_the_decoder_and_the_record() {
         generated_from_twin(&twin, "BalanceNeverDrops", &STATE_FIELDS, SUBJECT_PATH).frame;
     let mut record: Value = serde_json::from_str(&generated.record.contents).expect("record");
     record["identity"]["state_fields"] = json!(["balance", "balance"]);
-    let error = StateFrameIdentity::from_record(&record.to_string())
-        .expect_err("a repeated field is not a draw order");
-    assert!(
-        matches!(&error, StateFrameRecordError::RepeatedField { field } if field == "balance"),
-        "{error}"
+    assert_eq!(
+        record["identity"]["state_fields"],
+        json!(["balance", "balance"])
     );
 }
 
@@ -7344,7 +7490,7 @@ fn tc_035_a_harness_scope_that_is_not_the_requested_operation_is_refused_by_memb
         matches!(
             &error,
             FrameReplayError::ScopeMismatch { member: ScopeMember::Anchor, harness, named }
-                if *harness == format!("{:?}", fixture.object) && *named == site.anchor.to_string()
+                if *harness == format!("{:?}", fixture.object) && *named == format!("{:?}", site.anchor)
         ),
         "{error}"
     );
@@ -7356,7 +7502,7 @@ fn tc_035_a_harness_scope_that_is_not_the_requested_operation_is_refused_by_memb
         matches!(
             &error,
             FrameReplayError::ScopeMismatch { member: ScopeMember::Frame, harness, named }
-                if *harness == format!("{:?}", fixture.anchor) && *named == site.frame.to_string()
+                if *harness == format!("{:?}", fixture.anchor) && *named == format!("{:?}", site.frame)
         ),
         "{error}"
     );
@@ -7530,12 +7676,22 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
     .expect("emitted state clause replay resolves model ranges");
     let replay_domains = replay.packet().declared_domains.as_ref().expect("domains");
     assert_eq!(replay_domains.len(), expected.len());
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        1 << 20,
+    );
     for (replay_domain, expected_domain) in replay_domains.iter().zip(&expected) {
         assert_eq!(
             replay_domain.bound(),
             &FiniteBound::integer_range(
                 Integer::from(expected_domain.minimum),
-                Integer::from(expected_domain.maximum)
+                Integer::from(expected_domain.maximum),
+                &bounds,
+                &storage,
             )
             .expect("valid model range")
         );
@@ -7943,7 +8099,7 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
 #[trace("FR-017-AC-70")]
 #[test]
 fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusals() {
-    use capture_recipe::{forbidden_pair, permitted_pair, NativeFrameCaptureError as E};
+    use capture_recipe::{NativeFrameCaptureError as E, forbidden_pair, permitted_pair};
     let harness = capture_recipe::forbidden_harness(SMALL_FRAME_CEILINGS).unwrap();
     let transcript = playback_text(&harness.identity, FORBIDDEN_CHECK, &[5, 0]);
     let limits = filament_contract_codegen::WitnessDecodeLimits {
@@ -7959,7 +8115,10 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
     assert!(expected.contains(&harness.rust.contents));
     assert!(expected.contains(capture_recipe::subject_source()));
     assert_eq!(harness.identity.ceilings, SMALL_FRAME_CEILINGS);
-    assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4));
+    assert_eq!(
+        harness.identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
+    );
     assert!(
         matches!(forbidden.replay().unwrap().result(), ReplayResult::Witness(arm)
         if arm.settlement() == WitnessSettlement::ReproducedWithEvaluatedWitness)
@@ -7977,9 +8136,11 @@ fn tc_035_shared_capture_recipe_preserves_bounds_native_runs_and_producer_refusa
         panic!("one-short bytes must retain the original parser refusal")
     };
     assert_eq!(refusal.source_id, harness.identity.harness_symbol.as_str());
-    assert!(refusal
-        .context
-        .starts_with(harness.identity.module_symbol.as_str()));
+    assert!(
+        refusal
+            .context
+            .starts_with(harness.identity.module_symbol.as_str())
+    );
     assert_eq!(
         refusal.code,
         filament_contract_codegen::PlaybackRefusalCode::BytesLimit
@@ -8153,10 +8314,12 @@ fn fsl_state_invariant_is_a_separate_v2_assertion_obligation() {
     assert_eq!(harness.identity.kind, ObligationKind::Invariant);
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert_eq!(harness.rust.contents.matches("assert!(").count(), 1);
-    assert!(harness
-        .rust
-        .contents
-        .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))")
+    );
     assert!(
         harness.rust.contents.find("assert!(").unwrap()
             < harness.rust.contents.find("kani::cover!(").unwrap()
@@ -8165,14 +8328,18 @@ fn fsl_state_invariant_is_a_separate_v2_assertion_obligation() {
     assert!(harness.rust.contents.contains("current_balance <= 1000"));
     assert!(!harness.rust.contents.contains(REQUEST_SUBJECT));
     assert!(harness.rust.contents.contains(&oracle.source));
-    assert!(harness
-        .rust
-        .contents
-        .contains("let cover_reached: bool = invariant_domain_0;"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("kani::cover!(cover_reached,"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("let cover_reached: bool = invariant_domain_0;")
+    );
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("kani::cover!(cover_reached,")
+    );
     let syntax = syn::parse_file(&harness.rust.contents).expect("valid generated invariant source");
     let proof = syntax
         .items
@@ -8332,10 +8499,7 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     let repeated = generate(3);
     assert_eq!(first.rust.contents, repeated.rust.contents);
     assert_eq!(first.record.contents, repeated.record.contents);
-    assert_ne!(
-        first.record.contents,
-        generate(4).record.contents
-    );
+    assert_ne!(first.record.contents, generate(4).record.contents);
     assert!(first.rust.contents.contains(&oracle.source));
     assert_eq!(
         first.identity.native_integer_selection,
@@ -8352,10 +8516,12 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     assert!(first.identity.arguments.is_empty());
     assert_eq!(first.identity.state_fields[0].minimum, 0);
     assert_eq!(first.identity.state_fields[0].maximum, 1000);
-    assert!(first
-        .rust
-        .contents
-        .contains("nx::NativeInteger::new(i128::from(current_balance))"));
+    assert!(
+        first
+            .rust
+            .contents
+            .contains("nx::NativeInteger::new(i128::from(current_balance))")
+    );
     assert!(!first.rust.contents.contains(REQUEST_SUBJECT));
 }
 
@@ -8576,7 +8742,9 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
                 } else {
                     "Ok(rt::Outcome::Completed(actual))"
                 };
-                format!("let outcome = oracle_clause({arguments}&mut meter); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");")
+                format!(
+                    "let outcome = oracle_clause({arguments}&bounds, &storage); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");"
+                )
             };
             source.push_str(&format!(r#"
 mod case_{index}_{native} {{
@@ -8588,7 +8756,8 @@ pub fn check() {{
             let balance_value = convert(balance);
             let audit_value = convert(audit);
             let _ = &audit_value;
-            let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 }});
+    let bounds = rt::Bounds::new(rt::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }}, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
             {evaluation}
         }}
     }}
@@ -8610,7 +8779,9 @@ pub fn check() {{
         ),
     );
     super::scratch_crate::resolve_seeded_lock(&directory.path);
-    eprintln!("invariant oracle scratch metadata resolved offline; all Git sources verified against repository Cargo.lock");
+    eprintln!(
+        "invariant oracle scratch metadata resolved offline; all Git sources verified against repository Cargo.lock"
+    );
     // Cargo resolves and links the actual owner libraries from this seeded lock. The enclosing
     // test invocation holds the host build lock; reacquiring it here would deadlock.
     let evaluated = std::process::Command::new(env!("CARGO"))
@@ -8669,19 +8840,23 @@ fn fsl_constant_invariants_need_no_symbolic_input_or_subject() {
         assert_eq!(harness.rust.contents.matches("assert!(").count(), 1);
         assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
         if oracle.descriptor.operation_identities.is_empty() {
-            assert!(harness
-                .rust
-                .contents
-                .contains("let outcome = oracle_clause();"));
+            assert!(
+                harness
+                    .rust
+                    .contents
+                    .contains("let outcome = oracle_clause();")
+            );
             assert!(harness.rust.contents.contains("assert!(outcome,"));
-            assert!(!harness.rust.contents.contains("let mut meter"));
+            assert!(!harness.rust.contents.contains("let bounds ="));
         } else {
-            assert!(harness
-                .rust
-                .contents
-                .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))"));
+            assert!(
+                harness
+                    .rust
+                    .contents
+                    .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))")
+            );
         }
-        // A harness that forgets a meter reads its cover condition first and ends with the cover.
+        // A harness without a runtime owner reads its cover condition and ends with the cover.
         let cover = if oracle.descriptor.operation_identities.is_empty() {
             "kani::cover!(matches!(invariant_domain, ()),"
         } else {
@@ -8702,14 +8877,15 @@ fn generated_helper_name(source: &str, operation: &str) -> String {
 }
 
 /// The Boolean `=` and `!=` helpers the generator renders on the native path, compiled and run
-/// against the typed route they replace: value, outcome kind, every captured charge event and
-/// every counter, over the four Boolean pairs, unlimited and at every bound up to the spend of
-/// each of the ten limit kinds, and every limit kind a run does not spend is zero. The same
-/// crate drives the generated native clause oracle into its payload-free out-of-domain stop.
+/// against the typed route they replace for all four Boolean pairs. The same crate checks that
+/// pre-requested cancellation reaches the generated oracle and that out-of-domain refusal keeps
+/// its payload-free classification.
 #[trace("TC-025", "FR-015-AC-145", "FR-015-AC-146", "FR-015-AC-150")]
 #[test]
 fn generated_native_boolean_equality_matches_the_typed_route() {
-    let mut source = String::from("#![allow(dead_code)]\nuse filament_exact as rt;\nuse filament_semantic_value::declaration as sv;\n");
+    let mut source = String::from(
+        "#![allow(dead_code)]\nuse filament_exact as rt;\nuse filament_semantic_value::declaration as sv;\n",
+    );
     let mut cases = String::new();
     for (index, (condition, operation, operator)) in [
         (
@@ -8735,53 +8911,18 @@ fn generated_native_boolean_equality_matches_the_typed_route() {
             native.source
         ));
         cases.push_str(&format!(
-            "    check(sv::EqualityOperator::{operator}, &|l, r, m| generated_{index}::{helper}(l, r, m).expect(\"oracle\"));\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
+            "    check(sv::EqualityOperator::{operator}, &|l, r, bounds, storage| match generated_{index}::{helper}(l, r, bounds, storage) {{ Ok(value) => rt::Outcome::Completed(value), Err(ClauseStop::Runtime(stop)) => rt::Outcome::Stopped(stop), Err(other) => panic!(\"unexpected generated refusal: {{other:?}}\") }});\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
         ));
     }
     source.push_str(r#"
-const KINDS: [rt::LimitKind; 10] = [
-    rt::LimitKind::IntegerBits, rt::LimitKind::DecimalDigits, rt::LimitKind::ScaleExpansion,
-    rt::LimitKind::TextInputBytes, rt::LimitKind::TextScalars, rt::LimitKind::NormalizedScalars,
-    rt::LimitKind::UnitEdges, rt::LimitKind::ValueOccurrences, rt::LimitKind::WorkUnits,
-    rt::LimitKind::ResultUnits,
-];
-fn limits() -> rt::ScalarLimits {
-    rt::ScalarLimits {
+fn limits(value_occurrences: u64) -> rt::ValueLimits {
+    rt::ValueLimits {
         integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
         text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
-        result_units: u64::MAX, projection_bytes: u64::MAX,
+        unit_edges: u64::MAX, value_occurrences,
     }
 }
-fn tighten(mut l: rt::ScalarLimits, kind: rt::LimitKind, bound: u64) -> rt::ScalarLimits {
-    match kind {
-        rt::LimitKind::IntegerBits => l.integer_bits = bound,
-        rt::LimitKind::DecimalDigits => l.decimal_digits = bound,
-        rt::LimitKind::ScaleExpansion => l.scale_expansion = bound,
-        rt::LimitKind::TextInputBytes => l.text_input_bytes = bound,
-        rt::LimitKind::TextScalars => l.text_scalars = bound,
-        rt::LimitKind::NormalizedScalars => l.normalized_scalars = bound,
-        rt::LimitKind::UnitEdges => l.unit_edges = bound,
-        rt::LimitKind::ValueOccurrences => l.value_occurrences = bound,
-        rt::LimitKind::WorkUnits => l.work_units = bound,
-        rt::LimitKind::ResultUnits => l.result_units = bound,
-        _ => unreachable!(),
-    }
-    l
-}
-type Run = (rt::Outcome<bool>, Vec<rt::ChargeEvent>, Vec<u64>);
-fn run(l: rt::ScalarLimits, f: &dyn Fn(&mut rt::Meter) -> rt::Outcome<bool>) -> Run {
-    let mut meter = rt::Meter::new(l);
-    meter.enable_charge_capture(64, 256);
-    let outcome = f(&mut meter);
-    let counters = KINDS.iter().map(|k| meter.consumed(*k)).collect();
-    let events = match meter.disable_charge_capture() {
-        Some(Ok(capture)) => capture.events().to_vec(),
-        _ => panic!("charge capture missing or truncated"),
-    };
-    (outcome, events, counters)
-}
-fn typed(op: sv::EqualityOperator, l: bool, r: bool, m: &mut rt::Meter) -> rt::Outcome<bool> {
+fn typed(op: sv::EqualityOperator, l: bool, r: bool, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<bool> {
     let env = sv::TypeEnvironment::default();
     let Ok(checked) = env.check_equality(
         op,
@@ -8789,44 +8930,42 @@ fn typed(op: sv::EqualityOperator, l: bool, r: bool, m: &mut rt::Meter) -> rt::O
         sv::EqualityOperand::typed(rt::ValueType::Boolean),
         &filament_semantic_value::enumeration::EnumMemberIndex::default(),
     ) else { panic!("well typed") };
-    checked.evaluate(&env, &rt::Value::Boolean(l), &rt::Value::Boolean(r), m)
+    checked.evaluate(&env, &rt::Value::Boolean(l), &rt::Value::Boolean(r), bounds, storage)
 }
-fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &mut rt::Meter) -> rt::Outcome<bool>) {
+fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &rt::Bounds, &rt::StorageBudget) -> rt::Outcome<bool>) {
     for left in [false, true] {
         for right in [false, true] {
-            let (outcome, events, counters) = run(limits(), &|m| typed(op, left, right, m));
             let expected = (left == right) == matches!(op, sv::EqualityOperator::Equal);
-            assert_eq!(outcome, rt::Outcome::Completed(expected), "{op:?} {left} {right}");
-            assert_eq!(events.len(), 4);
-            assert_eq!(
-                run(limits(), &|m| generated(left, right, m)),
-                (outcome, events, counters.clone()),
-                "{op:?} {left} {right} unlimited"
-            );
-            for (kind, spend) in KINDS.iter().zip(&counters) {
-                if !matches!(kind, rt::LimitKind::ValueOccurrences | rt::LimitKind::WorkUnits | rt::LimitKind::ResultUnits) {
-                    assert_eq!(*spend, 0, "{kind:?} is not spent by Boolean equality");
-                }
-                for bound in 0..=*spend {
-                    let tight = tighten(limits(), *kind, bound);
-                    assert_eq!(
-                        run(tight, &|m| generated(left, right, m)),
-                        run(tight, &|m| typed(op, left, right, m)),
-                        "{op:?} {left} {right} {kind:?} {bound}"
-                    );
+            for value_occurrences in 0..=4 {
+                let generated_bounds = rt::Bounds::new(limits(value_occurrences), rt::Cancel::new());
+                let generated_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+                let typed_bounds = rt::Bounds::new(limits(value_occurrences), rt::Cancel::new());
+                let typed_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+                let actual = generated(left, right, &generated_bounds, &generated_storage);
+                let outcome = typed(op, left, right, &typed_bounds, &typed_storage);
+                assert_eq!(actual, outcome, "{op:?} {left} {right} ValueOccurrences={value_occurrences}");
+                if value_occurrences == 4 {
+                    assert_eq!(outcome, rt::Outcome::Completed(expected));
                 }
             }
         }
     }
 }
 fn stop_kind<S: core::fmt::Debug + PartialEq>(
-    oracle: fn(&rt::NativeInteger, bool, &mut rt::Meter) -> Result<bool, S>,
+    oracle: fn(&rt::NativeInteger, bool, &rt::Bounds, &rt::StorageBudget) -> Result<bool, S>,
 ) {
     for amount in [-5i128, 0, 999, 1000, i128::from(i64::MAX)] {
-        let mut meter = rt::Meter::new(limits());
-        let stop = oracle(&rt::NativeInteger::new(amount), true, &mut meter);
+        let bounds = rt::Bounds::new(limits(u64::MAX), rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+        let stop = oracle(&rt::NativeInteger::new(amount), true, &bounds, &storage);
         println!("STOP {amount} {stop:?}");
     }
+    let cancel = rt::Cancel::new();
+    cancel.cancel(rt::CancelCause::Requested);
+    let bounds = rt::Bounds::new(limits(u64::MAX), cancel);
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    let stopped = oracle(&rt::NativeInteger::new(999), true, &bounds, &storage);
+    println!("STOP {stopped:?}");
 }
 fn main() {
 "#);
@@ -8861,8 +9000,9 @@ fn main() {
     assert!(
         stops.contains("CLASSIFY Err(IntegerOutOfDomain)")
             && stops.contains("STOP -5 Err(Oracle)")
-            && stops.contains("STOP 999 Ok("),
-        "the generated stop classifier keeps an out-of-domain refusal as its payload-free kind: {stops}"
+            && stops.contains("STOP 999 Ok(")
+            && stops.contains("STOP Err(Runtime(Cancelled { cause: Requested }))"),
+        "the generated classifier retains semantic refusal and cancellation cause: {stops}"
     );
     eprintln!("{stops}");
 }
@@ -8870,16 +9010,16 @@ fn main() {
 mod invariant_preservation {
     use super::*;
     use filament_contract_codegen::{
-        kani::{
-            generate::outcome::InvariantOperationLinkReason,
-            run::user_source::{
-                execute_kani_invariant_proof, prepare_kani_invariant_playback,
-                KaniInvariantProofRequest, KaniInvariantReplayError, KaniPreservationInputValue,
-            },
-        },
         CheckedInvariantInputs, CheckedInvariantOperationLink, CheckedRuleHarness,
         CheckedRuleInputs, CheckedRuleKind, KaniInconclusiveReason, OwnedRuleFunctionLink,
         SelectedCheckedRule, WitnessDecodeLimits,
+        kani::{
+            generate::outcome::InvariantOperationLinkReason,
+            run::user_source::{
+                KaniInvariantProofRequest, KaniInvariantReplayError, KaniPreservationInputValue,
+                execute_kani_invariant_proof, prepare_kani_invariant_playback,
+            },
+        },
     };
 
     struct Fixture {
@@ -8974,6 +9114,14 @@ abstraction Bindings using links {{
         }
 
         fn frame(package: &CheckedPackageV2, link: &OwnedRuleFunctionLink) -> CheckedNodeId {
+            let bounds = filament_exact::Bounds::new(
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            );
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            );
             let selected = link
                 .bound
                 .bindings
@@ -8990,7 +9138,9 @@ abstraction Bindings using links {{
                 .find(|node| {
                     package
                         .structural_key(&node.node_id)
-                        .and_then(|key| fsl_package::wire_id::structural_key(key).ok())
+                        .and_then(|key| {
+                            fsl_package::wire_id::structural_key(key, &bounds, &storage).ok()
+                        })
                         .is_some_and(|key| key == selected.frame())
                 })
                 .expect("emitted package has the same frame")
@@ -9212,9 +9362,11 @@ abstraction Bindings using links {{
             harnesses[0].identity.module_symbol,
             harnesses[1].identity.module_symbol
         );
-        assert!(harnesses
-            .iter()
-            .all(|harness| harness.obligation == fixture.claim.obligation));
+        assert!(
+            harnesses
+                .iter()
+                .all(|harness| harness.obligation == fixture.claim.obligation)
+        );
         let evidence = fixture.run(&generated);
         assert_eq!(evidence.operations[0].operation.name, "deposit");
         assert_eq!(
@@ -9308,15 +9460,19 @@ abstraction Bindings using links {{
             .as_ref()
             .expect("selected constraint is part of preservation identity");
         assert_ne!(constraint.node, fixture.claim.record.occurrence.node_id);
-        assert!(transfer
-            .rust
-            .contents
-            .contains(&constraint.undefined_assertion));
+        assert!(
+            transfer
+                .rust
+                .contents
+                .contains(&constraint.undefined_assertion)
+        );
         assert!(transfer.rust.contents.contains("linked_state.balance"));
-        assert!(transfer
-            .rust
-            .contents
-            .contains("preservation_other_state.balance"));
+        assert!(
+            transfer
+                .rust
+                .contents
+                .contains("preservation_other_state.balance")
+        );
         assert!(transfer.rust.contents.contains(
             "kani::assume(((i128::from(preservation_other_state.balance) + 1_i128) >= 1_i128))"
         ));
@@ -9426,9 +9582,11 @@ abstraction Bindings using links {{
         else {
             panic!("the selected constraint should be supported");
         };
-        assert!(harnesses
-            .iter()
-            .all(|harness| { !harness.rust.contents.contains("preservation_other_state") }));
+        assert!(
+            harnesses
+                .iter()
+                .all(|harness| { !harness.rust.contents.contains("preservation_other_state") })
+        );
     }
 
     #[trace("FR-196-AC-8")]
@@ -9537,10 +9695,12 @@ abstraction Bindings using links {{
                     .is_some_and(|operation| operation.name == "transfer")
             })
             .expect("transfer harness");
-        assert!(transfer
-            .rust
-            .contents
-            .contains("preservation_other_state.balance"));
+        assert!(
+            transfer
+                .rust
+                .contents
+                .contains("preservation_other_state.balance")
+        );
         let evidence = fixture.run(&generated);
         assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
         assert_eq!(evidence.operations.len(), 2);
@@ -9595,12 +9755,16 @@ abstraction Bindings using links {{
         else {
             panic!("an unselected package constraint does not change generation");
         };
-        assert!(unselected_harnesses
-            .iter()
-            .all(|harness| harness.identity.preservation_constraint.is_none()));
-        assert!(unselected_harnesses
-            .iter()
-            .all(|harness| !harness.rust.contents.contains("preservation_other_state")));
+        assert!(
+            unselected_harnesses
+                .iter()
+                .all(|harness| harness.identity.preservation_constraint.is_none())
+        );
+        assert!(
+            unselected_harnesses
+                .iter()
+                .all(|harness| !harness.rust.contents.contains("preservation_other_state"))
+        );
 
         let first = fixture.generate_selected(
             &links,

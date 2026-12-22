@@ -32,8 +32,6 @@ use crate::{
 };
 use ix_trace_rs::trace;
 use package::Bound;
-#[path = "kani_scalar_native_meter.rs"]
-mod native_meter;
 #[path = "kani_scalar_native_fixture.rs"]
 mod scalar_native_fixture;
 use scalar_native_fixture::{routed_native_scalar_with_artifacts, routed_scalar_with_artifacts};
@@ -240,8 +238,8 @@ pub(crate) fn native_fixture(wall_clock: Duration) -> (KaniScalarObligationHarne
     )
 }
 
-fn limits() -> filament_exact::ScalarLimits {
-    filament_exact::ScalarLimits {
+fn limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
         integer_bits: 101,
         decimal_digits: 102,
         scale_expansion: 103,
@@ -250,10 +248,20 @@ fn limits() -> filament_exact::ScalarLimits {
         normalized_scalars: 106,
         unit_edges: 107,
         value_occurrences: 108,
-        work_units: 109,
-        result_units: 110,
-        projection_bytes: u64::MAX,
     }
+}
+
+fn native_owners(
+    cancel: &filament_exact::Cancel,
+    limits: filament_exact::ValueLimits,
+) -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(limits, cancel.clone()),
+        filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        ),
+    )
 }
 
 #[trace("FR-017-AC-45", "FR-017-AC-48", "FR-017-AC-50")]
@@ -264,13 +272,14 @@ fn cleanup_success_and_failure_preserve_real_receipt_after_snapshot_removal() {
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("installed Kani");
     let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/private-scalar-cleanup");
+    let (bounds, storage) = native_owners(&cancel, limits());
     let request = KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &[4, 1],
-        scalar_limits: limits(),
         target_directory: &target,
     };
     let mut success_path = None;
@@ -310,10 +319,10 @@ fn cleanup_success_and_failure_preserve_real_receipt_after_snapshot_removal() {
     );
     assert_eq!(success.native_outcome(), failure.native_outcome());
     assert_eq!(success.staged_entries(), failure.staged_entries());
-    assert_eq!(success.meter_observation().limits(), &limits());
+    assert_eq!(success.bounds_observation().limits(), &limits());
     assert_eq!(
-        success.meter_observation().limits(),
-        failure.meter_observation().limits()
+        success.bounds_observation().limits(),
+        failure.bounds_observation().limits()
     );
 }
 
@@ -381,16 +390,18 @@ fn bounded_single_run_preserves_cancelled_with_start_signal_and_timeout_without_
                     }
                 })
             });
-            let result =
+            let result = {
+                let (bounds, storage) = native_owners(&cancel, limits());
                 crate::kani::run::scalar::execute_kani_scalar_native(&KaniScalarNativeRequest {
-                    cancel: &cancel,
+                    bounds: &bounds,
+                    storage: &storage,
                     installation: &installation,
                     harness: &harness,
                     oracle_artifacts: &artifacts,
                     operands: &[4, 1],
-                    scalar_limits: limits(),
                     target_directory: &target,
-                });
+                })
+            };
             drop(completion_guard);
             if let Some(watcher) = watcher {
                 assert!(
@@ -439,13 +450,14 @@ fn seeded_false_bound_harness_produces_a_paired_completion_refusal() {
     let installation = KaniInstallation::discover().expect("installed Kani");
     let target =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/private-scalar-false-bound");
+    let (bounds, storage) = native_owners(&cancel, limits());
     let error = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &[4, 1],
-        scalar_limits: limits(),
         target_directory: &target,
     })
     .unwrap_err();
@@ -480,7 +492,16 @@ fn bounded_paired_runner_propagates_the_native_helpers_oracle_stop() {
     fs::create_dir_all(&control).unwrap();
     let helper = control.join("native-helper");
     let observed_arguments = control.join("native-arguments");
-    fs::write(&helper, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'IR791_NATIVE_V1\\toracle_stop\\tinvalid_constant\\nIR791_LIMITS_V1\\t101\\t102\\t103\\t104\\t105\\t106\\t107\\t108\\t109\\t110\\nIR791_METER_V1\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\n'\n", observed_arguments.display())).unwrap();
+    let storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
+    fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'IR791_NATIVE_V2\\toracle_stop\\tinvalid_constant\\nIR791_BOUNDS_V2\\t101\\t102\\t103\\t104\\t105\\t106\\t107\\t108\\t{}\\n'\n",
+            observed_arguments.display(),
+            storage_bytes,
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
     let installation = KaniInstallation::discover()
         .expect("installed real Kani")
@@ -488,13 +509,14 @@ fn bounded_paired_runner_propagates_the_native_helpers_oracle_stop() {
     let cancel = filament_exact::Cancel::new();
     let target =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/private-scalar-oracle-stop");
+    let (bounds, storage) = native_owners(&cancel, limits());
     let error = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &[4, 1],
-        scalar_limits: limits(),
         target_directory: &target,
     })
     .unwrap_err();
@@ -504,33 +526,37 @@ fn bounded_paired_runner_propagates_the_native_helpers_oracle_stop() {
     ));
     assert_eq!(error.code(), "oracle_stop");
     assert_eq!(error.class(), KaniScalarNativeErrorClass::CompletionRefusal);
+    let mut expected_arguments = vec![
+        "run",
+        "--quiet",
+        "--locked",
+        "--manifest-path",
+        "observer/Cargo.toml",
+        "--example",
+        "ir791_native",
+        "--",
+        "4",
+        "1",
+        "101",
+        "102",
+        "103",
+        "104",
+        "105",
+        "106",
+        "107",
+        "108",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    expected_arguments.push(storage_bytes.to_string());
     assert_eq!(
         fs::read_to_string(observed_arguments)
             .unwrap()
             .lines()
+            .map(str::to_owned)
             .collect::<Vec<_>>(),
-        [
-            "run",
-            "--quiet",
-            "--locked",
-            "--manifest-path",
-            "observer/Cargo.toml",
-            "--example",
-            "ir791_native",
-            "--",
-            "4",
-            "1",
-            "101",
-            "102",
-            "103",
-            "104",
-            "105",
-            "106",
-            "107",
-            "108",
-            "109",
-            "110"
-        ]
+        expected_arguments
     );
     fs::remove_dir_all(control).unwrap();
 }
@@ -550,13 +576,14 @@ fn staged_routed_native_companion_retains_custody_and_dev_only_feature_boundary(
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("installed Kani");
     let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+    let (bounds, storage) = native_owners(&cancel, limits());
     crate::kani::run::scalar::qualify_staged_native_for_test(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &[4, 1],
-        scalar_limits: limits(),
         target_directory: &target,
     });
 }

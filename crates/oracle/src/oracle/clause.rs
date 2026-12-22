@@ -131,17 +131,6 @@ pub enum V2ClauseRefusal {
     NotClause,
     /// Source rendering exceeded a finite ceiling or failed internally.
     Render,
-    /// Bounded recursive expansion exceeded the finite clause-plan ceiling.
-    FunctionRecursionLimit {
-        /// Exact selected function package identity.
-        function_package_id: String,
-        /// Exact checked function declaration.
-        function_node_id: CheckedNodeId,
-        /// Checked function name for the typed refusal.
-        function_name: String,
-        /// Maximum admitted expansion work.
-        limit: usize,
-    },
     /// A source operation cannot retain its complete population in the native kernel.
     NativeCapability {
         /// Authentic checked clause.
@@ -155,6 +144,50 @@ pub enum V2ClauseRefusal {
         /// Complete operand intervals given to the kernel constructor.
         operands: Vec<crate::core::native_integer::NativeIntegerIntervalDecision>,
     },
+}
+
+/// A clause generation failure, retaining owner stops outside per-item refusals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum V2ClauseError {
+    /// The checked clause is outside the generator's supported vocabulary.
+    Refused(V2ClauseRefusal),
+    /// The caller-owned execution bounds stopped checked callable resolution.
+    Stopped(filament_exact::Stop),
+}
+
+pub(crate) struct BoundedClauseGraphView<'a> {
+    view: ClauseGraphView<'a>,
+    _storage: filament_exact::StorageLease,
+}
+
+impl<'a> BoundedClauseGraphView<'a> {
+    pub(crate) fn view(&self) -> &ClauseGraphView<'a> {
+        &self.view
+    }
+}
+
+pub(crate) fn bounded_clause_graph_view<'a>(
+    package: &'a CheckedPackageV2,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<BoundedClauseGraphView<'a>, filament_exact::Stop> {
+    bounds.poll()?;
+    let entry_bytes =
+        std::mem::size_of::<(&CheckedNodeId, filament_contract_model::CheckedNodeKind)>() as u128
+            + std::mem::size_of::<usize>() as u128 * 4;
+    let bytes = (package.resolved_graph().nodes.len() as u128).saturating_mul(entry_bytes);
+    let storage_lease = storage.reserve(u64::try_from(bytes).unwrap_or(u64::MAX))?;
+    let view = ClauseGraphView::try_new(package, || bounds.poll())?;
+    Ok(BoundedClauseGraphView {
+        view,
+        _storage: storage_lease,
+    })
+}
+
+impl From<V2ClauseRefusal> for V2ClauseError {
+    fn from(value: V2ClauseRefusal) -> Self {
+        Self::Refused(value)
+    }
 }
 
 /// Why an admitted clause cannot use the native integer route.
@@ -173,16 +206,21 @@ pub enum NativeClauseCapabilityReason {
 pub fn derive_v2_clause_descriptor(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<V2ClauseDescriptor, V2ClauseRefusal> {
-    let nodes = ClauseGraphView::new(package);
-    derive_v2_clause_descriptor_with_view(node_id, &nodes)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseDescriptor, V2ClauseError> {
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    derive_v2_clause_descriptor_with_view(node_id, nodes.view(), bounds, storage)
 }
 
 pub fn derive_v2_clause_descriptor_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<V2ClauseDescriptor, V2ClauseRefusal> {
-    Ok(plan_clause(node_id, nodes)?.descriptor)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseDescriptor, V2ClauseError> {
+    Ok(plan_clause(node_id, nodes, bounds, storage)?.descriptor)
 }
 
 /// The width of each operation of a clause after range propagation (FR-056-AC-2): the largest
@@ -199,8 +237,12 @@ pub fn derive_v2_clause_descriptor_with_view(
 pub fn derive_v2_clause_operation_widths(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
-    clause_operation_widths(node_id, &ClauseGraphView::new(package))
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>)>, V2ClauseError> {
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    clause_operation_widths(node_id, nodes.view(), bounds, storage)
 }
 
 /// The propagated width and divisor shape of each clause operation, in descriptor order.
@@ -209,8 +251,12 @@ pub fn derive_v2_clause_operation_widths(
 pub fn derive_v2_clause_operation_features(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
-    clause_operation_features(node_id, &ClauseGraphView::new(package))
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseError> {
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    clause_operation_features(node_id, nodes.view(), bounds, storage)
 }
 
 /// The smallest bit count `n` such that every value of `[lower, upper]` is representable in `n`
@@ -240,8 +286,10 @@ type Interval = (i128, i128);
 pub fn clause_operation_widths(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<Vec<(String, Option<u32>)>, V2ClauseRefusal> {
-    Ok(clause_operation_features(node_id, nodes)?
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>)>, V2ClauseError> {
+    Ok(clause_operation_features(node_id, nodes, bounds, storage)?
         .into_iter()
         .map(|(identity, width, _, _)| (identity, width))
         .collect())
@@ -250,8 +298,10 @@ pub fn clause_operation_widths(
 pub fn clause_operation_features(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseRefusal> {
-    let prepared = plan_clause(node_id, nodes)?;
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<Vec<(String, Option<u32>, Option<bool>, Option<&'static str>)>, V2ClauseError> {
+    let prepared = plan_clause(node_id, nodes, bounds, storage)?;
     let mut ranges: Vec<Option<Interval>> = Vec::with_capacity(prepared.plan.len());
     let mut widths = Vec::new();
     for step in &prepared.plan {
@@ -415,12 +465,15 @@ fn clip(capacity: Interval, domain: &filament_exact::IntegerDomain) -> Interval 
 pub fn generate_v2_clause_claim_map(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> ClaimMap<V2ClauseClaim> {
-    let result = match generate_v2_clause_oracle(package, node_id) {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ClaimMap<V2ClauseClaim>, V2ClauseError> {
+    let result = match generate_v2_clause_oracle(package, node_id, bounds, storage) {
         Ok(generated) => ClaimDisposition::Generated(Box::new(generated)),
-        Err(refusal) => ClaimDisposition::Refused { refusal },
+        Err(V2ClauseError::Refused(refusal)) => ClaimDisposition::Refused { refusal },
+        Err(V2ClauseError::Stopped(stop)) => return Err(V2ClauseError::Stopped(stop)),
     };
-    ClaimMap {
+    Ok(ClaimMap {
         source: filament_contract_model::ContractSourceV1 {
             name: package.name().into(),
             lock: package.lock().clone(),
@@ -430,7 +483,7 @@ pub fn generate_v2_clause_claim_map(
             node_id: node_id.clone(),
             result,
         }],
-    }
+    })
 }
 
 struct PreparedClause {
@@ -443,15 +496,21 @@ struct PreparedClause {
 fn plan_clause(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<PreparedClause, V2ClauseRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<PreparedClause, V2ClauseError> {
     let clause = nodes.node(node_id).ok_or(V2ClauseRefusal::NotClause)?;
     if &*clause.node_tag != "state" || &*clause.semantic_form != "state_clause" {
-        return Err(V2ClauseRefusal::NotClause);
+        return Err(V2ClauseRefusal::NotClause.into());
     }
-    let condition = read_clause(node_id, nodes).ok_or(V2ClauseRefusal::UnsupportedCondition)?;
+    let condition = read_clause(node_id, nodes, bounds, storage)
+        .map_err(V2ClauseError::Stopped)?
+        .ok_or(V2ClauseRefusal::UnsupportedCondition)?;
     plan_condition(node_id, condition).map_err(|refusal| match refusal {
-        V2ClauseRefusal::OperatorNotSupported { .. } => V2ClauseRefusal::UnsupportedCondition,
-        other => other,
+        V2ClauseRefusal::OperatorNotSupported { .. } => {
+            V2ClauseError::Refused(V2ClauseRefusal::UnsupportedCondition)
+        }
+        other => V2ClauseError::Refused(other),
     })
 }
 
@@ -553,9 +612,12 @@ fn plan_condition(
 pub fn generate_v2_clause_oracle(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    let nodes = ClauseGraphView::new(package);
-    generate_v2_clause_oracle_with_view(node_id, &nodes)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    generate_v2_clause_oracle_with_view(node_id, nodes.view(), bounds, storage)
 }
 
 /// Select kernel-admitted native integers for every supported intermediate.
@@ -565,16 +627,21 @@ pub fn generate_v2_clause_oracle(
 pub fn generate_v2_clause_native_oracle(
     package: &CheckedPackageV2,
     node_id: &CheckedNodeId,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    let nodes = ClauseGraphView::new(package);
-    generate_v2_clause_native_oracle_with_view(node_id, &nodes)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    let nodes =
+        bounded_clause_graph_view(package, bounds, storage).map_err(V2ClauseError::Stopped)?;
+    generate_v2_clause_native_oracle_with_view(node_id, nodes.view(), bounds, storage)
 }
 
 pub fn generate_v2_clause_native_oracle_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    generate_clause_oracle_with_view(node_id, nodes, IntegerRenderPolicy::Native)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    generate_clause_oracle_with_view(node_id, nodes, IntegerRenderPolicy::Native, bounds, storage)
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -593,26 +660,36 @@ impl IntegerRenderPolicy {
 pub fn generate_v2_clause_oracle_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    generate_clause_oracle_with_view(node_id, nodes, IntegerRenderPolicy::General)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    generate_clause_oracle_with_view(
+        node_id,
+        nodes,
+        IntegerRenderPolicy::General,
+        bounds,
+        storage,
+    )
 }
 
 fn generate_clause_oracle_with_view(
     node_id: &CheckedNodeId,
     nodes: &ClauseGraphView<'_>,
     policy: IntegerRenderPolicy,
-) -> Result<V2ClauseOracle, V2ClauseRefusal> {
-    let prepared = plan_clause(node_id, nodes)?;
-    render_condition(node_id, prepared, policy, false).map(|(oracle, _)| oracle)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2ClauseOracle, V2ClauseError> {
+    let prepared = plan_clause(node_id, nodes, bounds, storage)?;
+    render_condition(node_id, prepared, policy, false).map_err(V2ClauseError::Refused)
 }
 
 /// Lower and render a value clause using the same checked plan and native kernel as state clauses.
-/// The second result records whether the oracle takes the evaluation meter and returns a stop.
+/// Returns an oracle that polls the caller's bounds and preserves typed stops.
 #[implements("FR-019-AC-55")]
 pub fn generate_native_value_clause_oracle(
     node_id: &CheckedNodeId,
     condition: ClauseCondition,
-) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
+) -> Result<V2ClauseOracle, V2ClauseRefusal> {
     render_condition(
         node_id,
         plan_condition(node_id, condition)?,
@@ -625,22 +702,14 @@ fn render_condition(
     node_id: &CheckedNodeId,
     prepared: PreparedClause,
     policy: IntegerRenderPolicy,
-    allow_control_only: bool,
-) -> Result<(V2ClauseOracle, bool), V2ClauseRefusal> {
+    value_clause: bool,
+) -> Result<V2ClauseOracle, V2ClauseRefusal> {
     let PreparedClause {
         descriptor,
         names,
         plan,
         root,
     } = prepared;
-    let metered = if allow_control_only {
-        !matches!(
-            plan.get(root).ok_or(V2ClauseRefusal::Render)?.term,
-            StepTerm::Boolean(_) | StepTerm::Input(_)
-        )
-    } else {
-        !descriptor.operation_identities.is_empty()
-    };
     let operations = plan
         .iter()
         .enumerate()
@@ -649,16 +718,12 @@ fn render_condition(
                 identity,
                 operation,
                 ..
-            } => Some((
-                format!("scalar_{index}"),
-                identity.clone(),
-                operation.clone(),
-            )),
+            } => Some((format!("scalar_{index}"), identity.clone(), operation)),
             _ => None,
         })
         .collect::<Vec<_>>();
     let (mut source, native_integer_selection) = if policy.is_native() {
-        let (source, selected) = native::helpers(&plan, node_id, allow_control_only)?;
+        let (source, selected) = native::helpers(&plan, node_id, value_clause)?;
         (source, Some(selected))
     } else {
         (
@@ -671,13 +736,7 @@ fn render_condition(
     } else {
         STOP_TYPE
     });
-    if metered {
-        source.push_str(if policy.is_native() {
-            THIN_MEASURED_HELPER
-        } else {
-            MEASURED_HELPER
-        });
-    }
+    source.push_str(STOP_OUTCOME_HELPER);
     let integer_type = if policy.is_native() {
         "nx::NativeInteger"
     } else {
@@ -700,50 +759,34 @@ fn render_condition(
         .iter()
         .map(|input| format!("{}, ", input.name))
         .collect::<String>();
-    if !metered {
-        // A literal or Boolean read has no accounted operation. Keep this one entry
-        // free of a meter allocation; no owner operation or charge is skipped.
-        let value = match &plan.get(root).ok_or(V2ClauseRefusal::Render)?.term {
-            StepTerm::Boolean(value) => value.to_string(),
-            StepTerm::Input(input) if input.boolean => {
-                names.get(input).ok_or(V2ClauseRefusal::Render)?.clone()
-            }
-            _ => return Err(V2ClauseRefusal::UnsupportedCondition),
-        };
-        source.push_str(&format!("\n/// The admitted V2 clause condition, without accounted operations.\npub fn oracle_clause({parameters}) -> bool {{\n    {value}\n}}\n"));
+    for (index, step) in plan.iter().enumerate() {
+        render_step(
+            &mut source,
+            &plan,
+            index,
+            step,
+            &names,
+            &parameters,
+            &arguments,
+            policy,
+        )?;
+    }
+    if policy.is_native() {
+        source.push_str(&format!("\n/// The admitted V2 clause condition; a stop retains its typed cause.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<bool, ClauseStop> {{\n    value_{root}({arguments}bounds, storage)\n}}\n"));
     } else {
-        for (index, step) in plan.iter().enumerate() {
-            render_step(
-                &mut source,
-                &plan,
-                index,
-                step,
-                &names,
-                &parameters,
-                &arguments,
-                policy,
-            )?;
-        }
-        if policy.is_native() {
-            source.push_str(&format!("\n/// The admitted V2 clause condition; a stop is a payload-free kind.\npub fn oracle_clause({parameters}meter: &mut rt::Meter) -> Result<bool, ClauseStop> {{\n    value_{root}({arguments}meter)\n}}\n"));
-        } else {
-            source.push_str(&format!("\n/// The admitted V2 clause condition.\npub fn oracle_clause({parameters}meter: &mut rt::Meter) -> Result<rt::Outcome<bool>, ClauseStop> {{\n    match value_{root}({arguments}meter) {{\n        Ok(value) => Ok(rt::Outcome::Completed(value)),\n        Err(ClauseStop::Runtime(outcome)) => Ok(outcome),\n        Err(other) => Err(other),\n    }}\n}}\n"));
-        }
+        source.push_str(&format!("\n/// The admitted V2 clause condition.\npub fn oracle_clause({parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, ClauseStop> {{\n    match value_{root}({arguments}bounds, storage) {{\n        Ok(value) => Ok(rt::Outcome::Completed(value)),\n        Err(ClauseStop::Runtime(stop)) => Ok(rt::Outcome::Stopped(stop)),\n        Err(other) => Err(other),\n    }}\n}}\n"));
     }
     if source.len() > MAX_GENERATED_SOURCE_BYTES {
         return Err(V2ClauseRefusal::Render);
     }
     let source_map = coverage_regions(&source, node_id, &plan)?;
-    Ok((
-        V2ClauseOracle {
-            native_integer_selection,
-            provenance: OperationProvenance::IrConfirmed,
-            source,
-            descriptor,
-            source_map,
-        },
-        metered,
-    ))
+    Ok(V2ClauseOracle {
+        native_integer_selection,
+        provenance: OperationProvenance::IrConfirmed,
+        source,
+        descriptor,
+        source_map,
+    })
 }
 
 fn coverage_regions(
@@ -957,6 +1000,8 @@ struct Step {
     scope: Vec<ScopedBinder>,
 }
 
+const MAX_CLAUSE_PLAN_STEPS: usize = 4096;
+
 fn lower(
     term: &ClauseTerm,
     names: &BTreeMap<ClauseInput, String>,
@@ -978,34 +1023,17 @@ struct FunctionDefinition {
     function_name: String,
 }
 
-#[derive(Clone)]
-struct RecursionOwner {
-    package_id: String,
-    node_id: CheckedNodeId,
-    function_name: String,
-}
-
 #[implements("FR-015-AC-190")]
 fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRefusal> {
     fn visit(
         term: &ClauseTerm,
         definitions: &mut BTreeMap<(String, CheckedNodeId), FunctionDefinition>,
         depth: u32,
-        work: &mut usize,
-        owner: Option<&RecursionOwner>,
+        expanded_nodes: &mut usize,
     ) -> Result<ClauseTerm, V2ClauseRefusal> {
-        *work = work.saturating_add(1);
-        if *work > 4096 {
-            return Err(
-                owner.map_or(V2ClauseRefusal::UnsupportedCondition, |owner| {
-                    V2ClauseRefusal::FunctionRecursionLimit {
-                        function_package_id: owner.package_id.clone(),
-                        function_node_id: owner.node_id.clone(),
-                        function_name: owner.function_name.clone(),
-                        limit: 4096,
-                    }
-                }),
-            );
+        *expanded_nodes = (*expanded_nodes).saturating_add(1);
+        if *expanded_nodes > MAX_CLAUSE_PLAN_STEPS {
+            return Err(V2ClauseRefusal::UnsupportedCondition);
         }
         Ok(match term {
             ClauseTerm::FunctionCall {
@@ -1022,7 +1050,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
             } => {
                 let arguments = arguments
                     .iter()
-                    .map(|argument| visit(argument, definitions, depth, work, owner))
+                    .map(|argument| visit(argument, definitions, depth, expanded_nodes))
                     .collect::<Result<Vec<_>, _>>()?;
                 let key = (function_package_id.clone(), function_node_id.clone());
                 if let Some(body) = body {
@@ -1039,11 +1067,6 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                             function_name: function_name.clone(),
                         },
                     );
-                    let recursion_owner = RecursionOwner {
-                        package_id: function_package_id.clone(),
-                        node_id: function_node_id.clone(),
-                        function_name: function_name.clone(),
-                    };
                     ClauseTerm::FunctionCall {
                         call_node_id: None,
                         function_node_id: function_node_id.clone(),
@@ -1053,13 +1076,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                         parameters: parameters.clone(),
                         result_boolean: *result_boolean,
                         return_bound: *return_bound,
-                        body: Some(Box::new(visit(
-                            body,
-                            definitions,
-                            0,
-                            work,
-                            Some(&recursion_owner),
-                        )?)),
+                        body: Some(Box::new(visit(body, definitions, 0, expanded_nodes)?)),
                         recursion: Some(*recursion),
                         arguments,
                     }
@@ -1087,7 +1104,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                             .map(|((name, _, _, _), argument)| (name.as_str(), argument))
                             .collect::<BTreeMap<_, _>>();
                         let body = substitute_function_parameters(&definition.body, &substitutions);
-                        visit(&body, definitions, depth + 1, work, owner)?
+                        visit(&body, definitions, depth + 1, expanded_nodes)?
                     }
                 }
             }
@@ -1114,12 +1131,12 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 return_bound: *return_bound,
                 body: body
                     .as_ref()
-                    .map(|body| visit(body, definitions, depth, work, owner).map(Box::new))
+                    .map(|body| visit(body, definitions, depth, expanded_nodes).map(Box::new))
                     .transpose()?,
                 recursion: *recursion,
                 arguments: arguments
                     .iter()
-                    .map(|argument| visit(argument, definitions, depth, work, owner))
+                    .map(|argument| visit(argument, definitions, depth, expanded_nodes))
                     .collect::<Result<Vec<_>, _>>()?,
             },
             ClauseTerm::Operation {
@@ -1130,7 +1147,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 identity: identity.clone(),
                 arguments: arguments
                     .iter()
-                    .map(|child| visit(child, definitions, depth, work, owner))
+                    .map(|child| visit(child, definitions, depth, expanded_nodes))
                     .collect::<Result<_, _>>()?,
                 result_bound: *result_bound,
             },
@@ -1141,8 +1158,8 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 result_bound,
             } => ClauseTerm::IntegerDivision {
                 profile: *profile,
-                dividend: Box::new(visit(dividend, definitions, depth, work, owner)?),
-                divisor: Box::new(visit(divisor, definitions, depth, work, owner)?),
+                dividend: Box::new(visit(dividend, definitions, depth, expanded_nodes)?),
+                divisor: Box::new(visit(divisor, definitions, depth, expanded_nodes)?),
                 result_bound: *result_bound,
             },
             ClauseTerm::Let {
@@ -1151,17 +1168,17 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                 body,
             } => ClauseTerm::Let {
                 binder: *binder,
-                value: Box::new(visit(value, definitions, depth, work, owner)?),
-                body: Box::new(visit(body, definitions, depth, work, owner)?),
+                value: Box::new(visit(value, definitions, depth, expanded_nodes)?),
+                body: Box::new(visit(body, definitions, depth, expanded_nodes)?),
             },
             ClauseTerm::If {
                 condition,
                 then,
                 other,
             } => ClauseTerm::If {
-                condition: Box::new(visit(condition, definitions, depth, work, owner)?),
-                then: Box::new(visit(then, definitions, depth, work, owner)?),
-                other: Box::new(visit(other, definitions, depth, work, owner)?),
+                condition: Box::new(visit(condition, definitions, depth, expanded_nodes)?),
+                then: Box::new(visit(then, definitions, depth, expanded_nodes)?),
+                other: Box::new(visit(other, definitions, depth, expanded_nodes)?),
             },
             ClauseTerm::Case {
                 scrutinee,
@@ -1175,7 +1192,7 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                     .map(|arm| {
                         Ok(crate::core::ir::clause::ClauseCaseArm {
                             binders: arm.binders.clone(),
-                            body: visit(&arm.body, definitions, depth, work, owner)?,
+                            body: visit(&arm.body, definitions, depth, expanded_nodes)?,
                         })
                     })
                     .collect::<Result<_, _>>()?,
@@ -1188,8 +1205,8 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
             ClauseTerm::RecursionBound { .. } => term.clone(),
         })
     }
-    let mut work = 0;
-    visit(term, &mut BTreeMap::new(), 0, &mut work, None)
+    let mut expanded_nodes = 0;
+    visit(term, &mut BTreeMap::new(), 0, &mut expanded_nodes)
 }
 
 #[implements("FR-015-AC-182")]
@@ -1199,7 +1216,7 @@ fn lower_in(
     plan: &mut Vec<Step>,
     scope: &[ScopedBinder],
 ) -> Result<usize, V2ClauseRefusal> {
-    if plan.len() >= 4096 {
+    if plan.len() >= MAX_CLAUSE_PLAN_STEPS {
         return Err(V2ClauseRefusal::UnsupportedCondition);
     }
     let kind_of = |plan: &[Step], index: usize| {
@@ -1400,9 +1417,16 @@ fn lower_in(
             }
             let domain = match result_bound {
                 Some((lower, upper)) => {
-                    filament_exact::IntegerInterval::new((*lower).into(), (*upper).into())
-                        .map(IntegerDomain::Bounded)
-                        .map_err(|_| V2ClauseRefusal::UnsupportedCondition)?
+                    crate::core::ir::checked_term::with_reader_bounds(|bounds, storage| {
+                        filament_exact::IntegerInterval::construct(
+                            (*lower).into(),
+                            (*upper).into(),
+                            bounds,
+                            storage,
+                        )
+                    })
+                    .map(IntegerDomain::Bounded)
+                    .map_err(|_| V2ClauseRefusal::UnsupportedCondition)?
                 }
                 None => IntegerDomain::Mathematical,
             };
@@ -1619,7 +1643,7 @@ const STOP_TYPE: &str = r#"
 #[derive(Debug)]
 pub enum ClauseStop {
     /// A typed runtime evaluation stop.
-    Runtime(rt::Outcome<bool>),
+    Runtime(rt::Stop),
     /// A scalar oracle construction stop.
     Oracle(OracleStop),
     /// An admitted integer literal could not be represented.
@@ -1634,17 +1658,11 @@ pub enum ClauseStop {
 "#;
 
 const THIN_STOP_TYPE: &str = r#"
-/// A generated condition stopped. The kind carries no runtime payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A generated condition stopped.
+#[derive(Debug, Eq, PartialEq)]
 pub enum ClauseStop {
-    /// A typed runtime evaluation was undefined.
-    Undefined,
-    /// A typed runtime evaluation refused with an integer out of its semantic domain.
-    IntegerOutOfDomain,
-    /// A typed runtime evaluation refused for another reason.
-    Refused,
-    /// A typed runtime evaluation did not complete within its meter.
-    Incomplete,
+    /// The kernel's complete typed evaluation stop.
+    Runtime(rt::Stop),
     /// A scalar oracle construction stopped.
     Oracle,
     /// An admitted integer literal could not be represented.
@@ -1658,38 +1676,11 @@ pub enum ClauseStop {
 }
 "#;
 
-const THIN_MEASURED_HELPER: &str = r#"
-fn measured<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
+const STOP_OUTCOME_HELPER: &str = r#"
+fn propagate_stop<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
     match outcome {
         rt::Outcome::Completed(value) => Ok(value),
-        rt::Outcome::Undefined(reason) => {
-            core::mem::forget(reason);
-            Err(ClauseStop::Undefined)
-        }
-        rt::Outcome::Refused(reason) => {
-            let kind = if matches!(&reason, rt::Refusal::IntegerOutOfDomain { .. }) {
-                ClauseStop::IntegerOutOfDomain
-            } else {
-                ClauseStop::Refused
-            };
-            core::mem::forget(reason);
-            Err(kind)
-        }
-        rt::Outcome::Incomplete(record) => {
-            core::mem::forget(record);
-            Err(ClauseStop::Incomplete)
-        }
-    }
-}
-"#;
-
-const MEASURED_HELPER: &str = r#"
-fn measured<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
-    match outcome {
-        rt::Outcome::Completed(value) => Ok(value),
-        rt::Outcome::Undefined(reason) => Err(ClauseStop::Runtime(rt::Outcome::Undefined(reason))),
-        rt::Outcome::Refused(reason) => Err(ClauseStop::Runtime(rt::Outcome::Refused(reason))),
-        rt::Outcome::Incomplete(record) => Err(ClauseStop::Runtime(rt::Outcome::Incomplete(record))),
+        rt::Outcome::Stopped(stop) => Err(ClauseStop::Runtime(stop)),
     }
 }
 "#;
@@ -1714,7 +1705,9 @@ fn child_call(
             }
         })
         .collect::<String>();
-    Ok(format!("value_{child}({arguments}{binders}meter)"))
+    Ok(format!(
+        "value_{child}({arguments}{binders}bounds, storage)"
+    ))
 }
 
 #[implements("FR-015-AC-182")]
@@ -1746,8 +1739,8 @@ fn render_step(
             ValueKind::Integer => format!("bound_{}: &{integer_type}, ", bound.binder),
         })
         .collect::<String>();
-    source.push_str(&format!("\nfn value_{index}({parameters}{binder_parameters}meter: &mut rt::Meter) -> Result<{result}, ClauseStop> {{\n"));
-    source.push_str("    let _ = (&meter, ");
+    source.push_str(&format!("\nfn value_{index}({parameters}{binder_parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<{result}, ClauseStop> {{\n"));
+    source.push_str("    let _ = (bounds, storage, ");
     for name in names.values() {
         source.push_str(name);
         source.push_str(", ");
@@ -1755,7 +1748,7 @@ fn render_step(
     for bound in &step.scope {
         source.push_str(&format!("bound_{}, ", bound.binder));
     }
-    source.push_str(");\n");
+    source.push_str(");\n    bounds.poll().map_err(ClauseStop::Runtime)?;\n");
     match &step.term {
         StepTerm::Boolean(value) => source.push_str(&format!("    Ok({value})\n")),
         StepTerm::RecursionBound {
@@ -1786,46 +1779,54 @@ fn render_step(
                 source.push_str(&format!("    Ok(rt::Integer::from({expression}))\n"));
             } else {
                 source.push_str(&format!(
-                    "    \"{value}\".parse().map_err(|_| ClauseStop::InvalidConstant)\n"
+                    "    rt::Integer::parse_canonical(\"{value}\", bounds, storage).map_err(ClauseStop::Runtime)\n"
                 ));
             }
         }
-        StepTerm::Input(input) => source.push_str(&format!(
-            "    Ok({}.clone())\n",
-            names.get(input).ok_or(V2ClauseRefusal::Render)?
-        )),
+        StepTerm::Input(input) => {
+            let name = names.get(input).ok_or(V2ClauseRefusal::Render)?;
+            if step.kind == ValueKind::Integer && !policy.is_native() {
+                source.push_str(&format!("    {name}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)\n"));
+            } else {
+                source.push_str(&format!("    Ok({name}.clone())\n"));
+            }
+        }
         StepTerm::IntegerConversion { operand, target } => {
             let call = child_call(plan, *operand, arguments, None)?;
             source.push_str(&format!("    let value = {call}?;\n"));
             if let Some((lower, upper)) = target {
                 let lower = crate::core::rust_literal::i128_literal(*lower);
                 let upper = crate::core::rust_literal::i128_literal(*upper);
-                if policy.is_native() {
-                    source.push_str(&format!(
-                        "    let target = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})).map_err(|_| ClauseStop::InvalidConstant)?;\n    if !target.contains(&rt::Integer::from(value.value())) {{\n        return Err(ClauseStop::IntegerOutOfDomain);\n    }}\n"
-                    ));
+                let numeric = if policy.is_native() {
+                    "rt::Integer::from(value.value())"
                 } else {
-                    source.push_str(&format!(
-                        "    let target = rt::IntegerInterval::new(rt::Integer::from({lower}), rt::Integer::from({upper})).map_err(|_| ClauseStop::InvalidConstant)?;\n    if !target.contains(&value) {{\n        return Err(ClauseStop::Runtime(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{ target: Box::new(target) }})));\n    }}\n"
-                    ));
-                }
+                    "value.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)?"
+                };
+                source.push_str(&format!(
+                    "    let target = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), bounds, storage).map_err(ClauseStop::Runtime)?;\n    let numeric = {numeric};\n    let ty = rt::ValueType::Int(target);\n    if !ty.admits(&rt::Value::Integer(numeric), bounds, storage).map_err(ClauseStop::Runtime)? {{\n        let rt::ValueType::Int(target) = ty else {{ unreachable!() }};\n        let target = rt::StorageBox::admitted(target, bounds, storage).map_err(ClauseStop::Runtime)?;\n        return Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }}))));\n    }}\n"
+                ));
             }
             source.push_str("    Ok(value)\n");
         }
         StepTerm::OptionValue { presence, payload } => {
             let presence = names.get(presence).ok_or(V2ClauseRefusal::Render)?;
             let payload = names.get(payload).ok_or(V2ClauseRefusal::Render)?;
-            let stop = if policy.is_native() {
-                "ClauseStop::Undefined"
+            let stop = "ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::NoneValue)))";
+            let value = if step.kind == ValueKind::Integer && !policy.is_native() {
+                format!("{payload}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)")
             } else {
-                "ClauseStop::Runtime(rt::Outcome::Undefined(rt::Undefined::NoneValue))"
+                format!("Ok({payload}.clone())")
             };
             source.push_str(&format!(
-                "    if !{presence} {{\n        return Err({stop});\n    }}\n    Ok({payload}.clone())\n"
+                "    if !{presence} {{\n        return Err({stop});\n    }}\n    {value}\n"
             ));
         }
         StepTerm::Binder { binder, .. } => {
-            source.push_str(&format!("    Ok(bound_{binder}.clone())\n"));
+            if step.kind == ValueKind::Integer && !policy.is_native() {
+                source.push_str(&format!("    bound_{binder}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)\n"));
+            } else {
+                source.push_str(&format!("    Ok(bound_{binder}.clone())\n"));
+            }
         }
         StepTerm::Let {
             binder,
@@ -1900,7 +1901,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let operand = {};\n    let outcome = scalar_{index}(operand, meter).map_err({oracle_stop})?;",
+                        "let operand = {};\n    let outcome = scalar_{index}(operand, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?
                     )
                 }
@@ -1912,7 +1913,7 @@ fn render_step(
                         BooleanOperator::Not => return Err(V2ClauseRefusal::Render),
                     };
                     format!(
-                        "let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_| rt::Outcome::Completed(right), meter).map_err({oracle_stop})?;",
+                        "let left = {};\n    let right = if {decided} {{ false }} else {{ {} }};\n    let outcome = scalar_{index}(left, |_, _| rt::Outcome::Completed(right), bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?,
                         arg(1)?
                     )
@@ -1922,7 +1923,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let operand = {};\n    let outcome = scalar_{index}(&operand, meter).map_err({oracle_stop})?;",
+                        "let operand = {};\n    let outcome = scalar_{index}(&operand, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?
                     )
                 }
@@ -1935,7 +1936,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, meter).map_err({oracle_stop})?;",
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(&left, &right, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?,
                         arg(1)?
                     )
@@ -1945,7 +1946,7 @@ fn render_step(
                     ..
                 } => {
                     format!(
-                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, meter).map_err({oracle_stop})?;",
+                        "let left = {};\n    let right = {};\n    let outcome = scalar_{index}(left, right, bounds, storage).map_err({oracle_stop})?;",
                         arg(0)?,
                         arg(1)?
                     )
@@ -1954,7 +1955,7 @@ fn render_step(
             };
             source.push_str("    ");
             source.push_str(&call);
-            source.push_str("\n    measured(outcome)\n");
+            source.push_str("\n    propagate_stop(outcome)\n");
         }
     }
     source.push_str("}\n");
@@ -2139,7 +2140,7 @@ mod tests {
             IntegerRenderPolicy::Native,
         )
         .unwrap();
-        assert_eq!(rust.matches("value_0(n, meter)?").count(), 1);
+        assert_eq!(rust.matches("value_0(n, bounds, storage)?").count(), 1);
         assert!(rust.contains("rt::IntegerInterval::new"), "{rust}");
         assert!(
             rust.contains("target.contains(&rt::Integer::from(value.value()))"),
@@ -2248,7 +2249,10 @@ mod tests {
         };
         let rendered_let = render(root);
         assert_eq!(rendered_let.matches("let bound_0 = value_").count(), 1);
-        assert!(rendered_let.contains("&bound_0, meter)"), "{rendered_let}");
+        assert!(
+            rendered_let.contains("&bound_0, bounds, storage)"),
+            "{rendered_let}"
+        );
         let rendered_if = render(root - 1);
         assert_eq!(
             rendered_if.matches("value_").count(),

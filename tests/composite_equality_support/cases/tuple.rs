@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 use package::*;
@@ -31,20 +30,19 @@ fn original_shape_vectors_tuple_1() {
                 let left = tuple_pair(&environment, ln, lt);
                 let right = tuple_pair(&environment, rn, rt_);
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_typed(composite_type(TUP_PAIR)),
                 operand_typed(composite_type(TUP_PAIR)),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_tuple_equal( // E_TUPLE Equal
-                &generated::environment_e_tuple_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_tuple_equal( // E_TUPLE Equal
+                &generated::environment_e_tuple_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
-
-
 }

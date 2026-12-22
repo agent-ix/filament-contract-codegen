@@ -28,13 +28,17 @@ use crate::{
     },
     oracle::checked_graph::CheckedGraph,
     oracle::scalar::{
-        lower::{operand_form, operand_own_bound},
         EXACT_SCALAR_CRATE_NAME,
+        lower::{operand_form, operand_own_bound},
     },
 };
 
 /// One float operation to prove.
 pub struct FloatScalarRequest<'a> {
+    /// The caller-owned execution bounds for this operation.
+    pub bounds: &'a filament_exact::Bounds,
+    /// The storage owner paired with `bounds`.
+    pub storage: &'a filament_exact::StorageBudget,
     /// The original checked package the operation node belongs to.
     pub source: &'a CheckedPackageV2,
     /// The `filament.op.ieee.*` application node.
@@ -58,6 +62,8 @@ pub enum FloatScalarOutcome {
     Supported(Box<FloatScalarHarness>),
     /// The item is refused with no harness.
     Refused(FloatScalarRefusal),
+    /// The caller-owned bounds stopped graph preparation.
+    Stopped(filament_exact::Stop),
 }
 
 /// A generated float scalar harness and the crate manifest it builds under.
@@ -72,6 +78,10 @@ pub struct FloatScalarHarness {
 /// Why a float operation has no harness.
 #[derive(Debug, Eq, PartialEq)]
 pub enum FloatScalarRefusal {
+    /// The caller-owned graph traversal stopped.
+    Stopped(filament_exact::Stop),
+    /// The admitted source could not produce its structural graph frame.
+    GraphRefused,
     /// The node is not a float operation of this row; its family keeps its own disposition.
     NotFloatOperation,
     /// An operand's type reaches no `float_rounding` bound (FR-053-AC-3): `requires-bound`,
@@ -157,6 +167,8 @@ impl FloatScalarRefusal {
 
     fn into_unsupported(self) -> UnsupportedObligation {
         let (cause, operation, detail) = match self {
+            Self::Stopped(_) => ("stopped".to_owned(), String::new(), String::new()),
+            Self::GraphRefused => ("graph_refused".to_owned(), String::new(), String::new()),
             Self::RequiresBound { .. } => {
                 ("requires_bound".to_owned(), String::new(), String::new())
             }
@@ -279,6 +291,7 @@ fn arithmetic_detail(capability: FloatCapability, rounding: Option<&str>) -> Str
 pub fn generate_float_scalar_harness(request: &FloatScalarRequest<'_>) -> FloatScalarOutcome {
     match settle(request) {
         Ok(harness) => FloatScalarOutcome::Supported(Box::new(harness)),
+        Err(FloatScalarRefusal::Stopped(stop)) => FloatScalarOutcome::Stopped(stop),
         Err(refusal) => FloatScalarOutcome::Refused(refusal),
     }
 }
@@ -303,7 +316,15 @@ struct Operand {
 }
 
 fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatScalarRefusal> {
-    let graph = CheckedGraph::from_checked(request.source);
+    let graph = CheckedGraph::from_checked(request.source, request.bounds, request.storage)
+        .map_err(|error| match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                FloatScalarRefusal::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                FloatScalarRefusal::GraphRefused
+            }
+        })?;
     let Some(
         term @ CheckedTerm::Application {
             operation,
@@ -342,14 +363,17 @@ fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatS
             "a float harness does not lower a path condition",
         ));
     }
-    if let Some(CompleteLoweringRecordV2::RequiresBound { unbounded_type, .. }) = request
+    let lowering = request
         .source
         .lower(
             std::slice::from_ref(request.node_id),
             &crate::oracle::scalar::lower::scalar_profile(),
+            request.bounds,
+            request.storage,
         )
-        .records
-        .first()
+        .map_err(FloatScalarRefusal::Stopped)?;
+    if let Some(CompleteLoweringRecordV2::RequiresBound { unbounded_type, .. }) =
+        lowering.records.first()
     {
         return Err(FloatScalarRefusal::RequiresBound {
             unbounded_type: unbounded_type.clone(),
@@ -421,10 +445,20 @@ fn settle(request: &FloatScalarRequest<'_>) -> Result<FloatScalarHarness, FloatS
                     "the operand forms are `{}` and `{}`, not one float width",
                     left.form, right.form
                 ),
-            ))
+            ));
         }
     };
-    render_harness(request, identity, comparison, wide, [left, right]).map_err(|error| {
+    let node_label = super::outcome::node_label(request.node_id, request.bounds, request.storage)
+        .map_err(FloatScalarRefusal::Stopped)?;
+    render_harness(
+        request,
+        identity,
+        comparison,
+        wide,
+        [left, right],
+        &node_label,
+    )
+    .map_err(|error| {
         unsupported(
             FloatCapability::OperandForm,
             identity,
@@ -452,6 +486,7 @@ fn render_harness(
     comparison: &str,
     wide: bool,
     operands: [Operand; 2],
+    node_label: &str,
 ) -> Result<FloatScalarHarness, UnsupportedObligation> {
     let expr = |text: String| ExprText::new(text);
     let (bits, shift, exponent, fraction, carrier) = if wide {
@@ -489,10 +524,13 @@ fn render_harness(
         });
     }
     body.push(Statement::Let(LetBinding {
-        name: "meter".to_owned(),
+        name: "execution_owner".to_owned(),
         ty: None,
-        mutable: true,
-        init: Init::ScalarMeter(SCALAR_HARNESS_LIMITS),
+        mutable: false,
+        init: Init::ExecutionOwner {
+            limits: SCALAR_HARNESS_LIMITS,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
     }));
     body.push(Statement::Let(LetBinding {
         name: "comparison".to_owned(),
@@ -507,7 +545,14 @@ fn render_harness(
             Argument::Value("comparison".to_owned()),
             Argument::Value("left_carrier".to_owned()),
             Argument::Value("right_carrier".to_owned()),
-            Argument::BorrowMut("meter".to_owned()),
+            Argument::BorrowTupleField {
+                base: "execution_owner".to_owned(),
+                index: 0,
+            },
+            Argument::BorrowTupleField {
+                base: "execution_owner".to_owned(),
+                index: 1,
+            },
         ],
     });
     // The expected side reads the operand bit patterns directly: a classification by exponent and
@@ -536,9 +581,9 @@ fn render_harness(
     // failing check names the typed outcome instead of folding it into a disagreement.
     for (name, pattern, message) in [
         (
-            "incomplete",
-            "Ok(rt::Outcome::Incomplete(_))",
-            "the comparison stopped Incomplete, which is never a verified agreement",
+            "stopped",
+            "Ok(rt::Outcome::Stopped(_))",
+            "the comparison returned a stop, which is never a verified agreement",
         ),
         (
             "ill_typed",
@@ -580,14 +625,14 @@ fn render_harness(
             "matches!(outcome, Ok(rt::Outcome::Completed(_)))".to_owned(),
         )?),
     }));
-    body.push(Statement::Forget("meter".to_owned()));
+    body.push(Statement::Forget("bounds".to_owned()));
     body.push(Statement::Forget("outcome".to_owned()));
     let oracle_source =
         "use filament_exact as rt;\nuse filament_exact::compare_native_float;\n".to_owned();
     let spec = HarnessSpec::new(
         format!(
             "float-scalar {} `{operation_identity}`",
-            super::clause::message_safe_node_label(request.node_id)
+            super::clause::message_safe_node_label(node_label)
         ),
         harness_path(&module_symbol, &harness_symbol)?,
         oracle_source,

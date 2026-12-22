@@ -130,7 +130,7 @@ fn draw(
         SymbolicBounds::Boolean=>writeln!(source,"let {name}: bool = kani::any();"),
         SymbolicBounds::Integer{..}=>writeln!(source,"let {name}: i64 = kani::any();\nkani::assume({});",check(name,domain,false)),
         SymbolicBounds::Sequence{minimum_length,maximum_length,element}=>{
-            writeln!(source,"let {name}_length: usize = kani::any();\nkani::assume({name}_length >= {minimum_length}usize && {name}_length <= {maximum_length}usize);\nlet mut {name}: {} = Vec::new();\nfor _ in 0..{name}_length {{",ty(domain)).map_err(|_|ConstrainedMethodRefusal::Render)?;
+            writeln!(source,"let {name}_length: usize = kani::any();\nkani::assume({name}_length >= {minimum_length}usize && {name}_length <= {maximum_length}usize);\nlet mut {name}: {} = Vec::new();\nfor _ in 0..{name}_length {{\nbounds.poll().expect(\"proof collection cancellation\");",ty(domain)).map_err(|_|ConstrainedMethodRefusal::Render)?;
             draw(source,"item",element)?;
             writeln!(source,"{name}.push(item);\n}}")
         }
@@ -189,7 +189,8 @@ fn oracle(
         });
     }
     if !condition.oracle.descriptor.operation_identities.is_empty() {
-        arguments.push("&mut meter()".into());
+        arguments.push("bounds".into());
+        arguments.push("storage".into());
     }
     let state_type = tuple_type(identity);
     let parameters = operation
@@ -210,7 +211,7 @@ fn oracle(
     } else {
         format!("Result<filament_exact::Outcome<bool>, {name}::ClauseStop>")
     };
-    writeln!(source,"fn evaluate_{name}(state: &{state_type}{parameters}) -> {result} {{ {name}::oracle_clause({}) }}",arguments.join(",")).map_err(|_|R::Render)
+    writeln!(source,"fn evaluate_{name}(state: &{state_type}{parameters}, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> {result} {{ {name}::oracle_clause({}) }}",arguments.join(",")).map_err(|_|R::Render)
 }
 
 /// The Boolean arms of a condition's evaluation. The native oracle returns a plain
@@ -226,9 +227,9 @@ fn completed_arms(condition: &ConstrainedConditionSpec, on_false: &str, on_true:
 /// The arms for a condition evaluation that did not complete.
 fn stop_arms(condition: &ConstrainedConditionSpec, module: &str, label: &str) -> String {
     if condition.oracle.native_integer_selection.is_some() {
-        format!("Err({module}::ClauseStop::Undefined) => panic!(\"undefined {label} evaluation\"),\nErr({module}::ClauseStop::IntegerOutOfDomain | {module}::ClauseStop::Refused) => panic!(\"refused {label} evaluation\"),\nErr({module}::ClauseStop::Incomplete) => panic!(\"incomplete {label} evaluation\"),\nErr(_) => panic!(\"owner call failure\"),")
+        format!("Err({module}::ClauseStop::Runtime(stop)) => panic!(\"stopped {label} evaluation: {{:?}}\", stop),\nErr(_) => panic!(\"owner call failure\"),")
     } else {
-        format!("Ok(filament_exact::Outcome::Undefined(_)) => panic!(\"undefined {label} evaluation\"),\nOk(filament_exact::Outcome::Refused(_)) => panic!(\"refused {label} evaluation\"),\nOk(filament_exact::Outcome::Incomplete(_)) => panic!(\"incomplete {label} evaluation\"),\nErr(_) => panic!(\"owner call failure\"),")
+        format!("Ok(filament_exact::Outcome::Stopped(stop)) => panic!(\"stopped {label} evaluation: {{:?}}\", stop),\nErr(_) => panic!(\"owner call failure\"),")
     }
 }
 
@@ -267,13 +268,10 @@ pub(super) fn render(
         "normalized_scalars",
         "unit_edges",
         "value_occurrences",
-        "work_units",
-        "result_units",
-        "projection_bytes",
     ];
     writeln!(
         source,
-        "fn meter() -> filament_exact::Meter {{ filament_exact::Meter::new(filament_exact::ScalarLimits {{ {} }}) }}",
+        "fn value_bounds() -> filament_exact::Bounds {{ filament_exact::Bounds::new(filament_exact::ValueLimits {{ {} }}, filament_exact::Cancel::new()) }}",
         names
             .iter()
             .zip(identity.evaluator_limits)
@@ -317,7 +315,8 @@ pub(super) fn render(
     };
     writeln!(
         source,
-        "#[kani::proof]\nfn search() {{\nlet mut state: {} = {};",
+        "#[kani::proof]\nfn search() {{\nlet bounds = value_bounds();\nlet storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, {});\nlet mut state: {} = {};",
+        identity.ceilings.memory_bytes.get(),
         tuple_type(identity),
         initial
     )
@@ -327,7 +326,7 @@ pub(super) fn render(
     }
     writeln!(
         source,
-        "let mut method_reached = {};\nfor depth in 0..={}u32 {{",
+        "let mut method_reached = {};\nfor depth in 0..={}u32 {{\nbounds.poll().expect(\"proof loop cancellation\");",
         identity.maximum_steps == 0 || identity.operations.is_empty(),
         identity.maximum_steps
     )
@@ -339,7 +338,9 @@ pub(super) fn render(
         .operation_identities
         .is_empty()
     {
-        source.push_str("assert!(evaluate_safety(&state), \"safety violation\");\n");
+        source.push_str(
+            "assert!(evaluate_safety(&state, &bounds, &storage), \"safety violation\");\n",
+        );
     } else {
         let completed = if prepared.safety.oracle.native_integer_selection.is_some() {
             "Ok(value) => assert!(value, \"safety violation\"),"
@@ -348,18 +349,20 @@ pub(super) fn render(
         };
         writeln!(
             source,
-            "match evaluate_safety(&state) {{\n{completed}\n{}\n}}",
+            "match evaluate_safety(&state, &bounds, &storage) {{\n{completed}\n{}\n}}",
             stop_arms(&prepared.safety, "safety", "safety")
         )
         .map_err(|_| R::Render)?;
     }
     if let Some(constraint) = &prepared.constraint {
         if constraint.oracle.descriptor.operation_identities.is_empty() {
-            source.push_str("if !evaluate_constraint(&state) { boundary = true; break; }\n");
+            source.push_str(
+                "if !evaluate_constraint(&state, &bounds, &storage) { boundary = true; break; }\n",
+            );
         } else {
             writeln!(
                 source,
-                "match evaluate_constraint(&state) {{\n{}\n{}\n}}",
+                "match evaluate_constraint(&state, &bounds, &storage) {{\n{}\n{}\n}}",
                 completed_arms(constraint, "{ boundary = true; break; }", "{}"),
                 stop_arms(constraint, "constraint", "constraint")
             )
@@ -407,13 +410,13 @@ pub(super) fn render(
                 {
                     writeln!(
                         source,
-                        "if !evaluate_pre_{index}_{condition}(&state{parameters}) {{ break; }}"
+                        "if !evaluate_pre_{index}_{condition}(&state{parameters}, &bounds, &storage) {{ break; }}"
                     )
                     .map_err(|_| R::Render)?;
                 } else {
                     writeln!(
                         source,
-                        "match evaluate_pre_{index}_{condition}(&state{parameters}) {{\n{}\n{}\n}}",
+                        "match evaluate_pre_{index}_{condition}(&state{parameters}, &bounds, &storage) {{\n{}\n{}\n}}",
                         completed_arms(precondition, "break", "{}"),
                         stop_arms(
                             precondition,
@@ -549,7 +552,7 @@ pub(in crate::kani::generate) fn observation_lines(
             || line.trim_start().starts_with("Ok(value) => assert!(value,")
             || line
                 .trim_start()
-                .starts_with("assert!(evaluate_safety(&state),")
+                .starts_with("assert!(evaluate_safety(&state, &bounds, &storage),")
     });
     let (index, _) = safety.next().ok_or(R::Render)?;
     if safety.next().is_some() {

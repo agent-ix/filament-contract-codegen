@@ -27,7 +27,7 @@ fn primitive_type(domain: &CollectionElementIdentity) -> &'static str {
 fn bounds_type(bounds: &SymbolicBounds) -> Option<String> {
     match bounds {
         SymbolicBounds::Boolean => Some("filament_exact::ValueType::Boolean".into()),
-        SymbolicBounds::Integer { minimum, maximum } => Some(format!("filament_exact::ValueType::Int(filament_exact::IntegerInterval::new(filament_exact::Integer::from({}), filament_exact::Integer::from({})).expect(\"checked interval\"))", i64_literal(*minimum), i64_literal(*maximum))),
+        SymbolicBounds::Integer { minimum, maximum } => Some(format!("filament_exact::ValueType::Int(filament_exact::IntegerInterval::construct(filament_exact::Integer::from({}), filament_exact::Integer::from({}), &execution.bounds, &execution.storage)?)", i64_literal(*minimum), i64_literal(*maximum))),
         SymbolicBounds::Sequence { .. } => None,
     }
 }
@@ -82,15 +82,13 @@ fn collection_schema(source: &mut String, field: &CollectionObjectFieldIdentity)
         return Some(());
     };
     let ty = bounds_type(element)?;
-    let check = domain_check("value", element)?;
     let kind = match field.collection_kind? {
         CollectionKindIdentity::Sequence => "Sequence",
         CollectionKindIdentity::OrderedSet => "OrderedSet",
         CollectionKindIdentity::Set => "Set",
         CollectionKindIdentity::Bag => "Bag",
     };
-    writeln!(source, "fn type_{}() -> filament_exact::CollectionType {{ filament_exact::CollectionType::new(filament_exact::CollectionKind::{kind}, {ty}, Some(filament_exact::CardinalityBound::new({minimum_length}, {maximum_length}).expect(\"checked cardinality\"))) }}", field.slot).ok()?;
-    writeln!(source, "fn admit_{}(ty: &filament_exact::ValueType, value: &filament_exact::Value) -> Result<(), filament_exact::ConstructionCause> {{\nif ty == &{ty} && {check} {{ Ok(()) }} else {{ Err(filament_exact::ConstructionCause::TypeMismatch) }}\n}}", field.slot).ok()?;
+    writeln!(source, "fn type_{}(execution: &Execution) -> Result<filament_exact::CollectionType, filament_exact::Stop> {{ Ok(filament_exact::CollectionType::new(filament_exact::CollectionKind::{kind}, {ty}, Some(filament_exact::CardinalityBound::new({minimum_length}, {maximum_length}).map_err(|_| invalid_value())?))) }}", field.slot).ok()?;
     Some(())
 }
 
@@ -126,22 +124,7 @@ fn inline_ordered_integer_draw(
             return Some(false);
         }
     }
-    writeln!(
-        rendered,
-        "let {name}_occurrences = match {name}_len {{\n0 => Vec::new(),"
-    )
-    .ok()?;
-    for length in 1..=maximum_length {
-        write!(rendered, "{length} => vec![").ok()?;
-        for index in 0..length {
-            write!(rendered, "filament_exact::Value::Integer(filament_exact::Integer::from({name}_items[{index}])),").ok()?;
-        }
-        writeln!(rendered, "],").ok()?;
-        if rendered.len() > budget {
-            return Some(false);
-        }
-    }
-    writeln!(rendered, "_ => unreachable!(\"the symbolic input length was admitted\"),\n}};\nlet {name} = filament_exact::from_admitted(type_{name}(), {name}_occurrences);").ok()?;
+    writeln!(rendered, "let {name} = completed(filament_exact::from_admitted_small_ints(type_{name}(&execution).expect(\"checked collection type\"), &{name}_items[..{name}_len as usize], &execution.bounds, &execution.storage)).expect(\"the admitted integer collection must construct\");").ok()?;
     if rendered.len() > budget {
         return Some(false);
     }
@@ -198,25 +181,14 @@ fn draw_field(
                     return Some(());
                 }
             }
-            writeln!(source, "let mut {name}_occurrences = Vec::new();\nfor index in 0..{name}_len {{\nlet item = {name}_items[index as usize];\n{assumption}").ok()?;
+            writeln!(source, "let mut {name}_occurrences = ValueBuffer::new(&execution, {name}_len as usize).expect(\"collection builder admission\");\nfor index in 0..{name}_len {{\nexecution.bounds.poll().expect(\"proof collection cancellation\");\nlet item = {name}_items[index as usize];\n{assumption}").ok()?;
             match kind {
                 CollectionKindIdentity::Sequence | CollectionKindIdentity::Bag => {}
                 CollectionKindIdentity::OrderedSet | CollectionKindIdentity::Set => {
-                    writeln!(source, "for prior in 0..index {{ kani::assume(item != {name}_items[prior as usize]); }}").ok()?;
+                    writeln!(source, "for prior in 0..index {{ execution.bounds.poll().expect(\"proof comparison cancellation\"); kani::assume(item != {name}_items[prior as usize]); }}").ok()?;
                 }
             }
-            if expression_route
-                && matches!(
-                    field.collection_kind,
-                    Some(CollectionKindIdentity::Sequence | CollectionKindIdentity::OrderedSet)
-                )
-            {
-                // The draws already establish the full primitive domain, bounds and uniqueness.
-                // These ordered kinds retain the admitted occurrence order verbatim.
-                writeln!(source, "{name}_occurrences.push({conversion});\n}}\nlet {name} = filament_exact::from_admitted(type_{name}(), {name}_occurrences);").ok()?;
-            } else {
-                writeln!(source, "{name}_occurrences.push({conversion});\n}}\nlet {name} = match filament_exact::build_typed_prestate(&type_{name}(), {name}_occurrences, &mut meter(), Some(&mut admit_{name})) {{\nOk(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"the complete admitted prestate must construct\"),\n}};").ok()?;
-            }
+            writeln!(source, "{name}_occurrences.values.push({conversion});\n}}\nlet {name} = completed(filament_exact::build_typed_prestate(&type_{name}(&execution).expect(\"checked collection type\"), {name}_occurrences.values, &execution.bounds, &execution.storage, None)).expect(\"the complete admitted prestate must construct\");").ok()?;
         }
         bounds => {
             let value = draw_scalar(source, &format!("{name}_input"), bounds)?;
@@ -251,13 +223,13 @@ fn quantifier(
     claim: &CollectionPredicateIdentity,
     state: &str,
 ) -> Option<String> {
-    let method = match operation {
-        "filament.op.collection.forall" => "all",
-        "filament.op.collection.exists" => "any",
+    let universal = match operation {
+        "filament.op.collection.forall" => true,
+        "filament.op.collection.exists" => false,
         _ => return None,
     };
     Some(format!(
-        "collection(&{state}.field_{field}).elements().iter().{method}(|item| {})",
+        "{{ let mut answer = {universal}; for item in collection(&{state}.field_{field}).elements() {{ execution.bounds.poll()?; if ({}) != {universal} {{ answer = !{universal}; break; }} }} answer }}",
         predicate(claim)?
     ))
 }
@@ -292,12 +264,13 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     for field in &operation.identity.fields {
         writeln!(source, "{}: filament_exact::Value,", field.slot).ok()?;
     }
-    source.push_str("}\nfn integer(value: &filament_exact::Value) -> &filament_exact::Integer { match value { filament_exact::Value::Integer(value) => value, _ => panic!(\"checked integer field\") } }\nfn boolean(value: &filament_exact::Value) -> bool { match value { filament_exact::Value::Boolean(value) => *value, _ => panic!(\"checked Boolean field\") } }\nfn collection(value: &filament_exact::Value) -> &filament_exact::CollectionValue { match value { filament_exact::Value::Collection(value) => value, _ => panic!(\"checked collection field\") } }\nfn meter() -> filament_exact::Meter { filament_exact::Meter::new(filament_exact::ScalarLimits { integer_bits:u64::MAX, decimal_digits:u64::MAX, scale_expansion:u64::MAX, text_input_bytes:u64::MAX, text_scalars:u64::MAX, normalized_scalars:u64::MAX, unit_edges:u64::MAX, value_occurrences:u64::MAX, work_units:u64::MAX, result_units:u64::MAX, projection_bytes:u64::MAX }) }\n");
+    source.push_str("}\nfn integer(value: &filament_exact::Value) -> &filament_exact::Integer { match value { filament_exact::Value::Integer(value) => value, _ => panic!(\"checked integer field\") } }\nfn boolean(value: &filament_exact::Value) -> bool { match value { filament_exact::Value::Boolean(value) => *value, _ => panic!(\"checked Boolean field\") } }\nfn collection(value: &filament_exact::Value) -> &filament_exact::CollectionValue { match value { filament_exact::Value::Collection(value) => value, _ => panic!(\"checked collection field\") } }\n");
+    source.push_str(include_str!("collection_operation/execution.rs"));
     for field in &operation.identity.fields {
         collection_schema(&mut source, field)?;
     }
-    source.push_str("fn structural_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::planned_equality(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted collection equality must complete\") } }\n");
-    source.push_str("fn membership_equal(left: &filament_exact::Value, right: &filament_exact::Value) -> bool { match filament_exact::member_equal(left, right, &mut meter()) { filament_exact::Outcome::Completed(value) => value, _ => panic!(\"the admitted Exact member comparison must complete\") } }\n");
+    source.push_str("fn structural_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::planned_equality(left, right, &execution.bounds, &execution.storage)) }\n");
+    source.push_str("fn membership_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::member_equal(left, right, &execution.bounds, &execution.storage)) }\n");
     let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
         matches!(
             condition,
@@ -311,6 +284,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
         source.push_str(include_str!("collection_operation/expressions.rs"));
     }
     let mut oracle_parameters = vec![
+        "execution: &Execution".to_owned(),
         "state: &CgObjectState".to_owned(),
         "pre: &CgObjectState".to_owned(),
     ];
@@ -336,20 +310,22 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     } else {
         format!(", {}", oracle_arguments.join(", "))
     };
-    writeln!(source, "#[allow(dead_code)] enum ClauseEvaluation {{ Completed(bool), Undefined, Refused, Incomplete }}\nfn oracle_clause({}) -> ClauseEvaluation {{", oracle_parameters.join(", ")).ok()?;
+    writeln!(source, "#[allow(dead_code)] enum ClauseEvaluation {{ Completed(bool), Stopped(filament_exact::Stop) }}\nfn oracle_clause({}) -> ClauseEvaluation {{", oracle_parameters.join(", ")).ok()?;
     let claim = condition_expression(&operation.identity.condition, "state")?;
     let expression_route = uses_expressions(&operation.identity.condition);
-    let evaluation = if uses_expressions(&operation.identity.condition) {
-        format!("match (|| Some({claim}))() {{ Some(value) => ClauseEvaluation::Completed(value), None => ClauseEvaluation::Undefined }}")
-    } else {
-        format!("let claim = {claim};\nClauseEvaluation::Completed(claim)")
-    };
+    let evaluation = format!("match (|| -> Result<bool, filament_exact::Stop> {{ execution.bounds.poll()?; Ok({claim}) }})() {{ Ok(value) => ClauseEvaluation::Completed(value), Err(stop) => ClauseEvaluation::Stopped(stop) }}");
     writeln!(
         source,
         "{evaluation}\n}}\n#[kani::proof]\nfn {}() {{",
         path.harness
     )
     .ok()?;
+    let limits = crate::kani::abi::scalar_limit_fields(&crate::kani::abi::SCALAR_HARNESS_LIMITS)
+        .map(|(name, value)| format!("{name}: {value},"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
+    writeln!(source, "let execution = Execution {{ bounds: filament_exact::Bounds::new(filament_exact::ValueLimits {{ {limits} }}, filament_exact::Cancel::new()), storage: filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, {storage_bytes}), builder: filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, {storage_bytes}) }};").ok()?;
     for field in &operation.identity.fields {
         draw_field(&mut source, field, expression_route)?;
     }
@@ -368,15 +344,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     if operation.postcondition {
         for condition in &operation.identity.precondition_bodies {
             let expression = condition_expression(condition, "pre")?;
-            if uses_expressions(condition) {
-                writeln!(
-                    source,
-                    "kani::assume((|| Some({expression}))() == Some(true));"
-                )
-                .ok()?;
-            } else {
-                writeln!(source, "kani::assume({expression});").ok()?;
-            }
+            writeln!(source, "let precondition = (|| -> Result<bool, filament_exact::Stop> {{ let execution = &execution; execution.bounds.poll()?; Ok({expression}) }})();\nkani::assume(precondition.expect(\"precondition evaluation stopped\"));").ok()?;
         }
         let method = operation.method.as_ref()?;
         let initializers = operation
@@ -389,7 +357,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                 let value = match kind {
                     CollectionRustType::ExactValue if expression_route => match &field.bounds {
                         SymbolicBounds::Sequence { .. } => format!(
-                            "{{ let filament_exact::Value::Collection(items) = &pre.{slot} else {{ unreachable!() }}; filament_exact::Value::Collection(items.clone()) }}"
+                            "pre.{slot}.checked_copy(&execution.bounds, &execution.storage).expect(\"subject collection copy\")"
                         ),
                         SymbolicBounds::Boolean => {
                             format!("filament_exact::Value::Boolean({slot}_input)")
@@ -398,7 +366,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                             "filament_exact::Value::Integer(filament_exact::Integer::from({slot}_input))"
                         ),
                     },
-                    CollectionRustType::ExactValue => format!("pre.{slot}.clone()"),
+                    CollectionRustType::ExactValue => format!("pre.{slot}.checked_copy(&execution.bounds, &execution.storage).expect(\"subject state copy\")"),
                     CollectionRustType::Boolean | CollectionRustType::Integer(64) => {
                         format!("{slot}_input")
                     }
@@ -467,9 +435,9 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                             SymbolicBounds::Integer { .. } => "integer",
                             _ => return None,
                         };
-                        format!("ordered_set_poststate(&retained(type_{slot}()), &post.{slot}, |value| {admits}, |left, right| {reader}(left) == {reader}(right))")
+                        format!("ordered_set_poststate(&execution, &retained(type_{slot}(&execution).expect(\"checked collection type\")), &post.{slot}, |value| {admits}, |left, right| {reader}(left) == {reader}(right)).expect(\"ordered set inspection stopped\")")
                     } else {
-                        format!("matches!(filament_exact::inspect_typed_poststate(&type_{slot}(), &post.{slot}, &mut meter(), Some(&mut admit_{slot})), Ok(filament_exact::Outcome::Completed(_)))")
+                        format!("matches!(filament_exact::inspect_typed_poststate(&type_{slot}(&execution).expect(\"checked collection type\"), &post.{slot}, &execution.bounds, &execution.storage, None), filament_exact::Outcome::Completed(_))")
                     };
                     writeln!(source, "assert!({already_admitted}{valid}, \"every produced collection retains its admitted type and domain\");").ok()?;
                 }
@@ -483,11 +451,11 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                 writeln!(source, "let subject_result = i128::from(subject_result);\nassert!(subject_result >= {minimum}_i128 && subject_result <= {maximum}_i128, \"the produced result retains its admitted domain\");\nlet subject_result = subject_result as i64;").ok()?;
             }
         }
-        writeln!(source, "let outcome = oracle_clause(&post, &pre{oracle_arguments});\nassert!(matches!(outcome, ClauseEvaluation::Completed(true)), \"the produced state satisfies the authored collection postcondition\");").ok()?;
+        writeln!(source, "let outcome = oracle_clause(&execution, &post, &pre{oracle_arguments});\nassert!(matches!(outcome, ClauseEvaluation::Completed(true)), \"the produced state satisfies the authored collection postcondition\");").ok()?;
     } else {
         writeln!(
             source,
-            "let outcome = oracle_clause(&pre, &pre{oracle_arguments});\n{}",
+            "let outcome = oracle_clause(&execution, &pre, &pre{oracle_arguments});\n{}",
             crate::kani::identity::collection_precondition_totality_assertion(),
         )
         .ok()?;

@@ -17,20 +17,20 @@
 //! same authored claim over a field whose member type admits a missing edge.
 
 use super::kani_graph_private::{
-    assert_clause_holds, assert_reproduced, authored_over, generated, graph_inputs, mutated,
-    replay, run_falsified, run_outcome, settled, transitivity, Authored, CLOSURE_STEP, CONCLUSION,
-    DOMAIN, NODE, POPULATION, SOURCE,
+    Authored, CLOSURE_STEP, CONCLUSION, DOMAIN, NODE, POPULATION, SOURCE, assert_clause_holds,
+    assert_reproduced, authored_over, generated, graph_inputs, mutated, replay, run_falsified,
+    run_outcome, settled, transitivity,
 };
 use crate::{
-    kani::generate::graph::{field_edge, field_of, GraphRefusal},
-    kani::generate::outcome::GraphUnsupportedReason as Reason,
     GraphWitness, StateClauseReplay,
+    kani::generate::graph::{GraphRefusal, field_edge, field_of},
+    kani::generate::outcome::GraphUnsupportedReason as Reason,
 };
 use filament_contract_model::{CheckedNodeId, CheckedOperationMember, CheckedTerm};
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{DisagreementCause, WitnessSettlement};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn field(name: &str, lower: u64, upper: u64, ordered: bool, unique: bool, presence: &str) -> Value {
     json!({
@@ -525,9 +525,5 @@ fn the_followed_field_is_part_of_the_edge_identity() {
 }
 
 fn edge_upper(name: &str) -> u64 {
-    if name == "many" {
-        2
-    } else {
-        1
-    }
+    if name == "many" { 2 } else { 1 }
 }

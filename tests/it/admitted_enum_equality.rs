@@ -14,19 +14,42 @@ use ix_trace_rs::trace;
 
 use super::admitted_enum_fixture as fixture;
 
+fn value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
+
 fn foreign_context() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
-    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "foreign-enums.native"),
-            package_name: "foreign-enums".to_owned(),
-            path: "foreign-enums.native",
-            bytes: fixture::SOURCE.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "foreign-enums.native"),
+                package_name: "foreign-enums".to_owned(),
+                path: "foreign-enums.native",
+                bytes: fixture::SOURCE.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("independent foreign enum source compiles")
 }
 
@@ -130,6 +153,9 @@ fn enum_items(
     context: &fsl_replay::AdmittedContext,
 ) -> Vec<CompositeEqualityItem> {
     let mut items = Vec::new();
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     for (function, name, operator) in CASES {
         let admitted = context
             .enums()
@@ -145,7 +171,12 @@ fn enum_items(
             .nodes
             .iter()
             .find(|node| {
-                context.wire_graph().key(&node.node_id).ok().as_ref() == Some(admitted.key())
+                context
+                    .wire_graph()
+                    .key(&node.node_id, &bounds, &storage)
+                    .ok()
+                    .as_ref()
+                    == Some(admitted.key())
             })
             .expect("IR retains that exact admitted enum declaration")
             .node_id
@@ -248,10 +279,14 @@ pub(super) fn generate_items_with_libraries(
         ]
         .into(),
         require_bounds: false,
-        work_limit: 65_536,
     };
     let lowering_roots = roots.iter().chain(extra_roots).cloned().collect::<Vec<_>>();
-    let lowered = checked.lower(&lowering_roots, &profile);
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let lowered = checked
+        .lower(&lowering_roots, &profile, &bounds, &storage)
+        .expect("bounded composite equality lowering");
     let package = match ContractPackageWireV1::read(
         lowered
             .package
@@ -284,6 +319,8 @@ pub(super) fn generate_items_with_libraries(
         &positions,
         items,
         limits,
+        &filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
 }
 
@@ -376,13 +413,21 @@ fn genuine_enum_generated_native_abi_agrees_with_owner() {
             let changed = source.replacen(&from, &to, 1);
             assert_ne!(&changed, source);
             super::exact_scalar_agreement::run_enum_agreement_mutant(
-            &format!("admitted-enum-equality-{mode}-{mutation}"),
-            oracles.artifacts.iter().map(|artifact| (artifact.path.as_str(),
-                if artifact.path == "src/lib.rs" { changed.as_str() } else { artifact.contents.as_str() })),
-            &[("names.rs", names.as_str()), ("context-mode", mode)],
-            "tests/admitted_enum_support/agreement_cases.rs",
-            "complete_genuine_enum_pairs_match_outcomes_ordered_charges_counters_and_every_denial",
-        );
+                &format!("admitted-enum-equality-{mode}-{mutation}"),
+                oracles.artifacts.iter().map(|artifact| {
+                    (
+                        artifact.path.as_str(),
+                        if artifact.path == "src/lib.rs" {
+                            changed.as_str()
+                        } else {
+                            artifact.contents.as_str()
+                        },
+                    )
+                }),
+                &[("names.rs", names.as_str()), ("context-mode", mode)],
+                "tests/admitted_enum_support/agreement_cases.rs",
+                "complete_genuine_enum_pairs_match_outcomes_ordered_charges_counters_and_every_denial",
+            );
         }
     }
 }
@@ -616,7 +661,9 @@ fn authentic_text_option_and_primitive_sequence_generate_with_real_bounds() {
             "rebuild_cardinality(0, 3)?",
         ),
     ] {
-        let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: {kind}, b: {kind}): Boolean pure {{ a = b }}\n");
+        let source = format!(
+            "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: {kind}, b: {kind}): Boolean pure {{ a = b }}\n"
+        );
         let compiled = fixture::compile(&source);
         let package = checked(&compiled, &[]);
         let item = direct_source_item(&package, "f");
@@ -666,7 +713,9 @@ fn authentic_text_option_and_primitive_sequence_generate_with_real_bounds() {
 }
 
 pub(super) fn authentic_text_oracles() -> CompositeEqualityOracles {
-    let compiled = fixture::compile("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Text[0, 16; nfc],b: Text[0, 16; nfc]): Boolean pure { a = b }\n");
+    let compiled = fixture::compile(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Text[0, 16; nfc],b: Text[0, 16; nfc]): Boolean pure { a = b }\n",
+    );
     let package = checked(&compiled, &[]);
     let item = direct_source_item(&package, "f");
     let bounds = package
@@ -751,7 +800,9 @@ fn genuine_asymmetric_integer_equality() -> (
     CheckedPackageV2,
     CompositeEqualityItem,
 ) {
-    let compiled = fixture::compile("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Int[0, 9],b: Integer): Boolean pure { convert<Integer>(a) = b }\n");
+    let compiled = fixture::compile(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction f using v(a: Int[0, 9],b: Integer): Boolean pure { convert<Integer>(a) = b }\n",
+    );
     let package = checked(&compiled, &[]);
     let source = package
         .resolved_graph()
@@ -895,27 +946,6 @@ fn optional_capability_absence_is_typed_and_wrong_presence_is_global() {
     } if type_node_id == &selected.left.source_type)
     );
     assert_no_oracle(&missing);
-    let limited = generate_items_with_limits(
-        &package,
-        None,
-        std::slice::from_ref(selected),
-        &[],
-        filament_contract_codegen::CompositeEqualityLimits {
-            type_resolution_work_units: 0,
-            ..Default::default()
-        },
-    )
-    .expect("charged entry refuses before capability demand");
-    assert!(matches!(
-        only_result(&limited),
-        ClaimDisposition::Refused {
-            refusal: CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: 0,
-                consumed: 1
-            }
-        }
-    ));
-    assert_no_oracle(&limited);
     let (integer, _) = integer_item(&package);
     for items in [Vec::new(), vec![integer.clone()], vec![selected.clone()]] {
         let wrong = generate_items(&package, Some(other.context()), &items, &[]);

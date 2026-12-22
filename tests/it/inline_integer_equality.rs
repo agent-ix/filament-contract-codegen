@@ -16,18 +16,31 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 #[trace("FR-018-AC-47", "TC-029")]
 #[test]
 fn genuine_inline_integer_literals_generate_and_wrong_descriptor_refuses() {
-    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "inline-integer-equality.native"),
-            package_name: "inline-integer-equality".to_owned(),
-            path: "inline-integer-equality.native",
-            bytes: SOURCE.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    let compiled = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "inline-integer-equality.native"),
+                package_name: "inline-integer-equality".to_owned(),
+                path: "inline-integer-equality.native",
+                bytes: SOURCE.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("genuine FSL source compiles");
     let package = checked(&compiled, &[]);
     let expression = package

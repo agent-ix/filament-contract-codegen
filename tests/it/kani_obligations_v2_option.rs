@@ -8,20 +8,23 @@
 
 #![allow(clippy::result_large_err)]
 
+use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
-    generate_v2_clause_native_oracle, negotiate_kani_native_obligations, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition,
-    ObligationItem, OptionNotLoweredReason, UnsupportedObligation,
+    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ObligationItem, OptionNotLoweredReason, UnsupportedObligation,
+    generate_v2_clause_native_oracle as generate_v2_clause_native_oracle_owned,
+    negotiate_kani_native_obligations,
 };
+use fsl_eval::context::{EvalContext, StorageSettings};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::{capture_recipe, native_twin::Twin};
 use super::kani_obligations_v2_clause_controls::{
-    append_inside_module, assert_two_phase_structure, host_source, remove_appended, run_installed,
-    ScratchCrate, RESULT_CHECK,
+    RESULT_CHECK, ScratchCrate, append_inside_module, assert_two_phase_structure, host_source,
+    remove_appended, run_installed,
 };
 use super::kani_obligations_v2_control::negotiate_twin;
-use filament_contract_codegen::core::ir::clause::{option_payload, ClauseGraphView};
+use filament_contract_codegen::core::ir::clause::{ClauseGraphView, option_payload};
 use filament_contract_model::CheckedNodeId;
 
 const GUARDED: &str = "result = (present(amount) implies value(amount) <= 1000)";
@@ -33,6 +36,33 @@ const NOT_PRESENT: &str = "result = (not present(amount))";
 const GUARDED_SUBJECT: &str = "!present || value <= 1000";
 const BELOW_SUBJECT: &str = "!present || value < 1000";
 const AND_SUBJECT: &str = "present && value <= 1000";
+
+fn evaluation_context(bounds: &filament_exact::Bounds) -> EvalContext<'_> {
+    EvalContext::route_root(
+        bounds,
+        filament_eval::StorageLimits::default(),
+        StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    )
+}
+
+fn generate_v2_clause_native_oracle(
+    package: &filament_contract_model::CheckedPackageV2,
+    node: &CheckedNodeId,
+) -> Result<
+    filament_contract_codegen::oracle::clause::V2ClauseOracle,
+    filament_contract_codegen::oracle::clause::V2ClauseError,
+> {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    generate_v2_clause_native_oracle_owned(package, node, &bounds, &storage)
+}
 
 fn option_twin(condition: &str) -> Twin {
     Twin::with_bounded_amount_implication_condition(condition).with_option_amount()
@@ -178,11 +208,6 @@ pub(super) fn try_linked_harness_with_parameters(
         },
     )
     .unwrap();
-    if let [record] = result.records() {
-        if let ObligationDisposition::Unsupported { reason } = &record.disposition {
-            return Err(reason.clone());
-        }
-    }
     let KaniObligationOutcome::Emitted {
         mut v2_clause_harnesses,
         records,
@@ -191,7 +216,16 @@ pub(super) fn try_linked_harness_with_parameters(
     else {
         panic!("linked request rejected: {:?}", result.records());
     };
-    assert_eq!(v2_clause_harnesses.len(), 1, "{records:?}");
+    let records_debug = format!("{records:?}");
+    if records.len() == 1 {
+        let mut records = records.into_iter();
+        if let Some(record) = records.next() {
+            if let ObligationDisposition::Unsupported { reason } = record.disposition {
+                return Err(reason);
+            }
+        }
+    }
+    assert_eq!(v2_clause_harnesses.len(), 1, "{records_debug}");
     Ok(v2_clause_harnesses.remove(0))
 }
 
@@ -312,12 +346,20 @@ fn fsl_boolean_tuple_projection(
     )
     .expect("the FSL tuple projection fixture parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the tuple projection unit builds");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
     let declarations = fsl_semantics::check::PackageDeclarations::assemble(
         parsed.source().reference().clone(),
         "ir-1683-tuple-projection".to_owned(),
         unit,
         fsl_semantics::model::intake::SelectedModels::default(),
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the tuple projection declarations assemble");
     let graph = declarations
@@ -342,11 +384,17 @@ fn fsl_boolean_tuple_projection(
             filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second)),
         ]
         .into_boxed_slice(),
-    );
+        &bounds,
+        &storage,
+    )
+    .completed()
+    .expect("the checked tuple is admitted");
     let exact_projection = match &tuple_value {
         filament_exact::Value::Composite(tuple) => {
-            let [filament_exact::FieldValue::Present(filament_exact::Value::Boolean(first)), filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second))] =
-                tuple.slots()
+            let [
+                filament_exact::FieldValue::Present(filament_exact::Value::Boolean(first)),
+                filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second)),
+            ] = tuple.slots()
             else {
                 panic!("the exact Duo slots retain their checked positions")
             };
@@ -359,34 +407,25 @@ fn fsl_boolean_tuple_projection(
         other => panic!("the exact tuple is composite: {other:?}"),
     };
     let input = if option_payload {
-        filament_exact::OptionValue::present(
+        filament_exact::OptionValue::construct(
             filament_exact::ValueType::Composite(tuple_type_key),
-            tuple_value,
+            Some(tuple_value),
+            &bounds,
+            &storage,
         )
+        .completed()
         .expect("the checked tuple is admitted by Option<Duo>")
     } else {
         tuple_value
     };
-    let mut meter = filament_exact::Meter::new(filament_exact::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    });
+    let mut context = evaluation_context(&bounds);
     let evaluated = fsl_eval::value::CheckedPackageEvaluation::call(
         &package,
-        &fsl_foundation::QualifiedName::unqualified("tuple_projection")
+        &fsl_foundation::QualifiedName::unqualified("tuple_projection", &bounds, &storage)
             .expect("the checked function name is valid"),
         vec![input],
         &fsl_semantics::model::object_environment::ObjectEnvironment::default(),
-        &mut meter,
+        &mut context,
     )
     .expect("the FSL evaluator runs the checked tuple projection");
     let fsl_projection = match evaluated.outcome {
@@ -420,12 +459,20 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
     )
     .expect("the tuple-field parity fixture parses");
     let unit = fsl_forms::build_unit(&parsed).expect("the tuple-field unit builds");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
     let declarations = fsl_semantics::check::PackageDeclarations::assemble(
         parsed.source().reference().clone(),
         "ir-1683-tuple-field-projection".to_owned(),
         unit,
         fsl_semantics::model::intake::SelectedModels::default(),
         Vec::new(),
+        &bounds,
+        &storage,
     )
     .expect("the tuple-field declarations assemble");
     let graph = declarations
@@ -455,10 +502,14 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
+            &bounds,
+            &storage,
         )
+        .completed()
+        .expect("the checked tuple is admitted")
     };
     let tuple_value = exact_tuple(values);
-    let exact_integer = |value: &filament_exact::Value, position: usize| {
+    fn exact_integer(value: &filament_exact::Value, position: usize) -> &filament_exact::Integer {
         let filament_exact::Value::Composite(tuple) = value else {
             panic!("the tuple field is a checked Exact composite: {value:?}")
         };
@@ -467,7 +518,7 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
         else {
             panic!("the selected tuple position is an admitted Exact integer")
         };
-        value.clone()
+        value
     };
     let (first, second) = (
         exact_integer(&tuple_value, 0),
@@ -478,26 +529,14 @@ fn fsl_integer_tuple_field_projection(values: [i64; 2], swap_positions: bool) ->
     } else {
         first >= second
     };
-    let mut meter = filament_exact::Meter::new(filament_exact::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    });
+    let mut context = evaluation_context(&bounds);
     let evaluated = fsl_eval::value::CheckedPackageEvaluation::call(
         &package,
-        &fsl_foundation::QualifiedName::unqualified("tuple_field_projection")
+        &fsl_foundation::QualifiedName::unqualified("tuple_field_projection", &bounds, &storage)
             .expect("the checked tuple-field function name is valid"),
         vec![tuple_value],
         &fsl_semantics::model::object_environment::ObjectEnvironment::default(),
-        &mut meter,
+        &mut context,
     )
     .expect("the FSL evaluator runs the checked tuple-field projection");
     let fsl_projection = match evaluated.outcome {
@@ -605,8 +644,10 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
     assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
     assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
     assert!(source.contains("::filament_user_crate::Account::check_option(&mut linked_state"));
-    assert!(source
-        .contains("parameter_amount_present_current.then_some(parameter_amount_value_current)"));
+    assert!(
+        source
+            .contains("parameter_amount_present_current.then_some(parameter_amount_value_current)")
+    );
     assert!(source.contains("!parameter_amount_present_current"));
     assert!(!source.contains("filament_exact"));
     assert!(!source.contains("nx::NativeInteger"));
@@ -771,9 +812,11 @@ fn tc_068_the_abstract_domain_of_an_int_option_is_exactly_1002_draws() {
     let widened = enumerate("ir1448-ac2-widened", &harness, &subject, |source| {
         source.replace("1000_i64", "1001_i64")
     });
-    assert!(admitted_draws(&widened)
-        .iter()
-        .any(|draw| draw.present && draw.value == 1001));
+    assert!(
+        admitted_draws(&widened)
+            .iter()
+            .any(|draw| draw.present && draw.value == 1001)
+    );
 }
 
 #[trace("FR-054-AC-8", "FR-054-AC-18", "TC-068")]
@@ -796,13 +839,15 @@ fn tc_068_record_option_draws_and_links_the_admitted_record() {
     );
     assert!(source.contains("!parameter_amount_value_flag_current"));
     assert!(source.contains("parameter_amount_value_n_current == 0"));
-    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
-        presence,
-        record: Some(_),
-        payload,
-        canonical_absent: true,
-        ..
-    }] = harness.identity.argument_groups.as_slice()
+    let [
+        filament_contract_codegen::V2ClauseArgumentGroup::Option {
+            presence,
+            record: Some(_),
+            payload,
+            canonical_absent: true,
+            ..
+        },
+    ] = harness.identity.argument_groups.as_slice()
     else {
         panic!(
             "sealed composite argument: {:?}",
@@ -818,9 +863,11 @@ fn tc_068_record_option_draws_and_links_the_admitted_record() {
         ["n", "flag"]
     );
     let mut mutant = harness;
-    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
-        canonical_absent, ..
-    }] = mutant.identity.argument_groups.as_mut_slice()
+    let [
+        filament_contract_codegen::V2ClauseArgumentGroup::Option {
+            canonical_absent, ..
+        },
+    ] = mutant.identity.argument_groups.as_mut_slice()
     else {
         unreachable!()
     };
@@ -923,20 +970,19 @@ fn tc_068_installed_composite_option_verifies() {
     );
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
-    assert!(run
-        .evidence
-        .checks
-        .iter()
-        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied")
+    );
 }
 
 #[trace("FR-054-AC-8", "FR-054-AC-21", "TC-068")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
-    use filament_contract_codegen::{
-        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
-    };
+    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
     use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
     let harness = composite_harness();
     let scratch = ScratchCrate::new(
@@ -976,9 +1022,7 @@ fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
 #[trace("FR-054-AC-19", "FR-054-AC-20", "TC-068")]
 #[test]
 fn tc_068_composite_playback_rebuilds_the_option_and_requires_canonical_absence() {
-    use filament_contract_codegen::{
-        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
-    };
+    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
     use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
     let harness = composite_harness();
     let identity = &harness.identity;
@@ -1201,13 +1245,15 @@ fn tc_068_a_tuple_payload_lowers_ordered_bounded_leaves_and_canonical_absence() 
     assert!(source.contains(
         "parameter_amount_present_current.then_some((parameter_amount_value_0_current, parameter_amount_value_1_current))"
     ));
-    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
-        record: None,
-        tuple: Some(tuple),
-        payload,
-        canonical_absent: true,
-        ..
-    }] = harness.identity.argument_groups.as_slice()
+    let [
+        filament_contract_codegen::V2ClauseArgumentGroup::Option {
+            record: None,
+            tuple: Some(tuple),
+            payload,
+            canonical_absent: true,
+            ..
+        },
+    ] = harness.identity.argument_groups.as_slice()
     else {
         panic!(
             "tuple option identity: {:?}",
@@ -1246,9 +1292,7 @@ fn tc_068_qualified_primitive_tuple_option_links_with_canonical_abi_members() {
 #[trace("FR-054-AC-19", "FR-054-AC-20", "FR-054-AC-24", "TC-068")]
 #[test]
 fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_absence() {
-    use filament_contract_codegen::{
-        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
-    };
+    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
     use fsl_replay_base::witness::WitnessValue;
 
     let twin = tuple_twin(
@@ -1257,7 +1301,13 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
     let harness = linked_harness(&twin, "check_tuple_option");
     let (package, _) = twin.emitted_package("BalanceNeverDrops");
     let expected_tuple = selected_option_tuple(&package);
-    let expected_wire = fsl_package::wire_id::structural_key(&expected_tuple)
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 100_000);
+    let expected_wire = fsl_package::wire_id::structural_key(&expected_tuple, &bounds, &storage)
         .expect("the checked tuple has a structural witness identity");
     let foreign_twin = tuple_twin(
         "result = ((present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1])) and self.balance >= 0)",
@@ -1268,10 +1318,8 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
     assert_eq!(foreign_selected_tuple, expected_tuple);
     let foreign_tuple = foreign_model_tuple(&foreign_package, &foreign_selected_tuple);
     assert_ne!(foreign_tuple, expected_tuple);
-    let mut native_budget = filament_contract_model::NativeJoinBudget::new(100_000, 100_000);
-    let cancel = filament_exact::Cancel::new();
     let mut traversal =
-        filament_contract_model::CheckedNativeTraversalBudget::new(&mut native_budget, &cancel);
+        filament_contract_model::CheckedNativeTraversalBudget::new(&bounds, &storage);
     let locus = filament_contract_model::NativeJoinLocus {
         source: filament_contract_model::NativeJoinLocusSource::Package,
         form: "tuple_option_foreign_control",
@@ -1296,9 +1344,11 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
         "the adverse tuple is foreign by declaration identity, with identical positions"
     );
     let mut foreign_seal = harness.clone();
-    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
-        tuple: Some(tuple), ..
-    }] = foreign_seal.identity.argument_groups.as_mut_slice()
+    let [
+        filament_contract_codegen::V2ClauseArgumentGroup::Option {
+            tuple: Some(tuple), ..
+        },
+    ] = foreign_seal.identity.argument_groups.as_mut_slice()
     else {
         panic!("sealed tuple option identity")
     };
@@ -1606,10 +1656,10 @@ fn tc_068_a_refused_option_clause_spares_a_supported_sibling() {
 
 // ---- kani lane (FR-054-AC-21) ----------------------------------------------------------------
 
-/// Execute a direct General/Exact oracle call in a compiled scratch crate.
+/// Execute a direct General/Exact oracle call with request-owned bounds and storage.
 pub(super) fn direct_oracle_result(label: &str, source: &str, call: &str) -> String {
     let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX }});\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let bounds = rt::Bounds::new(rt::ValueLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }}, rt::Cancel::new());\n        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n        let outcome = {call};\n        println!(\"RESULT {{outcome:?}}\");\n    }}\n}}\n"
     );
     let scratch = ScratchCrate::new(label, &format!("{source}{test}"), None);
     let (success, output) = scratch.host_test("stop_probe::stop_at");
@@ -1637,8 +1687,8 @@ fn direct_value_step(source: &str) -> String {
 fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_mutant() {
     let source = direct_oracle_source(&option_twin(GUARDED));
     let step = direct_value_step(&source);
-    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &mut meter)");
-    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &mut meter)");
+    let absent = format!("{step}(false, &nx::NativeInteger::new(0_i128), true, &bounds, &storage)");
+    let present = format!("{step}(true, &nx::NativeInteger::new(7_i128), true, &bounds, &storage)");
     assert_eq!(
         direct_oracle_result("ir1669-ac5-direct-absent", &source, &absent),
         "Err(Undefined)"
@@ -1662,7 +1712,7 @@ fn tc_068_direct_oracle_value_read_stops_undefined_and_rejects_default_payload_m
 #[test]
 fn tc_068_direct_oracle_guarded_read_skips_absent_payload_and_eager_mutant_stops() {
     let source = direct_oracle_source(&option_twin(GUARDED));
-    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &mut meter)";
+    let absent = "oracle_clause(false, &nx::NativeInteger::new(0_i128), true, &bounds, &storage)";
     assert_eq!(
         direct_oracle_result("ir1669-ac6-direct-guarded", &source, absent),
         "Ok(true)",
@@ -2008,14 +2058,18 @@ fn tc_068_plain_tuple_parameter_projects_each_checked_position() {
         "amount to \"amount\"",
     )
     .unwrap_or_else(|refusal| panic!("plain tuple harness refusal: {refusal:?}"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("parameter_amount_position_0_current"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("parameter_amount_position_1_current"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("parameter_amount_position_0_current")
+    );
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("parameter_amount_position_1_current")
+    );
     let healthy = plain_boolean_tuple_subject(false);
     let mutant = plain_boolean_tuple_subject(true);
     assert_ne!(healthy, mutant);
@@ -2200,7 +2254,7 @@ fn tc_068_a_rewritten_option_operation_identity_is_refused_at_package_admission(
         super::kani_obligations_v2_control::rewrite_nodes(
             &twin,
             "BalanceNeverDrops",
-            |_, _, _, node| {
+            |_, _, _, node, _, _| {
                 if node["body"]["operation"]["identity"] == "filament.op.option.present" {
                     node["body"]["operation"]["identity"] =
                         serde_json::json!("filament.op.option.some");

@@ -3,12 +3,12 @@
 //! Each test walks one row of FR-290's ordered rules.
 
 use filament_contract_codegen::{
-    negotiate_backend_provider, routed_contract_lowering_profile, BackendKind,
-    BackendProviderEnvelope, Candidate, Candidates, CapabilityKind, Cause,
-    ContractDriverResultSelection, ContractRequestPosition, EnvelopeRefusal, ExtentClassification,
-    ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm, KaniRequestInput, Mode,
-    NegotiationDescriptor, ProviderOrigin, RequestItem, RequestedKind, SettlementDisposition,
-    UnsupportedObligation, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
+    negotiate_backend_provider as negotiate_backend_provider_bounded,
+    routed_contract_lowering_profile, BackendKind, BackendProviderEnvelope, Candidate, Candidates,
+    CapabilityKind, Cause, ContractDriverResultSelection, ContractRequestPosition, EnvelopeRefusal,
+    ExtentClassification, ExtentDomain, InvalidObligationItem, ItemSettlement, KaniForm,
+    KaniRequestInput, Mode, NegotiationDescriptor, ProviderOrigin, RequestItem, RequestedKind,
+    SettlementDisposition, UnsupportedObligation, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -31,6 +31,19 @@ use std::{
 #[allow(clippy::duplicate_mod)]
 #[path = "../exact_function_support/package.rs"]
 mod exact_function_fixture;
+
+fn negotiate_backend_provider(
+    envelope: &BackendProviderEnvelope,
+) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
+    let mut context = filament_contract_codegen::kani::generate::context::GenerationContext::new(
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
+    );
+    negotiate_backend_provider_bounded(&mut context, envelope)
+}
 
 fn checked_operation_identity(body: &CheckedTerm) -> Option<&str> {
     let CheckedTerm::Application { operation, .. } = body else {
@@ -113,6 +126,26 @@ fn replace_backend(
     descriptor
 }
 
+fn lower_package(
+    package: &CheckedPackageV2,
+    requested: &[CheckedNodeId],
+) -> filament_contract_model::CompleteLoweringResultV2 {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    package
+        .lower(
+            requested,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("the fixture package lowers within its owners")
+}
+
 #[trace("TC-030", "FR-019-AC-54")]
 #[test]
 fn reader_refusal_projection_preserves_every_public_field() {
@@ -132,30 +165,30 @@ fn reader_refusal_projection_preserves_every_public_field() {
     assert_eq!(wire["code"], "contract_package_read_refused");
     let fields = &wire["cause"]["refusal"];
     assert_eq!(fields["code"], serde_json::to_value(refusal.code).unwrap());
-    assert_eq!(fields["loci"], serde_json::to_value(refusal.loci).unwrap());
+    assert_eq!(fields["loci"], serde_json::to_value(&refusal.loci).unwrap());
     assert_eq!(
         fields["cause"],
-        serde_json::to_value(refusal.cause).unwrap()
+        serde_json::to_value(&refusal.cause).unwrap()
     );
     assert_eq!(
         fields["locus"],
-        serde_json::to_value(refusal.locus).unwrap()
+        serde_json::to_value(&refusal.locus).unwrap()
     );
     assert_eq!(
         fields["contract_version"],
-        serde_json::to_value(refusal.contract_version).unwrap()
+        serde_json::to_value(&refusal.contract_version).unwrap()
     );
     assert_eq!(
         fields["document_pointer"],
-        serde_json::to_value(refusal.document_pointer).unwrap()
+        serde_json::to_value(&refusal.document_pointer).unwrap()
     );
     assert_eq!(
         fields["extension_detail"],
-        serde_json::to_value(refusal.extension_detail).unwrap()
+        serde_json::to_value(&refusal.extension_detail).unwrap()
     );
     assert_eq!(
         fields["protocol_detail"],
-        serde_json::to_value(refusal.protocol_detail).unwrap()
+        serde_json::to_value(&refusal.protocol_detail).unwrap()
     );
     assert!(fields.get("path").is_none());
     assert!(fields.get("expected").is_none());
@@ -246,10 +279,7 @@ fn refusal_adapter_preserves_reader_node_locus() {
 fn incomplete_adapter_preserves_present_count_limit_path() {
     use exact_function_fixture::{code_id, source_bound_call_package, SOURCE_CALL};
     let (checked, ids) = source_bound_call_package().admit_resolved();
-    let lowered = checked.lower(
-        &[ids.resolve(&code_id(SOURCE_CALL))],
-        &routed_contract_lowering_profile(),
-    );
+    let lowered = lower_package(&checked, &[ids.resolve(&code_id(SOURCE_CALL))]);
     let mut limits = CheckedPackageReadLimits::bounded();
     limits.nodes = 0;
     let reader = ContractPackageWireV1::read(
@@ -348,10 +378,7 @@ fn oversized_admitted_function_read_stops_the_envelope() {
         .body;
     let body_id = function_body_target(body_id).expect("body binding").clone();
     let call_id = ids.resolve(&code_id(SOURCE_CALL));
-    let lowered = package.lower(
-        &[body_id, call_id.clone()],
-        &routed_contract_lowering_profile(),
-    );
+    let lowered = lower_package(&package, &[body_id, call_id.clone()]);
     let bytes = lowered.package.canonical_bytes().expect("lowered bytes");
     assert!(u64::try_from(bytes.len()).unwrap() > CheckedPackageReadLimits::bounded().bytes);
     let direct = ContractPackageWireV1::read(
@@ -436,12 +463,12 @@ fn genuine_function_backend_refusals_stay_item_level() {
     )
     .expect("body id")
     .clone();
-    let lowered = too_large_to_render.0.lower(
+    let lowered = lower_package(
+        &too_large_to_render.0,
         &[
             body_id,
             too_large_to_render.1.resolve(&code_id(SOURCE_CALL)),
         ],
-        &routed_contract_lowering_profile(),
     );
     // The function's name is its structural identity, so the lowered package carries it in six
     // places: this control reads under a byte budget sized to that, not the 1 MiB default.
@@ -549,6 +576,45 @@ fn item(kind: RequestedKind, candidates: Candidates) -> RequestItem {
     }
 }
 
+fn request_copy(request: &RequestItem) -> RequestItem {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    RequestItem {
+        kind: request.kind.clone(),
+        extent: request.extent.as_ref().map(|extent| ExtentClassification {
+            extent: extent.extent,
+            finite_bound_available: extent.finite_bound_available,
+            domains: extent.domains.clone(),
+            bounds: extent
+                .bounds
+                .iter()
+                .map(|bound| {
+                    bound
+                        .checked_copy(&bounds, &storage)
+                        .expect("request fixture bound copies under fresh owners")
+                })
+                .collect(),
+        }),
+        named_backend: request.named_backend.clone(),
+        candidates: request.candidates.clone(),
+        kani_input: request.kani_input.clone(),
+        requirements: request.requirements.clone(),
+    }
+}
+
+fn envelope_copy(envelope: &BackendProviderEnvelope) -> BackendProviderEnvelope {
+    BackendProviderEnvelope {
+        contract_version: envelope.contract_version.clone(),
+        capability_vocabulary: envelope.capability_vocabulary.clone(),
+        manifest: envelope.manifest.clone(),
+        items: envelope.items.iter().map(request_copy).collect(),
+    }
+}
+
 fn selected_scalar_form(package: CheckedPackageV2, node_id: CheckedNodeId) -> KaniForm {
     let application = package
         .source_map()
@@ -592,7 +658,7 @@ fn selected_scalar_form(package: CheckedPackageV2, node_id: CheckedNodeId) -> Ka
     if let Some(conversion) = &conversion {
         roots.push(conversion.clone());
     }
-    let lowered = package.lower(&roots, &routed_contract_lowering_profile());
+    let lowered = lower_package(&package, &roots);
     let contract = match ContractPackageWireV1::read_with_source(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -627,18 +693,32 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
         let source = "language \"ix:native\" edition \"1-draft\";\n\
              profile v = \"filament.value.complete/v1\";\n\
              function f using v(a: Int[0, 9]): Int[0, 18] pure { a + a }\n";
-        let compiled = compile_package(fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "selected-add.native"),
-                package_name: "selected-add".to_owned(),
-                path: "selected-add.native",
-                bytes: source.as_bytes(),
-            },
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let cancel = filament_exact::Cancel::new();
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            cancel,
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+        );
+        let compiled = compile_package(
+            fsl_replay::CompileRequest::new(
+                fsl_replay::CompileUnit {
+                    source: SourceIdentity::new("test", "selected-add.native"),
+                    package_name: "selected-add".to_owned(),
+                    path: "selected-add.native",
+                    bytes: source.as_bytes(),
+                },
+                &crate::empty_model_packages(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("FSL emits bounded integer add");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -702,18 +782,38 @@ fn process(id: &str, modes: &[Mode], domains: &[DomainKind]) -> NegotiationDescr
 }
 
 fn fixture_node(seed: u8) -> NodeKey {
-    NodeKey::new(
-        "fixture",
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    NodeKey::construct(
+        "fixture".to_owned(),
         vec![PathSegment::Text(format!("bound-{seed}"))],
         0,
+        &bounds,
+        &storage,
     )
     .expect("fixture structural node")
 }
 
 fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let bound = match kind {
         DomainKind::Integer => {
-            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum)).unwrap()
+            FiniteBound::integer_range(
+                Integer::from(0_i64),
+                Integer::from(maximum),
+                &bounds,
+                &storage,
+            )
+            .unwrap()
         }
         DomainKind::Collection | DomainKind::Population => {
             FiniteBound::cardinality(u64::try_from(maximum).unwrap())
@@ -737,6 +837,12 @@ fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
 #[trace("FR-019-AC-26", "FR-019-AC-32")]
 #[test]
 fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let (package, _, _) = crate::kani_obligations::scalar_package();
     let node_id = package
         .resolved_graph()
@@ -749,14 +855,21 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
     let scalar_item = filament_contract_codegen::derive_exact_scalar_items(
         &package,
         std::slice::from_ref(&node_id),
+        &bounds,
+        &storage,
     )
+    .expect("checked graph derives its scalar item")
     .into_iter()
     .next()
     .expect("one source item")
     .expect("integer addition has a checked scalar plan");
-    let generated =
-        filament_contract_codegen::generate_exact_scalar_oracles(&package, &[scalar_item])
-            .expect("checked scalar artifacts render");
+    let generated = filament_contract_codegen::generate_exact_scalar_oracles(
+        &package,
+        &[scalar_item],
+        &bounds,
+        &storage,
+    )
+    .expect("checked scalar artifacts render");
     let claim = match &generated.claim_map.items[0].result {
         filament_contract_codegen::ClaimDisposition::Generated(claim) => claim,
         other => panic!("integer addition plan was not generated: {other:?}"),
@@ -771,17 +884,25 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        &bounds,
+        &storage,
     )
     .expect("admitted graph has structural keys");
     let source_bound = ProofBound::new(
         DomainKey::Node {
             node: graph
-                .key(checked_bound)
+                .key(checked_bound, &bounds, &storage)
                 .expect("checked bound belongs to graph"),
             path: Vec::new(),
         },
         Some(DomainKind::Integer),
-        FiniteBound::integer_range(Integer::from(-1000_i64), Integer::from(1000_i64)).unwrap(),
+        FiniteBound::integer_range(
+            Integer::from(-1000_i64),
+            Integer::from(1000_i64),
+            &bounds,
+            &storage,
+        )
+        .unwrap(),
     )
     .unwrap();
     let mut request = item(
@@ -795,7 +916,9 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
             domain: source_bound.domain().clone(),
             kind: DomainKind::Integer,
         }],
-        bounds: vec![source_bound.clone()],
+        bounds: vec![source_bound
+            .checked_copy(&bounds, &storage)
+            .expect("source bound copies under fixture owners")],
     });
     request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
         "filament.op.integer.add",
@@ -812,8 +935,13 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         }
     );
     assert_eq!(
-        envelope.items[0].extent.as_ref().unwrap().bounds,
-        [source_bound]
+        envelope.items[0]
+            .extent
+            .as_ref()
+            .unwrap()
+            .bounds
+            .first(),
+        Some(&source_bound)
     );
 }
 
@@ -823,10 +951,22 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
 #[trace("FR-019-AC-2", "FR-019-AC-32")]
 #[test]
 fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let make_bound = |seed: u8, kind: DomainKind, path: Vec<u32>, maximum: i64| {
         let finite = match kind {
             DomainKind::Integer => {
-                FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum)).unwrap()
+                FiniteBound::integer_range(
+                    Integer::from(0_i64),
+                    Integer::from(maximum),
+                    &bounds,
+                    &storage,
+                )
+                .unwrap()
             }
             DomainKind::Collection | DomainKind::Population => {
                 FiniteBound::cardinality(u64::try_from(maximum).unwrap())
@@ -858,7 +998,11 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
             request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
                 "filament.op.integer.add",
             )));
-            request.extent.as_mut().unwrap().bounds = vec![bound.clone()];
+            request.extent.as_mut().unwrap().bounds = vec![
+                bound
+                    .checked_copy(&bounds, &storage)
+                    .expect("request bound copies under fixture owners"),
+            ];
             request
         })
         .collect::<Vec<_>>();
@@ -917,28 +1061,40 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
         BackendKind::Process(filament_contract_codegen::BackendId("kani".to_owned())).index(),
         1
     );
-    let mut request = item(
-        RequestedKind::Known(CapabilityKind::ValueValidity),
-        Candidates::Set(vec![candidate("kani")]),
-    );
-    request.named_backend = Some("kani".to_owned());
-    request.extent.as_mut().unwrap().bounds = vec![proof_bound(DomainKind::Integer, 8)];
-    let supported = settle_one(vec![backend.clone()], request.clone()).disposition;
+    let request_for = |backend: &str, domain, maximum| {
+        let mut request = item(
+            RequestedKind::Known(CapabilityKind::ValueValidity),
+            Candidates::Set(vec![candidate(backend)]),
+        );
+        request.named_backend = Some(backend.to_owned());
+        request.extent.as_mut().unwrap().bounds = vec![proof_bound(domain, maximum)];
+        request
+    };
+    let supported = settle_one(
+        vec![backend.clone()],
+        request_for("kani", DomainKind::Integer, 8),
+    )
+    .disposition;
     assert_eq!(
         supported,
         SettlementDisposition::Supported {
             backend: "kani".to_owned()
         }
     );
-    request.extent.as_mut().unwrap().bounds = vec![proof_bound(DomainKind::Integer, 1000)];
     let mut changed_defaults = backend.clone();
     changed_defaults.bounds = Some(BTreeMap::from([("model_check.max_depth".to_owned(), 1)]));
     assert_eq!(
-        settle_one(vec![changed_defaults], request.clone()).disposition,
+        settle_one(
+            vec![changed_defaults],
+            request_for("kani", DomainKind::Integer, 1000),
+        )
+        .disposition,
         supported
     );
-    request.extent.as_mut().unwrap().bounds = vec![proof_bound(DomainKind::Population, 8)];
-    let unsupported = settle_one(vec![backend], request.clone());
+    let unsupported = settle_one(
+        vec![backend],
+        request_for("kani", DomainKind::Population, 8),
+    );
     assert_eq!(
         unsupported.disposition,
         SettlementDisposition::Unsupported {
@@ -954,10 +1110,12 @@ fn process_kind_uses_origin_manifest_modes_and_explicit_bound_kinds() {
     assert_eq!(wire["cause"]["cause"], "unsupported-requested-capability");
     assert_eq!(wire["cause"]["domain"], "population");
     let unbounded_only = process("solver", &[Mode::Unbounded], &[]);
-    request.named_backend = Some("solver".to_owned());
-    request.candidates = Candidates::Set(vec![candidate("solver")]);
     assert_eq!(
-        settle_one(vec![unbounded_only], request).disposition,
+        settle_one(
+            vec![unbounded_only],
+            request_for("solver", DomainKind::Population, 8),
+        )
+        .disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
@@ -983,15 +1141,15 @@ fn process_manifest_bounds_keep_absence_distinct_from_present_empty() {
         Candidates::Set(vec![candidate("solver")]),
     );
     assert_eq!(
-        settle_one(vec![absent.clone()], valid.clone()).disposition,
-        settle_one(vec![present_empty.clone()], valid.clone()).disposition
+        settle_one(vec![absent.clone()], request_copy(&valid)).disposition,
+        settle_one(vec![present_empty.clone()], request_copy(&valid)).disposition
     );
 
     let mut invalid = valid;
     invalid.kind = RequestedKind::Absent;
     invalid.candidates = Candidates::UnknownBackend("missing".to_owned());
     assert_eq!(
-        settle_one(vec![absent], invalid.clone()).disposition,
+        settle_one(vec![absent], request_copy(&invalid)).disposition,
         SettlementDisposition::InvalidRequest {
             cause: Cause::AbsentKind,
         }
@@ -1024,14 +1182,14 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
         extent_domain(DomainKind::Quantity),
     ];
     assert_eq!(
-        settle_one(vec![backend.clone()], request.clone()).disposition,
+        settle_one(vec![backend.clone()], request_copy(&request)).disposition,
         SettlementDisposition::RequiresBound {
             backend: "solver".to_owned()
         }
     );
     request.extent.as_mut().unwrap().finite_bound_available = false;
     assert_eq!(
-        settle_one(vec![backend.clone()], request.clone()).disposition,
+        settle_one(vec![backend.clone()], request_copy(&request)).disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent {
                 kind: CapabilityKind::ValueValidity,
@@ -1046,7 +1204,7 @@ fn process_unbounded_settlement_checks_only_boundable_domains() {
         .domains
         .push(extent_domain(DomainKind::Integer));
     assert_eq!(
-        settle_one(vec![backend], request.clone()).disposition,
+        settle_one(vec![backend], request_copy(&request)).disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnsupportedDomain {
                 kind: CapabilityKind::ValueValidity,
@@ -1078,7 +1236,7 @@ fn process_bounded_coverage_reads_explicit_kind_with_fixed_domain_key() {
     assert_eq!(covered.bound(), uncovered.bound());
     request.extent.as_mut().unwrap().bounds = vec![covered];
     assert_eq!(
-        settle_one(vec![backend.clone()], request.clone()).disposition,
+        settle_one(vec![backend.clone()], request_copy(&request)).disposition,
         SettlementDisposition::Supported {
             backend: "solver".to_owned()
         }
@@ -1125,7 +1283,7 @@ fn process_bounded_maximum_does_not_change_domain_coverage() {
         for maximum in [8, 1000] {
             request.extent.as_mut().unwrap().bounds = vec![proof_bound(kind, maximum)];
             assert_eq!(
-                settle_one(vec![backend.clone()], request.clone()).disposition,
+                settle_one(vec![backend.clone()], request_copy(&request)).disposition,
                 expected,
                 "{kind:?} maximum {maximum} must not affect coverage"
             );
@@ -1566,11 +1724,15 @@ fn tc_030_repeated_backend_identity_refuses_in_both_orders() {
     request.extent = unbounded(false);
 
     assert!(matches!(
-        settle_one(vec![unbounded_advertisement.clone()], request.clone()).disposition,
+        settle_one(
+            vec![unbounded_advertisement.clone()],
+            request_copy(&request)
+        )
+        .disposition,
         SettlementDisposition::Supported { .. }
     ));
     assert!(matches!(
-        settle_one(vec![bounded_only.clone()], request.clone()).disposition,
+        settle_one(vec![bounded_only.clone()], request_copy(&request)).disposition,
         SettlementDisposition::Unsupported {
             cause: Cause::UnboundedExtent { .. }
         }
@@ -1581,7 +1743,7 @@ fn tc_030_repeated_backend_identity_refuses_in_both_orders() {
         vec![unbounded_advertisement.clone(), bounded_only.clone()],
     ] {
         assert_eq!(
-            negotiate_backend_provider(&envelope(manifest, vec![request.clone()])),
+            negotiate_backend_provider(&envelope(manifest, vec![request_copy(&request)])),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
                 identity: BackendKind::Kani.identity().to_owned(),
             }),
@@ -1642,7 +1804,7 @@ fn tc_030_repeated_descriptors_refuse_the_whole_envelope() {
     ];
     for manifest in manifests {
         assert_eq!(
-            negotiate_backend_provider(&envelope(manifest, vec![request.clone()])),
+            negotiate_backend_provider(&envelope(manifest, vec![request_copy(&request)])),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
                 identity: BackendKind::Kani.identity().to_owned(),
             }),
@@ -1672,7 +1834,7 @@ fn tc_030_domains_only_change_refuses_without_settlements() {
         vec![different_domains.clone(), first.clone()],
     ] {
         assert_eq!(
-            negotiate_backend_provider(&envelope(manifest, vec![request.clone()])),
+            negotiate_backend_provider(&envelope(manifest, vec![request_copy(&request)])),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
                 identity: BackendKind::Kani.identity().to_owned(),
             }),
@@ -1749,7 +1911,7 @@ fn tc_030_repeated_identity_precedence_and_bytewise_selection() {
         vec![b.clone(), b.clone(), a.clone(), a.clone()],
         vec![a.clone(), a.clone(), b.clone(), b.clone()],
     ] {
-        let valid = envelope(manifest.clone(), vec![request.clone()]);
+        let valid = envelope(manifest.clone(), vec![request_copy(&request)]);
         assert_eq!(
             negotiate_backend_provider(&valid),
             Err(EnvelopeRefusal::ManifestRepeatsBackendIdentity {
@@ -1759,11 +1921,11 @@ fn tc_030_repeated_identity_precedence_and_bytewise_selection() {
         for invalid in [
             BackendProviderEnvelope {
                 contract_version: "bad-version".to_owned(),
-                ..valid.clone()
+                ..envelope_copy(&valid)
             },
             BackendProviderEnvelope {
                 capability_vocabulary: "foreign".to_owned(),
-                ..valid.clone()
+                ..envelope_copy(&valid)
             },
             BackendProviderEnvelope {
                 capability_vocabulary: String::new(),
@@ -1806,14 +1968,14 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         // (advertised mode, extent, finite bound available, expected)
         (
             Mode::Bounded,
-            bounded(),
+            None,
             SettlementDisposition::Supported {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Unbounded,
-            bounded(),
+            None,
             SettlementDisposition::Unsupported {
                 cause: Cause::UnsupportedRequestedCapability {
                     kind,
@@ -1823,21 +1985,21 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         ),
         (
             Mode::Unbounded,
-            unbounded(false),
+            Some(false),
             SettlementDisposition::Supported {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Bounded,
-            unbounded(true),
+            Some(true),
             SettlementDisposition::RequiresBound {
                 backend: kani_backend.clone(),
             },
         ),
         (
             Mode::Bounded,
-            unbounded(false),
+            Some(false),
             SettlementDisposition::Unsupported {
                 cause: Cause::UnboundedExtent {
                     kind,
@@ -1847,17 +2009,18 @@ fn tc_030_the_advertised_mode_table_settles_each_row() {
         ),
     ];
 
-    for (advertised, extent, expected) in rows {
+    for (advertised, finite_bound_available, expected) in rows {
+        let extent = finite_bound_available.map_or_else(bounded, |finite| unbounded(finite));
         let settlement = settle_one(
             vec![kani(vec![(kind, advertised)])],
             RequestItem {
-                extent: extent.clone(),
+                extent,
                 ..item(RequestedKind::Known(kind), Candidates::Set(only.clone()))
             },
         );
         assert_eq!(
             settlement.disposition, expected,
-            "advertised {advertised:?} against extent {extent:?}"
+            "advertised {advertised:?}"
         );
     }
 }
@@ -1935,7 +2098,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::Supported {
@@ -1948,7 +2111,7 @@ fn kani_form_preflight_gates_support_and_preserves_extent_rules() {
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::RequiresBound {
@@ -2042,7 +2205,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone()
+            request_copy(&request)
         )
         .disposition,
         SettlementDisposition::InvalidRequest {
@@ -2056,7 +2219,7 @@ fn selected_scalar_context_refusal_keeps_validation_precedence() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            request.clone()
+            request_copy(&request)
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -2109,7 +2272,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         vec![argument_a.clone(), argument_b.clone()],
     )));
     assert_eq!(
-        settle_one(kani_manifest.clone(), request.clone()).disposition,
+        settle_one(kani_manifest.clone(), request_copy(&request)).disposition,
         SettlementDisposition::Supported {
             backend: BackendKind::Kani.identity().to_owned(),
         }
@@ -2118,7 +2281,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
     assert_eq!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -2134,7 +2297,7 @@ fn kani_source_call_preflight_binds_callee_and_ordered_arguments() {
         other_function,
         vec![argument_a.clone(), argument_b.clone()],
     )));
-    let wrong_callee = settle_one(kani_manifest.clone(), request.clone());
+    let wrong_callee = settle_one(kani_manifest.clone(), request_copy(&request));
     match wrong_callee.disposition {
         SettlementDisposition::InvalidRequest {
             cause:
@@ -2182,6 +2345,12 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
     use std::time::Duration;
 
     let (package, _, _) = crate::kani_obligations::scalar_package();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let node_id = package
         .resolved_graph()
         .nodes
@@ -2193,14 +2362,22 @@ fn source_derived_division_disposition() -> filament_contract_codegen::Obligatio
     let item = filament_contract_codegen::derive_exact_scalar_items(
         &package,
         std::slice::from_ref(&node_id),
+        &bounds,
+        &storage,
     )
+    .expect("checked graph derives its scalar item")
     .into_iter()
     .next()
     .expect("one requested node is derived")
     .expect("integer division has a source-derived descriptor");
-    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(&package, &[item])
-        .expect("source-derived division plan renders")
-        .claim_map;
+    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(
+        &package,
+        &[item],
+        &bounds,
+        &storage,
+    )
+    .expect("source-derived division plan renders")
+    .claim_map;
     let generated = match &claim_map.items[0].result {
         filament_contract_codegen::ClaimDisposition::Generated(generated) => generated,
         other => panic!("derived integer division must generate its upstream oracle: {other:?}"),
@@ -2339,7 +2516,7 @@ fn kani_selected_division_settles_and_renders() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Unbounded)])],
-            request.clone(),
+            request_copy(&request),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -2434,7 +2611,7 @@ fn kani_selected_division_settles_and_renders() {
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = plain_source.lower(&roots, &routed_contract_lowering_profile());
+    let lowered = lower_package(&plain_source, &roots);
     let plain = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -2736,6 +2913,12 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
     use std::time::Duration;
 
     let (package, _, _) = crate::kani_obligations::scalar_package();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let node_ids = package
         .resolved_graph()
         .nodes
@@ -2743,14 +2926,25 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
         .filter(|node| &*node.node_tag == "expression")
         .map(|node| node.node_id.clone())
         .collect::<Vec<_>>();
-    let derived = filament_contract_codegen::derive_exact_scalar_items(&package, &node_ids);
+    let derived = filament_contract_codegen::derive_exact_scalar_items(
+        &package,
+        &node_ids,
+        &bounds,
+        &storage,
+    )
+    .expect("checked graph derives its scalar items");
     let derivable = derived
         .into_iter()
         .filter_map(Result::ok)
         .collect::<Vec<_>>();
-    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(&package, &derivable)
-        .expect("source-derived scalar plan renders")
-        .claim_map;
+    let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(
+        &package,
+        &derivable,
+        &bounds,
+        &storage,
+    )
+    .expect("source-derived scalar plan renders")
+    .claim_map;
     let contract = exact_function_fixture::admitted_function_contract(&package, &node_ids);
     let result_selection = filament_contract_codegen::ContractDriverResultSelection::NotApplicable;
     let kani_items = claim_map
@@ -2995,7 +3189,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -3005,7 +3199,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
 
     // The generic arm settles first: an unbounded extent on a bounded-only
     // Kani candidate is not hidden by the unsupported form.
-    let mut unbounded_item = one.clone();
+    let mut unbounded_item = request_copy(&one);
     unbounded_item.extent = unbounded(false);
     assert!(matches!(
         settle_one(
@@ -3032,7 +3226,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::InvalidRequest {
@@ -3045,7 +3239,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
     assert!(matches!(
         settle_one(
             vec![kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)])],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::Unsupported {
@@ -3071,7 +3265,7 @@ fn kani_form_refusal_follows_candidate_validation_and_the_generic_arm() {
                 kani(vec![(CapabilityKind::ValueValidity, Mode::Bounded)]),
                 process_candidate,
             ],
-            one.clone(),
+            request_copy(&one),
         )
         .disposition,
         SettlementDisposition::InvalidRequest {

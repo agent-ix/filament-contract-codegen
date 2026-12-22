@@ -14,17 +14,16 @@ use filament_contract_model::{
 };
 use filament_eval::FamilyOutcome;
 use filament_exact::{
-    ChargePoint, InjectedDenial, Integer, LimitKind, Meter, Outcome, ScalarLimits, Value,
+    Bounds, Cancel, Integer, Outcome, StorageBudget, StorageClass, Value, ValueLimits,
 };
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_replay::{
-    acquire_checked_closure, ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName,
-    ReplayLimits, SourceIdentity, StageLimits,
+    ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName, ReplayLimits,
+    SourceIdentity, StageLimits, acquire_checked_closure,
 };
 use generated::application_support::{
-    checked_function_key, CheckedFunctionError, CheckedFunctionSource,
+    CheckedFunctionError, CheckedFunctionSource, checked_function_key,
 };
-use std::num::NonZeroU64;
 
 fn source_identity() -> SourceIdentity {
     SourceIdentity::new("agent-ix", "ir595-agreement")
@@ -117,45 +116,31 @@ fn function(package: &CheckedPackageV2, name: &str) -> CheckedNodeId {
         .clone()
 }
 
-fn meter() -> Meter {
-    let ceiling = u64::from(u32::MAX);
-    Meter::new(ScalarLimits {
-        integer_bits: ceiling,
-        decimal_digits: ceiling,
-        scale_expansion: ceiling,
-        text_input_bytes: ceiling,
-        text_scalars: ceiling,
-        normalized_scalars: ceiling,
-        unit_edges: ceiling,
-        value_occurrences: ceiling,
-        work_units: ceiling,
-        result_units: ceiling,
-        projection_bytes: u64::MAX,
-    })
-}
-
-fn meter_with_one_work_unit() -> Meter {
-    let ceiling = u64::from(u32::MAX);
-    Meter::new(ScalarLimits {
-        integer_bits: ceiling,
-        decimal_digits: ceiling,
-        scale_expansion: ceiling,
-        text_input_bytes: ceiling,
-        text_scalars: ceiling,
-        normalized_scalars: ceiling,
-        unit_edges: ceiling,
-        value_occurrences: ceiling,
-        work_units: 1,
-        result_units: ceiling,
-        projection_bytes: u64::MAX,
-    })
+fn owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::from(u32::MAX),
+                decimal_digits: u64::from(u32::MAX),
+                scale_expansion: u64::from(u32::MAX),
+                text_input_bytes: u64::from(u32::MAX),
+                text_scalars: u64::from(u32::MAX),
+                normalized_scalars: u64::from(u32::MAX),
+                unit_edges: u64::from(u32::MAX),
+                value_occurrences: u64::from(u32::MAX),
+            },
+            Cancel::new(),
+        ),
+        StorageBudget::new(StorageClass::Workspace, 1 << 28),
+    )
 }
 
 fn direct(
     name: &str,
     package: &CheckedPackageV2,
     arguments: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> filament_eval::Evaluation {
     let acquired = acquire_checked_closure(
         CompileUnit {
@@ -172,14 +157,23 @@ fn direct(
     .expect("independent FSL acquisition");
     let handle = acquired.handle();
     let owner = LibraryName::new(package.name().to_owned()).expect("admitted owner digest");
-    let wire = checked_function_key(package, &function(package, name)).expect("admitted wire key");
+    let wire = checked_function_key(package, &function(package, name), bounds, storage)
+        .expect("admitted wire key");
     let selection = handle
-        .lookup_callable(&owner, &wire)
+        .lookup_callable(&owner, &wire, bounds, storage)
         .expect("FSL selects the function");
     let mut registry = handle.registry();
     let environment = ApplicationEnvironment::new(ObjectClosure::default());
+    let mut context = filament_eval::context::EvalContext::route_root(
+        bounds,
+        filament_eval::StorageLimits::default(),
+        filament_eval::StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    );
     registry
-        .begin_call_default(&selection, arguments, &environment, meter)
+        .begin_call_default(&selection, arguments, &environment, context.exec_mut())
         .expect("direct FSL Begin")
         .run()
         .expect("interpreted body completes")
@@ -189,8 +183,8 @@ fn generated(
     name: &str,
     package: &CheckedPackageV2,
     arguments: Vec<Value>,
-    meter: &mut Meter,
 ) -> filament_eval::Evaluation {
+    let (bounds, storage) = owners();
     let dependencies = DependencyInput::default();
     let source = source(&dependencies);
     let result = match name {
@@ -200,7 +194,8 @@ fn generated(
             package,
             arguments,
             ObjectClosure::default(),
-            meter,
+            &bounds,
+            &storage,
         ),
         "multiply" => generated::oracle_multiply(
             source,
@@ -208,7 +203,8 @@ fn generated(
             package,
             arguments,
             ObjectClosure::default(),
-            meter,
+            &bounds,
+            &storage,
         ),
         "eq" => generated::oracle_eq(
             source,
@@ -216,7 +212,8 @@ fn generated(
             package,
             arguments,
             ObjectClosure::default(),
-            meter,
+            &bounds,
+            &storage,
         ),
         "nested" => generated::oracle_nested(
             source,
@@ -225,7 +222,8 @@ fn generated(
             package,
             arguments,
             ObjectClosure::default(),
-            meter,
+            &bounds,
+            &storage,
         ),
         _ => panic!("unsupported corpus function"),
     };
@@ -234,15 +232,9 @@ fn generated(
         .expect("generated body completes")
 }
 
-#[trace(
-    "TC-031",
-    "FR-014-AC-18",
-    "FR-021-AC-2",
-    "FR-021-AC-32",
-    "FR-021-AC-35"
-)]
+#[trace("TC-031", "FR-014-AC-18", "FR-021-AC-2", "FR-021-AC-32")]
 #[test]
-fn generated_and_independent_fr485_session_match_in_outcome_and_charges() {
+fn generated_and_independent_fr485_session_match_outcomes() {
     let package = package();
     for (name, left, right) in [
         ("add", 3_u64, 4_u64),
@@ -254,10 +246,9 @@ fn generated_and_independent_fr485_session_match_in_outcome_and_charges() {
             Value::Integer(Integer::from(left)),
             Value::Integer(Integer::from(right)),
         ];
-        let mut generated_meter = meter();
-        let actual = generated(name, &package, arguments.clone(), &mut generated_meter);
-        let mut direct_meter = meter();
-        let expected = direct(name, &package, arguments, &mut direct_meter);
+        let actual = generated(name, &package, arguments.clone());
+        let (bounds, storage) = owners();
+        let expected = direct(name, &package, arguments, &bounds, &storage);
         assert_eq!(
             format!("{:?}", actual.outcome),
             format!("{:?}", expected.outcome),
@@ -265,18 +256,6 @@ fn generated_and_independent_fr485_session_match_in_outcome_and_charges() {
         );
         assert_eq!(actual.location, expected.location, "{name} location");
         assert_eq!(actual.losses, expected.losses, "{name} losses");
-        assert_eq!(
-            generated_meter.admitted_charges(),
-            direct_meter.admitted_charges(),
-            "{name} charge order"
-        );
-        for kind in LimitKind::ALL {
-            assert_eq!(
-                generated_meter.consumed(kind),
-                direct_meter.consumed(kind),
-                "{name} {kind:?}"
-            );
-        }
         assert!(matches!(
             actual.outcome,
             FamilyOutcome::Evaluated(Outcome::Completed(_))
@@ -291,55 +270,11 @@ fn generated_and_independent_fr485_session_match_in_outcome_and_charges() {
     }
 }
 
-#[trace("TC-031", "FR-021-AC-43")]
-#[test]
-fn stopped_result_expression_keeps_checked_body_location() {
-    let package = package();
-    let arguments = vec![
-        Value::Integer(Integer::from(3_u64)),
-        Value::Integer(Integer::from(4_u64)),
-    ];
-    let mut generated_meter = meter_with_one_work_unit();
-    let actual = generated("add", &package, arguments.clone(), &mut generated_meter);
-    let mut direct_meter = meter_with_one_work_unit();
-    let expected = direct("add", &package, arguments, &mut direct_meter);
-    assert!(matches!(
-        &actual.outcome,
-        FamilyOutcome::Evaluated(Outcome::Incomplete(_))
-    ));
-    assert_eq!(
-        format!("{:?}", actual.outcome),
-        format!("{:?}", expected.outcome)
-    );
-    assert_eq!(actual.location, expected.location);
-    let location = actual
-        .location
-        .expect("stopped expression identifies its checked body");
-    assert!(matches!(
-        location.origin,
-        filament_semantic_value::location::ExpressionOwner::Body { ref function, index: 0 }
-            if function == "add"
-    ));
-    assert_eq!(location.depth(), 0);
-    assert_eq!(location.last_index(), None);
-    assert_eq!(actual.losses, expected.losses);
-    assert_eq!(
-        generated_meter.admitted_charges(),
-        direct_meter.admitted_charges()
-    );
-    for kind in LimitKind::ALL {
-        assert_eq!(
-            generated_meter.consumed(kind),
-            direct_meter.consumed(kind),
-            "{kind:?}"
-        );
-    }
-}
-
 fn direct_begin_refusal(
     package: &CheckedPackageV2,
     arguments: Vec<Value>,
-    meter: &mut Meter,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> fsl_replay::ApplicationBeginRefusal {
     let acquired = acquire_checked_closure(
         CompileUnit {
@@ -356,13 +291,22 @@ fn direct_begin_refusal(
     .expect("independent FSL acquisition");
     let handle = acquired.handle();
     let owner = LibraryName::new(package.name().to_owned()).expect("admitted owner digest");
-    let wire = checked_function_key(package, &function(package, "add")).expect("admitted wire key");
+    let wire = checked_function_key(package, &function(package, "add"), bounds, storage)
+        .expect("admitted wire key");
     let selection = handle
-        .lookup_callable(&owner, &wire)
+        .lookup_callable(&owner, &wire, bounds, storage)
         .expect("FSL selects add");
     let mut registry = handle.registry();
     let environment = ApplicationEnvironment::new(ObjectClosure::default());
-    match registry.begin_call_default(&selection, arguments, &environment, meter) {
+    let mut context = filament_eval::context::EvalContext::route_root(
+        bounds,
+        filament_eval::StorageLimits::default(),
+        filament_eval::StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    );
+    match registry.begin_call_default(&selection, arguments, &environment, context.exec_mut()) {
         Ok(_) => panic!("malformed input unexpectedly began"),
         Err(refusal) => refusal,
     }
@@ -370,7 +314,7 @@ fn direct_begin_refusal(
 
 #[trace("TC-031", "FR-021-AC-4", "FR-021-AC-5")]
 #[test]
-fn fsl_input_refusals_precede_application_charges_and_arity_precedes_kind() {
+fn fsl_input_refusals_preserve_arity_precedence_over_kind() {
     let package = package();
     for arguments in [
         vec![Value::Integer(Integer::from(1_u64))],
@@ -378,73 +322,29 @@ fn fsl_input_refusals_precede_application_charges_and_arity_precedes_kind() {
         vec![Value::Boolean(true)],
     ] {
         let dependencies = DependencyInput::default();
-        let mut generated_meter = meter();
+        let (bounds, storage) = owners();
         let actual = generated::oracle_add(
             source(&dependencies),
             &package,
             &package,
             arguments.clone(),
             ObjectClosure::default(),
-            &mut generated_meter,
+            &bounds,
+            &storage,
         )
         .expect_err("generated application refuses invalid input");
         let CheckedFunctionError::ApplicationBeginRefused(actual) = actual else {
             panic!("expected Begin input refusal, got {actual:?}");
         };
-        let mut direct_meter = meter();
-        let expected = direct_begin_refusal(&package, arguments, &mut direct_meter);
+        let (direct_bounds, direct_storage) = owners();
+        let expected = direct_begin_refusal(&package, arguments, &direct_bounds, &direct_storage);
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-        assert_eq!(generated_meter.admission_count(), 0);
-        assert_eq!(direct_meter.admission_count(), 0);
-        for kind in LimitKind::ALL {
-            assert_eq!(generated_meter.consumed(kind), 0, "{kind:?}");
-            assert_eq!(direct_meter.consumed(kind), 0, "{kind:?}");
-        }
     }
-}
-
-#[trace("TC-031", "FR-021-AC-9")]
-#[test]
-fn function_call_denial_is_incomplete_without_an_admitted_charge() {
-    let package = package();
-    let denial = InjectedDenial {
-        point: ChargePoint::FunctionCall,
-        occurrence: NonZeroU64::new(1).expect("nonzero occurrence"),
-    };
-    let arguments = vec![
-        Value::Integer(Integer::from(3_u64)),
-        Value::Integer(Integer::from(4_u64)),
-    ];
-    let dependencies = DependencyInput::default();
-    let mut generated_meter = meter().with_injected_denial(denial);
-    let actual = generated::oracle_add(
-        source(&dependencies),
-        &package,
-        &package,
-        arguments.clone(),
-        ObjectClosure::default(),
-        &mut generated_meter,
-    )
-    .expect("checked application")
-    .expect("terminal incomplete");
-    let mut direct_meter = meter().with_injected_denial(denial);
-    let expected = direct("add", &package, arguments, &mut direct_meter);
-    assert_eq!(
-        format!("{:?}", actual.outcome),
-        format!("{:?}", expected.outcome)
-    );
-    assert!(matches!(
-        actual.outcome,
-        FamilyOutcome::Evaluated(Outcome::Incomplete(ref incomplete))
-            if incomplete.charge_point == ChargePoint::FunctionCall
-    ));
-    assert_eq!(generated_meter.admission_count(), 0);
-    assert_eq!(direct_meter.admission_count(), 0);
 }
 
 #[trace("TC-031", "FR-021-AC-36", "FR-021-AC-37")]
 #[test]
-fn wrong_unit_or_owner_refuses_before_registration_and_charge() {
+fn wrong_unit_or_owner_refuses_before_registration() {
     let admitted = package();
     let unrelated = unrelated_package();
     let arguments = vec![
@@ -453,30 +353,25 @@ fn wrong_unit_or_owner_refuses_before_registration_and_charge() {
     ];
     for (unit, owner) in [(&unrelated, &admitted), (&admitted, &unrelated)] {
         let dependencies = DependencyInput::default();
-        let mut meter = meter();
+        let (bounds, storage) = owners();
         let failure = generated::oracle_add(
             source(&dependencies),
             unit,
             owner,
             arguments.clone(),
             ObjectClosure::default(),
-            &mut meter,
+            &bounds,
+            &storage,
         )
         .expect_err("mismatched admitted identity must refuse");
         assert!(matches!(
             failure,
             CheckedFunctionError::OwnerIdentityMismatch
         ));
-        assert_eq!(meter.admission_count(), 0);
-        for kind in LimitKind::ALL {
-            assert_eq!(meter.consumed(kind), 0, "{kind:?}");
-        }
     }
-    let mut healthy_meter = meter();
-    let healthy = generated("add", &admitted, arguments, &mut healthy_meter);
+    let healthy = generated("add", &admitted, arguments);
     assert!(matches!(
         healthy.outcome,
         FamilyOutcome::Evaluated(Outcome::Completed(_))
     ));
-    assert!(healthy_meter.admission_count() > 0);
 }

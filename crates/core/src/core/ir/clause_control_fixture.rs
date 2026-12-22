@@ -4,6 +4,8 @@ use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm,
 };
+use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
+use fsl_foundation::exec::{Exec, StorageOwner};
 
 const SOURCE: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
@@ -20,8 +22,23 @@ const SOURCE: &str = concat!(
 );
 
 pub fn package() -> CheckedPackageV2 {
-    let compiled =
-        crate::core::fsl_replay::compile_admitted(crate::core::fsl_replay::CompileRequest::new(
+    let bounds = Bounds::new(
+        ValueLimits {
+            integer_bits: 4096,
+            decimal_digits: 4096,
+            scale_expansion: 4096,
+            text_input_bytes: 1 << 20,
+            text_scalars: 1 << 20,
+            normalized_scalars: 1 << 20,
+            unit_edges: 1 << 20,
+            value_occurrences: 1 << 20,
+        },
+        Cancel::default(),
+    );
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let exec = Exec::route_root(&bounds, StorageOwner::new(storage, "test.compile"));
+    let compiled = crate::core::fsl_replay::compile_admitted(
+        crate::core::fsl_replay::CompileRequest::new(
             crate::core::fsl_replay::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "controls.native"),
                 package_name: "controls".to_owned(),
@@ -32,8 +49,10 @@ pub fn package() -> CheckedPackageV2 {
             &crate::core::fsl_replay::DependencyInput::default(),
             crate::core::fsl_replay::StageLimits::default(),
             crate::core::fsl_replay::ReplayLimits::default(),
-        ))
-        .expect("the control functions compile");
+        ),
+        &exec,
+    )
+    .expect("the control functions compile");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let read = CheckedPackageV2::read(

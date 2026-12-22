@@ -84,6 +84,16 @@ pub(crate) fn source(functions: &[(&str, &str, &str, &str)]) -> String {
 }
 
 pub(crate) fn compile(text: &str, profile: DivisionProfile) -> CheckedPackageV2 {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
     let unit = CompileUnit {
         source: SourceIdentity::new("test", "integer-division-harness"),
         package_name: "integer-division-harness".to_owned(),
@@ -92,16 +102,19 @@ pub(crate) fn compile(text: &str, profile: DivisionProfile) -> CheckedPackageV2 
     };
     let selection = admit_integer_division(&[role(profile).reference()], None)
         .expect("owner admits one actual division definition");
-    let compiled = compile_package(CompileRequest {
-        unit,
-        packages: &crate::empty_model_packages(),
-        dependencies: &DependencyInput::default(),
-        execution_points: None,
-        temporal_selections: &[],
-        integer_division: Some(&selection),
-        limits: StageLimits::default(),
-        replay_limits: ReplayLimits::default(),
-    })
+    let compiled = compile_package(
+        CompileRequest {
+            unit,
+            packages: &crate::empty_model_packages(),
+            dependencies: &DependencyInput::default(),
+            execution_points: None,
+            temporal_selections: &[],
+            integer_division: Some(&selection),
+            limits: StageLimits::default(),
+            replay_limits: ReplayLimits::default(),
+        },
+        &exec,
+    )
     .expect("FSL compiles the division source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -359,18 +372,20 @@ const HOST_TEST: &str = r#"
 mod host {
     use super::*;
 @MUTANTS@
-    fn meter(work: u64) -> rt::Meter {
-        rt::Meter::new(rt::ScalarLimits {
+    fn owners() -> (rt::Bounds, rt::StorageBudget) {
+        (rt::Bounds::new(rt::ValueLimits {
             integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
             text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: work, result_units: u64::MAX, projection_bytes: u64::MAX,
-        })
+            unit_edges: u64::MAX, value_occurrences: u64::MAX,
+        }, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 30))
     }
-    fn run(a: i64, b: i64, work: u64) -> Result<rt::Outcome<rt::Integer>, OracleStop> {
-        @SYMBOL@(&rt::Integer::from(a), &rt::Integer::from(b), &mut meter(work))
+    fn run(a: i64, b: i64) -> Result<rt::Outcome<rt::Integer>, OracleStop> {
+        let (bounds, storage) = owners();
+        @SYMBOL@(&rt::Integer::from(a), &rt::Integer::from(b), &bounds, &storage)
     }
     fn domain() -> Box<rt::IntegerInterval> {
-        Box::new(rt::IntegerInterval::new(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64)).unwrap())
+        let (bounds, storage) = owners();
+        Box::new(rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage).unwrap())
     }
     #[test]
     fn real_outcomes_agree_and_wrong_outcomes_disagree() {
@@ -379,12 +394,12 @@ mod host {
         let mut zero = None;
         for a in @AL@_i64..=@AH@_i64 {
             for b in @BL@_i64..=@BH@_i64 {
-                let outcome = run(a, b, u64::MAX);
+                let outcome = run(a, b);
                 assert!(outcome_agrees(a, b, &outcome), "{a} {b}: {outcome:?}");
                 match &outcome {
                     Ok(rt::Outcome::Completed(_)) => completed = completed.or(Some((a, b))),
-                    Ok(rt::Outcome::Refused(_)) => refused = refused.or(Some((a, b))),
-                    Ok(rt::Outcome::Undefined(_)) => zero = zero.or(Some((a, b))),
+                    Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(_)))) => refused = refused.or(Some((a, b))),
+                    Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(_)))) => zero = zero.or(Some((a, b))),
                     other => panic!("a real outcome {other:?}"),
                 }
             }
@@ -393,16 +408,13 @@ mod host {
         let (ra, rb) = refused.expect("a pair is refused");
         let (za, zb) = zero.expect("the divisor range holds zero");
         let wrong_value = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Completed(rt::Integer::from(1_000_003_i64))) };
-        let by_zero = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) };
-        let same_cause = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Refused(@REFUSAL@)) };
-        let other_member = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Refused(@OTHER_REFUSAL@)) };
-        let other_cause = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain { target: domain() })) };
+        let by_zero = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))) };
+        let same_cause = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(@REFUSAL@)))) };
+        let other_member = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(@OTHER_REFUSAL@)))) };
+        let other_cause = || -> Result<rt::Outcome<rt::Integer>, OracleStop> { Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { target: domain() })))) };
         assert!(!outcome_agrees(ca, cb, &wrong_value()), "a wrong value");
         assert!(!outcome_agrees(ca, cb, &by_zero()), "a zero-divisor outcome at a non-zero divisor");
         assert!(!outcome_agrees(ca, cb, &same_cause()), "a refusal inside the domain");
-        let incomplete = run(ca, cb, 0);
-        assert!(matches!(incomplete, Ok(rt::Outcome::Incomplete(_))), "a real Incomplete: {incomplete:?}");
-        assert!(!outcome_agrees(ca, cb, &incomplete), "an Incomplete");
         assert!(!outcome_agrees::<OracleStop>(za, zb, &Ok(rt::Outcome::Completed(rt::Integer::from(0_i64)))), "Completed at zero");
         assert!(!outcome_agrees(za, zb, &same_cause()), "a refusal at zero");
         assert!(!outcome_agrees(ra, rb, &wrong_value()), "Completed outside the domain");
@@ -426,7 +438,9 @@ fn host_crate(
     let (lower, upper) = result_range(harness);
     let ((al, ah), (bl, bh)) = operands;
     let divide = |member: &str| {
-        format!("rt::Refusal::DivisionOutOfDomain {{ domain: domain(), member: rt::DivisionMember::{member} }}")
+        format!(
+            "rt::Refusal::DivisionOutOfDomain {{ domain: domain(), member: rt::DivisionMember::{member} }}"
+        )
     };
     let (refusal, other) = match member {
         Some("Quotient") => (divide("Quotient"), divide("Remainder")),
@@ -443,7 +457,7 @@ fn host_crate(
             "zero-at-nonzero" => "ca, cb, &by_zero()",
             "wrong-value" => "ca, cb, &wrong_value()",
             "refusal-in-domain" => "ca, cb, &same_cause()",
-            "incomplete" => "ca, cb, &incomplete",
+            "other-cause" => "ca, cb, &other_cause()",
             "other-member" => "ra, rb, &other_member()",
             other => panic!("{other}"),
         };
@@ -498,7 +512,7 @@ fn mapping_mutants(
             "m_zero_any",
             mutate(
                 mapping,
-                ", rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => true",
+                ", rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))) => true",
                 ", _) => true",
             ),
             "zero-at-nonzero",
@@ -511,7 +525,7 @@ fn mapping_mutants(
         (
             "m_otherwise_true",
             mutate(mapping, "_ => false,", "_ => true,"),
-            "incomplete",
+            "other-cause",
         ),
     ]
 }
@@ -605,7 +619,7 @@ fn assert_exact_fallback(harness: &KaniScalarObligationHarness) {
         source.contains("let reference = rt::divide(")
             || source.contains("let reference = rt::modulo(")
     );
-    assert!(source.contains("let mut meter"));
+    assert!(source.contains("let execution_owner"));
     assert!(source.contains(&harness.identity.oracle_symbol));
     assert!(source.contains("outcome_agrees(left_native, right_native, &outcome)"));
 }
@@ -664,8 +678,11 @@ fn exact_division_in_domain(
     right: i64,
     bounds: Option<(i64, i64)>,
 ) -> Option<i128> {
-    use filament_exact::{DivisionMember, Integer, IntegerDomain, Meter, Outcome, ScalarLimits};
-    let limits = ScalarLimits {
+    use filament_exact::{
+        Bounds, Cancel, DivisionMember, Integer, IntegerDomain, Outcome, StorageBudget,
+        StorageClass, ValueLimits,
+    };
+    let limits = ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -674,16 +691,19 @@ fn exact_division_in_domain(
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     };
     let (a, b) = (Integer::from(left), Integer::from(right));
-    let mut meter = Meter::new(limits);
+    let bounds_owner = Bounds::new(limits, Cancel::new());
+    let storage_owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
     let domain = bounds.map_or(IntegerDomain::Mathematical, |(minimum, maximum)| {
         IntegerDomain::Bounded(
-            filament_exact::IntegerInterval::new(Integer::from(minimum), Integer::from(maximum))
-                .expect("nonempty result bounds"),
+            filament_exact::IntegerInterval::construct(
+                Integer::from(minimum),
+                Integer::from(maximum),
+                &bounds_owner,
+                &storage_owner,
+            )
+            .expect("nonempty result bounds"),
         )
     });
     let result = match operation {
@@ -693,7 +713,8 @@ fn exact_division_in_domain(
             &a,
             &b,
             &domain,
-            &mut meter,
+            &bounds_owner,
+            &storage_owner,
         ),
         "rem" => filament_exact::divide(
             profile,
@@ -701,23 +722,20 @@ fn exact_division_in_domain(
             &a,
             &b,
             &domain,
-            &mut meter,
+            &bounds_owner,
+            &storage_owner,
         ),
-        "mod" => filament_exact::modulo(&a, &b, &domain, &mut meter),
+        "mod" => filament_exact::modulo(&a, &b, &domain, &bounds_owner, &storage_owner),
         _ => unreachable!(),
     };
     match result {
         Outcome::Completed(value) => {
-            let magnitude = value.abs().to_u64().expect("small test result");
-            Some(if value.is_negative() {
-                -i128::from(magnitude)
-            } else {
-                i128::from(magnitude)
-            })
+            let result = (-1000_i64..=1000)
+                .find(|candidate| value == Integer::from(*candidate))
+                .expect("small test result");
+            Some(i128::from(result))
         }
-        Outcome::Undefined(_) => None,
-        Outcome::Incomplete(_) => panic!("unlimited host exact meter must not stop"),
-        Outcome::Refused(_) => None,
+        Outcome::Stopped(_) => None,
     }
 }
 
@@ -1115,7 +1133,10 @@ fn the_harness_identity_records_node_operation_profile_route_ranges_and_backend_
     let identity = &harness.identity;
     assert_eq!(identity.node_id, node);
     assert_eq!(identity.operation_identity, "filament.op.integer.div");
-    assert_eq!(identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12));
+    assert_eq!(
+        identity.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12)
+    );
     assert_eq!(
         identity.solver,
         filament_contract_codegen::KaniSolver::Cadical
@@ -1284,7 +1305,10 @@ fn an_unsatisfied_cover_an_exhausted_unwind_a_timeout_and_no_verdict_never_verif
             }
         );
         // The evidence of a run records the full ordered backend arguments and the target.
-        assert_eq!(timed.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12));
+        assert_eq!(
+            timed.unwind,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(12)
+        );
         assert!(timed
             .arguments
             .iter()
@@ -1925,7 +1949,11 @@ fn reference_mutants(
         _ => DivisionProfile::Truncating,
     };
     let changed = if operation == "mod" {
-        mutate(text, "let reference = rt::modulo(", "let reference = rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::Remainder, ")
+        mutate(
+            text,
+            "let reference = rt::modulo(",
+            "let reference = rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::Remainder, ",
+        )
     } else {
         mutate(
             text,
@@ -1939,8 +1967,8 @@ fn reference_mutants(
             "expected-zero-arm-removed".to_owned(),
             mutate(
                 text,
-                ", rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => true",
-                ", rt::Outcome::Undefined(rt::Undefined::DivisionByZero)) => false",
+                ", rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))) => true",
+                ", rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))) => false",
             ),
         ),
     ]
@@ -1951,18 +1979,18 @@ const WINDOW_MUTANT_REPLAY: &str = r#"
 mod replay {
     use super::*;
 
-    fn meter() -> rt::Meter {
-        rt::Meter::new(rt::ScalarLimits {
+    fn owners() -> (rt::Bounds, rt::StorageBudget) {
+        (rt::Bounds::new(rt::ValueLimits {
             integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX,
             text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX,
-            result_units: u64::MAX, projection_bytes: u64::MAX,
-        })
+            unit_edges: u64::MAX, value_occurrences: u64::MAX,
+        }, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 30))
     }
 
     fn domain() -> rt::IntegerDomain {
+        let (bounds, storage) = owners();
         rt::IntegerDomain::Bounded(
-            rt::IntegerInterval::new(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64))
+            rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage)
                 .expect("a valid result interval"),
         )
     }
@@ -1971,14 +1999,16 @@ mod replay {
     fn playback_replays_against_the_healthy_and_mutated_mappings() {
         let left = rt::Integer::from(@DIVIDEND@_i64);
         let right = rt::Integer::from(@DIVISOR@_i64);
-        let routed = @ORACLE@(&left, &right, &mut meter()).expect("routed scalar replay");
+        let (bounds, storage) = owners();
+        let routed = @ORACLE@(&left, &right, &bounds, &storage).expect("routed scalar replay");
         let exact = rt::divide(
             rt::DivisionProfile::@PROFILE@,
             rt::DivisionMember::Quotient,
             &left,
             &right,
             &domain(),
-            &mut meter(),
+            &bounds,
+            &storage,
         );
         assert_eq!(routed, exact, "the routed scalar replay matches filament-exact");
         let exact_outcome = Ok::<_, OracleStop>(exact.clone());
@@ -2068,9 +2098,7 @@ fn measure_generated_i128(shape: &Shape, name: &str) {
     ) {
         panic!(
             "{name}: generated division harness produced NoVerdict; exit={:?}; argv={:?}; diagnostics={:#?}",
-            evidence.exit_code,
-            evidence.arguments,
-            evidence.diagnostics
+            evidence.exit_code, evidence.arguments, evidence.diagnostics
         );
     }
     eprintln!(

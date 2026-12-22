@@ -1175,21 +1175,37 @@ mod tests {
 
     static RESULT_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
+    fn node_key(package: &str) -> filament_exact::NodeKey {
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        filament_exact::NodeKey::construct(
+            package.to_owned(),
+            vec![filament_exact::PathSegment::Text("object".to_owned())],
+            0,
+            &bounds,
+            &storage,
+        )
+        .expect("fixture node key")
+    }
+
     fn function() -> ResolvedFunction {
         ResolvedFunction {
             model_operation: "mutate".to_owned(),
-            declaring_object: filament_exact::NodeKey::new(
-                "test",
-                vec![filament_exact::PathSegment::Text("object".to_owned())],
-                0,
-            )
-            .expect("fixture node"),
-            receiver_object: filament_exact::NodeKey::new(
-                "test",
-                vec![filament_exact::PathSegment::Text("object".to_owned())],
-                0,
-            )
-            .expect("fixture node"),
+            declaring_object: node_key("test"),
+            receiver_object: node_key("test"),
             function: vec!["sample".to_owned(), "Counter".to_owned(), "step".to_owned()],
             receiver: vec!["sample".to_owned(), "Counter".to_owned()],
             fields: vec![ResolvedField {

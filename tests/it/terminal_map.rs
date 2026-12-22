@@ -7,25 +7,25 @@
 //! re-exports, so the `Declined` code arm is built through `fsl-replay` alone.
 
 use filament_contract_codegen::{
-    ir_outcome_terminal_value, run_terminal_value, DecodeFailure, DependencyLock,
-    DependencyLockError, DocumentError, EvidenceFailureCause, FrameReplayError,
-    KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason, KaniRunOutcome, KaniSolver,
-    LockedSource, MemoryObservation, ModelError, ObligationIdentityError, OperationDeclaration,
-    PreStateFault, ProofCeilings, ReplayInputs, ReplayPackage, ReplayPackageError,
-    ReplaySettlement, ReplayVerdict, ScopeMember, SelectedTargetMember, SpineReplayError,
-    StateClauseReplay, StateClauseReplayError, StateFrameRefusal, TerminalPairError,
+    DecodeFailure, DependencyLock, DependencyLockError, DocumentError, EvidenceFailureCause,
+    FrameReplayError, KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason,
+    KaniRunOutcome, KaniSolver, LockedSource, MemoryObservation, ModelError,
+    ObligationIdentityError, OperationDeclaration, PreStateFault, ProofCeilings, ReplayInputs,
+    ReplayPackage, ReplayPackageError, ReplaySettlement, ReplayVerdict, ScopeMember,
+    SelectedTargetMember, SpineReplayError, StateClauseReplay, StateClauseReplayError,
+    StateFrameRefusal, TerminalPairError, ir_outcome_terminal_value, run_terminal_value,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_exact::CancelCause;
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    std001_code, AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
+    AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
     MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause, QualifiedName, ReplayLimits,
-    ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, ScalarLimits,
-    SourceIdentity, StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue,
-    UnavailabilityCause, Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
+    ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, SourceIdentity,
+    StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue, UnavailabilityCause,
+    Witness, WitnessEnvelope, WitnessFailure, WitnessPacket, std001_code,
 };
 use ix_trace_rs::trace;
 
@@ -169,7 +169,18 @@ fn empty_identity() -> DependencyInputRefusal {
 }
 
 fn identifier(name: &str) -> Identifier {
-    Identifier::new(name).expect("an identifier")
+    let (bounds, storage) = replay_owners();
+    Identifier::construct(name.to_owned(), &bounds, &storage).expect("an identifier")
+}
+
+fn replay_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
 }
 
 /// FSL's own refusal of two libraries sharing one source owner.
@@ -466,6 +477,7 @@ fn for_each_cg_failure(check: impl Fn(ReplaySettlement<'_>)) {
     }
 
     let empty_name = QualifiedName::new(Vec::new()).expect_err("an empty qualified name");
+    let (bounds, storage) = replay_owners();
     let envelope = WitnessEnvelope::reconstruct(
         WitnessPacket::<FrameCounterexample> {
             obligation_identity: None,
@@ -481,6 +493,8 @@ fn for_each_cg_failure(check: impl Fn(ReplaySettlement<'_>)) {
             family_payload: None,
         },
         ReplayLimits::default(),
+        &bounds,
+        &storage,
     )
     .map(|_| ())
     .expect_err("an envelope with no members is refused");
@@ -816,19 +830,6 @@ fn tc_040_a_repeated_dependency_identity_is_replay_refused_with_invalid_package(
 /// The refusal `ReplayPackage::new` returns for a lock whose only defect is a repeated identity,
 /// checked to be FSL's `DuplicateIdentity`.
 fn repeated_identity_refusal() -> ReplayPackageError {
-    let unlimited = ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    };
     let locked = |identity: &str| LockedSource {
         authority: "agent-ix".to_owned(),
         identity: identity.to_owned(),
@@ -840,7 +841,6 @@ fn repeated_identity_refusal() -> ReplayPackageError {
         source: locked(source),
     };
     let inputs = ReplayInputs {
-        clocks: Default::default(),
         decode_limits: crate::unbounded_decode_limits(),
         package_name: "terminal-map".to_owned(),
         invocation: crate::test_invocation_ref(),
@@ -853,11 +853,22 @@ fn repeated_identity_refusal() -> ReplayPackageError {
         )),
         source: locked("unit"),
         dependencies: vec![dependency("lib-one"), dependency("lib-two")],
-        accounting_limits: unlimited,
+        bounds: std::sync::Arc::new(filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        )),
+        storage: std::sync::Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            65_536,
+        )),
         stage_limits: Default::default(),
         supplied_limits: None,
         declared_domains: Vec::new(),
-        replay_limits: ReplayLimits::default(),
+        replay_limits: fsl_replay::ReplayLimits::default(),
+        clocks: filament_contract_codegen::ReplayClocks {
+            program: Default::default(),
+            dependencies: Default::default(),
+        },
     };
     let refusal = ReplayPackage::new(inputs, "f").expect_err("the repeated identity is refused");
     let ReplayPackageError::Dependencies(DependencyLockError::Input(input)) = &refusal else {
@@ -894,7 +905,7 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
     // Both directions of the result: a debiting run reproduces, a crediting run is a disagreement
     // carrying FSL's own cause.
     assert!(matches!(
-        map_settled(&run((5, 0), (4, 0))),
+        map_settled(run((5, 0), (4, 0))),
         TerminalValue::Refuted
     ));
     let cause = DisagreementCause::Verdicts {
@@ -902,7 +913,7 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
         replayed: Verdict::from_category(Category::Success),
     };
     assert!(matches!(
-        map_settled(&run((5, 0), (6, 0))),
+        map_settled(run((5, 0), (6, 0))),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(
             DisagreementCause::Verdicts { proved, replayed }
         )) if Some(proved) == cause.proved() && Some(replayed) == cause.replayed()
@@ -922,9 +933,11 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
         source: None,
         family_payload: None,
     };
-    let envelope = WitnessEnvelope::reconstruct(empty_packet(), ReplayLimits::default())
-        .map(|_| ())
-        .expect_err("an envelope with no members is refused");
+    let (bounds, storage) = replay_owners();
+    let envelope =
+        WitnessEnvelope::reconstruct(empty_packet(), ReplayLimits::default(), &bounds, &storage)
+            .map(|_| ())
+            .expect_err("an envelope with no members is refused");
     let defects = [
         StateClauseReplayError::Name(
             QualifiedName::new(Vec::new()).expect_err("an empty qualified name"),
@@ -962,8 +975,8 @@ fn tc_040_the_state_clause_replay_reads_as_fr029_ac16() {
             declaration: OperationDeclaration::default(),
         },
     ];
-    for defect in &defects {
-        assert!(matches!(map_settled(defect), TerminalValue::Failed));
+    for defect in defects {
+        assert!(matches!(map_settled(&defect), TerminalValue::Failed));
     }
 
     // The FSL refusals, read as the frame path reads them: by their own code, never `Failed`,
@@ -1189,6 +1202,8 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
                     source: CancelCause::Deadline
                 })
             )),
+            IncompleteCause::Stopped { .. } => panic!("unexpected stopped cause"),
+            IncompleteCause::KernelStopped(_) => panic!("unexpected kernel stop cause"),
             IncompleteCause::FamilySemanticIncomplete(_) => {
                 panic!("unexpected family semantic incomplete cause")
             }
@@ -1303,7 +1318,7 @@ fn tc_041_no_outcome_maps_to_tested() {
 #[trace("FR-030-AC-7", "TC-041")]
 #[test]
 fn tc_041_the_map_is_one_match_over_the_pair_with_no_wildcard_arm() {
-    use syn::{visit::Visit, Expr, ExprMatch, Item, Pat};
+    use syn::{Expr, ExprMatch, Item, Pat, visit::Visit};
 
     #[derive(Default)]
     struct Matches<'a>(Vec<&'a ExprMatch>);
@@ -1706,6 +1721,15 @@ fn assert_settlement_row(evidence: &KaniExecutionEvidence, settlement: ReplaySet
             run_terminal_value(evidence, Some(ReplaySettlement::Reproduced)),
             Ok(TerminalValue::Refuted)
         )),
+        ReplaySettlement::Terminal(value) => {
+            let category = value.category();
+            assert_eq!(
+                run_terminal_value(evidence, Some(ReplaySettlement::Terminal(value)))
+                    .expect("terminal settlement maps")
+                    .category(),
+                category
+            );
+        }
         ReplaySettlement::Refused(refusal) => assert!(matches!(
             run_terminal_value(evidence, Some(ReplaySettlement::Refused(refusal))),
             Ok(TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(actual_code)))

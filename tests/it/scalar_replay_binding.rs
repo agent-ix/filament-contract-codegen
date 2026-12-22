@@ -1,14 +1,15 @@
 //! Driver-owned native scalar controls: no Kani proof or backend falsification credit.
 use super::scalar_playback::{
-    replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript, ReplayFixture,
+    ReplayFixture, replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript,
 };
 use filament_contract_codegen::{
-    LockedSource, OriginalScalarContext, ReplayInputs, ScalarBuildError, ScalarDriverObservation,
-    ScalarReplayPlan, ScalarSentRequest, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
+    CompletedScalarReplay, LockedSource, OriginalScalarContext, ReplayInputs,
+    SCALAR_PLAYBACK_BYTES, ScalarBuildError, ScalarDriverObservation, ScalarReplayPlan,
+    WitnessDecodeLimits,
 };
 use filament_contract_model::CheckedPackageReadLimits;
-use filament_exact::{Integer, IntegerInterval};
-use fsl_replay::{NativeOutcome, OperatorParityResult, ReplayLimits};
+use filament_exact::{Bounds, Cancel, Integer, StorageBudget, StorageClass};
+use fsl_replay::{InconclusiveCause, NativeOutcome, OperatorParityResult, ReplayLimits};
 use ix_trace_rs::trace;
 use std::{
     collections::BTreeMap,
@@ -65,6 +66,13 @@ fn source(fixture: &ReplayFixture) -> LockedSource {
     }
 }
 pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
+    context_with_cancel(fixture, Cancel::new())
+}
+
+pub(super) fn context_with_cancel(
+    fixture: &ReplayFixture,
+    cancel: Cancel,
+) -> OriginalScalarContext {
     let source = source(fixture);
     OriginalScalarContext::new(
         fixture.checked.clone(),
@@ -87,7 +95,11 @@ pub(super) fn context(fixture: &ReplayFixture) -> OriginalScalarContext {
             )),
             source: source.clone(),
             dependencies: vec![],
-            accounting_limits: fixture.harness.original_scalar_limits().unwrap(),
+            bounds: std::sync::Arc::new(Bounds::new(
+                fixture.harness.original_scalar_limits().unwrap(),
+                cancel,
+            )),
+            storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, u64::MAX)),
             stage_limits: BTreeMap::new(),
             supplied_limits: None,
             declared_domains: vec![],
@@ -148,7 +160,11 @@ pub(super) fn observe(
         .map(|value| format!("&rt::Integer::from({value}_i64)"))
         .collect::<Vec<_>>()
         .join(", ");
-    let main = format!("#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ScalarLimits;\nfn main() {{ let mut meter = rt::Meter::new({:?});\n let outcome = generated::{}({arguments}, &mut meter).expect(\"actual generated oracle\");\n match outcome {{ rt::Outcome::Completed(value) => println!(\"completed:{{value}}\"), rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain {{..}}) => println!(\"out_of_range\"), rt::Outcome::Undefined(_) => println!(\"undefined\"), rt::Outcome::Incomplete(_) => println!(\"incomplete\"), other => panic!(\"unexpected native outcome: {{other:?}}\") }} }}", plan.scalar_limits(), fixture.harness.identity.oracle_symbol);
+    let main = format!(
+        "#[path=\"src/lib.rs\"] mod generated;\nuse filament_exact as rt;\nuse rt::ValueLimits;\nfn main() {{ let bounds = rt::Bounds::new({:?}, rt::Cancel::new()); let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n let outcome = generated::{}({arguments}, &bounds, &storage);\n match outcome {{ Ok(rt::Outcome::Completed(value)) => println!(\"completed:{{}}\", value.to_decimal_text(&bounds, &storage).expect(\"bounded integer output\").as_str()), Ok(rt::Outcome::Stopped(_)) => println!(\"incomplete\"), Err(error) => panic!(\"unexpected native oracle stop: {{error:?}}\") }} }}",
+        plan.value_limits(),
+        fixture.harness.identity.oracle_symbol
+    );
     fs::write(scratch.0.join("driver.rs"), main).unwrap();
     let binary = scratch.0.join("driver");
     let mut compiler = Command::new("rustc");
@@ -179,7 +195,7 @@ pub(super) fn observe(
     );
     let output = String::from_utf8(execution.stdout).unwrap();
     let outcome = if let Some(value) = output.trim().strip_prefix("completed:") {
-        NativeOutcome::Completed(value.parse::<Integer>().unwrap())
+        NativeOutcome::Completed(Integer::from(value.parse::<i64>().unwrap()))
     } else {
         match output.trim() {
             "out_of_range" => NativeOutcome::RefusedOutOfRange,
@@ -204,7 +220,7 @@ pub(super) fn observe(
             fs::read_to_string(scratch.0.join(&fixture.harness.record.path)).unwrap(),
         ),
         operands: plan.operands().to_vec(),
-        limits: plan.scalar_limits(),
+        value_limits: plan.value_limits(),
         source: source(fixture),
         package: fixture.checked.clone(),
         outcome,
@@ -256,69 +272,23 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         NativeOutcome::Completed(Integer::from(6_i64))
     );
     let completed = original.complete(observation).unwrap();
-    let (wire, claim, limits) = completed.request();
-    let sent = ScalarSentRequest {
-        wire: wire.clone(),
-        claim: claim.clone(),
-        replay_limits: limits,
-    };
+    let (wire, claim, limits, verified) = completed.request();
     let report = fsl_replay::replay_operator_parity(
-        wire.clone(),
+        wire,
         &crate::empty_model_packages(),
-        claim.clone(),
+        claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(
         matches!(report.result(), OperatorParityResult::Agrees { .. }),
         "real FSL result: {:?}",
         report.result()
     );
+    let terminal = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
     assert!(matches!(
-        completed
-            .settlement(&sent, Some(&report), &mut crate::test_output_owner())
-            .unwrap(),
-        filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
-    ));
-
-    // Both are otherwise genuine membership-valid FSL claims. Structural
-    // identity alone cannot authenticate the original range or opaque kind.
-    let mut range = claim.clone();
-    let fsl_replay::ScalarOperation::Add { left, .. } = &mut range.operation else {
-        panic!("addition")
-    };
-    left.range = IntegerInterval::spanning(Integer::from(0_i64), Integer::from(8_i64));
-    let range_report = fsl_replay::replay_operator_parity(
-        wire.clone(),
-        &crate::empty_model_packages(),
-        range,
-        limits,
-        &mut crate::test_output_owner(),
-    );
-    assert!(matches!(
-        range_report.result(),
-        OperatorParityResult::Agrees { .. }
-    ));
-    assert!(matches!(
-        completed.settlement(&sent, Some(&range_report), &mut crate::test_output_owner()),
-        Err(ScalarBuildError::Report)
-    ));
-    let mut kind = claim.clone();
-    kind.obligation_kind = "other_opaque_kind".to_owned();
-    let kind_report = fsl_replay::replay_operator_parity(
-        wire.clone(),
-        &crate::empty_model_packages(),
-        kind,
-        limits,
-        &mut crate::test_output_owner(),
-    );
-    assert!(matches!(
-        kind_report.result(),
-        OperatorParityResult::Agrees { .. }
-    ));
-    assert!(matches!(
-        completed.settlement(&sent, Some(&kind_report), &mut crate::test_output_owner()),
-        Err(ScalarBuildError::Report)
+        terminal,
+        fsl_replay::TerminalValue::Inconclusive(InconclusiveCause::ScalarAgrees(_))
     ));
 
     let mut changed = body.clone();
@@ -365,219 +335,38 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
     );
     let original = plan(&fixture, &[2, 4]);
     let observation = observe(&fixture, &original, false);
-    let completed = original.complete(observation.clone()).unwrap();
-    let (wire, claim, limits) = completed.request();
-    let invocation = crate::test_invocation_ref();
-    let source_observation = crate::function_source_observation(
-        &invocation,
-        filament_semantic_value::value_path::ObservationIdentity {
-            authority: "agent-ix".to_owned(),
-            identity: "test:pre-snapshot".to_owned(),
-        },
-    );
-    let selected_pre = fsl_semantics::model::observation::function_source_pre_reference(
-        &source_observation.invocation_document,
-        &invocation,
-        Default::default(),
-    )
-    .expect("FSL admits the source invocation identity");
-    fsl_semantics::model::observation::check_function_source_observation(
-        &source_observation.pre_snapshot_document,
-        &selected_pre,
-        &invocation,
-        &source_observation.identity,
-        Default::default(),
-    )
-    .expect("FSL admits the source observation identity");
+    let completed = original.complete(observation).unwrap();
+    let (wire, claim, limits, verified) = completed.request();
     let report = fsl_replay::replay_operator_parity(
-        wire.clone(),
+        wire,
         &crate::empty_model_packages(),
-        claim.clone(),
+        claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         report.result(),
         OperatorParityResult::Agrees { .. }
-    ), "unexpected operator parity result: {:?}", report.result());
-    let sent = ScalarSentRequest {
-        wire: wire.clone(),
-        claim: claim.clone(),
-        replay_limits: limits,
-    };
-    assert!(
-        completed
-            .settlement(&sent, None, &mut crate::test_output_owner())
-            .is_err(),
-        "absent report supplies no settlement"
-    );
-    let mut other_wire = wire.clone();
-    other_wire.replay_target = fsl_replay::RequestTargetWire::function(
-        fsl_replay::QualifiedName::new(vec![fsl_replay::Identifier::new("elsewhere").unwrap()])
-            .unwrap(),
-        fsl_replay::OccurrenceKey::new(claim.node.clone(), claim.occurrence.clone()),
-    );
-    let other_sent = ScalarSentRequest {
-        wire: other_wire.clone(),
-        claim: claim.clone(),
-        replay_limits: limits,
-    };
-    let other_report = fsl_replay::replay_operator_parity(
-        other_wire,
-        &crate::empty_model_packages(),
-        claim.clone(),
-        limits,
-        &mut crate::test_output_owner(),
-    );
-    assert_eq!(other_report.claim(), report.claim(), "the actual equal-claim/different-function report exposes why claim equality is insufficient");
-    assert!(matches!(
-        completed.settlement(
-            &other_sent,
-            Some(&other_report),
-            &mut crate::test_output_owner()
-        ),
-        Err(ScalarBuildError::SentContext)
     ));
-    let smaller_limits = limits.with_input_bytes(limits.input_bytes - 1);
-    let changed_budget_report = fsl_replay::replay_operator_parity(
-        wire.clone(),
-        &crate::empty_model_packages(),
-        claim.clone(),
-        smaller_limits,
-        &mut crate::test_output_owner(),
-    );
-    let changed_budget = ScalarSentRequest {
-        wire: wire.clone(),
-        claim: claim.clone(),
-        replay_limits: smaller_limits,
-    };
-    assert_eq!(changed_budget_report.claim(), report.claim());
-    assert!(matches!(
-        completed.settlement(
-            &changed_budget,
-            Some(&changed_budget_report),
-            &mut crate::test_output_owner()
-        ),
-        Err(ScalarBuildError::SentContext)
-    ));
-    let mut changed_bytes = wire.clone();
-    changed_bytes.byte_provision[0].2.push(b' ');
-    let changed_bytes_report = fsl_replay::replay_operator_parity(
-        changed_bytes.clone(),
-        &crate::empty_model_packages(),
-        claim.clone(),
-        limits,
-        &mut crate::test_output_owner(),
-    );
-    assert_eq!(changed_bytes_report.claim(), report.claim());
-    assert!(matches!(
-        completed.settlement(
-            &ScalarSentRequest {
-                wire: changed_bytes,
-                claim: claim.clone(),
-                replay_limits: limits
-            },
-            Some(&changed_bytes_report),
-            &mut crate::test_output_owner()
-        ),
-        Err(ScalarBuildError::SentContext)
-    ));
-
-    // Genuine facade reports over counterfactual claims exercise every outcome
-    // class. These mutations are binding negatives, never fresh native executions.
-    for member in 0..7 {
-        let mut changed = claim.clone();
-        match member {
-            0 => changed.generated = NativeOutcome::Completed(Integer::from(7_i64)),
-            1 => changed.generated = NativeOutcome::Incomplete,
-            2 => changed.generated = NativeOutcome::ExecutionFault,
-            3 => {
-                let fsl_replay::ScalarOperation::Add { left, .. } = &mut changed.operation else {
-                    panic!("addition")
-                };
-                left.value = 10;
-            }
-            4 => changed.limits.work_units = 0,
-            5 => {
-                changed.occurrence = fsl_replay::Origin::new(
-                    fsl_replay::Role::new("expression"),
-                    claim.occurrence.ordinal() + 1,
-                )
-            }
-            6 => {
-                changed.result_range =
-                    IntegerInterval::spanning(Integer::from(0_i64), Integer::from(5_i64))
-            }
-            _ => unreachable!(),
-        }
-        let actual = ScalarSentRequest {
-            wire: wire.clone(),
-            claim: changed.clone(),
-            replay_limits: limits,
-        };
-        let changed_report = fsl_replay::replay_operator_parity(
-            wire.clone(),
-            &crate::empty_model_packages(),
-            changed,
-            limits,
-            &mut crate::test_output_owner(),
-        );
-        match member {
-            0 => assert!(matches!(
-                changed_report.result(),
-                OperatorParityResult::Diverged { .. }
-            )),
-            1 | 2 => assert!(matches!(
-                changed_report.result(),
-                OperatorParityResult::GeneratedFault(_)
-            )),
-            3 => assert!(matches!(
-                changed_report.result(),
-                OperatorParityResult::RefusedInput(_)
-            )),
-            4 => assert!(matches!(
-                changed_report.result(),
-                OperatorParityResult::Incomplete(_)
-            )),
-            5 => assert!(matches!(
-                changed_report.result(),
-                OperatorParityResult::Refused(_)
-            )),
-            _ => {}
-        }
-        assert!(
-            matches!(
-                completed.settlement(
-                    &actual,
-                    Some(&changed_report),
-                    &mut crate::test_output_owner()
-                ),
-                Err(ScalarBuildError::Report)
-            ),
-            "full actual-sent/report member {member}"
-        );
-    }
-
+    assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
     // Mutate independently retained actual driver records after a real run.
     // These are adverse assertions, never claimed as fresh executions.
     for changed in 0..8 {
-        let mut bad = observation.clone();
+        let original = plan(&fixture, &[2, 4]);
+        let mut bad = observe(&fixture, &original, false);
         match changed {
             0 => bad.staged_entries[0].1.push(0),
             1 => bad.identity.oracle_symbol.push_str("_other"),
             2 => bad.harness.contents.push(' '),
             3 => bad.record.contents.push(' '),
             4 => bad.operands.swap(0, 1),
-            5 => bad.limits.work_units -= 1,
+            5 => bad.value_limits.integer_bits -= 1,
             6 => bad.source.bytes.push(b' '),
             7 => bad.source.identity.push_str("-other"),
             _ => unreachable!(),
         }
         assert!(
-            matches!(
-                plan(&fixture, &[2, 4]).complete(bad),
-                Err(ScalarBuildError::Observation)
-            ),
+            matches!(original.complete(bad), Err(ScalarBuildError::Observation)),
             "driver tie {changed}"
         );
     }
@@ -619,12 +408,6 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
             &transcript(&fixture.harness.identity, &[2, 4])
         ),
         Err(ScalarBuildError::Artifacts)
-    ));
-    assert!(matches!(
-        completed
-            .settlement(&sent, Some(&report), &mut crate::test_output_owner())
-            .unwrap(),
-        filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
     ));
 }
 

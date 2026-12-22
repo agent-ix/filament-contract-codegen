@@ -6,13 +6,13 @@ use serde::Serialize;
 
 use crate::kani::{
     identity::{
-        ObligationKind,
         refinement::{ProofSubject, RefinementClass, RefinementSummary},
+        ObligationKind,
     },
     output::{
         playback::{
-            CounterexamplePlayback, Playback, PlaybackRefusal, WitnessDecodeLimits,
-            parse_assertion_playback,
+            parse_assertion_playback, CounterexamplePlayback, Playback, PlaybackRefusal,
+            WitnessDecodeLimits,
         },
         report::{
             KaniCheckResult, KaniHarnessReport, KaniHarnessStatus, KaniMemberReport,
@@ -346,7 +346,7 @@ pub fn proof_strength(
 mod synthetic {
     use super::*;
     use crate::kani::output::playback::select_counterexample;
-    use crate::kani::test_support::{COVER_NO, COVER_OK, PASSED, report};
+    use crate::kani::test_support::{report, COVER_NO, COVER_OK, PASSED};
     use ix_trace_rs::trace;
 
     const COVER_PLAYBACK: &str = "Concrete playback unit test for `m::h`:\n```\n/// Test generated for harness `m::h` that checks contract for `c`\n///\n/// Check for `cover`: \"contract assumptions are jointly satisfiable\"\n\n#[test]\nfn kani_concrete_playback_h_1() {\n    let concrete_vals: Vec<Vec<u8>> = vec![vec![0, 0, 0, 0, 0, 0, 0, 0]];\n    kani::concrete_playback_run(concrete_vals, h);\n}\n```\n";
@@ -481,8 +481,8 @@ mod synthetic {
     /// even with every cover satisfied.
     #[trace("FR-017-AC-61", "TC-027")]
     #[test]
-    fn a_report_with_no_successful_check_is_inconclusive_not_verified_even_with_every_cover_satisfied()
-     {
+    fn a_report_with_no_successful_check_is_inconclusive_not_verified_even_with_every_cover_satisfied(
+    ) {
         let vacuous = report("Success", &[COVER_OK]);
         let result = classify_kani_run(true, Some(&vacuous), "", None).unwrap();
         assert_eq!(
@@ -988,13 +988,12 @@ mod real_capture {
             None,
         )
         .unwrap();
-        assert!(
-            run.checks
-                .iter()
-                .any(|check| check.class == KaniCheckClass::Unwind
-                    && check.status == KaniCheckStatus::Failure
-                    && check.location.line == Some(24))
-        );
+        assert!(run
+            .checks
+            .iter()
+            .any(|check| check.class == KaniCheckClass::Unwind
+                && check.status == KaniCheckStatus::Failure
+                && check.location.line == Some(24)));
     }
 
     /// A location Kani leaves unknown has no line; a line that is neither a number nor Kani's

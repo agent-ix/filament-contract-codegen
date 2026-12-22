@@ -4,10 +4,8 @@
 //! Adapted from the Contract Runtime agreement harness.
 //! A vector body is written once. [`agree2!`] evaluates the direct call with
 //! owning kernel/FSV APIs in scope and evaluates the generated
-//! oracle with the runtime in scope. Every evaluation is run under the same
-//! limits and then re-run with each admitted charge denied in turn. The two
-//! `Debug` renderings, which include every value, typed refusal, incomplete
-//! record, admitted charge and consumed counter, must be identical.
+//! oracle with the runtime in scope. Both are run under equivalent bounds and
+//! storage owners, and their semantic outcomes must be identical.
 //!
 //! This crate checks generated==direct owner execution only and claims no agreement with the FSL
 //! value authority (FR-014-AC-47); that comparison for the quantity vectors is
@@ -25,27 +23,20 @@
 
 use std::collections::BTreeMap;
 
-/// Direct runtime and generated oracle agree, including every charge and every
-/// single-charge denial.
+/// Direct runtime and generated oracle agree under equivalent request owners.
 macro_rules! agree2 {
     (
         limits: $limits:expr,
         setup: { $($setup:tt)* },
-        direct: |$m:ident| $direct:expr,
-        generated: |$g:ident| $generated:expr $(,)?
+        direct: |$b:ident, $s:ident| $direct:expr,
+        generated: |$gb:ident, $gs:ident| $generated:expr $(,)?
     ) => {{
         #[allow(unused_imports)]
         use self::support::rt_side::*;
         $($setup)*
         let limits = $limits;
-        let runtime = format!(
-            "{:?}",
-            (metered(limits, |$m: &mut Meter| $direct), denials(limits, |$m: &mut Meter| $direct))
-        );
-        let generated = format!(
-            "{:?}",
-            (metered(limits, |$g: &mut Meter| $generated), denials(limits, |$g: &mut Meter| $generated))
-        );
+        let runtime = with_owners(limits, |$b, $s| $direct);
+        let generated = with_owners(limits, |$gb, $gs| $generated);
         assert_eq!(generated, runtime, "generated oracle disagrees with direct runtime");
     }};
 }
@@ -53,7 +44,7 @@ macro_rules! agree2 {
 /// Helpers whose source is identical on both sides; only the types differ.
 macro_rules! shared_helpers {
     () => {
-        pub const UNLIMITED: ScalarLimits = ScalarLimits {
+        pub const UNLIMITED: ValueLimits = ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -62,14 +53,11 @@ macro_rules! shared_helpers {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         };
 
-        /// `ScalarLimitsV1` in field order.
-        pub fn limits(v: [u64; 10]) -> ScalarLimits {
-            ScalarLimits {
+        /// The eight semantic value-size bounds in `ValueLimits` field order.
+        pub fn limits(v: [u64; 8]) -> ValueLimits {
+            ValueLimits {
                 integer_bits: v[0],
                 decimal_digits: v[1],
                 scale_expansion: v[2],
@@ -78,20 +66,17 @@ macro_rules! shared_helpers {
                 normalized_scalars: v[5],
                 unit_edges: v[6],
                 value_occurrences: v[7],
-                work_units: v[8],
-                result_units: v[9],
-                projection_bytes: u64::MAX,
             }
         }
 
-        /// TC-187 `L(i,d,e,o,w,r)` from one array.
-        pub fn unit_tuple(v: [u64; 6]) -> ScalarLimits {
-            limits([v[0], v[1], 0, 0, 0, 0, v[2], v[3], v[4], v[5]])
+        /// TC-187 integer, decimal, scale, unit-edge and value-occurrence bounds.
+        pub fn unit_tuple(v: [u64; 5]) -> ValueLimits {
+            limits([v[0], v[1], v[2], 0, 0, 0, v[3], v[4]])
         }
 
-        /// TC-193 `I(i,o,w,r)`.
-        pub fn ieee_limits(i: u64, o: u64, w: u64, r: u64) -> ScalarLimits {
-            limits([i, 0, 0, 0, 0, 0, 0, o, w, r])
+        /// TC-193 integer-size and value-count bounds.
+        pub fn ieee_limits(i: u64, o: u64) -> ValueLimits {
+            limits([i, 0, 0, 0, 0, 0, 0, o])
         }
 
         pub fn int(value: i128) -> Integer {
@@ -143,92 +128,26 @@ macro_rules! shared_helpers {
         }
 
         pub fn text(text: &str, profile: TextProfile) -> Text {
+            let bounds = Bounds::new(UNLIMITED, Cancel::new());
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             admit_text(
                 &payload(text),
                 &text_type(0, 64, profile),
-                &mut Meter::new(UNLIMITED),
+                &bounds,
+                &storage,
             )
             .completed()
             .unwrap()
         }
 
-        /// An outcome with every admitted charge and every consumed counter.
-        pub fn metered<T>(
-            limits: ScalarLimits,
-            run: impl FnOnce(&mut Meter) -> T,
-        ) -> (T, Vec<ChargePoint>, Vec<u64>) {
-            let mut meter = Meter::new(limits);
-            let outcome = run(&mut meter);
-            let consumed = LimitKind::ALL
-                .iter()
-                .map(|kind| meter.consumed(*kind))
-                .collect();
-            (
-                outcome,
-                meter
-                    .admitted_charges()
-                    .iter()
-                    .map(|charge| charge.point)
-                    .collect(),
-                consumed,
-            )
-        }
-
-        /// One denied execution with its complete meter observation.
-        #[derive(Debug, Eq, PartialEq)]
-        pub struct DeniedRun<T> {
-            /// The charge point whose occurrence was denied.
-            pub point: ChargePoint,
-            /// The one-based denied occurrence at that point.
-            pub occurrence: u64,
-            /// The original returned value or stop.
-            pub outcome: T,
-            /// Every admitted charge point in execution order.
-            pub admitted_charges: Vec<ChargePoint>,
-            /// Consumed counters in `LimitKind::ALL` order, including every kind.
-            pub consumed: Vec<u64>,
-        }
-
-        /// Deny each admitted charge occurrence in turn, retaining the outcome,
-        /// admitted charge order and every consumed counter of each denied run.
-        pub fn denials<T>(
-            limits: ScalarLimits,
-            run: impl Fn(&mut Meter) -> T,
-        ) -> Vec<DeniedRun<T>> {
-            let mut meter = Meter::new(limits);
-            let _ = run(&mut meter);
-            let charges = meter
-                .admitted_charges()
-                .iter()
-                .map(|charge| charge.point)
-                .collect::<Vec<_>>();
-            let mut seen: Vec<ChargePoint> = Vec::new();
-            charges
-                .into_iter()
-                .map(|point| {
-                    seen.push(point);
-                    let occurrence = seen.iter().filter(|p| **p == point).count() as u64;
-                    let mut denied = Meter::new(limits).with_injected_denial(InjectedDenial {
-                        point,
-                        occurrence: to_occurrence(occurrence),
-                    });
-                    let outcome = run(&mut denied);
-                    DeniedRun {
-                        point,
-                        occurrence,
-                        outcome,
-                        admitted_charges: denied
-                            .admitted_charges()
-                            .iter()
-                            .map(|charge| charge.point)
-                            .collect(),
-                        consumed: LimitKind::ALL
-                            .iter()
-                            .map(|kind| denied.consumed(*kind))
-                            .collect(),
-                    }
-                })
-                .collect()
+        /// Evaluate one vector with explicit request owners.
+        pub fn with_owners<T>(
+            limits: ValueLimits,
+            run: impl FnOnce(&Bounds, &StorageBudget) -> T,
+        ) -> T {
+            let bounds = Bounds::new(limits, Cancel::new());
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            run(&bounds, &storage)
         }
 
         pub fn f32v(bits: u32) -> IeeeValue {
@@ -418,14 +337,6 @@ pub mod rt_side {
 
     pub use filament_semantic_value::enumeration::{compare_enum, EnumDeclaration, EnumValue};
     pub use filament_semantic_value::semantic_node::{InvalidSemanticGraph, SemanticGraphCause};
-
-    /// The runtime's `InjectedDenial::occurrence` is `NonZeroU64`
-    /// (`agent-ix/filament-contract-runtime#20`). Every caller in this crate
-    /// passes a literal or a derived count that is always at least one, so
-    /// this never panics.
-    pub fn to_occurrence(n: u64) -> std::num::NonZeroU64 {
-        std::num::NonZeroU64::new(n).unwrap()
-    }
 
     /// `evaluate_integer_arithmetic`'s bound is `Option<&IntegerInterval>`, the same two states
     /// `IntegerDomain` already carried before the runtime dropped the wrapper

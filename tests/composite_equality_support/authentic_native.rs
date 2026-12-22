@@ -42,26 +42,83 @@ pub fn source(case: &str) -> String {
         return WIDE_SOURCE.to_owned();
     }
     let (declarations, left, right, target) = match case {
-        "record" => ("record Point { x: Integer; y: Integer; }\nrecord OtherPoint { x: Integer; y: Integer; }\n", "Point", "Point", None),
-        "tuple" => ("tuple Pair(Int[-100, 100], Text[0, 16; nfc]);\n", "Pair", "Pair", None),
+        "record" => (
+            "record Point { x: Integer; y: Integer; }\nrecord OtherPoint { x: Integer; y: Integer; }\n",
+            "Point",
+            "Point",
+            None,
+        ),
+        "tuple" => (
+            "tuple Pair(Int[-100, 100], Text[0, 16; nfc]);\n",
+            "Pair",
+            "Pair",
+            None,
+        ),
         "option" => ("", "Option<Int[-100, 100]>", "Option<Int[-100, 100]>", None),
-        "collection" => ("", "Sequence<Int[-100, 100]>[0, 8]", "Sequence<Int[-100, 100]>[0, 8]", None),
-        "recursive" => ("record SelfRecord { next: SelfRecord?; }\n", "SelfRecord", "SelfRecord", None),
-        "nested" => ("record Point { x: Integer; y: Integer; }\nrecord PairOfPoints { a: Point; b: Point; }\n", "PairOfPoints", "PairOfPoints", None),
+        "collection" => (
+            "",
+            "Sequence<Int[-100, 100]>[0, 8]",
+            "Sequence<Int[-100, 100]>[0, 8]",
+            None,
+        ),
+        "recursive" => (
+            "record SelfRecord { next: SelfRecord?; }\n",
+            "SelfRecord",
+            "SelfRecord",
+            None,
+        ),
+        "nested" => (
+            "record Point { x: Integer; y: Integer; }\nrecord PairOfPoints { a: Point; b: Point; }\n",
+            "PairOfPoints",
+            "PairOfPoints",
+            None,
+        ),
         "text" => ("", "Text[0, 16; nfc]", "Text[0, 16; nfc]", None),
-        "enum" => ("ordered enum Phase { OPEN, SHUT }\n", "Phase", "Phase", None),
+        "enum" => (
+            "ordered enum Phase { OPEN, SHUT }\n",
+            "Phase",
+            "Phase",
+            None,
+        ),
         "conv" => ("", "Int[-100, 100]", "Integer", Some("Integer")),
-        "conv_charge" => ("", "Int[-100, 100]", "Decimal[-100, 100; 0, 0; nearest-even]", Some("Decimal[-100, 100; 0, 0; nearest-even]")),
-        "conv_rat_rat" => ("", "Rational[-10, 10; 1, 1]", "Rational[-100, 100; 1, 5]", Some("Rational[-100, 100; 1, 5]")),
+        "conv_charge" => (
+            "",
+            "Int[-100, 100]",
+            "Decimal[-100, 100; 0, 0; nearest-even]",
+            Some("Decimal[-100, 100; 0, 0; nearest-even]"),
+        ),
+        "conv_rat_rat" => (
+            "",
+            "Rational[-10, 10; 1, 1]",
+            "Rational[-100, 100; 1, 5]",
+            Some("Rational[-100, 100; 1, 5]"),
+        ),
         "conv_rat_int" => ("", "Rational[-50, 50; 1, 1]", "Integer", Some("Integer")),
-        "conv_dec_rat" => ("", "Decimal[-100, 100; 0, 0; nearest-even]", "Rational[-100, 100; 1, 5]", Some("Rational[-100, 100; 1, 5]")),
-        "conv_dec_dec" => ("", "Decimal[-100, 100; 0, 0; nearest-even]", "Decimal[-1000, 1000; 0, 2; nearest-even]", Some("Decimal[-1000, 1000; 0, 2; nearest-even]")),
-        "conv_dec_int" => ("", "Decimal[-100, 100; 0, 0; nearest-even]", "Integer", Some("Integer")),
+        "conv_dec_rat" => (
+            "",
+            "Decimal[-100, 100; 0, 0; nearest-even]",
+            "Rational[-100, 100; 1, 5]",
+            Some("Rational[-100, 100; 1, 5]"),
+        ),
+        "conv_dec_dec" => (
+            "",
+            "Decimal[-100, 100; 0, 0; nearest-even]",
+            "Decimal[-1000, 1000; 0, 2; nearest-even]",
+            Some("Decimal[-1000, 1000; 0, 2; nearest-even]"),
+        ),
+        "conv_dec_int" => (
+            "",
+            "Decimal[-100, 100; 0, 0; nearest-even]",
+            "Integer",
+            Some("Integer"),
+        ),
         other => panic!("unknown agreement source case {other}"),
     };
     let left_expression =
         target.map_or_else(|| "a".to_owned(), |target| format!("convert<{target}>(a)"));
-    format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {left},b: {right}): Boolean pure {{ {left_expression} = b }}\n")
+    format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {left},b: {right}): Boolean pure {{ {left_expression} = b }}\n"
+    )
 }
 
 pub fn compile(case: &str) -> EmittedUnit<AdmittedContext> {
@@ -73,17 +130,40 @@ pub fn compile(case: &str) -> EmittedUnit<AdmittedContext> {
 }
 
 pub fn compile_source(source: &str) -> EmittedUnit<AdmittedContext> {
-    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", "composite-agreement.native"),
-            package_name: "composite-agreement".to_owned(),
-            path: "composite-agreement.native",
-            bytes: source.as_bytes(),
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
         },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+        filament_exact::Cancel::new(),
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+            "storage.builder_bytes",
+        ),
+    );
+    fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "composite-agreement.native"),
+                package_name: "composite-agreement".to_owned(),
+                path: "composite-agreement.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("the original agreement source must admit before any key is used")
 }

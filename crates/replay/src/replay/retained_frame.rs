@@ -1,7 +1,7 @@
 //! Admission of an independently selected retained frame request/envelope pair.
 
-use filament_exact::{Cancel, CancelCause, ScalarLimits};
-use fsl_foundation::{SettingLimits, SettingName};
+use filament_exact::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
+use fsl_foundation::{Setting, SettingLimits};
 use fsl_model_intake::ModelPackageInput;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
@@ -12,7 +12,7 @@ use fsl_replay::{
 use fsl_replay_base::{
     bounds::ReplayLimits,
     identity::{DeclaredDomain, ProfileSelection},
-    limits::{spine_limits::is_replay_wire_stage_setting, AccountingLimits},
+    limits::spine_limits::is_replay_wire_stage_setting,
     result::ReplaySource,
     target::ReplayTarget,
     witness::{
@@ -35,7 +35,7 @@ pub enum RetainedFrameMember {
     Frame,
     PayloadOccurrence,
     Profiles,
-    Accounting,
+    ValueLimits,
     Domains,
     Backend,
     TracePosition,
@@ -142,9 +142,11 @@ pub fn prepare_retained_frame(
     cancel: &Cancel,
 ) -> Result<RetainedFrameReplayRequest, RetainedFrameReplayError> {
     poll(cancel)?;
+    let bounds = Bounds::new(caller.value, cancel.clone());
+    let storage = StorageBudget::new(StorageClass::Workspace, caller.replay.input_bytes);
     let prepared = prepare_frame_replay_selection(&request, caller, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Preparation(Box::new(refusal)))?;
-    let envelope = WitnessEnvelope::reconstruct(packet, caller.replay)
+    let envelope = WitnessEnvelope::reconstruct(packet, caller.replay, &bounds, &storage)
         .map_err(RetainedFrameReplayError::Envelope)?;
     compare_pair(prepared.request(), &envelope, prepared.site(), cancel)?;
     admit_budgets(prepared.request(), caller, cancel)?;
@@ -173,7 +175,7 @@ pub fn replay_retained_frame(
     poll(cancel)?;
     #[cfg(test)]
     tests::record_dispatch();
-    fsl_replay::replay_frame(request, &models, &envelope, limits)
+    fsl_replay::replay_frame(request, &models, &envelope, limits, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Native(Box::new(refusal)))
 }
 
@@ -193,7 +195,7 @@ fn same(admitted: bool, member: RetainedFrameMember) -> Result<(), RetainedFrame
         .ok_or(RetainedFrameReplayError::Collision(member))
 }
 
-/// Compare literal retained members before any accounting replacement/default.
+/// Compare literal retained members before any named-limit admission/default.
 #[implements("FR-024-AC-81")]
 fn compare_pair(
     request: &ReplayRequestWire,
@@ -266,7 +268,7 @@ fn compare_metadata(
             .profile_selections
             .as_deref()
             .ok_or_else(|| missing(M::Profiles))?,
-        packet.run_limits.ok_or_else(|| missing(M::Accounting))?,
+        packet.run_limits.ok_or_else(|| missing(M::ValueLimits))?,
         packet
             .declared_domains
             .as_deref()
@@ -284,7 +286,7 @@ fn compare_metadata(
 fn compare_metadata_values(
     request: &ReplayRequestWire,
     profiles: &[ProfileSelection],
-    accounting: ScalarLimits,
+    value_limits: ValueLimits,
     domains: &[DeclaredDomain],
     backend: &str,
     source: &EnvelopeSource,
@@ -292,7 +294,7 @@ fn compare_metadata_values(
 ) -> Result<(), RetainedFrameReplayError> {
     use RetainedFrameMember as M;
     poll(cancel)?;
-    same(accounting == request.accounting_limits, M::Accounting)?;
+    same(value_limits == request.value_limits, M::ValueLimits)?;
     same(backend == request.backend, M::Backend)?;
     same_rows(
         &request.profile_selections,
@@ -301,7 +303,7 @@ fn compare_metadata_values(
         cancel,
     )?;
     same_rows(&request.declared_domains, Some(domains), M::Domains, cancel)?;
-    match (&request.source, source) {
+    match (request.source.as_ref(), source) {
         (ReplaySource::Witness(left), EnvelopeSource::Witness(right)) => {
             same(left.transcript() == right.transcript(), M::Source)?;
         }
@@ -329,7 +331,7 @@ fn same_rows<T: PartialEq>(
     Ok(())
 }
 
-/// Admit requested and defaulted frame settings and raw/effective accounting without mutation.
+/// Admit requested frame settings and value-size limits without mutation.
 #[implements("FR-024-AC-83")]
 fn admit_budgets(
     request: &ReplayRequestWire,
@@ -337,34 +339,21 @@ fn admit_budgets(
     cancel: &Cancel,
 ) -> Result<(), RetainedFrameReplayError> {
     let stage_grants = caller.bounds();
-    let accounting_grants = caller.accounting.bounds();
     for (name, requested) in &request.stage_limits {
         poll(cancel)?;
-        let setting = SettingName::from_name(name)
+        let setting = Setting::from_name(name)
+            .filter(|setting| is_replay_wire_stage_setting(*setting))
             .ok_or_else(|| RetainedFrameReplayError::Setting(name.clone()))?;
-        let granted = match setting {
-            SettingName::Stage(stage) => stage_grants
-                .iter()
-                .find_map(|(key, value)| (*key == stage).then_some(*value)),
-            SettingName::Accounting(accounting) => accounting_grants
-                .iter()
-                .find_map(|(key, value)| (*key == accounting).then_some(*value)),
-        }
-        .ok_or_else(|| RetainedFrameReplayError::Setting(name.clone()))?;
+        let granted = stage_grants
+            .iter()
+            .find_map(|(key, value)| (*key == setting).then_some(*value))
+            .ok_or_else(|| RetainedFrameReplayError::Setting(name.clone()))?;
         budget(name, *requested, granted)?;
     }
-    for limits in [
-        request.accounting_limits,
-        request.effective_accounting_limits(),
-    ] {
-        for (setting, requested) in AccountingLimits(limits).bounds() {
-            poll(cancel)?;
-            let granted = accounting_grants
-                .iter()
-                .find_map(|(key, value)| (*key == setting).then_some(*value))
-                .ok_or_else(|| RetainedFrameReplayError::Setting(setting.name().to_owned()))?;
-            budget(setting.name(), requested, granted)?;
-        }
+    if request.value_limits != caller.value {
+        return Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::ValueLimits,
+        ));
     }
     // Native frame execution recompiles with the spine limits and admits observations with
     // the observation limits. Its reader ceiling comes directly from the caller.

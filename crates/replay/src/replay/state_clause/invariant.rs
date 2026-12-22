@@ -61,8 +61,12 @@ pub enum StateClauseHarness<'a> {
 }
 
 /// Everything one invariant replay needs beyond the proved unit.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct InvariantReplayInputs<'a> {
+    /// The one owner governing checked clause reads during replay construction.
+    pub bounds: &'a filament_exact::Bounds,
+    /// The storage owner paired with `bounds` for checked clause reads.
+    pub storage: &'a filament_exact::StorageBudget,
     /// The proving run's lock.
     pub run: ReplayInputs,
     /// The domain package documents the unit's `model` declarations select.
@@ -233,11 +237,15 @@ fn ensure_declaring_object(
     clause_node: &CheckedNodeId,
     object_node: &CheckedNodeId,
     object_type: &str,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<String>, StateClauseReplayError> {
     let mismatch = || StateClauseReplayError::HarnessMismatch {
         member: StateClauseHarnessMember::Object,
     };
-    let condition = read_clause(clause_node, graph).ok_or_else(mismatch)?;
+    let condition = read_clause(clause_node, graph, bounds, storage)
+        .map_err(StateClauseReplayError::Stopped)?
+        .ok_or_else(mismatch)?;
     if condition.inputs.iter().any(|input| {
         input
             .declaring_node_id
@@ -352,6 +360,8 @@ impl StateClauseReplay {
         inputs: InvariantReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {
         let InvariantReplayInputs {
+            bounds,
+            storage,
             run,
             packages,
             package,
@@ -370,8 +380,17 @@ impl StateClauseReplay {
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
         let model_packages = crate::replay::intake::package_input(
             packages.iter().map(|package| package.bytes.as_slice()),
+            &run.bounds,
+            &run.storage,
         )
-        .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
+        .map_err(|failure| match failure {
+            fsl_semantics::model::intake::ReadFailure::Refused(cause) => {
+                StateClauseReplayError::ModelIntake(Box::new(cause))
+            }
+            fsl_semantics::model::intake::ReadFailure::Stopped(stop) => {
+                StateClauseReplayError::Stopped(stop)
+            }
+        })?;
         let located = crate::call_site_context()
             .call_site::<fsl_package::UseEmissionBudget, _>(
                 run.source.source_identity(),
@@ -380,10 +399,13 @@ impl StateClauseReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                &model_packages,
-                &dependencies,
-                &clocks,
+                super::CallSiteInputs {
+                    packages: &model_packages,
+                    dependencies: &dependencies,
+                    clocks: &clocks,
+                },
                 &clause,
+                &super::request_exec(&run.bounds, &run.storage),
             )
             .map_err(StateClauseReplayError::CallSite)?;
         let raw_package = ReplayPackage::read(&located.package, u64::MAX)
@@ -391,7 +413,7 @@ impl StateClauseReplay {
         let site = located.site;
         if package
             .structural_key(clause_node)
-            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
+            .and_then(|id| fsl_package::wire_id::structural_key(id, &run.bounds, &run.storage).ok())
             .as_ref()
             != Some(&site.node)
         {
@@ -399,7 +421,14 @@ impl StateClauseReplay {
         }
 
         let graph = ClauseGraphView::new(package);
-        let read = ensure_declaring_object(&graph, clause_node, object_node, &object.object_type)?;
+        let read = ensure_declaring_object(
+            &graph,
+            clause_node,
+            object_node,
+            &object.object_type,
+            bounds,
+            storage,
+        )?;
         let fields = state_fields(&graph, object_node, &requested)?;
         let drawn = bind(&fields, &playback, Side::Playback)?;
         let values = complete_snapshot(&graph, object_node, &drawn, &read, &unread_values)?;
@@ -447,20 +476,22 @@ impl StateClauseReplay {
             witness: None,
         };
         let documents = request_documents(&packages, &snapshot.bytes)?;
-        let wire = run.wire(
-            raw_package,
-            RequestTargetWire::state_clause(selected.clone()),
-            ReplaySource::Witness(witness.clone()),
-            obligation_identity.clone(),
-            &documents,
-        );
+        let wire = run
+            .wire(
+                raw_package,
+                RequestTargetWire::state_clause(selected.clone()),
+                ReplaySource::Witness(witness.clone()),
+                obligation_identity.clone(),
+                &documents,
+            )
+            .map_err(StateClauseReplayError::Stopped)?;
         let packet = WitnessPacket {
             obligation_identity: Some(obligation_identity),
             occurrence_key: Some(site.occurrence),
             clause_node: Some(site.node),
             replay_target: ReplayTargetMembers::state_clause(selected),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(run.accounting_limits),
+            run_limits: Some(*run.bounds.limits()),
             declared_domains: Some(Vec::new()),
             backend: Some(wire.backend.clone()),
             trace_position: Some(None),
@@ -471,6 +502,8 @@ impl StateClauseReplay {
             wire,
             model_packages,
             packet,
+            bounds: std::sync::Arc::clone(&run.bounds),
+            storage: std::sync::Arc::clone(&run.storage),
             replay_limits: run.replay_limits,
         })
     }

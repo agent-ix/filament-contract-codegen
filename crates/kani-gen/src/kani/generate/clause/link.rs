@@ -6,25 +6,25 @@ use filament_codegen_rule_function::{
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
-    CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource,
+    CheckedNativeTraversalBudget, CheckedNodeId, CheckedPackageV2, NativeJoinLocus,
+    NativeJoinLocusSource,
 };
-use filament_exact::Cancel;
+use filament_exact::{Bounds, StorageBudget};
 use ix_trace_rs::implements;
 
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::union::{self, NominalUnion};
 use super::{
-    binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
-    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
-    TuplePosition, TupleShape, UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
+    Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause, MachineScalar,
+    ResultPostcondition, ScalarObligationArgument, StateRead, Statement, TuplePosition, TupleShape,
+    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField, binding, expression,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
-        check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
-        RuleFunctionLink,
+        RuleFunctionLink, check_declaring_object, check_receiver_object, crate_path, fits_width,
+        link_error,
     },
     identity::{InvariantPreservationInput, ObligationKind},
 };
@@ -89,19 +89,19 @@ impl LoweredV2Clause {
         tuple_shapes: &[(CheckedNodeId, TupleShape)],
         claim: &V2ClauseObligationClaim,
         link: Option<RuleFunctionLink<'_>>,
-        budget: &mut NativeJoinBudget,
-        cancel: &Cancel,
-    ) -> Result<(), UnsupportedObligation> {
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(), super::ClauseLoweringError> {
         if self.kind != ObligationKind::Postcondition {
             return Ok(());
         }
-        let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
-        let signature = self.result_postcondition.as_ref().ok_or_else(|| {
-            refuse(
-                ResolveCode::InvalidFunction,
-                &super::super::outcome::node_label(&self.node_id).to_string(),
-            )
-        })?;
+        let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
+        let node_label = super::super::outcome::node_label(&self.node_id, bounds, storage)
+            .map_err(super::ClauseLoweringError::Stopped)?;
+        let signature = self
+            .result_postcondition
+            .as_ref()
+            .ok_or_else(|| refuse(ResolveCode::InvalidFunction, &node_label))?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, &signature.operation))?;
         self.linked = Some(LinkedClause::bind(
             package,
@@ -109,12 +109,20 @@ impl LoweredV2Clause {
             signature,
             (&self.argument_groups, self.result_union.as_ref()),
             budget,
+            bounds,
+            storage,
             |facts| {
-                link.resolve_for_occurrence(package, &claim.record.occurrence, facts)
-                    .map(|function| ResolvedPreservationFunction {
-                        function,
-                        error_type: None,
-                    })
+                link.resolve_for_occurrence(
+                    package,
+                    &claim.record.occurrence,
+                    facts,
+                    bounds,
+                    storage,
+                )
+                .map(|function| ResolvedPreservationFunction {
+                    function,
+                    error_type: None,
+                })
             },
         )?);
         Ok(())
@@ -131,13 +139,16 @@ impl LinkedClause {
             Option<&V2ClauseArgumentGroup>,
         ),
         budget: &mut Budget<'_>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
         resolve: impl FnOnce(&RangeFacts) -> Result<ResolvedPreservationFunction, ResolveError>,
     ) -> Result<Self, UnsupportedObligation> {
         let invariant_refused = |reason| UnsupportedObligation::TypeInvariant {
             operation: signature.operation.clone(),
             reason,
         };
-        let invariant_facts = InvariantFacts::read(package, budget).map_err(invariant_refused)?;
+        let invariant_facts =
+            InvariantFacts::read(package, budget, bounds, storage).map_err(invariant_refused)?;
         let model_fields = package
             .model_object_fields(&signature.context)
             .map_err(|_| refuse(ResolveCode::InvalidReceiver, &signature.operation))?;
@@ -196,8 +207,10 @@ impl LinkedClause {
             }
         };
         let resolved = &selection.function;
-        check_declaring_object(package, &signature.declaring, resolved).map_err(wrap)?;
-        check_receiver_object(package, &signature.context, resolved).map_err(wrap)?;
+        check_declaring_object(package, &signature.declaring, resolved, bounds, storage)
+            .map_err(wrap)?;
+        check_receiver_object(package, &signature.context, resolved, bounds, storage)
+            .map_err(wrap)?;
         if resolved.model_operation != signature.operation {
             return Err(refuse(
                 ResolveCode::WrongSelection,
@@ -292,7 +305,7 @@ impl LinkedClause {
                         return Err(refuse(
                             ResolveCode::UnsupportedParameterAbi,
                             &parameter.name,
-                        ))
+                        ));
                     }
                 };
                 let aggregate = match &parameter.scalar {
@@ -661,14 +674,11 @@ impl LinkedClause {
 impl LoweredV2Clause {
     pub(super) fn linked(&self) -> Result<&LinkedClause, UnsupportedObligation> {
         if let Some(refusal) = &self.link_refusal {
-            return Err(refusal.clone());
+            return Err(refusal.refusal());
         }
-        self.linked.as_ref().ok_or_else(|| {
-            refuse(
-                ResolveCode::MissingBinding,
-                &super::super::outcome::node_label(&self.node_id).to_string(),
-            )
-        })
+        self.linked
+            .as_ref()
+            .ok_or_else(|| refuse(ResolveCode::MissingBinding, &self.node_label))
     }
 }
 
@@ -1349,12 +1359,11 @@ fn tuple_shape_rust_types(
         source: NativeJoinLocusSource::Package,
         form: "kani_link_tuple_shape_abi",
     };
-    let work = (rust_type.len() as u128).saturating_add(shape.positions.len() as u128);
-    invariant::work(budget, locus, work)?;
+    invariant::poll_cancellation(budget)?;
     let max_types = rust_type.len().saturating_add(1) / 2;
     let bytes = max_types.saturating_mul(std::mem::size_of::<&str>());
-    invariant::reserve(budget, locus, bytes)?;
-    invariant::own(budget, locus, bytes)?;
+    invariant::admit(budget, bytes)?;
+    invariant::admit(budget, bytes)?;
     let Some(types) = tuple_types(rust_type) else {
         return Ok(None);
     };
@@ -1387,8 +1396,8 @@ fn tuple_shape_rust_types(
         std::mem::size_of::<String>().saturating_mul(types.len()),
         |bytes, ty| bytes.saturating_add(ty.len()),
     );
-    invariant::reserve(budget, locus, retained_bytes)?;
-    invariant::own(budget, locus, retained_bytes)?;
+    invariant::admit(budget, retained_bytes)?;
+    invariant::admit(budget, retained_bytes)?;
     Ok(Some(types.into_iter().map(str::to_owned).collect()))
 }
 
@@ -1410,17 +1419,6 @@ fn tuple_argument(name: &str, types: &[String]) -> String {
         format!("({components},)")
     } else {
         format!("({components})")
-    }
-}
-
-impl LinkedClause {
-    pub(super) fn tuple_field_render_work(&self) -> u128 {
-        self.fields
-            .iter()
-            .filter_map(|field| field.tuple.as_ref())
-            .fold(0u128, |work, shape| {
-                work.saturating_add(shape.positions.len() as u128)
-            })
     }
 }
 
@@ -1469,14 +1467,14 @@ fn invariant_fields<'a>(
         form: "kani_invariant_field_bindings",
     };
     let bytes = fields.len() * std::mem::size_of::<InvariantField<'_>>();
-    invariant::own(budget, locus, bytes)?;
-    invariant::reserve(budget, locus, bytes)?;
+    invariant::admit(budget, bytes)?;
+    invariant::admit(budget, bytes)?;
     let mut linked = Vec::new();
     linked
         .try_reserve_exact(fields.len())
         .map_err(|_| TypeInvariantRefusal::Allocation { bytes })?;
     for field in fields {
-        invariant::own(budget, locus, value.len() + 1 + field.rust.len())?;
+        invariant::admit(budget, value.len() + 1 + field.rust.len())?;
         linked.push(InvariantField {
             declaring: &field.declaring,
             model_name: &field.model,
@@ -1568,12 +1566,7 @@ fn aggregate_fields(
         };
         let mut selected = None;
         for field in &rust.fields {
-            budget
-                .charge(filament_contract_model::CheckedTraversalCharge::Work {
-                    units: 1 + name.len() as u128 + field.rust_name.len() as u128,
-                    locus,
-                })
-                .map_err(invariant::budget_refusal)?;
+            invariant::poll_cancellation(budget)?;
             if field.rust_name == name {
                 selected = Some(field);
                 break;
@@ -1617,15 +1610,16 @@ fn aggregate_fields(
 }
 
 fn field_read_refusal<T>(
-    error: CheckedModelFieldReadError<filament_contract_model::CheckedTraversalBudgetError>,
+    error: CheckedModelFieldReadError<filament_exact::Stop>,
 ) -> Result<Option<T>, TypeInvariantRefusal> {
     match error {
         CheckedModelFieldReadError::Budget(source) => Err(invariant::budget_refusal(source)),
         CheckedModelFieldReadError::Compare(source) => Err(invariant::comparison_refusal(source)),
-        CheckedModelFieldReadError::Allocation { requested } => {
-            Err(TypeInvariantRefusal::Allocation { bytes: requested })
-        }
         CheckedModelFieldReadError::Object(_) | CheckedModelFieldReadError::Record(_) => Ok(None),
+        CheckedModelFieldReadError::AmbiguousObjectField(_)
+        | CheckedModelFieldReadError::AmbiguousRecordField(_)
+        | CheckedModelFieldReadError::MissingDeclaringNode { .. }
+        | CheckedModelFieldReadError::AmbiguousDeclaringNode { .. } => Ok(None),
     }
 }
 

@@ -75,7 +75,7 @@ fn composite_equality_body(
         }
     };
     Ok(format!(
-        "let (Value::Composite(left), Value::Composite(right)) = (left, right) else {{ return Outcome::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedOperandKindUnsupported }}); }}; if left.declaration() != {declaration_key} || right.declaration() != {declaration_key} {{ return Outcome::Completed({}); }} let left_slots = left.slots(); let right_slots = right.slots(); if left_slots.len() != {} || right_slots.len() != {} {{ return Outcome::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch }}); }} Outcome::Completed({verdict})",
+        "let (Value::Composite(left), Value::Composite(right)) = (left, right) else {{ return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedOperandKindUnsupported }}))); }}; if left.declaration() != {declaration_key} || right.declaration() != {declaration_key} {{ return Outcome::Completed({}); }} let left_slots = left.slots(); let right_slots = right.slots(); if left_slots.len() != {} || right_slots.len() != {} {{ return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch }}))); }} Outcome::Completed({verdict})",
         matches!(operator, EqualityOperatorKind::NotEqual),
         fields.len(),
         fields.len(),
@@ -172,15 +172,15 @@ use application_support::{
 #[cfg_attr(kani, allow(unused_imports))]
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_eval::{self as eval, Body, BodyFactory, ChildRequest, FamilyOutcome, Resume, Transition};
-use filament_exact::{self as exact, Meter, Outcome, Refusal, Value};
+use filament_exact::{self as exact, Outcome, Refusal, Value};
 use filament_semantic_value::{self as sv, object_closure::ObjectClosure};
 
 fn evaluated(outcome: Outcome<Value>, location: &sv::location::ExpressionLocation) -> eval::Evaluation {
     let location = match &outcome {
         Outcome::Completed(_) => None,
-        Outcome::Undefined(_) | Outcome::Refused(_) | Outcome::Incomplete(_) => Some(location.clone()),
+        Outcome::Stopped(_) => Some(location.clone()),
     };
-    eval::Evaluation { outcome: FamilyOutcome::Evaluated(outcome), location, losses: Vec::new(), frame_depth: 0, peak_live_occurrences: 0 }
+    eval::Evaluation { outcome: FamilyOutcome::Evaluated(outcome), location, losses: Vec::new(), stop: None, peak_live_occurrences: 0 }
 }
 #[cfg(any(kani, test))]
 fn rebuilt<T, E>(result: Result<T, E>) -> T {
@@ -210,13 +210,11 @@ struct DeclarationDescriptor {
     node: exact::NodeKey,
     shape: ShapeDescriptor,
 }
-#[derive(Clone)]
 struct PreparedFunction {
-    environment: Result<sv::declaration::TypeEnvironment, sv::declaration::EnvironmentFailure>,
+    environment: sv::declaration::Admission<sv::declaration::TypeEnvironment>,
     parameters: Vec<exact::ValueType>,
     result: exact::ValueType,
     location: sv::location::ExpressionLocation,
-    cancel: exact::Cancel,
 }
 impl PreparedFunction {
     #[cfg(not(kani))]
@@ -229,11 +227,21 @@ impl PreparedFunction {
     ) -> Result<Self, CheckedFunctionError> {
         use fsl_replay_engine::application::{NominalDeclarationForm as Form, NominalDeclarationMember as Member};
         use sv::declaration::TypeEnvironment;
-        let owner = checked_function_declarations(declaring_package, acquired, selection)?;
+        let owner = checked_function_declarations(
+            declaring_package,
+            acquired,
+            selection,
+            &resources.bounds,
+            &resources.storage,
+        )?;
         #[allow(unused_mut)]
-        let mut declarations = checked_composite_declarations(&owner)?;
-        let environment = TypeEnvironment::bounded_with_cancel(
-                declarations, [], resources.environment_limits, &resources.cancel)
+        let mut declarations = checked_composite_declarations(
+            &owner,
+            &resources.bounds,
+            &resources.storage,
+        )?;
+        let environment = TypeEnvironment::bounded(
+                declarations, [], resources.environment_limits, &resources.bounds, &resources.storage)
         .and_then(|mut environment| {
             for view in &owner {
                 if view.form() == Form::Union {
@@ -241,14 +249,14 @@ impl PreparedFunction {
                         Member::UnionMember { member, .. } => Some(member.clone()),
                         Member::RecordField { .. } | Member::TuplePosition { .. } => None,
                     }).collect();
-                    environment.seal_union_verified(view.key().clone(), view.node().clone(), bindings)?;
+                    environment.seal_union_verified(view.key().clone(), view.node().clone(), bindings, &resources.bounds, &resources.storage)?;
                 }
             }
             Ok(environment)
         });
         Ok(Self {
             environment, parameters: selection.signature().parameters().to_vec(),
-            result: selection.signature().result().clone(), location, cancel: resources.cancel.clone(),
+            result: selection.signature().result().clone(), location,
         })
     }
     /// Rebuild the prepared function from host-emitted literal descriptors through the
@@ -260,7 +268,8 @@ impl PreparedFunction {
         result: exact::ValueType,
         location: sv::location::ExpressionLocation,
         limits: sv::declaration::TypeEnvironmentLimits,
-        cancel: exact::Cancel,
+        bounds: &exact::Bounds,
+        storage: &exact::StorageBudget,
     ) -> Self {
         use sv::declaration::{CompositeDeclaration, CompositeShape, FieldDeclaration, UnionMemberDeclaration};
         let composites = declarations.iter().map(|declaration| {
@@ -275,50 +284,71 @@ impl PreparedFunction {
             };
             CompositeDeclaration::new(declaration.key.clone(), declaration.name, shape)
         }).collect::<Vec<_>>();
-        let environment = sv::declaration::TypeEnvironment::bounded_with_cancel(composites, [], limits, &cancel)
+        let environment = sv::declaration::TypeEnvironment::bounded(composites, [], limits, bounds, storage)
         .and_then(|mut environment| {
             for declaration in &declarations {
                 if let ShapeDescriptor::Union(members) = &declaration.shape {
                     let bindings = members.iter().map(|(identifier, binding, _)| {
                         rebuilt(exact::UnionMember::from_admitted(binding.clone(), *identifier))
                     }).collect();
-                    environment.seal_union_verified(declaration.key.clone(), declaration.node.clone(), bindings)?;
+                    environment.seal_union_verified(declaration.key.clone(), declaration.node.clone(), bindings, bounds, storage)?;
                 }
             }
             Ok(environment)
         });
-        Self { environment, parameters, result, location, cancel }
+        Self { environment, parameters, result, location }
     }
     fn ready(&self) -> Result<Option<eval::Evaluation>, eval::BodyFailure> {
         match &self.environment {
             Ok(_) => Ok(None),
-            Err(sv::declaration::EnvironmentFailure::Refused(invalid)) => {
+            Err(sv::declaration::EnvironmentError::Failure(sv::declaration::EnvironmentFailure::Refused(invalid))) => {
                 let evaluation = eval::Evaluation {
-                    outcome: FamilyOutcome::Evaluated(Outcome::Refused(Refusal::CheckedInvariant {
+                    outcome: FamilyOutcome::Evaluated(Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {
                         cause: exact::CheckedInvariantCause::GeneratedEnvironmentRejected,
-                    })),
+                    })))),
                     location: Some(sv::location::ExpressionLocation::root(sv::location::ExpressionOwner::TypeDeclaration { name: invalid.declaration.clone() })),
                     losses: Vec::new(),
-                    frame_depth: 0,
+                    stop: None,
                     peak_live_occurrences: 0,
                 };
                 Ok(Some(evaluation))
             }
-            Err(failure) => Err(self.failure(failure.clone())),
+            Err(sv::declaration::EnvironmentError::Failure(failure)) => {
+                Err(eval::BodyFailure::FsvEnvironment { failure: failure.clone() })
+            }
+            Err(sv::declaration::EnvironmentError::Stopped(stop)) => {
+                let stop = eval::settle(stop.clone())?;
+                Ok(Some(evaluated(Outcome::Stopped(stop), &self.location)))
+            }
         }
     }
-    fn failure(&self, failure: sv::declaration::EnvironmentFailure) -> eval::BodyFailure {
-        eval::BodyFailure::fsv_environment(failure, Some(&self.cancel))
+    /// The body failure of an environment that is unavailable after `ready` has run.
+    fn unavailable(error: &sv::declaration::EnvironmentError) -> eval::BodyFailure {
+        match error {
+            sv::declaration::EnvironmentError::Failure(failure) => {
+                eval::BodyFailure::FsvEnvironment { failure: failure.clone() }
+            }
+            sv::declaration::EnvironmentError::Stopped(stop) => match eval::settle(stop.clone()) {
+                Err(failure) => failure,
+                Ok(_) => sv::catalog::InternalFault::new("generated_function", "environment_stop_unreported").into(),
+            },
+        }
     }
-    fn finish(&self, mut evaluation: eval::Evaluation) -> Result<eval::Evaluation, eval::BodyFailure> {
+    fn finish(&self, mut evaluation: eval::Evaluation, exec: &eval::Exec<'_>) -> Result<eval::Evaluation, eval::BodyFailure> {
         let FamilyOutcome::Evaluated(Outcome::Completed(value)) = &evaluation.outcome else { return Ok(evaluation); };
-        let environment = self.environment.as_ref().map_err(|failure| self.failure(failure.clone()))?;
-        let admitted = environment.admits(&self.result, value)
-            .map_err(|failure| self.failure(failure))?;
+        let environment = self.environment.as_ref().map_err(Self::unavailable)?;
+        let admitted = match environment.admits(&self.result, value, exec.bounds(), exec.builder()) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                evaluation.outcome = FamilyOutcome::Evaluated(Outcome::Stopped(eval::settle_environment(error)?));
+                evaluation.location = Some(self.location.clone());
+                return Ok(evaluation);
+            }
+        };
         if !admitted {
-            evaluation.outcome = FamilyOutcome::Evaluated(Outcome::Refused(Refusal::CheckedInvariant {
+            evaluation.outcome = FamilyOutcome::Evaluated(Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause: exact::CheckedInvariantCause::GeneratedUnexpectedOutcome,
-            }));
+            }))));
             evaluation.location = Some(self.location.clone());
         }
         Ok(evaluation)
@@ -337,15 +367,13 @@ pub(super) fn scalar_item(
     let variant = operator.variant();
     let body = format!(
         r#"let [Value::Integer(left), Value::Integer(right)] = args.as_slice() else {{
-    return Outcome::Refused(Refusal::CheckedInvariant {{
+    return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{
         cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch,
-    }});
+    }})));
 }};
-match exact::evaluate_integer_arithmetic(exact::IntegerArithmetic::{variant}(left, right), None, meter) {{
+match exact::evaluate_integer_arithmetic(exact::IntegerArithmetic::{variant}(left, right), None, exec.bounds(), exec.builder()) {{
     Outcome::Completed(value) => Outcome::Completed(Value::Integer(value)),
-    Outcome::Undefined(value) => Outcome::Undefined(value),
-    Outcome::Refused(value) => Outcome::Refused(value),
-    Outcome::Incomplete(value) => Outcome::Incomplete(value),
+    Outcome::Stopped(stop) => Outcome::Stopped(stop),
 }}"#
     );
     render_item(symbol, function, &body, result_origin)
@@ -364,32 +392,31 @@ pub(super) fn equality_item(
     };
     let body = format!(
         r#"let [left, right] = args.as_slice() else {{
-    return Outcome::Refused(Refusal::CheckedInvariant {{
+    return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{
         cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch,
-    }});
+    }})));
 }};
 if !matches!(left, Value::Boolean(_) | Value::Integer(_) | Value::Composite(_) | Value::Union(_)) {{
-    return Outcome::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedOperandKindUnsupported }});
+    return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedOperandKindUnsupported }})));
 }};
 let [left_type, right_type] = parameters else {{
-    return Outcome::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch }});
+    return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch }})));
 }};
 let checked = match environment.check_equality(
     sv::declaration::EqualityOperator::{variant},
-    sv::declaration::EqualityOperand::typed(left_type.clone()),
-    sv::declaration::EqualityOperand::typed(right_type.clone()),
-    &sv::enumeration::EnumMemberIndex::default(),
+    sv::declaration::EqualityOperand::typed(match left_type.checked_copy(exec.bounds(), exec.builder()) {{ Ok(value) => value, Err(stop) => return Outcome::Stopped(stop) }}),
+    sv::declaration::EqualityOperand::typed(match right_type.checked_copy(exec.bounds(), exec.builder()) {{ Ok(value) => value, Err(stop) => return Outcome::Stopped(stop) }}),
+    &sv::enumeration::EnumMemberIndex::default(), exec.bounds(), exec.builder(),
 ) {{
     Ok(checked) => checked,
-    Err(error) => return Outcome::Refused(Refusal::CheckedInvariant {{
+    Err(sv::declaration::EqualityCheckError::IllTyped(error)) => return Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant {{
         cause: exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {{ cause: error.cause }},
-    }}),
+    }}))),
+    Err(sv::declaration::EqualityCheckError::Stopped(stop)) => return Outcome::Stopped(stop),
 }};
-match checked.evaluate(environment, left, right, meter) {{
+match checked.evaluate(environment, left, right, exec.bounds(), exec.builder()) {{
     Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value)),
-    Outcome::Undefined(value) => Outcome::Undefined(value),
-    Outcome::Refused(value) => Outcome::Refused(value),
-    Outcome::Incomplete(value) => Outcome::Incomplete(value),
+    Outcome::Stopped(stop) => Outcome::Stopped(stop),
 }}"#
     );
     render_item(symbol, function, &body, result_origin)
@@ -413,21 +440,26 @@ pub mod body_{symbol} {{
     }}
     struct Invocation(std::sync::Arc<PreparedFunction>);
     impl Body for Invocation {{
-        fn resume(&mut self, input: Resume, _context: &mut eval::LiveContext, meter: &mut Meter)
+        fn resume(&mut self, input: Resume, _context: &mut eval::LiveContext, exec: &mut eval::Exec<'_>)
             -> Result<Transition, eval::BodyFailure>
         {{
             match input {{
                 Resume::Start(args) => {{
                     if let Some(rejected) = self.0.ready()? {{ return Ok(Transition::Done(rejected)); }}
-                    let environment = self.0.environment.as_ref().map_err(|failure| self.0.failure(failure.clone()))?;
-                    Ok(Transition::Done(self.0.finish(evaluated(run(args, meter, &self.0.parameters, environment), &self.0.location))?))
+                    let environment = self.0.environment.as_ref().map_err(PreparedFunction::unavailable)?;
+                        let outcome = match run(args, exec, &self.0.parameters, environment) {{
+                            Outcome::Completed(value) => Outcome::Completed(value),
+                            Outcome::Stopped(stop) => Outcome::Stopped(eval::settle(stop)?),
+                        }};
+                        Ok(Transition::Done(self.0.finish(evaluated(outcome, &self.0.location), exec)?))
+
                 }},
                 Resume::Again | Resume::Child(_) =>
                     Err(sv::catalog::InternalFault::new("generated_function", "unexpected_resume").into()),
             }}
         }}
     }}
-    fn run(args: Vec<Value>, meter: &mut Meter, parameters: &[exact::ValueType], environment: &sv::declaration::TypeEnvironment) -> Outcome<Value> {{
+    fn run(args: Vec<Value>, exec: &eval::Exec<'_>, parameters: &[exact::ValueType], environment: &sv::declaration::TypeEnvironment) -> Outcome<Value> {{
         let _ = (parameters, environment);
         {body}
     }}
@@ -441,11 +473,11 @@ pub fn oracle_{symbol}(
     declaring_package: &CheckedPackageV2,
     arguments: Vec<Value>,
     objects: ObjectClosure,
-    meter: &mut Meter,
+    exec: &mut eval::Exec<'_>,
 ) -> Result<Result<eval::Evaluation, eval::CallFailure>, CheckedFunctionError> {{
     let function = {function};
     apply_checked_function(
-        source, admitted_unit, declaring_package, &function, arguments, objects, meter,
+        source, admitted_unit, declaring_package, &function, arguments, objects, exec,
         |acquired, selection, resources| Ok(body_{symbol}::Factory(std::sync::Arc::new(PreparedFunction::new(
             declaring_package, acquired, selection, resources, sv::location::ExpressionLocation::root({result_origin}),
         )?))),
@@ -492,7 +524,7 @@ pub mod body_{symbol} {{
         site: sv::location::ExpressionLocation,
     }}
     impl Body for Invocation {{
-        fn resume(&mut self, input: Resume, _context: &mut eval::LiveContext, _meter: &mut Meter)
+        fn resume(&mut self, input: Resume, _context: &mut eval::LiveContext, exec: &mut eval::Exec<'_>)
             -> Result<Transition, eval::BodyFailure>
         {{
             match input {{
@@ -504,7 +536,7 @@ pub mod body_{symbol} {{
                     site: self.site.clone(),
                 }}))
                 }},
-                Resume::Child(result) => Ok(Transition::Done(self.prepared.finish(*result)?)),
+                Resume::Child(result) => Ok(Transition::Done(self.prepared.finish(*result, exec)?)),
                 Resume::Again => Err(sv::catalog::InternalFault::new(
                     "generated_function", "unexpected_resume",
                 ).into()),
@@ -522,18 +554,31 @@ pub fn oracle_{symbol}(
     callee_package: &CheckedPackageV2,
     arguments: Vec<Value>,
     objects: ObjectClosure,
-    meter: &mut Meter,
+    exec: &mut eval::Exec<'_>,
 ) -> Result<Result<eval::Evaluation, eval::CallFailure>, CheckedFunctionError> {{
     let caller = {caller};
     let callee = {callee};
     let call = {call};
     apply_checked_function(
-        source, admitted_unit, declaring_package, &caller, arguments, objects, meter,
+        source, admitted_unit, declaring_package, &caller, arguments, objects, exec,
         |acquired, selection, resources| {{
-            let callee_selection =
-                select_checked_callable(admitted_unit, callee_package, &callee, acquired)?;
+            let callee_selection = select_checked_callable(
+                admitted_unit,
+                callee_package,
+                &callee,
+                acquired,
+                &resources.bounds,
+                &resources.storage,
+            )?;
             let site =
-                selected_nested_call_site(declaring_package, &call, acquired, selection)?;
+                selected_nested_call_site(
+                    declaring_package,
+                    &call,
+                    acquired,
+                    selection,
+                    &resources.bounds,
+                    &resources.storage,
+                )?;
             Ok(body_{symbol}::Factory::new(
                 PreparedFunction::new(declaring_package, acquired, selection, resources, sv::location::ExpressionLocation::root({result_origin}))?,
                 callee_selection.key().clone(), site.location().clone(),

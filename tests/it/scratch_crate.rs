@@ -124,17 +124,19 @@ pub(crate) fn resolve_seeded_lock(directory: &Path) -> serde_json::Value {
         serde_json::from_slice(&output.stdout).expect("scratch metadata JSON");
     let root_lock = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"))
         .expect("read the root lock");
-    let locked_sources: BTreeSet<&str> = root_lock
+    let locked_sources: BTreeSet<String> = root_lock
         .lines()
         .filter_map(|line| line.strip_prefix("source = \"")?.strip_suffix('"'))
+        .map(|source| source.replace("%2F", "/"))
         .collect();
     for package in metadata["packages"].as_array().expect("metadata packages") {
         if let Some(source) = package["source"]
             .as_str()
             .filter(|source| source.starts_with("git+"))
         {
+            let source = source.replace("%2F", "/");
             assert!(
-                locked_sources.contains(source),
+                locked_sources.contains(&source),
                 "scratch package {} changed the root Git source: {source}",
                 package["name"]
             );

@@ -1706,7 +1706,7 @@ struct TypeInvariantControl {
     clause: filament_contract_model::CheckedNodeId,
     requires: Option<filament_contract_model::CheckedNodeId>,
     link: filament_contract_codegen::OwnedRuleFunctionLink,
-    budget: filament_contract_model::NativeJoinBudget,
+    storage: filament_exact::StorageBudget,
 }
 
 impl TypeInvariantControl {
@@ -1738,7 +1738,13 @@ impl TypeInvariantControl {
             })
             .collect::<Vec<_>>();
         negotiate_kani_native_obligations(
-            &mut GenerationContext::new(&mut self.budget, cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                self.storage.clone(),
+            ),
             &KaniObligationRequest {
                 ceilings: ProofCeilings {
                     memory_bytes: std::num::NonZeroU64::new(4 * 1024 * 1024 * 1024).unwrap(),
@@ -1776,14 +1782,23 @@ fn type_invariant_control_for(
 ) -> TypeInvariantControl {
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
-        CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
+        CheckedPackageV2BudgetedReadResult,
     };
     use fsl_replay::{
-        call_site, CallSiteUnit, ClauseName, DependencyInput, Identifier, RequestClocks,
+        call_site, CallSiteInputs, CallSiteUnit, ClauseName, DependencyInput, Identifier,
+        RequestClocks,
     };
 
     let twin = Twin::with_bounded_amount_implication();
     let (identity, name, _, _) = twin.link_fixture_inputs();
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        64 * 1024 * 1024,
+    );
     let requires = if impossible {
         "pre StartsAtZero using v on Bank::Account::deposit { self.balance < 1 }"
     } else {
@@ -1798,16 +1813,30 @@ fn type_invariant_control_for(
          post DepositResult using v on Bank::Account::deposit {{ self.audit >= pre(self.audit) }}
          {relation}"
     );
-    let models = fsl_model_intake::package_input([domain]).expect("model package");
-    let locate = |clause| {
+    let models = fsl_model_intake::package_input([domain], &bounds, &storage)
+        .expect("bounded model package");
+    let dependencies = DependencyInput::default();
+    let clocks = RequestClocks::default();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.v2_clause_control"),
+    );
+    let locate = |clause: &str| {
+        let clause_name = ClauseName(
+            Identifier::construct(clause.to_owned(), &bounds, &storage)
+                .expect("clause name is bounded"),
+        );
         call_site(
             &fsl_cst::ParserContext::new(),
             identity.clone(),
             CallSiteUnit::new(name.to_owned(), name, unit.as_bytes()),
-            &models,
-            &DependencyInput::default(),
-            &RequestClocks::default(),
-            &ClauseName(Identifier::new(clause).unwrap()),
+            CallSiteInputs {
+                packages: &models,
+                dependencies: &dependencies,
+                clocks: &clocks,
+            },
+            &clause_name,
+            &exec,
         )
         .expect("compiled type-invariant control")
     };
@@ -1831,14 +1860,15 @@ fn type_invariant_control_for(
     } else {
         deposit.package.to_vec()
     };
-    let mut budget =
-        NativeJoinBudget::new(20_000_000, 2_000_000).with_read_storage_limit(64 * 1024 * 1024);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = CheckedPackageV2::read_with_budget(
-        &bytes,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-        &mut budget,
-    ) else {
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) =
+        CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &storage,
+        )
+    else {
         panic!("the funded FSL package admits");
     };
     let node = |key| {
@@ -1871,7 +1901,7 @@ fn type_invariant_control_for(
         clause,
         requires,
         link,
-        budget,
+        storage,
     }
 }
 
@@ -1966,32 +1996,17 @@ fn ir1675_linked_invariants_retain_owner_and_use_the_linked_slots() {
         .unwrap();
     assert!(pre < call && argument < call && call < returned, "{source}");
 
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    };
-
-    let remaining = control.budget.work_limit() - control.budget.consumed().work;
-    // Leave work for the funded checked lookup and clause lowering before the invariant read.
-    let rule_work = 4_096;
-    control
-        .budget
-        .accounted_charge(
-            NativeJoinChargeKind::Work,
-            u128::from(remaining - rule_work),
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "other caller work",
-            },
-        )
-        .expect("charge the retained caller ledger");
-    let denied = control
-        .try_generate(&filament_exact::Cancel::new())
-        .unwrap_err();
+    let cancelled = filament_exact::Cancel::new();
+    cancelled.cancel(filament_exact::CancelCause::Requested);
+    let denied = control.try_generate(&cancelled).unwrap_err();
     assert!(
         matches!(
             denied,
-            filament_contract_codegen::KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, .. })
-                if locus.form == "type_invariant_forms"
+            filament_contract_codegen::KaniObligationError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            )
         ),
         "{denied:?}"
     );
@@ -2024,35 +2039,23 @@ fn ir1675_private_argument_field_reports_the_original_named_invariant() {
 
 #[trace("FR-015-AC-178", "TC-025")]
 #[test]
-fn ir1675_retained_invariant_provenance_debits_the_caller_storage() {
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-    };
+fn ir1675_retained_invariant_provenance_stops_on_the_caller_cancellation() {
     let scratch = ScratchCrate::new_native(
         "ir1675-funded-provenance",
         &invariant_subject("amount.f.min(10)"),
     );
     let mut control = type_invariant_control(Some("self.balance >= 1"), false, false, &scratch);
-    let remaining = control.budget.storage_limit() - control.budget.consumed().storage;
-    control
-        .budget
-        .accounted_charge(
-            NativeJoinChargeKind::Storage,
-            u128::from(remaining - 512),
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "other retained caller data",
-            },
-        )
-        .unwrap();
-    let denied = control
-        .try_generate(&filament_exact::Cancel::new())
-        .unwrap_err();
+    let cancelled = filament_exact::Cancel::new();
+    cancelled.cancel(filament_exact::CancelCause::Requested);
+    let denied = control.try_generate(&cancelled).unwrap_err();
     assert!(
         matches!(
             denied,
-            filament_contract_codegen::KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { denied, locus, .. })
-                if denied.kind == NativeJoinChargeKind::Storage && locus.form == "type_invariant_forms"
+            filament_contract_codegen::KaniObligationError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            )
         ),
         "{denied:?}"
     );
@@ -2108,7 +2111,13 @@ fn ir1675_frame_routes_refuse_applicable_or_unavailable_invariants() {
             }
         });
         let outcome = negotiate_kani_native_obligations(
-            &mut GenerationContext::new(&mut control.budget, &cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                control.storage.clone(),
+            ),
             &KaniObligationRequest {
                 ceilings: INSTALLED_CEILINGS,
                 items: &items,
@@ -2186,9 +2195,8 @@ fn ir1675_refuses_the_named_unsupported_invariant_and_distinguishes_unavailable(
     assert!(matches!(
         empty.try_generate(&cancelled),
         Err(filament_contract_codegen::KaniObligationError::Stopped(
-            filament_contract_model::CheckedTraversalBudgetError::Cancelled {
+            filament_exact::Stop::Cancelled {
                 cause: filament_exact::CancelCause::Requested,
-                ..
             }
         ))
     ));

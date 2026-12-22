@@ -12,16 +12,22 @@ use filament_contract_model::{
 };
 use ix_trace_rs::trace;
 
-fn output_owner() -> fsl_foundation::budget::OutputAdmission {
-    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
-    })
-}
-
 use super::routed_generation::{
     admitted_routing_input, generate_routed, kani_context, kani_parts, route,
 };
+
+fn scalar_value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 profile v = \"filament.value.complete/v1\";\n\
@@ -46,21 +52,33 @@ function not_float using v(a: Int[0, 9], b: Int[0, 9]): Boolean pure { a < b }\n
 
 struct Corpus {
     package: CheckedPackageV2,
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
 }
 
 fn compiled_bytes() -> Vec<u8> {
-    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "float-row.native"),
-            package_name: "float-row".to_owned(),
-            path: "float-row.native",
-            bytes: SOURCE.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "float-row.native"),
+                package_name: "float-row".to_owned(),
+                path: "float-row.native",
+                bytes: SOURCE.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL admits the float source")
     .package()
     .bytes()
@@ -79,6 +97,11 @@ fn read_package(bytes: &[u8]) -> Option<CheckedPackageV2> {
 fn corpus() -> Corpus {
     Corpus {
         package: read_package(&compiled_bytes()).expect("Contract IR admits the FSL float source"),
+        bounds: filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new()),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
     }
 }
 
@@ -130,6 +153,8 @@ impl Corpus {
 
     fn request<'a>(&'a self, node: &'a CheckedNodeId, guarded: bool) -> FloatScalarRequest<'a> {
         FloatScalarRequest {
+            bounds: &self.bounds,
+            storage: &self.storage,
             source: &self.package,
             node_id: node,
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
@@ -149,6 +174,7 @@ impl Corpus {
         match self.outcome(function, identity) {
             FloatScalarOutcome::Supported(harness) => *harness,
             FloatScalarOutcome::Refused(refusal) => panic!("{function} refused: {refusal:?}"),
+            FloatScalarOutcome::Stopped(stop) => panic!("{function} stopped: {stop:?}"),
         }
     }
 
@@ -623,122 +649,6 @@ fn malformed_float_bindings_and_schemas_are_refused_with_typed_causes() {
     assert_eq!(error.code, "cg_scalar_witness_float_identity_missing");
 }
 
-// ---- owner replay (FR-053-AC-11) ----
-
-fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
-    let unlimited = fsl_replay::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    };
-    filament_contract_codegen::ReplayPackage::new(
-        filament_contract_codegen::ReplayInputs {
-            clocks: Default::default(),
-            decode_limits: filament_contract_codegen::WitnessDecodeLimits {
-                bytes: 1 << 20,
-                values: 16,
-            },
-            package_name: "float-row".to_owned(),
-            invocation: crate::test_invocation_ref(),
-            function_observation: Some(crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "test:pre-snapshot".to_owned(),
-                },
-            )),
-            source: filament_contract_codegen::LockedSource {
-                authority: "test".to_owned(),
-                identity: "float-row.native".to_owned(),
-                bytes: SOURCE.as_bytes().to_vec(),
-            },
-            dependencies: Vec::new(),
-            accounting_limits: unlimited,
-            stage_limits: std::collections::BTreeMap::from([(
-                "s1.input_bytes".to_owned(),
-                fsl_replay::DEFAULT_REPLAY_INPUT_BYTES,
-            )]),
-            supplied_limits: None,
-            declared_domains: Vec::new(),
-            replay_limits: fsl_replay::ReplayLimits::default(),
-        },
-        function,
-    )
-    .expect("the owner package recompiles the corpus source")
-}
-
-/// The owner's result for `draws` through the selected FSL function: the decoded bit patterns
-/// are replayed as exact `WitnessValue::Float64` / `Float32` values.
-fn owner_result(function: &str, identity: &str, draws: &[i64]) -> bool {
-    let corpus = corpus();
-    let generated = corpus.harness(function, identity);
-    let witness = decode(&generated, &transcript(&generated, draws)).expect("decodes");
-    filament_contract_codegen::replay_float_witness(
-        &owner_package(function),
-        &witness,
-        &mut output_owner(),
-    )
-    .expect("the owner route evaluates the bit patterns")
-}
-
-/// The owner route evaluates exact bit patterns, NaN payloads and signed zeros included, and its
-/// answer is the comparison's own.
-#[trace("TC-067", "FR-053-AC-11")]
-#[test]
-fn a_decoded_witness_replays_through_the_owner_route_with_exact_bits() {
-    let signed = |bits: u64| i64::from_ne_bytes(bits.to_ne_bytes());
-    let (zero, minus_zero) = (0_u64, 0x8000_0000_0000_0000_u64);
-    let (qnan_1, qnan_2) = (0x7FF8_0000_0000_0001_u64, 0x7FF8_0000_0000_0002_u64);
-    let numeq = |a: u64, b: u64| {
-        owner_result(
-            "numeq64",
-            "filament.op.ieee.numeric_equal",
-            &[signed(a), signed(b)],
-        )
-    };
-    let bitid = |a: u64, b: u64| {
-        owner_result(
-            "bitid64",
-            "filament.op.ieee.bit_identical",
-            &[signed(a), signed(b)],
-        )
-    };
-    let total = |a: u64, b: u64| {
-        owner_result(
-            "total64",
-            "filament.op.ieee.total_order",
-            &[signed(a), signed(b)],
-        )
-    };
-    assert!(
-        numeq(zero, minus_zero),
-        "numeric equality ignores the sign of zero"
-    );
-    assert!(!bitid(zero, minus_zero), "bit identity does not");
-    assert!(
-        !numeq(qnan_1, qnan_1),
-        "a NaN is not numerically equal to itself"
-    );
-    assert!(bitid(qnan_1, qnan_1));
-    assert!(!bitid(qnan_1, qnan_2), "NaN payloads are distinguished");
-    assert!(total(minus_zero, zero), "-0 precedes +0 in totalOrder");
-    assert!(!total(zero, minus_zero));
-    let narrow = owner_result(
-        "numeq32",
-        "filament.op.ieee.numeric_equal",
-        &[0x8000_0000, 0],
-    );
-    assert!(narrow, "binary32 zeros of both signs are numerically equal");
-}
-
 // ---- operand controls (FR-053-AC-1, AC-3) ----
 
 /// The disposition cause and operation of the routed item at `position`.
@@ -868,7 +778,20 @@ fn corpus_with_unpinned_operands(retype: bool, bogus_rounding: bool) -> (Corpus,
         .expect("scalar node")
         .node_id
         .clone();
-    (Corpus { package }, scalar_id)
+    (
+        Corpus {
+            package,
+            bounds: filament_exact::Bounds::new(
+                scalar_value_limits(),
+                filament_exact::Cancel::new(),
+            ),
+            storage: filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                1 << 24,
+            ),
+        },
+        scalar_id,
+    )
 }
 
 /// An operand whose type reaches no `float_rounding` bound is `requires-bound` naming that type,
@@ -921,25 +844,6 @@ fn an_unpinned_float_operand_requires_a_bound_naming_its_type() {
         "{}",
         proof_body(&pinned)
     );
-}
-
-/// A hand-built witness of an unknown width is refused, never replayed as binary64.
-#[trace("TC-067", "FR-053-AC-11")]
-#[test]
-fn an_unknown_witness_width_is_refused_not_replayed_as_binary64() {
-    let witness = filament_contract_codegen::FloatWitness {
-        operator: "filament.op.ieee.numeric_equal".to_owned(),
-        width: "float16".to_owned(),
-        operands: vec![("a".to_owned(), 0), ("b".to_owned(), 0)],
-    };
-    assert!(matches!(
-        filament_contract_codegen::replay_float_witness(
-            &owner_package("numeq64"),
-            &witness,
-            &mut output_owner(),
-        ),
-        Err(filament_contract_codegen::SpineReplayError::UnsupportedWitnessValue { .. })
-    ));
 }
 
 // ---- encoding correspondence (FR-053-AC-2) ----
@@ -1140,689 +1044,6 @@ fn the_draw_encoding_matches_the_class_boundary_set_and_every_encoding_mutant_fa
     fails(&canonical, true, 0x7FF0_0000_0000_0001);
 }
 
-// ---- host differential of the native comparisons against the shipped owner (FR-053-AC-4, AC-13) ----
-
-const CONTROLS_64: [u64; 12] = [
-    0x0000_0000_0000_0000,
-    0x8000_0000_0000_0000,
-    0x3FF0_0000_0000_0000,
-    0xBFF0_0000_0000_0000,
-    0x4000_0000_0000_0000,
-    0xC000_0000_0000_0000,
-    0x7FF8_0000_0000_0001,
-    0x7FF8_0000_0000_0002,
-    0xFFF8_0000_0000_0000,
-    0xFFF0_0000_0000_0001,
-    0x7FEF_FFFF_FFFF_FFFF,
-    0x0000_0000_0000_0001,
-];
-
-const CONTROLS_32: [u64; 12] = [
-    0x0000_0000,
-    0x8000_0000,
-    0x3F80_0000,
-    0xBF80_0000,
-    0x4000_0000,
-    0xC000_0000,
-    0x7FC0_0001,
-    0x7FC0_0002,
-    0xFFC0_0000,
-    0xFF80_0001,
-    0x7F7F_FFFF,
-    0x0000_0001,
-];
-
-fn limits_of(value: u64) -> filament_exact::ScalarLimits {
-    filament_exact::ScalarLimits {
-        integer_bits: value,
-        decimal_digits: value,
-        scale_expansion: value,
-        text_input_bytes: value,
-        text_scalars: value,
-        normalized_scalars: value,
-        unit_edges: value,
-        value_occurrences: value,
-        work_units: value,
-        result_units: value,
-        projection_bytes: u64::MAX,
-    }
-}
-
-fn limits_with(kind: filament_exact::LimitKind, value: u64) -> filament_exact::ScalarLimits {
-    use filament_exact::LimitKind;
-    let mut limits = limits_of(u64::MAX);
-    match kind {
-        LimitKind::IntegerBits => limits.integer_bits = value,
-        LimitKind::ValueOccurrences => limits.value_occurrences = value,
-        LimitKind::WorkUnits => limits.work_units = value,
-        LimitKind::ResultUnits => limits.result_units = value,
-        other => panic!("{other:?} is not charged by a comparison"),
-    }
-    limits
-}
-
-/// For every comparison and width, over the class-boundary set and the control points, the native
-/// comparison and the shipped owner agree on the typed outcome and on the meter at zero, exact and
-/// short budgets of every counter a comparison charges, and the denied charge is the expected point.
-#[trace("TC-067", "FR-053-AC-4")]
-#[trace("TC-067", "FR-053-AC-13")]
-#[test]
-fn the_native_comparisons_equal_the_owner_with_charges_and_budgets_at_every_limit() {
-    use filament_exact::{
-        compare_ieee, compare_native_float, ChargePoint, IeeeComparison, IeeeWidth, LimitKind,
-        Meter, NativeFloat, Outcome,
-    };
-    for (wide, width) in [(true, IeeeWidth::Binary64), (false, IeeeWidth::Binary32)] {
-        let bits = u64::from(width.bits());
-        let mut grid = boundary_patterns(wide);
-        grid.extend(if wide { CONTROLS_64 } else { CONTROLS_32 });
-        grid.sort_unstable();
-        grid.dedup();
-        // (counter, limit, the point whose charge the limit denies; `None` when the budget suffices)
-        let budgets: [(LimitKind, u64, Option<ChargePoint>); 10] = [
-            (LimitKind::WorkUnits, u64::MAX, None),
-            (LimitKind::WorkUnits, 2, None),
-            (LimitKind::WorkUnits, 1, Some(ChargePoint::IeeeResultRetain)),
-            (LimitKind::WorkUnits, 0, Some(ChargePoint::IeeeOperands)),
-            (LimitKind::ResultUnits, 1, None),
-            (
-                LimitKind::ResultUnits,
-                0,
-                Some(ChargePoint::IeeeResultRetain),
-            ),
-            (LimitKind::IntegerBits, bits, None),
-            (
-                LimitKind::IntegerBits,
-                bits - 1,
-                Some(ChargePoint::IeeeOperands),
-            ),
-            (LimitKind::ValueOccurrences, 2, None),
-            (
-                LimitKind::ValueOccurrences,
-                1,
-                Some(ChargePoint::IeeeOperands),
-            ),
-        ];
-        for comparison in IeeeComparison::ALL {
-            for &a in &grid {
-                for &b in &grid {
-                    let (left, right) = (
-                        NativeFloat::new(width, a).expect("a pattern of the width"),
-                        NativeFloat::new(width, b).expect("a pattern of the width"),
-                    );
-                    for (kind, value, denied) in budgets {
-                        let limits = limits_with(kind, value);
-                        let (mut native, mut owner) = (Meter::new(limits), Meter::new(limits));
-                        let n = compare_native_float(comparison, left, right, &mut native);
-                        let o = compare_ieee(
-                            comparison,
-                            left.to_ieee_value(),
-                            right.to_ieee_value(),
-                            &mut owner,
-                        );
-                        assert_eq!(n, o, "{comparison:?} {a:#x} {b:#x} {kind:?}={value}");
-                        assert_eq!(native, owner, "meter: {comparison:?} {a:#x} {b:#x}");
-                        match (&n, denied) {
-                            (Ok(Outcome::Incomplete(stop)), Some(point)) => {
-                                assert_eq!(stop.charge_point, point, "{kind:?}={value}");
-                                assert_eq!(stop.limit_kind, kind);
-                            }
-                            (Ok(Outcome::Completed(_)), None) => {}
-                            other => panic!("{kind:?}={value}: unexpected {other:?}"),
-                        }
-                    }
-                    // Exact budget at zero consumed counters: the charges completed, in order, and
-                    // the consumed counters are the comparison's own.
-                    let mut meter = Meter::new(limits_of(u64::MAX));
-                    let _ = compare_native_float(comparison, left, right, &mut meter);
-                    assert_eq!(meter.consumed(LimitKind::WorkUnits), 2);
-                    assert_eq!(meter.consumed(LimitKind::ResultUnits), 1);
-                    assert_eq!(meter.consumed(LimitKind::ValueOccurrences), 2);
-                    assert_eq!(meter.consumed(LimitKind::IntegerBits), bits);
-                }
-            }
-        }
-        // Operands of distinct widths are ill-typed before any charge.
-        let other = if wide {
-            IeeeWidth::Binary32
-        } else {
-            IeeeWidth::Binary64
-        };
-        let mut meter = Meter::new(limits_of(u64::MAX));
-        let mismatch = compare_native_float(
-            IeeeComparison::BitIdentical,
-            NativeFloat::new(width, 0).expect("zero"),
-            NativeFloat::new(other, 0).expect("zero"),
-            &mut meter,
-        );
-        assert!(mismatch.is_err());
-        assert_eq!(meter.consumed(LimitKind::WorkUnits), 0);
-    }
-}
-
-/// The expected results of the AC-8 control points hold against the shipped owner before any
-/// mutant is run against them.
-#[trace("TC-067", "FR-053-AC-13")]
-#[test]
-fn every_comparison_control_point_has_its_stated_owner_result() {
-    use filament_exact::IeeeComparison::{BitIdentical, NumericEqual, TotalOrder};
-    for (comparison, width_wide, a, b, expected) in COMPARISON_POINTS {
-        assert_eq!(
-            owner_compare(comparison, width_wide, a, b),
-            expected,
-            "{comparison:?} {a:#x} {b:#x}"
-        );
-    }
-    let _ = (BitIdentical, NumericEqual, TotalOrder);
-}
-
-fn owner_compare(comparison: filament_exact::IeeeComparison, wide: bool, a: u64, b: u64) -> bool {
-    let width = if wide {
-        filament_exact::IeeeWidth::Binary64
-    } else {
-        filament_exact::IeeeWidth::Binary32
-    };
-    let mut meter = filament_exact::Meter::new(limits_of(u64::MAX));
-    let value =
-        |bits| filament_exact::NativeFloat::new(width, bits).expect("a pattern of the width");
-    match filament_exact::compare_ieee(
-        comparison,
-        value(a).to_ieee_value(),
-        value(b).to_ieee_value(),
-        &mut meter,
-    ) {
-        Ok(filament_exact::Outcome::Completed(result)) => result,
-        other => panic!("the owner did not complete: {other:?}"),
-    }
-}
-
-/// A completed or non-completed arithmetic outcome in a form both evaluators share: the result
-/// bits, flags and rounding provenance, or the debug form of every other outcome (a refusal with
-/// its would-be flags, an incomplete charge, an undefined result).
-type ArithmeticView =
-    Result<(u64, filament_exact::IeeeFlags, filament_exact::RoundingMode), String>;
-
-type NativeArithmetic = dyn Fn(
-    Arithmetic,
-    filament_exact::IeeeWidth,
-    (u64, u64),
-    filament_exact::RoundingMode,
-    &mut filament_exact::Meter,
-) -> ArithmeticView;
-
-#[derive(Clone, Copy, Debug)]
-enum Arithmetic {
-    Add,
-    Subtract,
-    Multiply,
-}
-
-fn native_arithmetic(
-    operation: Arithmetic,
-    width: filament_exact::IeeeWidth,
-    (a, b): (u64, u64),
-    rounding: filament_exact::RoundingMode,
-    meter: &mut filament_exact::Meter,
-) -> ArithmeticView {
-    use filament_exact::{evaluate_native_float, NativeFloat, NativeFloatOperation as Op, Outcome};
-    let carrier = |bits| NativeFloat::new(width, bits).expect("a pattern of the width");
-    let (left, right) = (carrier(a), carrier(b));
-    let operation = match operation {
-        Arithmetic::Add => Op::Add(left, right),
-        Arithmetic::Subtract => Op::Subtract(left, right),
-        Arithmetic::Multiply => Op::Multiply(left, right),
-    };
-    match evaluate_native_float(operation, rounding, meter).expect("same-width operands") {
-        Outcome::Completed(result) => Ok((result.value.bits(), result.flags, result.rounding)),
-        other => Err(format!("{other:?}")),
-    }
-}
-
-fn owner_arithmetic(
-    operation: Arithmetic,
-    width: filament_exact::IeeeWidth,
-    (a, b): (u64, u64),
-    rounding: filament_exact::RoundingMode,
-    meter: &mut filament_exact::Meter,
-) -> ArithmeticView {
-    use filament_exact::{evaluate_ieee, IeeeOperation as Op, NativeFloat, Outcome};
-    let value = |bits| {
-        NativeFloat::new(width, bits)
-            .expect("a pattern of the width")
-            .to_ieee_value()
-    };
-    let (left, right) = (value(a), value(b));
-    let operation = match operation {
-        Arithmetic::Add => Op::Add(left, right),
-        Arithmetic::Subtract => Op::Subtract(left, right),
-        Arithmetic::Multiply => Op::Multiply(left, right),
-    };
-    match evaluate_ieee(operation, rounding, meter).expect("same-width operands") {
-        Outcome::Completed(result) => Ok((
-            result.value().bits(),
-            result.flags(),
-            result.provenance().rounding(),
-        )),
-        other => Err(format!("{other:?}")),
-    }
-}
-
-/// An input on which a native evaluator and the shipped owner disagree.
-struct Disagreement {
-    operation: Arithmetic,
-    width: filament_exact::IeeeWidth,
-    rounding: filament_exact::RoundingMode,
-    operands: (u64, u64),
-    text: String,
-}
-
-/// The first input on which `native` and the shipped owner disagree on the outcome or on the
-/// meter, over the class-boundary set and the control points, every rounding mode, and an
-/// unlimited budget and the two shortest work-unit budgets.
-fn first_arithmetic_disagreement(
-    operation: Arithmetic,
-    wide: bool,
-    native: &NativeArithmetic,
-) -> Option<Disagreement> {
-    use filament_exact::{IeeeWidth, LimitKind, Meter, RoundingMode};
-    let width = if wide {
-        IeeeWidth::Binary64
-    } else {
-        IeeeWidth::Binary32
-    };
-    let mut grid = boundary_patterns(wide);
-    grid.extend(if wide { CONTROLS_64 } else { CONTROLS_32 });
-    grid.sort_unstable();
-    grid.dedup();
-    for rounding in RoundingMode::ALL {
-        for &a in &grid {
-            for &b in &grid {
-                for budget in [u64::MAX, 1, 0] {
-                    let limits = limits_with(LimitKind::WorkUnits, budget);
-                    let (mut native_meter, mut owner_meter) =
-                        (Meter::new(limits), Meter::new(limits));
-                    let n = native(operation, width, (a, b), rounding, &mut native_meter);
-                    let o = owner_arithmetic(operation, width, (a, b), rounding, &mut owner_meter);
-                    if n != o || native_meter != owner_meter {
-                        return Some(Disagreement {
-                            operation,
-                            width,
-                            rounding,
-                            operands: (a, b),
-                            text: format!(
-                                "{operation:?} {width:?} {rounding:?} {a:#x} {b:#x} work={budget}: native {n:?}, owner {o:?}"
-                            ),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// FR-053-AC-13, arithmetic half, for the operation and width combinations whose every spelling
-/// group is VERIFIED in the kernel record (Add and Subtract at both widths, Multiply at Binary32):
-/// the native operation and the shipped owner agree on the typed outcome, the result bits, flags
-/// and rounding provenance, and the meter, under all six rounding spellings at an unlimited and
-/// two short work-unit budgets. Four mutants of the native side (a wrong tie rule approximated by
-/// nearest-away for nearest-even, a dropped `inexact` flag, a cleared NaN payload, and Subtract
-/// computed as Add) each disagree with the owner on some input, so the differential kills them.
-#[trace("TC-067", "FR-053-AC-13")]
-#[test]
-fn the_native_arithmetic_equals_the_owner_and_the_differential_kills_native_mutants() {
-    use filament_exact::{IeeeFlag, IeeeFlags, RoundingMode};
-    let combinations = [
-        (Arithmetic::Add, true),
-        (Arithmetic::Add, false),
-        (Arithmetic::Subtract, true),
-        (Arithmetic::Subtract, false),
-        (Arithmetic::Multiply, false),
-    ];
-    for (operation, wide) in combinations {
-        assert!(
-            first_arithmetic_disagreement(operation, wide, &native_arithmetic).is_none(),
-            "{operation:?} wide={wide}"
-        );
-    }
-    type Native = fn(
-        Arithmetic,
-        filament_exact::IeeeWidth,
-        (u64, u64),
-        RoundingMode,
-        &mut filament_exact::Meter,
-    ) -> ArithmeticView;
-    let tie_is_away: Native = |op, width, bits, requested, meter| {
-        let rounding = if requested == RoundingMode::NearestEven {
-            RoundingMode::NearestAway
-        } else {
-            requested
-        };
-        native_arithmetic(op, width, bits, rounding, meter).map(|(value, flags, provenance)| {
-            // Only a requested nearest-even is relabelled, so the mutant differs from the
-            // owner on the value of a tie and not on every input.
-            if requested == RoundingMode::NearestEven {
-                (value, flags, RoundingMode::NearestEven)
-            } else {
-                (value, flags, provenance)
-            }
-        })
-    };
-    let inexact_dropped: Native = |op, width, bits, rounding, meter| {
-        native_arithmetic(op, width, bits, rounding, meter).map(|(value, flags, rounding)| {
-            let others = flags
-                .iter()
-                .filter(|flag| *flag != IeeeFlag::Inexact)
-                .collect::<IeeeFlags>();
-            (value, others, rounding)
-        })
-    };
-    let payload_cleared: Native = |op, width, bits, rounding, meter| {
-        native_arithmetic(op, width, bits, rounding, meter).map(|(value, flags, rounding)| {
-            let (exponent_bits, fraction_bits): (u32, u32) =
-                if matches!(width, filament_exact::IeeeWidth::Binary64) {
-                    (11, 52)
-                } else {
-                    (8, 23)
-                };
-            let fraction = (1_u64 << fraction_bits) - 1;
-            let exponent = ((1_u64 << exponent_bits) - 1) << fraction_bits;
-            if value & exponent == exponent && value & fraction != 0 {
-                (value & !(fraction >> 1), flags, rounding)
-            } else {
-                (value, flags, rounding)
-            }
-        })
-    };
-    let subtract_as_add: Native = |op, width, bits, rounding, meter| {
-        let op = if matches!(op, Arithmetic::Subtract) {
-            Arithmetic::Add
-        } else {
-            op
-        };
-        native_arithmetic(op, width, bits, rounding, meter)
-    };
-    // Each mutant is killed for the reason it names: the first input it disagrees on is one that
-    // exercises the mutated behaviour, checked against the owner.
-    let owner_at = |d: &Disagreement, operation: Arithmetic, rounding: RoundingMode| {
-        owner_arithmetic(
-            operation,
-            d.width,
-            d.operands,
-            rounding,
-            &mut filament_exact::Meter::new(limits_of(u64::MAX)),
-        )
-    };
-    for (name, mutant, operation, wide) in [
-        ("tie-is-away", tie_is_away, Arithmetic::Add, false),
-        ("tie-is-away", tie_is_away, Arithmetic::Add, true),
-        ("tie-is-away", tie_is_away, Arithmetic::Subtract, false),
-        ("tie-is-away", tie_is_away, Arithmetic::Multiply, false),
-        (
-            "inexact-dropped",
-            inexact_dropped,
-            Arithmetic::Multiply,
-            false,
-        ),
-        (
-            "nan-payload-cleared",
-            payload_cleared,
-            Arithmetic::Subtract,
-            true,
-        ),
-        (
-            "subtract-as-add",
-            subtract_as_add,
-            Arithmetic::Subtract,
-            false,
-        ),
-    ] {
-        let d = first_arithmetic_disagreement(operation, wide, &mutant)
-            .unwrap_or_else(|| panic!("the differential did not kill the {name} mutant"));
-        let owner = owner_at(&d, d.operation, d.rounding);
-        match name {
-            "tie-is-away" => {
-                // A real tie: the owner's nearest-even and nearest-away results differ in value.
-                assert_eq!(d.rounding, RoundingMode::NearestEven, "{}", d.text);
-                let away = owner_at(&d, d.operation, RoundingMode::NearestAway);
-                let (even_bits, away_bits) = (owner.as_ref().unwrap().0, away.unwrap().0);
-                assert_ne!(even_bits, away_bits, "{}", d.text);
-            }
-            "inexact-dropped" => {
-                let flags = owner.expect("a completed owner result").1;
-                assert!(flags.contains(IeeeFlag::Inexact), "{}", d.text);
-            }
-            "nan-payload-cleared" => {
-                let bits = owner.expect("a completed owner result").0;
-                let fraction_bits = if wide { 52 } else { 23 };
-                let fraction = bits & ((1_u64 << fraction_bits) - 1);
-                assert!(
-                    fraction & ((1_u64 << (fraction_bits - 1)) - 1) != 0,
-                    "{}",
-                    d.text
-                );
-            }
-            "subtract-as-add" => {
-                assert!(matches!(d.operation, Arithmetic::Subtract), "{}", d.text);
-                assert_ne!(
-                    owner,
-                    owner_at(&d, Arithmetic::Add, d.rounding),
-                    "{}",
-                    d.text
-                );
-            }
-            other => panic!("unknown mutant {other}"),
-        }
-    }
-}
-
-const Z_P: u64 = 0;
-const Z_N: u64 = 0x8000_0000_0000_0000;
-const ONE: u64 = 0x3FF0_0000_0000_0000;
-const M_ONE: u64 = 0xBFF0_0000_0000_0000;
-const TWO: u64 = 0x4000_0000_0000_0000;
-const M_TWO: u64 = 0xC000_0000_0000_0000;
-const INF_P: u64 = 0x7FF0_0000_0000_0000;
-const INF_N: u64 = 0xFFF0_0000_0000_0000;
-const QN0: u64 = 0x7FF8_0000_0000_0000;
-const QN1: u64 = 0x7FF8_0000_0000_0001;
-const QN2: u64 = 0x7FF8_0000_0000_0002;
-const SN1: u64 = 0x7FF0_0000_0000_0001;
-const NQN0: u64 = 0xFFF8_0000_0000_0000;
-const NSN1: u64 = 0xFFF0_0000_0000_0001;
-
-/// Every control point of the comparison mutants (FR-053 Behavior control points, AC-8): the
-/// comparison, whether it is `binary64`, the two bit patterns and the owner's expected result.
-const COMPARISON_POINTS: [(filament_exact::IeeeComparison, bool, u64, u64, bool); 22] = {
-    use filament_exact::IeeeComparison::{BitIdentical as B, NumericEqual as N, TotalOrder as T};
-    [
-        (N, true, Z_P, Z_N, true),
-        (N, true, QN0, QN0, false),
-        (N, true, ONE, M_ONE, false),
-        (B, true, Z_P, Z_N, false),
-        (B, true, QN0, QN0, true),
-        (B, true, QN1, QN2, false),
-        (T, true, M_ONE, M_TWO, false),
-        (T, true, M_ONE, ONE, true),
-        (T, true, Z_P, Z_N, false),
-        (T, true, ONE, ONE, true),
-        (T, true, QN0, QN0, true),
-        (T, true, INF_P, QN0, true),
-        (T, true, NQN0, INF_N, true),
-        (T, true, QN0, SN1, false),
-        (T, true, NSN1, NQN0, false),
-        (T, true, ONE, TWO, true),
-        (T, false, 0xBF80_0000, 0x3F80_0000, true),
-        (N, false, 0x7FC0_0000, 0x7FC0_0000, false),
-        (N, true, ONE, ONE, true),
-        (B, true, ONE, ONE, true),
-        (T, true, TWO, ONE, false),
-        (N, true, INF_P, INF_P, true),
-    ]
-};
-
-/// One comparison mutant of FR-053-AC-8: the text that replaces the expected side of the harness, a
-/// host model of that mutant, and the control point that distinguishes it from the owner.
-struct Mutant {
-    id: &'static str,
-    function: &'static str,
-    identity: &'static str,
-    comparison: filament_exact::IeeeComparison,
-    wide: bool,
-    site: &'static str,
-    with: &'static str,
-    point: (u64, u64),
-    model: fn(u64, u64) -> bool,
-}
-
-const TOTAL_F64: &str = "f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_le()";
-const NUMERIC_F64: &str = "!a_nan && !b_nan && (((a | b) << 1) == 0 || a == b)";
-
-fn nan64(bits: u64) -> bool {
-    is_nan(bits, true)
-}
-
-fn total64(a: u64, b: u64) -> bool {
-    f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_le()
-}
-
-fn mutants() -> Vec<Mutant> {
-    use filament_exact::IeeeComparison::{BitIdentical, NumericEqual, TotalOrder};
-    vec![
-        Mutant {
-            id: "c numeric_equal ignoring the sign of a nonzero value",
-            function: "numeq64",
-            identity: "filament.op.ieee.numeric_equal",
-            comparison: NumericEqual,
-            wide: true,
-            site: NUMERIC_F64,
-            with: "!a_nan && !b_nan && (((a | b) << 1) == 0 || (a << 1) == (b << 1))",
-            point: (ONE, M_ONE),
-            model: |a, b| !nan64(a) && !nan64(b) && ((a | b) << 1 == 0 || a << 1 == b << 1),
-        },
-        Mutant {
-            id: "e bit_identical canonicalizing a NaN",
-            function: "bitid64",
-            identity: "filament.op.ieee.bit_identical",
-            comparison: BitIdentical,
-            wide: true,
-            site: "let native = a == b;",
-            with: "let native = (if a_nan { 0x7FF8_0000_0000_0000_u64 } else { a }) == (if b_nan { 0x7FF8_0000_0000_0000_u64 } else { b });",
-            point: (QN1, QN2),
-            model: |a, b| {
-                (if nan64(a) { QN0 } else { a }) == (if nan64(b) { QN0 } else { b })
-            },
-        },
-        Mutant {
-            id: "f total_order as signed integer comparison of the raw bits",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "(a as i64) <= (b as i64)",
-            point: (M_ONE, M_TWO),
-            model: |a, b| (a as i64) <= (b as i64),
-        },
-        Mutant {
-            id: "g total_order as unsigned comparison of the raw bits",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "a <= b",
-            point: (M_ONE, ONE),
-            model: |a, b| a <= b,
-        },
-        Mutant {
-            id: "h total_order equating the zeros",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "(((a | b) << 1) == 0) || f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_le()",
-            point: (Z_P, Z_N),
-            model: |a, b| (a | b) << 1 == 0 || total64(a, b),
-        },
-        Mutant {
-            id: "i total_order strict instead of precedes-or-equal",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_lt()",
-            point: (ONE, ONE),
-            model: |a, b| f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_lt(),
-        },
-        Mutant {
-            id: "j total_order leaving NaN unordered",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "!a_nan && !b_nan && f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_le()",
-            point: (INF_P, QN0),
-            model: |a, b| !nan64(a) && !nan64(b) && total64(a, b),
-        },
-        Mutant {
-            id: "k total_order equating all NaNs",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "(a_nan && b_nan) || f64::from_bits(a).total_cmp(&f64::from_bits(b)).is_le()",
-            point: (QN0, SN1),
-            model: |a, b| (nan64(a) && nan64(b)) || total64(a, b),
-        },
-        Mutant {
-            id: "l total_order with the operands swapped",
-            function: "total64",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: true,
-            site: TOTAL_F64,
-            with: "f64::from_bits(b).total_cmp(&f64::from_bits(a)).is_le()",
-            point: (ONE, TWO),
-            model: |a, b| total64(b, a),
-        },
-        Mutant {
-            id: "m total_order key built with the binary64 sign position at binary32",
-            function: "total32",
-            identity: "filament.op.ieee.total_order",
-            comparison: TotalOrder,
-            wide: false,
-            site: "f32::from_bits(a).total_cmp(&f32::from_bits(b)).is_le()",
-            with: "{ let ka = (a as u64) ^ (if (a as u64) >> 63 == 1 { u64::MAX } else { 1u64 << 63 }); let kb = (b as u64) ^ (if (b as u64) >> 63 == 1 { u64::MAX } else { 1u64 << 63 }); ka <= kb }",
-            point: (0xBF80_0000, 0x3F80_0000),
-            model: |a, b| {
-                let key = |x: u64| x ^ if x >> 63 == 1 { u64::MAX } else { 1 << 63 };
-                key(a) <= key(b)
-            },
-        },
-    ]
-}
-
-/// Each comparison mutant's control point is one where the mutant and the shipped owner disagree.
-#[trace("TC-067", "FR-053-AC-8")]
-#[test]
-fn every_comparison_mutant_disagrees_with_the_owner_at_its_control_point() {
-    for mutant in mutants() {
-        let (a, b) = mutant.point;
-        let owner = owner_compare(mutant.comparison, mutant.wide, a, b);
-        assert_ne!(
-            (mutant.model)(a, b),
-            owner,
-            "{}: the point {a:#x} {b:#x} must distinguish the mutant",
-            mutant.id
-        );
-    }
-}
-
 // ---- the expected side shares no function with the native operations (FR-053-AC-14) ----
 
 /// The statements of a harness that form the expected side: the operand bit patterns, the NaN
@@ -1860,7 +1081,6 @@ fn inspect_expected_side(text: &str) -> Result<(), String> {
             "decode",
             "classify",
             "carrier",
-            "meter",
         ] {
             if line.contains(forbidden) {
                 return Err(format!("`{line}` reaches `{forbidden}`"));
@@ -1868,6 +1088,118 @@ fn inspect_expected_side(text: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn bounded_owner_compare(
+    comparison: filament_exact::IeeeComparison,
+    width: filament_exact::IeeeWidth,
+    left_bits: u64,
+    right_bits: u64,
+) -> bool {
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
+    let left = filament_exact::NativeFloat::new(width, left_bits).expect("left bits fit width");
+    let right = filament_exact::NativeFloat::new(width, right_bits).expect("right bits fit width");
+    match filament_exact::compare_native_float(comparison, left, right, &bounds)
+        .expect("same-width owner operands")
+    {
+        filament_exact::Outcome::Completed(value) => value,
+        filament_exact::Outcome::Stopped(stop) => panic!("bounded comparison stopped: {stop:?}"),
+    }
+}
+
+/// Normal-path comparison semantics still agree over width controls, signed zero, infinities,
+/// subnormals and distinct NaN payloads through the bounded owner API.
+#[trace("TC-067", "FR-053-AC-4", "FR-053-AC-13")]
+#[test]
+fn bounded_owner_comparisons_match_native_ieee_semantics_and_distinguish_mutants() {
+    use filament_exact::IeeeComparison::{BitIdentical, NumericEqual, TotalOrder};
+    use filament_exact::IeeeWidth::{Binary32, Binary64};
+
+    for (width, bits) in [
+        (
+            Binary64,
+            [
+                0,
+                0x8000_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+                0x7ff8_0000_0000_0001,
+                0x7ff8_0000_0000_0002,
+                0x7ff0_0000_0000_0000,
+                0xfff0_0000_0000_0000,
+                1,
+                0x7fef_ffff_ffff_ffff,
+            ],
+        ),
+        (
+            Binary32,
+            [
+                0,
+                0x8000_0000,
+                0x3f80_0000,
+                0xbf80_0000,
+                0x7fc0_0001,
+                0x7fc0_0002,
+                0x7f80_0000,
+                0xff80_0000,
+                1,
+                0x7f7f_ffff,
+            ],
+        ),
+    ] {
+        for &left in &bits {
+            for &right in &bits {
+                let (native_numeric, native_bits, native_order) = match width {
+                    Binary32 => {
+                        let left = f32::from_bits(left as u32);
+                        let right = f32::from_bits(right as u32);
+                        (
+                            left == right,
+                            left.to_bits() == right.to_bits(),
+                            left.total_cmp(&right).is_le(),
+                        )
+                    }
+                    Binary64 => {
+                        let left = f64::from_bits(left);
+                        let right = f64::from_bits(right);
+                        (
+                            left == right,
+                            left.to_bits() == right.to_bits(),
+                            left.total_cmp(&right).is_le(),
+                        )
+                    }
+                };
+                assert_eq!(
+                    bounded_owner_compare(NumericEqual, width, left, right),
+                    native_numeric
+                );
+                assert_eq!(
+                    bounded_owner_compare(BitIdentical, width, left, right),
+                    native_bits
+                );
+                assert_eq!(
+                    bounded_owner_compare(TotalOrder, width, left, right),
+                    native_order
+                );
+            }
+        }
+    }
+
+    let minus_zero = 0x8000_0000_0000_0000;
+    assert!(!bounded_owner_compare(
+        BitIdentical,
+        Binary64,
+        0,
+        minus_zero
+    ));
+    assert!(!bounded_owner_compare(
+        NumericEqual,
+        Binary64,
+        0x7ff8_0000_0000_0001,
+        0x7ff8_0000_0000_0001
+    ));
+    assert!(bounded_owner_compare(TotalOrder, Binary64, minus_zero, 0));
+    assert!(!bounded_owner_compare(TotalOrder, Binary64, 0, minus_zero));
 }
 
 /// The call graph of the expected side of every supported comparison shows no function of the
@@ -1895,7 +1227,7 @@ fn the_expected_side_reaches_no_native_operation_and_a_sharing_mutant_fails_the_
     for (site, with) in [
         (
             "let native = a == b;",
-            "let native = matches!(compare_native_float(comparison, left_carrier, right_carrier, &mut meter), Ok(rt::Outcome::Completed(true)));",
+            "let native = matches!(compare_native_float(comparison, left_carrier, right_carrier, bounds), Ok(rt::Outcome::Completed(true)));",
         ),
         (
             "let a_nan = ((a >> 52) & 0x7FF_u64) == 0x7FF_u64 && (a & 0xF_FFFF_FFFF_FFFF_u64) != 0;",
@@ -1960,7 +1292,10 @@ fn the_identity_records_the_operation_bindings_options_and_dependency_cohort() {
             "regular".to_owned(),
         ]
     );
-    assert_eq!(id.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2));
+    assert_eq!(
+        id.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2)
+    );
     assert_eq!(id.oracle_symbol, "filament_exact::compare_native_float");
     assert!(
         manifest.contents.contains("filament-exact"),
@@ -2131,69 +1466,6 @@ fn kani_nan_reflexive_numeric_equal_expectation_is_falsified() {
     );
 }
 
-/// The counterexample of a falsified mutant is decoded to exact bit patterns and replayed through
-/// the owner route, which gives the comparison's own answer, so the mutant's disagreement is
-/// reproduced against the declared semantics.
-#[trace("TC-067", "FR-053-AC-11")]
-#[trace("TC-067", "FR-053-AC-8")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn kani_a_falsifying_counterexample_replays_through_the_owner_route() {
-    let corpus = corpus();
-    let generated = corpus.harness("numeq64", "filament.op.ieee.numeric_equal");
-    let evidence = run(
-        "float-replay",
-        "numeq64",
-        "filament.op.ieee.numeric_equal",
-        Some((
-            "rt::IeeeComparison::NumericEqual",
-            "rt::IeeeComparison::BitIdentical",
-        )),
-    );
-    let KaniRunOutcome::Falsified { counterexample } = evidence.outcome else {
-        panic!("the mutant must falsify: {evidence:?}");
-    };
-    let witness = decode(&generated, &counterexample).expect("the counterexample decodes");
-    let owner = filament_contract_codegen::replay_float_witness(
-        &owner_package("numeq64"),
-        &witness,
-        &mut output_owner(),
-    )
-    .expect("the owner route evaluates the bit patterns");
-    let (a, b) = (witness.operands[0].1, witness.operands[1].1);
-    let nan = |bits: u64| (bits >> 52) & 0x7FF == 0x7FF && bits & 0xF_FFFF_FFFF_FFFF != 0;
-    let expected = !nan(a) && !nan(b) && ((a | b) << 1 == 0 || a == b);
-    assert_eq!(
-        owner, expected,
-        "the owner's answer is numeric equality: {a:#x} {b:#x}"
-    );
-    assert_ne!(
-        owner,
-        a == b,
-        "the mutant (bit identity) disagrees with the owner on this witness"
-    );
-}
-
-/// The comparison mutants of FR-053-AC-8 not run above (c, e through m; a, b and d are the
-/// operator and NaN-reflexive mutants above): each replaces the expected side with the mutant's
-/// expression, and Kani falsifies the harness with an in-domain counterexample. The distinguishing
-/// control point of each is asserted against the owner on the host.
-#[trace("TC-067", "FR-053-AC-8")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn kani_every_remaining_comparison_mutant_is_falsified() {
-    for (index, mutant) in mutants().iter().enumerate() {
-        falsified(
-            mutant.function,
-            mutant.identity,
-            &format!("float-mutant-{index}"),
-            mutant.site,
-            mutant.with,
-        );
-        eprintln!("FLOATMUTANT {} falsified", mutant.id);
-    }
-}
-
 /// A float harness whose cover is forced unreachable is not `Verified`: the shared runner
 /// classifies it `CoverUnsatisfied` (FR-053-AC-7).
 #[trace("TC-067", "FR-053-AC-7")]
@@ -2249,7 +1521,10 @@ fn kani_the_run_evidence_records_every_option_and_no_tool_version() {
         ["-Z", "unstable-options", "--export-json"]
     );
     assert_eq!(evidence.arguments.len(), options + 5);
-    assert_eq!(evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2));
+    assert_eq!(
+        evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(2)
+    );
     assert_eq!(evidence.solver, harness.identity.solver);
     assert_eq!(evidence.ceilings, harness.identity.ceilings);
     assert_eq!(

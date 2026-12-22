@@ -24,6 +24,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2, ContractOccurrenceKeyV1, ContractPackageV1, ContractResultContextV1,
     ContractResultViewV1, ContractSourceKeyV1,
 };
+use filament_exact::StorageBudget;
 use filament_exact::{
     ComparisonOperator, IeeeComparison, IeeeWidth, IntegerDomain, IntegerInterval,
     OrderingOperator, RoundingMode,
@@ -34,13 +35,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     ExactScalarClaim, ExactScalarItem, ExactScalarPlan, PendingOraclePlan,
-    SCALAR_LOWERING_SUPPORTED_TAGS, SCALAR_LOWERING_WORK_LIMIT,
+    SCALAR_LOWERING_SUPPORTED_TAGS,
 };
 use crate::core::contract_package::{
     ContractDriverResultSelection, ContractRequestPosition, PackageItem, PackageItems,
     PackageRequestError,
 };
-use crate::core::ir::checked_term::{aggregate_members, literal_integer};
+use crate::core::ir::checked_term::{
+    aggregate_members, literal_integer, with_reader_bounds, Spelled,
+};
 use crate::core::ir::scalar as scalar_ir;
 use crate::core::ir::scalar_bounds::{
     read_decimal_range, read_float_rounding, read_integer_range, read_rational_range,
@@ -272,9 +275,6 @@ pub(super) fn lowered(
 impl From<LoweringFailure> for ExactScalarRefusal {
     fn from(failure: LoweringFailure) -> Self {
         match failure {
-            LoweringFailure::WorkExhausted { limit, consumed } => {
-                Self::LoweringWorkExhausted { limit, consumed }
-            }
             LoweringFailure::ByteLimitExceeded { limit, consumed } => {
                 Self::LoweringByteLimitExceeded { limit, consumed }
             }
@@ -825,11 +825,12 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                     expected: ScalarForm::Integer,
                     found: graph.term(&node.node_id).and_then(literal_form),
                 })?;
-            let value = literal.to_string().parse::<BigInt>().map_err(|_| {
-                ExactScalarRefusal::InvalidBody {
+            let value = Spelled(&literal)
+                .to_string()
+                .parse::<BigInt>()
+                .map_err(|_| ExactScalarRefusal::InvalidBody {
                     body_node_id: node_id.clone(),
-                }
-            })?;
+                })?;
             (value.clone(), value)
         } else if let Some(typing) = graph.node(&node.semantic_type) {
             if is_bounded_domain(typing) {
@@ -843,12 +844,12 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                         body_node_id: typing.node_id.clone(),
                     })?;
                 (
-                    range.lower().to_string().parse().map_err(|_| {
+                    Spelled(range.lower()).to_string().parse().map_err(|_| {
                         ExactScalarRefusal::InvalidBody {
                             body_node_id: typing.node_id.clone(),
                         }
                     })?,
-                    range.upper().to_string().parse().map_err(|_| {
+                    Spelled(range.upper()).to_string().parse().map_err(|_| {
                         ExactScalarRefusal::InvalidBody {
                             body_node_id: typing.node_id.clone(),
                         }
@@ -906,11 +907,13 @@ pub(super) fn infer_integer_range<Body: GraphBody>(
                                 found: literal_form(arg),
                             }
                         })?;
-                        let value = literal.to_string().parse::<BigInt>().map_err(|_| {
-                            ExactScalarRefusal::InvalidBody {
-                                body_node_id: node_id.clone(),
-                            }
-                        })?;
+                        let value =
+                            Spelled(&literal)
+                                .to_string()
+                                .parse::<BigInt>()
+                                .map_err(|_| ExactScalarRefusal::InvalidBody {
+                                    body_node_id: node_id.clone(),
+                                })?;
                         check_operand_endpoint_bits(node_id, &value, &value)?;
                         ranges.push((value.clone(), value));
                         continue;
@@ -1027,7 +1030,7 @@ pub(super) fn check_parameters_from_view<Body: GraphBody, NodeBody>(
     node: BoundView<'_, NodeBody>,
     operation: &ExactScalarOperation,
 ) -> Result<Vec<CheckedNodeId>, ItemCheckError> {
-    let bounds = Bounds { graph, node };
+    let bounds = BoundsForNode { graph, node };
     let checked = match operation {
         ExactScalarOperation::CarriedQuantityConversion { .. } => {
             let target = conversion_target(graph, bounds.node.root)
@@ -1169,12 +1172,12 @@ pub(super) enum DivisionBounds {
     Modulo,
 }
 
-pub(super) struct Bounds<'g, 'n, Body: GraphBody = CheckedJson, NodeBody = CheckedTerm> {
+pub(super) struct BoundsForNode<'g, 'n, Body: GraphBody = CheckedJson, NodeBody = CheckedTerm> {
     pub(super) graph: &'g Graph<'g, Body>,
     pub(super) node: BoundView<'n, NodeBody>,
 }
 
-impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
+impl<Body: GraphBody, NodeBody> BoundsForNode<'_, '_, Body, NodeBody> {
     /// Keep an explicit result bound authoritative. For a mathematical Integer
     /// result, derive a sound bound from both finite operands without inventing
     /// a result-bound node in the provenance.
@@ -1241,7 +1244,7 @@ impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
             });
         };
         let mut checked = Vec::new();
-        let mut interval = |argument| {
+        let mut interval = |argument| -> Result<(BigInt, BigInt), ExactScalarRefusal> {
             if let Some(bound) = operand_own_bound(self.graph, argument) {
                 if &*bound.semantic_form != BoundForm::IntegerRange.wire() {
                     return Err(missing());
@@ -1254,11 +1257,19 @@ impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
                 if !checked.contains(&bound.node_id) {
                     checked.push(bound.node_id.clone());
                 }
-                Ok(range)
-            } else if let Some(value) =
-                operand_literal(self.graph, argument).and_then(literal_integer)
+                let unreadable = || ExactScalarRefusal::UnreadableBound {
+                    bound: bound.node_id.clone(),
+                };
+                Ok((
+                    big_integer(range.lower()).ok_or_else(unreadable)?,
+                    big_integer(range.upper()).ok_or_else(unreadable)?,
+                ))
+            } else if let Some(value) = operand_literal(self.graph, argument)
+                .and_then(literal_integer)
+                .as_ref()
+                .and_then(big_integer)
             {
-                Ok(IntegerInterval::spanning(value.clone(), value))
+                Ok((value.clone(), value))
             } else {
                 Err(missing())
             }
@@ -1270,28 +1281,30 @@ impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
         } else {
             divisor
         };
-        let magnitude = source.lower().abs().max(source.upper().abs());
+        let magnitude = source.0.magnitude().max(source.1.magnitude());
+        let magnitude = BigInt::from(magnitude.clone());
         let window_upper = || {
-            if magnitude.is_zero() {
+            if magnitude == BigInt::from(0) {
                 magnitude.clone()
             } else {
-                magnitude.sub(&filament_exact::Integer::one())
+                &magnitude - BigInt::from(1)
             }
         };
-        let domain = match member {
-            DivisionBounds::Quotient => IntegerInterval::spanning(magnitude.neg(), magnitude),
+        let (low, high) = match member {
+            DivisionBounds::Quotient => (-magnitude.clone(), magnitude.clone()),
             DivisionBounds::Modulo
             | DivisionBounds::Remainder(filament_exact::DivisionProfile::Euclidean) => {
-                IntegerInterval::spanning(filament_exact::Integer::zero(), window_upper())
+                (BigInt::from(0), window_upper())
             }
             DivisionBounds::Remainder(
                 filament_exact::DivisionProfile::Truncating
                 | filament_exact::DivisionProfile::Floor,
             ) => {
                 let upper = window_upper();
-                IntegerInterval::spanning(upper.neg(), upper)
+                (-upper.clone(), upper)
             }
         };
+        let domain = integer_interval(&low, &high).ok_or_else(missing)?;
         Ok((domain, checked))
     }
 
@@ -2313,8 +2326,8 @@ pub(super) fn operation_identity(
             };
             format!(
                 "decimal.{name} target=[{},{}] scale=[{},{}] rounding={}",
-                target.lower(),
-                target.upper(),
+                Spelled(target.lower()),
+                Spelled(target.upper()),
                 target.min_scale(),
                 target.max_scale(),
                 target.rounding().as_str()
@@ -2411,7 +2424,11 @@ fn integer_domain_identity(domain: &IntegerDomain) -> Result<String, OracleGener
 }
 
 fn interval_identity(interval: &IntegerInterval) -> String {
-    format!("[{},{}]", interval.lower(), interval.upper())
+    format!(
+        "[{},{}]",
+        Spelled(interval.lower()),
+        Spelled(interval.upper())
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2706,10 +2723,21 @@ pub(super) fn plan_contract_scalar_oracles(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     positions: &[usize],
+    bounds: &filament_exact::Bounds,
+    storage: &StorageBudget,
 ) -> Result<ContractScalarPlan, super::ContractScalarError> {
-    let items = PackageItems::new(source, package, requested)
+    let items = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(super::ContractScalarError::Request)?;
-    let graph = Graph::new(package);
+    let graph = Graph::new(package, bounds, storage).map_err(|error| {
+        super::ContractScalarError::Oracle(match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                OracleGenerationError::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                OracleGenerationError::InvalidPlanState
+            }
+        })
+    })?;
     let source_id =
         |node: &CheckedNodeId| {
             items.original_represented_node(node).cloned().ok_or(
@@ -2820,7 +2848,14 @@ pub(super) fn plan_contract_scalar_oracles(
                                 .collect::<Result<Vec<_>, _>>()?;
                             pending.push((
                                 claims.len(),
-                                operation.clone(),
+                                with_reader_bounds(|bounds, storage| {
+                                    operation.checked_copy(bounds, storage)
+                                })
+                                .map_err(|_| {
+                                    super::ContractScalarError::Oracle(
+                                        OracleGenerationError::ReaderBoundsExceeded,
+                                    )
+                                })?,
                                 node_implication_count(&graph, closure.root),
                             ));
                             (
@@ -2906,6 +2941,8 @@ pub(super) fn plan_contract_scalar_oracles(
 pub(super) fn plan_exact_scalar_oracles(
     package: &CheckedPackageV2,
     items: &[ExactScalarItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarPlan, OracleGenerationError> {
     let mut requests: BTreeMap<&CheckedNodeId, Vec<&ExactScalarOperation>> = BTreeMap::new();
     for item in items {
@@ -2915,8 +2952,17 @@ pub(super) fn plan_exact_scalar_oracles(
             .push(&item.operation);
     }
     let requested = requests.keys().map(|id| (*id).clone()).collect::<Vec<_>>();
-    let lowering = package.lower(&requested, &scalar_profile());
-    let graph = Graph::from_checked(package);
+    let lowering = package
+        .lower(&requested, &scalar_profile(), bounds, storage)
+        .map_err(OracleGenerationError::Stopped)?;
+    let graph = Graph::from_checked(package, bounds, storage).map_err(|error| match error {
+        crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+            OracleGenerationError::Stopped(stop)
+        }
+        crate::oracle::checked_graph::CheckedGraphError::Refused => {
+            OracleGenerationError::InvalidPlanState
+        }
+    })?;
 
     let mut claims = Vec::with_capacity(requests.len());
     let mut pending: Vec<PendingOraclePlan> = Vec::new();
@@ -2972,7 +3018,10 @@ pub(super) fn plan_exact_scalar_oracles(
                                 claim: claims.len(),
                                 identity: identity.clone(),
                                 confirmed,
-                                operation: (*operation).clone(),
+                                operation: with_reader_bounds(|bounds, storage| {
+                                    operation.checked_copy(bounds, storage)
+                                })
+                                .map_err(|_| OracleGenerationError::ReaderBoundsExceeded)?,
                                 expected_consequents: node_implication_count(&graph, &node.node),
                             });
                             (
@@ -3078,7 +3127,6 @@ pub fn scalar_profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: BTreeSet::from(SCALAR_LOWERING_SUPPORTED_TAGS),
         require_bounds: true,
-        work_limit: SCALAR_LOWERING_WORK_LIMIT,
     }
 }
 
@@ -3142,3 +3190,19 @@ pub(in crate::oracle::scalar) mod tests;
 
 #[cfg(test)]
 mod opaque_metadata_tests;
+
+/// An exact integer as the arbitrary-precision value the bound arithmetic here works in.
+fn big_integer(value: &filament_exact::Integer) -> Option<BigInt> {
+    Spelled(value).to_string().parse().ok()
+}
+
+/// The interval `[low, high]` admitted under the generation-time reader bounds.
+fn integer_interval(low: &BigInt, high: &BigInt) -> Option<IntegerInterval> {
+    with_reader_bounds(|bounds, storage| {
+        let lower =
+            filament_exact::Integer::parse_canonical(&low.to_string(), bounds, storage).ok()?;
+        let upper =
+            filament_exact::Integer::parse_canonical(&high.to_string(), bounds, storage).ok()?;
+        IntegerInterval::construct(lower, upper, bounds, storage).ok()
+    })
+}

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_checked::{
-    CheckedNode,
     key::DeclarationKey,
     model::{observation::Observation, state_clause::CheckedStateClause},
     node::{Arithmetic, Connective, ConnectiveOrigin, NodeKind, OrderedKind},
+    CheckedNode,
 };
-use filament_exact::OrderingOperator;
-use filament_exact::{Identifier, Integer, Value, ValueType};
+use filament_exact::{
+    Bounds, Identifier, Integer, OrderingOperator, Stop, StorageBudget, Value, ValueType,
+};
 use filament_semantic_value::provenance::OccurrenceKey;
 use filament_semantic_value::{
     declaration::{EqualityOperator, EqualitySchedule, FieldRef},
@@ -17,7 +18,10 @@ use fsl_foundation::source::provenance::SourceRegion;
 use fsl_semantics::check::{FrameBinding, ObjectBinding, SourceCheckedGraph};
 use ix_trace_rs::implements;
 
-use crate::{UnsupportedPostcondition as Unsupported, UnsupportedPrecondition, VerusItemRefusal};
+use crate::{
+    UnsupportedPostcondition as Unsupported, UnsupportedPrecondition, VerusGenerationError,
+    VerusItemRefusal,
+};
 
 pub(super) const RESULT: &str = "__filament_result";
 
@@ -89,6 +93,8 @@ impl Rules for ExactRules {
 }
 
 pub(super) struct Projection<'a, R> {
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
     clause: &'a CheckedStateClause,
     owner: &'a SourceCheckedGraph,
     object: &'a ObjectBinding,
@@ -115,9 +121,11 @@ impl<'a, R: Rules> Projection<'a, R> {
         owner: &'a SourceCheckedGraph,
         object: &'a ObjectBinding,
         object_key: &'a DeclarationKey,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
         locus: &'a SourceRegion,
         rules: &'a R,
-    ) -> Result<Self, VerusItemRefusal> {
+    ) -> Result<Self, VerusGenerationError> {
         let self_and_result = matches!(clause.parameters(), [(receiver, ValueType::Reference(context)), (result, ValueType::Boolean)]
             if receiver == "self" && context == clause.context() && result == "result");
         if !self_and_result
@@ -127,9 +135,12 @@ impl<'a, R: Rules> Projection<'a, R> {
             return Err(VerusItemRefusal::Postcondition {
                 reason: Unsupported::Clause,
                 locus: locus.clone(),
-            });
+            }
+            .into());
         }
         Ok(Self {
+            bounds,
+            storage,
             clause,
             owner,
             object,
@@ -150,11 +161,13 @@ impl<'a, R: Rules> Projection<'a, R> {
         owner: &'a SourceCheckedGraph,
         object: &'a ObjectBinding,
         object_key: &'a DeclarationKey,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
         frame: &FrameBinding,
         occurrence: &OccurrenceKey,
         locus: &'a SourceRegion,
         rules: &'a R,
-    ) -> Result<Self, VerusItemRefusal> {
+    ) -> Result<Self, VerusGenerationError> {
         let operation = clause.operation().ok_or_else(|| {
             unit_clause_refusal(
                 clause,
@@ -185,7 +198,8 @@ impl<'a, R: Rules> Projection<'a, R> {
                 UnsupportedPrecondition::Clause,
                 Unsupported::Clause,
                 locus.clone(),
-            ));
+            )
+            .into());
         }
         let ValueType::Int(range) = &parameters[0].1 else {
             return Err(unit_clause_refusal(
@@ -194,9 +208,10 @@ impl<'a, R: Rules> Projection<'a, R> {
                 UnsupportedPrecondition::Clause,
                 Unsupported::Clause,
                 locus.clone(),
-            ));
+            )
+            .into());
         };
-        let lower = exact_i64(range.lower()).ok_or_else(|| {
+        let lower = exact_i64(range.lower(), bounds, storage)?.ok_or_else(|| {
             unit_clause_refusal(
                 clause,
                 occurrence,
@@ -205,7 +220,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                 locus.clone(),
             )
         })?;
-        let upper = exact_i64(range.upper()).ok_or_else(|| {
+        let upper = exact_i64(range.upper(), bounds, storage)?.ok_or_else(|| {
             unit_clause_refusal(
                 clause,
                 occurrence,
@@ -214,15 +229,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                 locus.clone(),
             )
         })?;
-        let name = Identifier::new(&parameters[0].0).map_err(|_| {
-            unit_clause_refusal(
-                clause,
-                occurrence,
-                UnsupportedPrecondition::Clause,
-                Unsupported::Clause,
-                locus.clone(),
-            )
-        })?;
+        let name = Identifier::construct(parameters[0].0.clone(), bounds, storage)?;
         let rust_name = frame
             .parameters
             .get(&name)
@@ -238,6 +245,8 @@ impl<'a, R: Rules> Projection<'a, R> {
             .as_str()
             .to_owned();
         Ok(Self {
+            bounds,
+            storage,
             clause,
             owner,
             object,
@@ -259,10 +268,12 @@ impl<'a, R: Rules> Projection<'a, R> {
         owner: &'a SourceCheckedGraph,
         object: &'a ObjectBinding,
         object_key: &'a DeclarationKey,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
         occurrence: &OccurrenceKey,
         locus: &'a SourceRegion,
         rules: &'a R,
-    ) -> Result<Self, VerusItemRefusal> {
+    ) -> Result<Self, VerusGenerationError> {
         let valid_parameters = matches!(
             clause.parameters(),
             [(receiver, ValueType::Reference(context))]
@@ -283,9 +294,12 @@ impl<'a, R: Rules> Projection<'a, R> {
                 occurrence,
                 UnsupportedPrecondition::Clause,
                 locus.clone(),
-            ));
+            )
+            .into());
         }
         Ok(Self {
+            bounds,
+            storage,
             clause,
             owner,
             object,
@@ -299,7 +313,7 @@ impl<'a, R: Rules> Projection<'a, R> {
         })
     }
 
-    pub(super) fn lower(&mut self, node: CheckedNode<'a>) -> Result<String, VerusItemRefusal> {
+    pub(super) fn lower(&mut self, node: CheckedNode<'a>) -> Result<String, VerusGenerationError> {
         self.term(node, Observation::Post)
     }
 
@@ -307,7 +321,7 @@ impl<'a, R: Rules> Projection<'a, R> {
     pub(super) fn lower_precondition(
         mut self,
         node: CheckedNode<'a>,
-    ) -> Result<LoweredPrecondition, VerusItemRefusal> {
+    ) -> Result<LoweredPrecondition, VerusGenerationError> {
         let root_location = node.location().clone();
         let condition = self.term(node, Observation::Pre)?;
         let occurrence = self
@@ -326,7 +340,8 @@ impl<'a, R: Rules> Projection<'a, R> {
                 &occurrence,
                 UnsupportedPrecondition::Clause,
                 root_locus,
-            ));
+            )
+            .into());
         };
         Ok(LoweredPrecondition {
             field: field.representation,
@@ -348,7 +363,7 @@ impl<'a, R: Rules> Projection<'a, R> {
         &mut self,
         node: CheckedNode<'a>,
         observation: Observation,
-    ) -> Result<String, VerusItemRefusal> {
+    ) -> Result<String, VerusGenerationError> {
         let (rule, exact) = match node.kind() {
             NodeKind::Connective(
                 op @ (Connective::And | Connective::Implies),
@@ -388,7 +403,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                 ) {
                     return Err(self.unsupported(node, Unsupported::Term));
                 }
-                let right_value = integer_literal(node.at(*right))
+                let right_value = integer_literal(node.at(*right), self.bounds, self.storage)?
                     .ok_or_else(|| self.unsupported(node, Unsupported::Term))?;
                 let left = self.term(node.at(*left), observation)?;
                 self.precondition_holds_for_zero = Some(0_i64 < right_value);
@@ -451,8 +466,8 @@ impl<'a, R: Rules> Projection<'a, R> {
                 let Value::Integer(value) = &value.0 else {
                     return Err(self.unsupported(node, Unsupported::Term));
                 };
-                let exact =
-                    exact_i64(value).ok_or_else(|| self.unsupported(node, Unsupported::Term))?;
+                let exact = exact_i64(value, self.bounds, self.storage)?
+                    .ok_or_else(|| self.unsupported(node, Unsupported::Term))?;
                 if exact == 1 && self.parameter.is_none() {
                     (Rule::One, "1int".to_owned())
                 } else {
@@ -520,7 +535,7 @@ impl<'a, R: Rules> Projection<'a, R> {
         token: &str,
         right: CheckedNode<'a>,
         observation: Observation,
-    ) -> Result<String, VerusItemRefusal> {
+    ) -> Result<String, VerusGenerationError> {
         let left = self.term(left, observation)?;
         let right = self.term(right, observation)?;
         Ok(format!("({left} {token} {right})"))
@@ -538,7 +553,7 @@ impl<'a, R: Rules> Projection<'a, R> {
         node: CheckedNode<'a>,
         field: &FieldRef,
         observation: Observation,
-    ) -> Result<String, VerusItemRefusal> {
+    ) -> Result<String, VerusGenerationError> {
         if &field.owner != self.clause.context()
             || self.clause.read_observations().get(node.location()) != Some(&observation)
         {
@@ -551,7 +566,7 @@ impl<'a, R: Rules> Projection<'a, R> {
             .owner
             .region(node.location())
             .ok_or(VerusItemRefusal::MissingLocus)?;
-        let name = Identifier::new(&field.name).map_err(|_| VerusItemRefusal::MissingLocus)?;
+        let name = Identifier::construct(field.name.clone(), self.bounds, self.storage)?;
         let mapping =
             self.object
                 .fields
@@ -562,9 +577,9 @@ impl<'a, R: Rules> Projection<'a, R> {
                     locus: locus.clone(),
                 })?;
 
-        let lower = exact_i64(range.lower())
+        let lower = exact_i64(range.lower(), self.bounds, self.storage)?
             .ok_or_else(|| self.unsupported(node, Unsupported::InexactIntegerRepresentation))?;
-        let upper = exact_i64(range.upper())
+        let upper = exact_i64(range.upper(), self.bounds, self.storage)?
             .ok_or_else(|| self.unsupported(node, Unsupported::InexactIntegerRepresentation))?;
         if let Some(first) = &self.field {
             let existing = &first.representation;
@@ -591,19 +606,19 @@ impl<'a, R: Rules> Projection<'a, R> {
         Ok(read(mapping.as_str(), observation))
     }
 
-    fn unsupported(&self, node: CheckedNode<'_>, reason: Unsupported) -> VerusItemRefusal {
+    fn unsupported(&self, node: CheckedNode<'_>, reason: Unsupported) -> VerusGenerationError {
         let locus = self
             .owner
             .region(node.location())
             .unwrap_or_else(|| self.locus.clone());
         if let Some(occurrence) = &self.precondition {
-            precondition_refusal(occurrence, precondition_reason(reason), locus)
+            precondition_refusal(occurrence, precondition_reason(reason), locus).into()
         } else {
-            VerusItemRefusal::Postcondition { reason, locus }
+            VerusItemRefusal::Postcondition { reason, locus }.into()
         }
     }
 
-    pub(super) fn into_field(self) -> Result<Field<'a>, VerusItemRefusal> {
+    pub(super) fn into_field(self) -> Result<Field<'a>, VerusGenerationError> {
         let mut field = self.field.ok_or_else(|| {
             if let Some(occurrence) = &self.precondition {
                 precondition_refusal(
@@ -638,21 +653,30 @@ impl<'a, R: Rules> Projection<'a, R> {
     }
 }
 
-fn exact_i64(value: &Integer) -> Option<i64> {
-    value.try_to_decimal_string(20).ok()?.parse().ok()
+fn exact_i64(
+    value: &Integer,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<i64>, Stop> {
+    let text = value.to_decimal_text(bounds, storage)?;
+    Ok(text.as_str().parse().ok())
 }
 
-fn integer_literal(node: CheckedNode<'_>) -> Option<i64> {
+fn integer_literal(
+    node: CheckedNode<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<i64>, Stop> {
     let NodeKind::Literal(value) = node.kind() else {
-        return None;
+        return Ok(None);
     };
     if !integer(node.value_type()) {
-        return None;
+        return Ok(None);
     }
     let Value::Integer(value) = &value.0 else {
-        return None;
+        return Ok(None);
     };
-    exact_i64(value)
+    exact_i64(value, bounds, storage)
 }
 
 fn is_local_parameter(node: CheckedNode<'_>, expected: usize) -> bool {

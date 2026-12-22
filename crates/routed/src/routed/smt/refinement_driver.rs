@@ -9,6 +9,7 @@ use crate::replay::{
 };
 use filament_exact::NodeKey;
 use filament_exact::{Cancel, CancelCause};
+use fsl_eval::context::EvalContext;
 
 use super::{
     refinement::{
@@ -83,6 +84,7 @@ pub struct PreparedRefinement<'request, 'input> {
 /// collection and therefore cannot be confused with a solver response.
 pub fn prepare_refinement<'request, 'input>(
     request: &'request RefinementQueryRequest<'input>,
+    eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<PreparedRefinement<'request, 'input>, RefinementPreparationError> {
     check_cancel(cancel)?;
@@ -111,7 +113,7 @@ pub fn prepare_refinement<'request, 'input>(
                 row: u64::try_from(row).map_err(|_| RefinementPreparationError::CountOverflow)?,
             },
         };
-        let query = encode_refinement_query(request, kind).map_err(|refusal| {
+        let query = encode_refinement_query(request, kind, eval).map_err(|refusal| {
             RefinementPreparationError::Encoding {
                 role: Some(role),
                 refusal,

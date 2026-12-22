@@ -1000,7 +1000,11 @@ fn start(
             Err(stop) => Ok((
                 stop.launch,
                 applied,
-                if stop.started { probe_failed_versions() } else { not_probed_versions() },
+                if stop.started {
+                    probe_failed_versions()
+                } else {
+                    not_probed_versions()
+                },
             )),
         };
     }
@@ -1058,9 +1062,10 @@ fn launch_with_policy(
                     .installation
                     .forced_memory_observation_failure_for_test()
                 {
-                    launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
-                        detail: detail.to_owned(),
-                    });
+                    launch.memory_stop =
+                        Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
+                            detail: detail.to_owned(),
+                        });
                 }
                 launch
             };
@@ -1068,11 +1073,17 @@ fn launch_with_policy(
         },
     )? {
         Ok((launch, versions)) => (launch, versions),
-        Err(stop) => return Ok((
-            stop.launch,
-            applied,
-            if stop.started { probe_failed_versions() } else { not_probed_versions() },
-        )),
+        Err(stop) => {
+            return Ok((
+                stop.launch,
+                applied,
+                if stop.started {
+                    probe_failed_versions()
+                } else {
+                    not_probed_versions()
+                },
+            ))
+        }
     };
     Ok((launch, applied, versions))
 }
@@ -1084,7 +1095,8 @@ fn admit_version_then<T>(
     cancel: &Cancel,
     deadline: Option<Instant>,
     launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
-) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal> {
+) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal>
+{
     match confirm_version(selection, installation, cancel, deadline) {
         Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
         Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
@@ -3256,14 +3268,19 @@ mod tests {
         ));
     }
 
-    #[trace("FR-017-AC-71", "FR-028-AC-21", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[trace(
+        "FR-017-AC-71",
+        "FR-028-AC-21",
+        "FR-028-AC-23",
+        "FR-331-AC-93",
+        "TC-039"
+    )]
     #[test]
     fn version_probe_enforcement_refusal_maps_to_typed_kani_refusal() {
-        let refusal = version_check_refusal(
-            KaniVersionCheckFailure::MemoryEnforcementUnavailable {
+        let refusal =
+            version_check_refusal(KaniVersionCheckFailure::MemoryEnforcementUnavailable {
                 detail: "version probe memory scope unavailable".to_owned(),
-            },
-        );
+            });
         assert!(matches!(
             refusal,
             KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
@@ -4224,7 +4241,6 @@ exit 0
             calls.retain(|call| !Self::is_probe(call));
             calls
         }
-
     }
 
     impl Drop for StandIn {
@@ -4799,7 +4815,15 @@ exec sleep 45
     }
 
     /// The public pre-spawn path retains the caller's source and starts no backend.
-    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-040-AC-1", "FR-040-AC-6", "FR-040-AC-7", "FR-331-AC-93", "TC-039")]
+    #[trace(
+        "FR-017-AC-71",
+        "FR-028-AC-23",
+        "FR-040-AC-1",
+        "FR-040-AC-6",
+        "FR-040-AC-7",
+        "FR-331-AC-93",
+        "TC-039"
+    )]
     #[test]
     fn cancellation_before_spawn_has_no_backend_or_report() {
         for (cause, source) in [

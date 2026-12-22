@@ -4,9 +4,9 @@ use filament_codegen_rule_function::{IntegerRange, ResolvedUnion};
 use ix_trace_rs::implements;
 
 use super::{
-    binding, expression, ClauseInput, ClauseLeaf, Init, KaniPrimitiveType,
-    ScalarObligationArgument, Statement, SymbolicBounds, UnsupportedObligation,
-    V2ClauseArgumentGroup, V2ClauseObligationIdentity, V2ClauseUnionPayloadMember,
+    ClauseInput, ClauseLeaf, Init, KaniPrimitiveType, ScalarObligationArgument, Statement,
+    SymbolicBounds, UnsupportedObligation, V2ClauseArgumentGroup, V2ClauseObligationIdentity,
+    V2ClauseUnionPayloadMember, binding, expression,
 };
 use crate::kani::abi::i64_literal;
 use crate::kani::generate::rule_function::{crate_path, fits_width};
@@ -128,7 +128,9 @@ pub(super) fn draw_argument(
             } else {
                 let lower = i64_literal(minimum);
                 let upper = i64_literal(maximum);
-                format!("(({active}) && {name} >= {lower} && {name} <= {upper}) || (!({active}) && {name} == 0)")
+                format!(
+                    "(({active}) && {name} >= {lower} && {name} <= {upper}) || (!({active}) && {name} == 0)"
+                )
             };
             body.push(Statement::Assume {
                 condition: expression(condition)?,

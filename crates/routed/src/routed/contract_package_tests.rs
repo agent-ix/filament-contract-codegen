@@ -16,24 +16,25 @@ mod negotiation_descriptor_support;
 #[cfg(test)]
 mod tests {
     use crate::core::contract_package::{
-        routed_contract_lowering_profile, ContractDriverResultSelection, ContractRequestPosition,
-        PackageItem, PackageItems, PackageRequestError,
+        ContractDriverResultSelection, ContractRequestPosition, PackageItem, PackageItems,
+        PackageRequestError, routed_contract_lowering_profile,
     };
     use crate::core::requirement::{
         RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedRequirement,
     };
     use crate::replay::{
-        compile_package, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
-        SuppliedLibrary,
+        CompileRequest, DependencyInput, ReplayLimits, StageLimits, SuppliedLibrary,
+        compile_package,
     };
     use crate::routed::capability::{
-        negotiate_backend_provider, negotiate_contract_package, BackendProviderEnvelope,
-        Candidates, ContractItemSettlement, EnvelopeRefusal, KaniForm, KaniRequestInput,
-        RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
+        BACKEND_PROVIDER_CONTRACT, BackendProviderEnvelope, CAPABILITY_VOCABULARY, Candidates,
+        ContractItemSettlement, EnvelopeRefusal, KaniForm, KaniRequestInput, RequestItem,
+        RequestedKind, negotiate_backend_provider as negotiate_backend_provider_bounded,
+        negotiate_contract_package as negotiate_contract_package_bounded,
     };
     use crate::routed::generate::{
-        generate_routed as generate_routed_impl, GenerationContexts, KaniGenerationContext,
-        KindOutput, RoutedGeneration, RoutedGenerationError, RoutedGenerationItem,
+        GenerationContexts, KaniGenerationContext, KindOutput, RoutedGeneration,
+        RoutedGenerationError, RoutedGenerationItem, generate_routed as generate_routed_impl,
     };
     use crate::routed::vocabulary::{
         Candidate, CapabilityKind, Cause, ExtentClassification, Mode, ProviderOrigin,
@@ -55,6 +56,155 @@ mod tests {
     /// The explicit statement that a package has no requirement record.
     static NO_RECORDS: RequirementRecords =
         RequirementRecords::new(std::collections::BTreeMap::new());
+
+    fn test_owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+        )
+    }
+
+    fn generate_contract_scalar_oracles(
+        source: &CheckedPackageV2,
+        package: &filament_contract_model::ContractPackageV1,
+        positions: &[ContractRequestPosition],
+        selected: &[usize],
+    ) -> Result<
+        (crate::oracle::scalar::ExactScalarOracles, Vec<usize>),
+        crate::oracle::scalar::ContractScalarError,
+    > {
+        let (bounds, storage) = test_owner_pair();
+        crate::oracle::scalar::generate_contract_scalar_oracles(
+            source, package, positions, selected, &bounds, &storage,
+        )
+    }
+
+    fn generate_exact_function_oracles(
+        source: &CheckedPackageV2,
+        package: &filament_contract_model::ContractPackageV1,
+        requested: &[ContractRequestPosition],
+        function_positions: &[usize],
+        functions: &[crate::oracle::function::ExactFunctionDeclaration],
+        item_positions: &[usize],
+        items: &[crate::oracle::function::ExactFunctionItem],
+    ) -> Result<
+        crate::oracle::function::ExactFunctionOracles,
+        crate::oracle::claim::OracleGenerationError,
+    > {
+        let (bounds, storage) = test_owner_pair();
+        crate::oracle::function::generate_exact_function_oracles(
+            source,
+            package,
+            requested,
+            function_positions,
+            functions,
+            item_positions,
+            items,
+            &bounds,
+            &storage,
+        )
+    }
+
+    fn generate_composite_equality_oracles(
+        package: &filament_contract_model::ContractPackageV1,
+        original: Option<&CheckedPackageV2>,
+        admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+        requested: &[ContractRequestPosition],
+        positions: &[usize],
+        items: &[crate::oracle::equality::CompositeEqualityItem],
+        limits: crate::oracle::equality::CompositeEqualityLimits,
+    ) -> Result<
+        crate::oracle::equality::CompositeEqualityOracles,
+        crate::oracle::claim::OracleGenerationError,
+    > {
+        let (bounds, storage) = test_owner_pair();
+        crate::oracle::equality::generate_composite_equality_oracles(
+            package, original, admitted, requested, positions, items, limits, &bounds, &storage,
+        )
+    }
+
+    fn copy_empty_bound_item(item: &RequestItem) -> RequestItem {
+        RequestItem {
+            kind: item.kind.clone(),
+            extent: item.extent.as_ref().map(|extent| {
+                assert!(extent.bounds.is_empty(), "test item has no proof bounds");
+                ExtentClassification {
+                    extent: extent.extent,
+                    finite_bound_available: extent.finite_bound_available,
+                    domains: extent.domains.clone(),
+                    bounds: Vec::new(),
+                }
+            }),
+            named_backend: item.named_backend.clone(),
+            candidates: item.candidates.clone(),
+            kani_input: item.kani_input.clone(),
+            requirements: item.requirements.clone(),
+        }
+    }
+
+    fn package_items<'a>(
+        source: &'a CheckedPackageV2,
+        package: &'a filament_contract_model::ContractPackageV1,
+        positions: &'a [ContractRequestPosition],
+    ) -> Result<PackageItems<'a>, PackageRequestError> {
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
+        PackageItems::new(source, package, positions, &bounds, &storage)
+    }
+
+    fn negotiate_contract_package(
+        source: &CheckedPackageV2,
+        package: &filament_contract_model::ContractPackageV1,
+        positions: &[ContractRequestPosition],
+        envelope: &BackendProviderEnvelope,
+    ) -> Result<Vec<ContractItemSettlement>, crate::routed::capability::ContractNegotiationError>
+    {
+        let mut context = generation_context();
+        negotiate_contract_package_bounded(source, package, positions, &mut context, envelope)
+    }
+
+    fn generation_context() -> crate::kani::generate::context::GenerationContext {
+        crate::kani::generate::context::GenerationContext::new(
+            filament_exact::Bounds::new(
+                crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
+        )
+    }
+
+    fn lower_for_test(
+        checked: &CheckedPackageV2,
+        requested: &[CheckedNodeId],
+        profile: &CompleteLoweringProfileV2,
+    ) -> filament_contract_model::CompleteLoweringResultV2 {
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
+        checked
+            .lower(requested, profile, &bounds, &storage)
+            .expect("test request remains within explicit bounded owners")
+    }
+
+    fn negotiate_backend_provider(
+        envelope: &BackendProviderEnvelope,
+    ) -> Result<
+        Vec<crate::routed::capability::ItemSettlement>,
+        crate::routed::capability::EnvelopeRefusal,
+    > {
+        let mut context = generation_context();
+        negotiate_backend_provider_bounded(&mut context, envelope)
+    }
 
     /// The FSL requirement item and record for every `OwnResult` driver position: the result
     /// bound is the semantic type of the selected conversion, or of the application when there is
@@ -183,8 +333,8 @@ mod tests {
 
     fn oversized_function_item() -> RequestItem {
         use exact_function_fixture::{
-            code_id, oversized_source_bound_call_package, SOURCE_CALL, SOURCE_FUNCTION,
-            SOURCE_PARAM_A, SOURCE_PARAM_B,
+            SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
+            oversized_source_bound_call_package,
         };
         let (package, ids) = oversized_source_bound_call_package();
         RequestItem {
@@ -241,7 +391,7 @@ mod tests {
             requirements: Default::default(),
         };
         let incomplete_item = oversized_function_item();
-        let mut valid = refused_item.clone();
+        let mut valid = copy_empty_bound_item(&refused_item);
         valid.candidates = Candidates::Set(vec![Candidate::new(fsl_foundation::BackendId::new(
             "process",
         ))]);
@@ -269,16 +419,19 @@ mod tests {
             manifest: manifest.clone(),
             items,
         };
-        let valid_result = negotiate_backend_provider(&envelope(vec![valid.clone()]))
-            .expect("process item settles");
+        let valid_result =
+            negotiate_backend_provider(&envelope(vec![copy_empty_bound_item(&valid)]))
+                .expect("process item settles");
         assert!(matches!(
             valid_result[0].disposition,
             crate::routed::vocabulary::SettlementDisposition::Supported { .. }
         ));
-        let refused = negotiate_backend_provider(&envelope(vec![refused_item.clone()]))
-            .expect_err("imported package read must refuse");
-        let incomplete = negotiate_backend_provider(&envelope(vec![incomplete_item.clone()]))
-            .expect_err("oversized package read must be incomplete");
+        let refused =
+            negotiate_backend_provider(&envelope(vec![copy_empty_bound_item(&refused_item)]))
+                .expect_err("imported package read must refuse");
+        let incomplete =
+            negotiate_backend_provider(&envelope(vec![copy_empty_bound_item(&incomplete_item)]))
+                .expect_err("oversized package read must be incomplete");
         assert!(matches!(
             refused,
             EnvelopeRefusal::ContractPackageReadRefused { .. }
@@ -289,9 +442,9 @@ mod tests {
         ));
         assert_eq!(
             negotiate_backend_provider(&envelope(vec![
-                valid.clone(),
-                refused_item.clone(),
-                incomplete_item.clone(),
+                copy_empty_bound_item(&valid),
+                copy_empty_bound_item(&refused_item),
+                copy_empty_bound_item(&incomplete_item),
             ])),
             Err(refused)
         );
@@ -301,24 +454,32 @@ mod tests {
         );
     }
 
-    fn imported_integer_function_case(
-    ) -> (Box<CheckedPackageV2>, Vec<CheckedNodeId>, CheckedPackageV2) {
+    fn imported_integer_function_case()
+    -> (Box<CheckedPackageV2>, Vec<CheckedNodeId>, CheckedPackageV2) {
         let library_source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function add using v(a: Integer): Integer pure { a + a }\n";
         let library_source_id = SourceIdentity::new("test", "reader-library");
-        let library_compiled = compile_package(CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: library_source_id.clone(),
-                package_name: "test/reader-library".to_owned(),
-                path: "reader-library.native",
-                bytes: library_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (library_bounds, library_storage) = test_owner_pair();
+        let library_exec = fsl_foundation::exec::Exec::route_root(
+            &library_bounds,
+            fsl_foundation::exec::StorageOwner::new(library_storage, "test.geometry_library"),
+        );
+        let library_compiled = compile_package(
+            CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: library_source_id.clone(),
+                    package_name: "test/reader-library".to_owned(),
+                    path: "reader-library.native",
+                    bytes: library_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &library_exec,
+        )
         .expect("integer library compiles");
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
@@ -342,18 +503,26 @@ mod tests {
             bytes: library_source.as_bytes().to_vec(),
         }])
         .expect("one imported library");
-        let program = compile_package(CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: SourceIdentity::new("test", "reader-program"),
-                package_name: "reader-program".to_owned(),
-                path: "reader-program.native",
-                bytes: program_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (program_bounds, program_storage) = test_owner_pair();
+        let program_exec = fsl_foundation::exec::Exec::route_root(
+            &program_bounds,
+            fsl_foundation::exec::StorageOwner::new(program_storage, "test.reader_program"),
+        );
+        let program = compile_package(
+            CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: SourceIdentity::new("test", "reader-program"),
+                    package_name: "reader-program".to_owned(),
+                    path: "reader-program.native",
+                    bytes: program_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &program_exec,
+        )
         .expect("imported integer call compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -419,7 +588,7 @@ mod tests {
     fn imported_function_reader_refusal_is_whole_envelope() {
         let (checked, ids, library) = imported_integer_function_case();
         let requested = [ids[1].clone(), ids[2].clone()];
-        let lowered = checked.lower(&requested, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &requested, &routed_contract_lowering_profile());
         let direct = ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("lowered bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -574,18 +743,26 @@ mod tests {
 
     fn admitted_source_with_identity(name: &str, identity: &str, source: &str) -> CheckedPackageV2 {
         let path = format!("{name}.native");
-        let compiled = compile_package(CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: SourceIdentity::new("test", identity),
-                package_name: name.to_owned(),
-                path: &path,
-                bytes: source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (bounds, storage) = test_owner_pair();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.admitted_source"),
+        );
+        let compiled = compile_package(
+            CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: SourceIdentity::new("test", identity),
+                    package_name: name.to_owned(),
+                    path: &path,
+                    bytes: source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("FSL compiles the source");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -623,7 +800,6 @@ mod tests {
             ]
             .into(),
             require_bounds: false,
-            work_limit: u64::MAX,
         }
     }
 
@@ -677,7 +853,7 @@ mod tests {
             .iter()
             .map(|position| position.node_id().clone())
             .collect::<Vec<_>>();
-        let lowered = source.lower(&requested, &profile());
+        let lowered = lower_for_test(&source, &requested, &profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -694,7 +870,7 @@ mod tests {
     fn excluded_position_keeps_accounting_and_driver_index() {
         let (source, admitted, positions, function, excluded) = excluded_fixture();
         let items =
-            PackageItems::new(&source, &admitted, &positions).expect("all positions correspond");
+            package_items(&source, &admitted, &positions).expect("all positions correspond");
         assert!(items.driver_node(3).is_none());
         assert_eq!(items.bound_count(), 2);
         assert_eq!(items.driver_node(1), Some(&excluded));
@@ -731,7 +907,7 @@ mod tests {
                 }
             };
             assert_eq!(
-                PackageItems::new(&source, &admitted, &changed).err(),
+                package_items(&source, &admitted, &changed).err(),
                 Some(expected.clone())
             );
             assert_eq!(
@@ -758,7 +934,7 @@ mod tests {
 
         for wrong in [&other_name, &other_lock] {
             assert!(matches!(
-                PackageItems::new(wrong, &admitted, &positions),
+                package_items(wrong, &admitted, &positions),
                 Err(PackageRequestError::SourceMismatch { expected, actual })
                     if expected.name.as_ref() == source.name()
                         && expected.lock == *source.lock()
@@ -773,8 +949,7 @@ mod tests {
     fn excluded_position_refuses_function_oracle_before_claim_or_artifact() {
         use crate::oracle::claim::OracleGenerationError;
         use crate::oracle::function::{
-            generate_exact_function_oracles, ExactFunctionBody, ExactFunctionDeclaration,
-            ExactFunctionItem,
+            ExactFunctionBody, ExactFunctionDeclaration, ExactFunctionItem,
         };
         use crate::oracle::operator_catalog::IntegerOperator;
         let (source, admitted, positions, _, excluded) = excluded_fixture();
@@ -823,8 +998,7 @@ mod tests {
     fn excluded_position_refuses_equality_oracle_before_claim_or_artifact() {
         use crate::oracle::claim::OracleGenerationError;
         use crate::oracle::equality::{
-            generate_composite_equality_oracles, CompositeEqualityItem, EqualityOperandDescriptor,
-            EqualityOperatorKind,
+            CompositeEqualityItem, EqualityOperandDescriptor, EqualityOperatorKind,
         };
         let (source, admitted, positions, _, excluded) = excluded_fixture();
         let result = generate_composite_equality_oracles(
@@ -849,7 +1023,7 @@ mod tests {
     #[trace("TC-053", "FR-039-AC-9")]
     #[test]
     fn excluded_position_refuses_scalar_oracle_before_claim_or_artifact() {
-        use crate::oracle::scalar::{generate_contract_scalar_oracles, ContractScalarError};
+        use crate::oracle::scalar::ContractScalarError;
         let (source, admitted, positions, _, excluded) = excluded_fixture();
         let result = generate_contract_scalar_oracles(&source, &admitted, &positions, &[1]);
         assert!(
@@ -866,7 +1040,7 @@ mod tests {
                 .iter()
                 .map(|position| position.node_id().clone())
                 .collect::<Vec<_>>();
-            let lowered = source.lower(&requested, &profile());
+            let lowered = lower_for_test(&source, &requested, &profile());
             match ContractPackageWireV1::read(
                 lowered.package.canonical_bytes().expect("FR-330 bytes"),
                 CheckedPackageReadLimits::bounded(),
@@ -884,7 +1058,7 @@ mod tests {
             },
         );
         let admitted_before = admit(&before);
-        let items = PackageItems::new(&source, &admitted_before, &before).expect("owned context");
+        let items = package_items(&source, &admitted_before, &before).expect("owned context");
         assert!(items.has_context_root(0, &function));
         assert_eq!(items.bound_driver_index(1), Some(2));
 
@@ -897,7 +1071,7 @@ mod tests {
         );
         let admitted_after = admit(&after);
         assert!(matches!(
-            PackageItems::new(&source, &admitted_after, &after),
+            package_items(&source, &admitted_after, &after),
             Err(PackageRequestError::OrphanContextRoot { accounting_index: 2, node_id }) if node_id == function
         ));
         assert!(matches!(
@@ -957,7 +1131,7 @@ mod tests {
             .iter()
             .map(|position| position.node_id().clone())
             .collect::<Vec<_>>();
-        let lowered = source.lower(&roots, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&source, &roots, &routed_contract_lowering_profile());
         let contextual = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -1025,8 +1199,8 @@ mod tests {
 
     fn assert_kani_function_with_exclusion(before_body: bool) {
         use exact_function_fixture::{
-            code_id, source_bound_call_package, SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION,
-            SOURCE_PARAM_A, SOURCE_PARAM_B,
+            SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
+            source_bound_call_package,
         };
         let (checked, ids) = source_bound_call_package().admit_resolved();
         let body = ids.resolve(&code_id(SOURCE_BODY));
@@ -1037,7 +1211,7 @@ mod tests {
         } else {
             [body.clone(), function.clone(), call.clone()]
         };
-        let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &roots, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -1227,8 +1401,8 @@ mod tests {
 
     fn assert_admitted_function_settlement(context_first: bool) {
         use exact_function_fixture::{
-            code_id, source_bound_call_package, SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION,
-            SOURCE_PARAM_A, SOURCE_PARAM_B,
+            SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
+            source_bound_call_package,
         };
         let (checked, ids) = source_bound_call_package().admit_resolved();
         let function = ids.resolve(&code_id(SOURCE_FUNCTION));
@@ -1238,7 +1412,7 @@ mod tests {
         if context_first {
             requested.insert(0, function.clone());
         }
-        let lowered = checked.lower(&requested, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &requested, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("lowered bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -1322,8 +1496,8 @@ mod tests {
     #[test]
     fn function_preflight_graph_index_is_shared_only_within_one_package_instance() {
         use exact_function_fixture::{
-            ac11_classifier_package, code_id, source_bound_call_package, SOURCE_CALL,
-            SOURCE_FUNCTION, SOURCE_OTHER_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B,
+            SOURCE_CALL, SOURCE_FUNCTION, SOURCE_OTHER_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B,
+            ac11_classifier_package, code_id, source_bound_call_package,
         };
 
         let (shared, shared_ids) = source_bound_call_package().admit_resolved();
@@ -1338,6 +1512,7 @@ mod tests {
             "heterogeneous packages retain an overlapping checked call ID"
         );
         let foreign_view = crate::oracle::function::FunctionPreflightGraph::new(&different);
+        let (bounds, storage) = test_owner_pair();
         assert!(matches!(
             crate::oracle::function::checked_integer_function_application_is_supported_with_graph(
                 &shared,
@@ -1349,11 +1524,13 @@ mod tests {
                     shared_ids.resolve(&code_id(SOURCE_PARAM_B)),
                 ],
                 None,
+                &bounds,
+                &storage,
             ),
             Ok(false)
         ));
         let _ = crate::oracle::function::take_function_preflight_graph_visits();
-        let _ = crate::oracle::function::take_function_preflight_graph_lookup_work();
+        let _ = crate::oracle::function::take_function_preflight_graph_lookup_comparisons();
         // Cloned requests share the admitted instance; independently admitted packages with
         // overlapping identities remain separate.
         let expected_visits =
@@ -1388,31 +1565,37 @@ mod tests {
             )),
             requirements: Default::default(),
         };
-        let second = first.clone();
-        let mut wrong_callee = first.clone();
-        let Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
-            function_node_id,
-            ..
-        })) = &mut wrong_callee.kani_input
-        else {
-            unreachable!("cloned function form")
-        };
-        *function_node_id = shared_ids.resolve(&code_id(SOURCE_OTHER_FUNCTION));
-        let third = RequestItem {
-            kani_input: Some(KaniRequestInput::Projected(
-                KaniForm::V2FunctionApplication {
-                    package: std::sync::Arc::new(different),
-                    function_node_id: different_ids.resolve(&code_id(SOURCE_FUNCTION)),
-                    call_node_id: different_ids.resolve(&code_id(SOURCE_CALL)),
-                    argument_node_ids: vec![
-                        different_ids.resolve(&code_id(SOURCE_PARAM_A)),
-                        different_ids.resolve(&code_id(SOURCE_PARAM_B)),
-                    ],
+        let second = copy_empty_bound_item(&first);
+        let mut wrong_callee = copy_empty_bound_item(&first);
+        wrong_callee.kani_input = Some(KaniRequestInput::Projected(
+            KaniForm::V2FunctionApplication {
+                package: match first.kani_input.as_ref() {
+                    Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
+                        package,
+                        ..
+                    })) => std::sync::Arc::clone(package),
+                    _ => unreachable!("first function form"),
                 },
-            )),
-            requirements: Default::default(),
-            ..first.clone()
-        };
+                function_node_id: shared_ids.resolve(&code_id(SOURCE_OTHER_FUNCTION)),
+                call_node_id: shared_ids.resolve(&code_id(SOURCE_CALL)),
+                argument_node_ids: vec![
+                    shared_ids.resolve(&code_id(SOURCE_PARAM_A)),
+                    shared_ids.resolve(&code_id(SOURCE_PARAM_B)),
+                ],
+            },
+        ));
+        let mut third = copy_empty_bound_item(&first);
+        third.kani_input = Some(KaniRequestInput::Projected(
+            KaniForm::V2FunctionApplication {
+                package: std::sync::Arc::new(different),
+                function_node_id: different_ids.resolve(&code_id(SOURCE_FUNCTION)),
+                call_node_id: different_ids.resolve(&code_id(SOURCE_CALL)),
+                argument_node_ids: vec![
+                    different_ids.resolve(&code_id(SOURCE_PARAM_A)),
+                    different_ids.resolve(&code_id(SOURCE_PARAM_B)),
+                ],
+            },
+        ));
         let envelope = BackendProviderEnvelope {
             contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
             capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
@@ -1448,7 +1631,8 @@ mod tests {
             expected_visits,
             "cloned requests share one index; independently admitted packages remain separate"
         );
-        let lookup_work = crate::oracle::function::take_function_preflight_graph_lookup_work();
+        let lookup_work =
+            crate::oracle::function::take_function_preflight_graph_lookup_comparisons();
         assert_eq!(
             lookup_work.len(),
             70,
@@ -1468,8 +1652,8 @@ mod tests {
     fn routed_forms_batch_graph_lookup_and_scalar_family_derivation() {
         use crate::routed::vocabulary::{Cause, KaniFormFamily};
         use exact_function_fixture::{
-            ac11_classifier_package, code_id, source_bound_call_package, SOURCE_CALL,
-            SOURCE_FUNCTION,
+            SOURCE_CALL, SOURCE_FUNCTION, ac11_classifier_package, code_id,
+            source_bound_call_package,
         };
 
         let (checked, ids) = source_bound_call_package().admit_resolved();
@@ -1712,7 +1896,7 @@ mod tests {
                 result_selection: ContractDriverResultSelection::NotApplicable,
             },
         ];
-        let lowered = source.lower(&requested, &profile());
+        let lowered = lower_for_test(&source, &requested, &profile());
         let bytes = lowered.package.canonical_bytes().expect("FR-330 bytes");
         let admitted = match ContractPackageWireV1::read(
             bytes,
@@ -1723,7 +1907,7 @@ mod tests {
             other => panic!("FR-330 reader must admit IR output: {other:?}"),
         };
         let items =
-            PackageItems::new(&source, &admitted, &positions).expect("positions and keys match");
+            package_items(&source, &admitted, &positions).expect("positions and keys match");
         let settled = negotiate_contract_package(
             &source,
             &admitted,
@@ -1824,10 +2008,12 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(closure.root.node_id, function);
-                    assert!(closure
-                        .nodes
-                        .iter()
-                        .any(|entry| entry.node.node_id == function));
+                    assert!(
+                        closure
+                            .nodes
+                            .iter()
+                            .any(|entry| entry.node.node_id == function)
+                    );
                     assert!(
                         closure.nodes.len() > 1,
                         "the admitted function reaches its typed body nodes"
@@ -1858,7 +2044,7 @@ mod tests {
             result_selection: ContractDriverResultSelection::NotApplicable,
         };
         assert!(matches!(
-            PackageItems::new(&source, &admitted, &swapped),
+            package_items(&source, &admitted, &swapped),
             Err(PackageRequestError::AccountingIdentity {
                 accounting_index: 0,
                 ..
@@ -1872,14 +2058,14 @@ mod tests {
             node_id: requested[2].clone(),
         };
         assert!(matches!(
-            PackageItems::new(&source, &admitted, &swapped),
+            package_items(&source, &admitted, &swapped),
             Err(PackageRequestError::AccountingIdentity {
                 accounting_index: 1,
                 ..
             })
         ));
         assert!(matches!(
-            PackageItems::new(&source, &admitted, &drivers(&requested[..3])),
+            package_items(&source, &admitted, &drivers(&requested[..3])),
             Err(PackageRequestError::Count {
                 requested: 3,
                 accounted: 4,
@@ -1909,7 +2095,7 @@ mod tests {
                 .expect("FSL comparison expression")
                 .node_id
                 .clone();
-            let lowered = source.lower(std::slice::from_ref(&expression), &profile());
+            let lowered = lower_for_test(&source, std::slice::from_ref(&expression), &profile());
             let admitted = match ContractPackageWireV1::read(
                 lowered.package.canonical_bytes().expect("FR-330 bytes"),
                 CheckedPackageReadLimits::bounded(),
@@ -1919,7 +2105,7 @@ mod tests {
                 other => panic!("IR must admit its own FR-330 output: {other:?}"),
             };
             let positions = drivers(std::slice::from_ref(&expression));
-            let items = PackageItems::new(&source, &admitted, &positions).expect("exact request");
+            let items = package_items(&source, &admitted, &positions).expect("exact request");
             match items.at(0, &expression).expect("first position") {
                 PackageItem::Lowered { closure, .. } => {
                     assert_eq!(
@@ -1970,7 +2156,7 @@ mod tests {
                 ordinal: 0,
             };
             let requested = vec![expression.clone(), absent.clone()];
-            let lowered = checked.lower(&requested, &routed_contract_lowering_profile());
+            let lowered = lower_for_test(&checked, &requested, &routed_contract_lowering_profile());
             let admitted = match ContractPackageWireV1::read(
                 lowered.package.canonical_bytes().expect("FR-330 bytes"),
                 CheckedPackageReadLimits::bounded(),
@@ -2090,7 +2276,7 @@ mod tests {
     #[test]
     fn scalar_own_result_without_conversion_differs_from_not_applicable() {
         use crate::oracle::claim::ClaimDisposition;
-        use crate::oracle::scalar::{generate_contract_scalar_oracles, ExactScalarRefusal};
+        use crate::oracle::scalar::ExactScalarRefusal;
 
         let checked = admitted_source(&SOURCE.replace("a = a", "a < 5"));
         let expression = checked
@@ -2101,7 +2287,8 @@ mod tests {
             .expect("FSL ordering application")
             .node_id
             .clone();
-        let lowered = checked.lower(
+        let lowered = lower_for_test(
+            &checked,
             std::slice::from_ref(&expression),
             &routed_contract_lowering_profile(),
         );
@@ -2144,9 +2331,11 @@ mod tests {
             .take_while(|line| !line.is_empty())
             .collect::<Vec<_>>();
         assert!(header.contains(&"// SPDX-License-Identifier: MIT OR Apache-2.0"));
-        assert!(header
-            .iter()
-            .any(|line| line.starts_with("// @generated by filament-contract-codegen")));
+        assert!(
+            header
+                .iter()
+                .any(|line| line.starts_with("// @generated by filament-contract-codegen"))
+        );
         assert!(header.contains(&format!("// Subject: {subject}").as_str()));
         assert!(matches!(
             &generated.claim_map.items[0].result,
@@ -2169,7 +2358,7 @@ mod tests {
     #[test]
     fn duplicate_expression_uses_each_selected_conversion_context() {
         use crate::oracle::claim::ClaimDisposition;
-        use crate::oracle::scalar::{generate_contract_scalar_oracles, ExactScalarRefusal};
+        use crate::oracle::scalar::ExactScalarRefusal;
 
         let checked = admitted_source(
             "language \"ix:native\" edition \"1-draft\";\n\
@@ -2226,8 +2415,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
         conversions.sort_by(|left, right| left.0.cmp(&right.0));
-        let [(first_max, first_conversion, first_bound), (second_max, second_conversion, second_bound)] =
-            conversions.as_slice()
+        let [
+            (first_max, first_conversion, first_bound),
+            (second_max, second_conversion, second_bound),
+        ] = conversions.as_slice()
         else {
             panic!("RR-16 must have two direct narrows");
         };
@@ -2239,7 +2430,7 @@ mod tests {
             add.clone(),
             second_conversion.clone(),
         ];
-        let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &roots, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -2299,7 +2490,7 @@ mod tests {
                 .iter()
                 .map(|position| position.node_id().clone())
                 .collect::<Vec<_>>();
-            let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+            let lowered = lower_for_test(&checked, &roots, &routed_contract_lowering_profile());
             match ContractPackageWireV1::read(
                 lowered.package.canonical_bytes().expect("FR-330 bytes"),
                 CheckedPackageReadLimits::bounded(),
@@ -2320,11 +2511,13 @@ mod tests {
         let (with_excluded, _) =
             generate_contract_scalar_oracles(&checked, &admitted_before, &before_excluded, &[0, 2])
                 .expect("selected root before excluded position remains owned");
-        assert!(with_excluded
-            .claim_map
-            .items
-            .iter()
-            .all(|item| matches!(&item.result, ClaimDisposition::Generated(_))));
+        assert!(
+            with_excluded
+                .claim_map
+                .items
+                .iter()
+                .all(|item| matches!(&item.result, ClaimDisposition::Generated(_)))
+        );
         let mut after_next_bound = before_excluded.clone();
         let first_root = after_next_bound.remove(1);
         after_next_bound.insert(3, first_root);
@@ -2345,7 +2538,7 @@ mod tests {
         let settle = |source: &CheckedPackageV2,
                       positions: Vec<ContractRequestPosition>,
                       request_index: usize| {
-            crate::routed::capability::negotiate_backend_provider(&BackendProviderEnvelope {
+            negotiate_backend_provider(&BackendProviderEnvelope {
                 contract_version: BACKEND_PROVIDER_CONTRACT.to_owned(),
                 capability_vocabulary: CAPABILITY_VOCABULARY.to_owned(),
                 manifest: vec![crate::negotiation_descriptor! {
@@ -2688,7 +2881,11 @@ mod tests {
             add.clone(),
             first_conversion.clone(),
         ];
-        let repeated_lowered = checked.lower(&repeated_roots, &routed_contract_lowering_profile());
+        let repeated_lowered = lower_for_test(
+            &checked,
+            &repeated_roots,
+            &routed_contract_lowering_profile(),
+        );
         let repeated = match ContractPackageWireV1::read(
             repeated_lowered
                 .package
@@ -2744,7 +2941,7 @@ mod tests {
         };
         let conversion = conversion.node_id.clone();
         let roots = [expression.clone(), conversion.clone()];
-        let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &roots, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -2762,11 +2959,14 @@ mod tests {
                 node_id: conversion,
             },
         ];
+        let (bounds, storage) = test_owner_pair();
         let (generated, _) = crate::oracle::scalar::generate_contract_scalar_oracles(
             &checked,
             &admitted,
             &positions,
             &[0],
+            &bounds,
+            &storage,
         )
         .expect("admitted bounded operation generates");
         let claim = &generated.claim_map.items[0];
@@ -2794,13 +2994,15 @@ mod tests {
             serde_json::to_value(&expression).expect("V2 request serializes")
         );
         assert!(serialized.get("ir_id").is_none());
-        assert!(generated
-            .artifacts
-            .iter()
-            .find(|artifact| artifact.path == "src/lib.rs")
-            .expect("oracle source")
-            .contents
-            .contains("rt::IntegerArithmetic::Add"));
+        assert!(
+            generated
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.path == "src/lib.rs")
+                .expect("oracle source")
+                .contents
+                .contains("rt::IntegerArithmetic::Add")
+        );
     }
 
     fn repeated_bounded_scalar_fixture(
@@ -2850,7 +3052,7 @@ mod tests {
             .iter()
             .map(|position| position.node_id().clone())
             .collect::<Vec<_>>();
-        let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &roots, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -2866,7 +3068,7 @@ mod tests {
     #[test]
     fn scalar_selected_occurrence_refusals_preserve_generated_sibling() {
         use crate::oracle::claim::ClaimDisposition;
-        use crate::oracle::scalar::{generate_contract_scalar_oracles, ExactScalarRefusal};
+        use crate::oracle::scalar::ExactScalarRefusal;
 
         let (checked, admitted, positions, _) = repeated_bounded_scalar_fixture(18);
         let (baseline, baseline_indexes) =
@@ -2940,8 +3142,6 @@ mod tests {
     #[test]
     fn scalar_selected_occurrences_remain_package_local() {
         use crate::oracle::claim::ClaimDisposition;
-        use crate::oracle::scalar::generate_contract_scalar_oracles;
-
         let (first_source, first, first_positions, first_expression) =
             repeated_bounded_scalar_fixture(18);
         let (second_source, second, second_positions, second_expression) =
@@ -2970,7 +3170,7 @@ mod tests {
                 &package.wire().package.source
             );
             assert_eq!(value.node_id, first_expression);
-            let items = PackageItems::new(source, package, positions)
+            let items = package_items(source, package, positions)
                 .expect("selected package-local positions");
             assert_eq!(
                 value.source_map,
@@ -3025,7 +3225,7 @@ mod tests {
 
     #[trace("FR-039-AC-6", "TC-053")]
     #[test]
-    fn admitted_failed_accounting_refuses_without_an_oracle() {
+    fn cancelled_contract_lowering_preserves_the_requested_stop() {
         let checked = admitted_source(SOURCE);
         let expression = checked
             .resolved_graph()
@@ -3035,53 +3235,32 @@ mod tests {
             .expect("FSL equality expression")
             .node_id
             .clone();
-        let mut limited = profile();
-        limited.work_limit = 0;
-        let lowered = checked.lower(std::slice::from_ref(&expression), &limited);
-        let admitted = match ContractPackageWireV1::read(
-            lowered.package.canonical_bytes().expect("FR-330 bytes"),
-            CheckedPackageReadLimits::bounded(),
-            &ContractDependencies::new(),
-        ) {
-            ContractPackageReadResult::Admitted(package) => package,
-            other => panic!("IR reader must admit typed failed accounting: {other:?}"),
-        };
-        let record = admitted.wire().feature_accounting[0].clone();
-        assert!(matches!(&record, ContractFeatureRecordV1::Failed { .. }));
-        let occurrences = admitted.wire().source_map.requested_items[0]
-            .occurrences
-            .clone();
-        let (generated, _) = crate::oracle::scalar::generate_contract_scalar_oracles(
-            &checked,
-            &admitted,
-            &drivers(std::slice::from_ref(&expression)),
-            &[0],
-        )
-        .expect("typed failed item is a per-item refusal");
-        assert!(matches!(
-            &generated.claim_map.items[0].result,
-            crate::oracle::claim::ClaimDisposition::Refused {
-                refusal: crate::oracle::scalar::ExactScalarRefusal::PackageAccounting {
-                    record: actual,
-                    occurrences: actual_occurrences,
-                },
-            } if actual.as_ref() == &record && actual_occurrences == &occurrences
-        ));
-        assert!(!generated
-            .artifacts
-            .iter()
-            .find(|artifact| artifact.path == "src/lib.rs")
-            .expect("oracle source")
-            .contents
-            .contains("pub fn oracle_"));
+        let cancel = filament_exact::Cancel::new();
+        cancel.cancel(filament_exact::CancelCause::Requested);
+        let bounds = filament_exact::Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, cancel);
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
+        let stopped = checked
+            .lower(
+                std::slice::from_ref(&expression),
+                &routed_contract_lowering_profile(),
+                &bounds,
+                &storage,
+            )
+            .expect_err("pre-cancelled request stops before publishing a package");
+        assert_eq!(
+            stopped,
+            filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested,
+            }
+        );
     }
 
     #[trace("FR-039-AC-7", "FR-039-AC-8", "FR-039-AC-11", "TC-053")]
     #[test]
     fn genuine_fsl_function_claim_uses_admitted_package_identity_and_reached_keys() {
         use crate::oracle::function::{
-            generate_exact_function_oracles, ExactFunctionBody, ExactFunctionDeclaration,
-            ExactFunctionItem, FunctionParameter,
+            ExactFunctionBody, ExactFunctionDeclaration, ExactFunctionItem, FunctionParameter,
         };
         use crate::oracle::operator_catalog::IntegerOperator;
 
@@ -3134,7 +3313,7 @@ mod tests {
             "the requested call key must carry an Index segment"
         );
         let requested = vec![addition.clone(), call.clone()];
-        let lowered = checked.lower(&requested, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &requested, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -3226,13 +3405,15 @@ mod tests {
             "the lowered occurrence table is keyed by the remapped accounting id"
         );
         assert_eq!(claim.source_map, original_occurrences);
-        assert!(generated
-            .artifacts
-            .iter()
-            .find(|artifact| artifact.path == "src/lib.rs")
-            .expect("generated source")
-            .contents
-            .contains("pub fn oracle_"));
+        assert!(
+            generated
+                .artifacts
+                .iter()
+                .find(|artifact| artifact.path == "src/lib.rs")
+                .expect("generated source")
+                .contents
+                .contains("pub fn oracle_")
+        );
     }
 
     #[trace("FR-039-AC-2", "FR-039-AC-7", "FR-039-AC-11", "TC-053")]
@@ -3240,15 +3421,13 @@ mod tests {
     fn one_routed_profile_admits_function_and_equality_beside_scalar_bound_refusal() {
         use crate::oracle::claim::ClaimDisposition;
         use crate::oracle::equality::{
-            generate_composite_equality_oracles, CompositeEqualityItem, EqualityOperandDescriptor,
-            EqualityOperatorKind,
+            CompositeEqualityItem, EqualityOperandDescriptor, EqualityOperatorKind,
         };
         use crate::oracle::function::{
-            generate_exact_function_oracles, ExactFunctionBody, ExactFunctionDeclaration,
-            ExactFunctionItem, FunctionParameter,
+            ExactFunctionBody, ExactFunctionDeclaration, ExactFunctionItem, FunctionParameter,
         };
         use crate::oracle::operator_catalog::IntegerOperator;
-        use crate::oracle::scalar::{generate_contract_scalar_oracles, ExactScalarRefusal};
+        use crate::oracle::scalar::ExactScalarRefusal;
 
         let source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
@@ -3256,19 +3435,27 @@ mod tests {
             function caller using v(a: Integer, b: Integer): Integer pure { add(a, b) }\n\
             function same using v(a: Integer): Boolean pure { a = a }\n\
             function mixed using v(a: Int[0, 9], p: Integer): Integer pure { a + p }\n";
+        let (library_bounds, library_storage) = test_owner_pair();
+        let library_exec = fsl_foundation::exec::Exec::route_root(
+            &library_bounds,
+            fsl_foundation::exec::StorageOwner::new(library_storage, "test.package_items"),
+        );
         let checked = admitted_source(source);
-        let genuine = crate::replay::compile_admitted(crate::replay::CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: SourceIdentity::new("test", "package-items.native"),
-                package_name: "package-items".to_owned(),
-                path: "package-items.native",
-                bytes: source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let genuine = crate::replay::compile_admitted(
+            crate::replay::CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: SourceIdentity::new("test", "package-items.native"),
+                    package_name: "package-items".to_owned(),
+                    path: "package-items.native",
+                    bytes: source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &library_exec,
+        )
         .expect("same original source supplies the admitted context");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3342,7 +3529,7 @@ mod tests {
             unbounded.clone(),
         ];
         let call_arguments = source_call_arguments(&checked, &call);
-        let lowered = checked.lower(&requested, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &requested, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -3351,11 +3538,13 @@ mod tests {
             ContractPackageReadResult::Admitted(package) => package,
             other => panic!("one mixed package must admit: {other:?}"),
         };
-        assert!(admitted
-            .wire()
-            .feature_accounting
-            .iter()
-            .all(|record| matches!(record, ContractFeatureRecordV1::Lowered { .. })));
+        assert!(
+            admitted
+                .wire()
+                .feature_accounting
+                .iter()
+                .all(|record| matches!(record, ContractFeatureRecordV1::Lowered { .. }))
+        );
         let function = ExactFunctionDeclaration {
             node_id: addition,
             name: "add".to_owned(),
@@ -3462,7 +3651,7 @@ mod tests {
         .expect("linked Kani route")
         .with_scalar_selection(
             &admitted,
-            PackageItems::new(&checked, &admitted, &positions)
+            package_items(&checked, &admitted, &positions)
                 .expect("admitted positions")
                 .result_selection(3)
                 .expect("fourth driver selection")
@@ -3513,22 +3702,30 @@ mod tests {
     }
 
     fn selected_fixture() -> SelectedFixture {
+        let (bounds, storage) = test_owner_pair();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.selected_fixture"),
+        );
         let library_source = format!(
             "{}function h using v(a: Int[0, 9]): Boolean pure {{ a > 1 }}\n",
             SOURCE.replace("a = a", "a < 5")
         );
-        let library_compiled = compile_package(CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: SourceIdentity::new("test", "geometry"),
-                package_name: "test/geometry".to_owned(),
-                path: "geometry.native",
-                bytes: library_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let library_compiled = compile_package(
+            CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: SourceIdentity::new("test", "geometry"),
+                    package_name: "test/geometry".to_owned(),
+                    path: "geometry.native",
+                    bytes: library_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("library compiles with its own identity");
         let mut library_evidence = CheckedPackageEvidence::new();
         library_evidence.support_feature("filament.value.complete/v1");
@@ -3581,18 +3778,26 @@ mod tests {
             bytes: library_source.into_bytes(),
         }])
         .expect("one supplied library");
-        let compiled = compile_package(CompileRequest::new(
-            crate::replay::CompileUnit {
-                source: SourceIdentity::new("test", "program"),
-                package_name: "program".to_owned(),
-                path: "program.native",
-                bytes: program_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (bounds, storage) = test_owner_pair();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.geometry_program"),
+        );
+        let compiled = compile_package(
+            CompileRequest::new(
+                crate::replay::CompileUnit {
+                    source: SourceIdentity::new("test", "program"),
+                    package_name: "program".to_owned(),
+                    path: "program.native",
+                    bytes: program_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("imported call compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3607,13 +3812,12 @@ mod tests {
             CheckedPackageV2ReadResult::Admitted(package) => package,
             other => panic!("selected call must admit: {other:?}"),
         };
-        assert!(checked.resolved_graph().nodes.iter().any(|node| node
-            .declaration
-            .as_ref()
-            .is_some_and(|declaration| {
+        assert!(checked.resolved_graph().nodes.iter().any(|node| {
+            node.declaration.as_ref().is_some_and(|declaration| {
                 declaration.qualified_name.len() == 1
                     && declaration.qualified_name[0].as_ref() == "f"
-            })));
+            })
+        }));
         let call = checked
             .resolved_graph()
             .nodes
@@ -3650,7 +3854,7 @@ mod tests {
             call,
             evidence: _,
         } = selected_fixture();
-        let lowered = checked.lower(std::slice::from_ref(&call), &profile());
+        let lowered = lower_for_test(&checked, std::slice::from_ref(&call), &profile());
         let bytes = lowered.package.canonical_bytes().expect("FR-330 bytes");
         assert!(matches!(
             ContractPackageWireV1::read(
@@ -3678,8 +3882,7 @@ mod tests {
             other => panic!("FR-330 reader must admit selected call: {other:?}"),
         };
         let positions = drivers(std::slice::from_ref(&call));
-        let items =
-            PackageItems::new(&checked, &admitted, &positions).expect("exact request identity");
+        let items = package_items(&checked, &admitted, &positions).expect("exact request identity");
         let PackageItem::Lowered { closure, .. } = items.at(0, &call).expect("root view") else {
             panic!("selected call must lower");
         };
@@ -3690,21 +3893,26 @@ mod tests {
         assert!(closure.selected_references.iter().any(|selected| {
             selected.package.as_ref() == library.name() && selected.node == second_target
         }));
-        assert!(closure
-            .nodes
-            .iter()
-            .all(|entry| entry.node.node_id != target));
+        assert!(
+            closure
+                .nodes
+                .iter()
+                .all(|entry| entry.node.node_id != target)
+        );
         let selected = closure
             .selected_references
             .into_iter()
             .map(|reference| (reference.package, reference.node))
             .collect::<Vec<_>>();
 
+        let (bounds, storage) = test_owner_pair();
         let (generated, _) = crate::oracle::scalar::generate_contract_scalar_oracles(
             &checked,
             &admitted,
             &drivers(std::slice::from_ref(&call)),
             &[0],
+            &bounds,
+            &storage,
         )
         .expect("backend returns a typed result");
         assert!(matches!(
@@ -3731,11 +3939,14 @@ mod tests {
             ContractPackageReadResult::Admitted(package) => package,
             other => panic!("unselected evidence must not replace selected targets: {other:?}"),
         };
+        let (bounds, storage) = test_owner_pair();
         let (extra_generated, _) = crate::oracle::scalar::generate_contract_scalar_oracles(
             &checked,
             &extra,
             &drivers(std::slice::from_ref(&call)),
             &[0],
+            &bounds,
+            &storage,
         )
         .expect("extra unselected package does not redirect CG");
         assert_eq!(extra.wire().package.source, admitted.wire().package.source);
@@ -3844,8 +4055,10 @@ mod tests {
         })
         .to_string()
         .into_bytes();
-        let model_input = fsl_model_intake::package_input([model_document.as_slice()])
-            .expect("the model package input admits");
+        let (bounds, storage) = test_owner_pair();
+        let model_input =
+            fsl_model_intake::package_input([model_document.as_slice()], &bounds, &storage)
+                .expect("the model package input admits");
         let source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
@@ -3864,6 +4077,8 @@ mod tests {
             &unit.selections().models,
             &model_input,
             fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+            &bounds,
+            &storage,
         )
         .expect("the model selection admits");
         let graph = fsl_semantics::check::PackageDeclarations::assemble(
@@ -3872,6 +4087,8 @@ mod tests {
             unit,
             selections,
             Vec::new(),
+            &bounds,
+            &storage,
         )
         .expect("the package assembles")
         .check(
@@ -3979,7 +4196,8 @@ mod tests {
             .expect("the FSL temporal clause")
             .node_id
             .clone();
-        let lowered = checked.lower(
+        let lowered = lower_for_test(
+            &checked,
             std::slice::from_ref(&clause),
             &routed_contract_lowering_profile(),
         );
@@ -4000,7 +4218,7 @@ mod tests {
             admitted.wire().feature_accounting
         );
         let positions = drivers(std::slice::from_ref(&clause));
-        let items = PackageItems::new(&checked, &admitted, &positions).expect("one bound item");
+        let items = package_items(&checked, &admitted, &positions).expect("one bound item");
         assert!(matches!(
             items.at(0, &clause).expect("the clause position"),
             PackageItem::Lowered { .. }
@@ -4084,7 +4302,7 @@ mod tests {
     fn settle_value_clause_form(
         form: KaniForm,
     ) -> crate::routed::vocabulary::SettlementDisposition {
-        crate::routed::capability::negotiate_backend_provider(&value_clause_envelope([form]))
+        negotiate_backend_provider(&value_clause_envelope([form]))
             .expect("a valid capability envelope")
             .remove(0)
             .disposition
@@ -4212,12 +4430,9 @@ mod tests {
 
     #[trace("TC-030", "FR-019-AC-55")]
     #[test]
-    fn value_clause_batch_shares_the_package_index_on_the_callers_budget() {
+    fn value_clause_batch_settles_on_a_live_caller_and_stops_on_a_cancelled_one() {
         use crate::kani::generate::context::GenerationContext;
-        use crate::routed::capability::{negotiate_backend_provider_with_context, EnvelopeRefusal};
-        use filament_contract_model::{
-            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
-        };
+        use crate::routed::capability::{EnvelopeRefusal, negotiate_backend_provider_with_context};
         use std::sync::Arc;
 
         let checked = Arc::new(admitted_source(
@@ -4240,45 +4455,67 @@ mod tests {
         let batch = value_clause_envelope(forms);
         assert_eq!(batch.items.len(), 2, "two distinct roots share the package");
         let cancel = filament_exact::Cancel::new();
-        let mut individual = NativeJoinBudget::new(10_000, 10_000);
         for item in &batch.items {
             let singleton = BackendProviderEnvelope {
-                items: vec![item.clone()],
-                ..batch.clone()
+                contract_version: batch.contract_version.clone(),
+                capability_vocabulary: batch.capability_vocabulary.clone(),
+                manifest: batch.manifest.clone(),
+                items: vec![copy_empty_bound_item(item)],
             };
             negotiate_backend_provider_with_context(
-                &mut GenerationContext::new(&mut individual, &cancel),
+                &mut GenerationContext::new(
+                    filament_exact::Bounds::new(
+                        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                        cancel.clone(),
+                    ),
+                    filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        10_000,
+                    ),
+                ),
                 &singleton,
             )
             .unwrap();
         }
 
-        let paid = individual.consumed();
-        // Fund less than the cost of two package-index builds. Sharing therefore
-        // determines whether the second item can settle on this caller ledger.
-        let mut shared = NativeJoinBudget::new(paid.work - 1, paid.storage - 1);
         let settled = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut shared, &cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancel.clone(),
+                ),
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 10_000),
+            ),
             &batch,
         )
-        .expect("the batch reuses its package lookup");
-        assert!(settled
-            .iter()
-            .all(|item| matches!(item.disposition, SettlementDisposition::Supported { .. })));
-        assert!(shared.consumed().work < paid.work && shared.consumed().storage < paid.storage);
+        .expect("the batch settles on a live caller");
+        assert!(
+            settled
+                .iter()
+                .all(|item| matches!(item.disposition, SettlementDisposition::Supported { .. }))
+        );
 
-        let mut tight = NativeJoinBudget::new(shared.consumed().work - 1, paid.storage);
+        let cancelled = filament_exact::Cancel::new();
+        cancelled.cancel(filament_exact::CancelCause::Requested);
         let error = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut tight, &cancel),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancelled,
+                ),
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 10_000),
+            ),
             &batch,
         )
-        .expect_err("the original caller work bound must stop the second item");
+        .expect_err("a cancelled caller stops the batch");
         assert!(
             matches!(
                 error,
                 EnvelopeRefusal::ValueClausePreflightStopped {
-                    stop: CheckedTraversalBudgetError::Exhausted { locus, .. }
-                } if locus.source == NativeJoinLocusSource::PreparationOutput(1)
+                    stop: filament_exact::Stop::Cancelled {
+                        cause: filament_exact::CancelCause::Requested
+                    }
+                }
             ),
             "{error:?}"
         );
@@ -4286,13 +4523,10 @@ mod tests {
 
     #[trace("TC-030", "FR-019-AC-55")]
     #[test]
-    fn value_clause_zero_budget_stops_without_building_a_function_graph() {
+    fn value_clause_cancelled_caller_stops_without_building_a_function_graph() {
         use crate::kani::generate::context::GenerationContext;
         use crate::oracle::function::take_function_preflight_graph_visits;
         use crate::routed::capability::negotiate_backend_provider_with_context;
-        use filament_contract_model::{
-            CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinLocusSource,
-        };
 
         let package = admitted_source(VALUE_CLAUSE_SOURCE);
         let (root, occurrences) = value_clause_root(&package);
@@ -4307,9 +4541,16 @@ mod tests {
             claim.ordinal,
         )]);
         let _ = take_function_preflight_graph_visits();
-        let mut budget = NativeJoinBudget::new(0, 0);
+        let cancelled = filament_exact::Cancel::new();
+        cancelled.cancel(filament_exact::CancelCause::Requested);
         let result = negotiate_backend_provider_with_context(
-            &mut GenerationContext::new(&mut budget, &filament_exact::Cancel::new()),
+            &mut GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    cancelled,
+                ),
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 10_000),
+            ),
             &envelope,
         );
         assert_eq!(
@@ -4321,9 +4562,10 @@ mod tests {
             matches!(
                 result,
                 Err(EnvelopeRefusal::ValueClausePreflightStopped {
-                    stop: CheckedTraversalBudgetError::Exhausted { locus, paid, .. }
-                }) if locus.source == NativeJoinLocusSource::PreparationOutput(0)
-                    && paid.work == 0 && paid.storage == 0
+                    stop: filament_exact::Stop::Cancelled {
+                        cause: filament_exact::CancelCause::Requested
+                    }
+                })
             ),
             "{result:?}"
         );
@@ -4365,7 +4607,8 @@ mod tests {
         ));
 
         // The scalar form for the same body root is unchanged: no scalar result selection.
-        let lowered = checked.lower(
+        let lowered = lower_for_test(
+            &checked,
             std::slice::from_ref(&root),
             &routed_contract_lowering_profile(),
         );
@@ -4496,7 +4739,8 @@ mod tests {
             .expect("the FSL temporal clause")
             .node_id
             .clone();
-        let lowered = checked.lower(
+        let lowered = lower_for_test(
+            &checked,
             std::slice::from_ref(&clause),
             &routed_contract_lowering_profile(),
         );
@@ -4557,6 +4801,7 @@ mod tests {
 
         // A temporal node with a bad driver position still settles as a position mismatch.
         let mut lookups = crate::kani::generate::negotiate::ScalarFormLookups::new();
+        let context = generation_context();
         let mismatched = crate::kani::generate::negotiate::classify_scalar_form(
             &checked,
             &admitted,
@@ -4564,6 +4809,8 @@ mod tests {
             1,
             &clause,
             &mut lookups,
+            context.bounds(),
+            context.storage(),
         );
         assert!(
             matches!(
@@ -4591,7 +4838,8 @@ mod tests {
             .expect("the FSL temporal clause")
             .node_id
             .clone();
-        let lowered = checked.lower(
+        let lowered = lower_for_test(
+            &checked,
             std::slice::from_ref(&clause),
             &routed_contract_lowering_profile(),
         );
@@ -4636,7 +4884,7 @@ mod tests {
             .expect("routed item")
             .with_scalar_selection(
                 &admitted,
-                PackageItems::new(&checked, &admitted, &positions)
+                package_items(&checked, &admitted, &positions)
                     .expect("admitted positions")
                     .result_selection(0)
                     .expect("driver selection")
@@ -4706,7 +4954,7 @@ mod tests {
             .node_id
             .clone();
         let roots = [expression.clone(), conversion.clone()];
-        let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+        let lowered = lower_for_test(&checked, &roots, &routed_contract_lowering_profile());
         let admitted = match ContractPackageWireV1::read(
             lowered.package.canonical_bytes().expect("FR-330 bytes"),
             CheckedPackageReadLimits::bounded(),
@@ -4733,11 +4981,14 @@ mod tests {
                 node_id: conversion,
             },
         ];
+        let (bounds, storage) = test_owner_pair();
         let (generated, indexes) = crate::oracle::scalar::generate_contract_scalar_oracles(
             &checked,
             &admitted,
             &positions,
             &[0],
+            &bounds,
+            &storage,
         )
         .expect("the sibling scalar item generates");
         assert!(
@@ -4769,7 +5020,8 @@ mod tests {
             .expect("the clause's model-typed node")
             .node_id
             .clone();
-        let lowered = checked.lower(
+        let lowered = lower_for_test(
+            &checked,
             std::slice::from_ref(&model),
             &routed_contract_lowering_profile(),
         );
@@ -4790,11 +5042,14 @@ mod tests {
             admitted.wire().feature_accounting
         );
         let positions = drivers(std::slice::from_ref(&model));
+        let (bounds, storage) = test_owner_pair();
         let (generated, indexes) = crate::oracle::scalar::generate_contract_scalar_oracles(
             &checked,
             &admitted,
             &positions,
             &[0],
+            &bounds,
+            &storage,
         )
         .expect("a model root is a per-item refusal");
         assert!(
@@ -4810,9 +5065,11 @@ mod tests {
             "{:?}",
             generated.claim_map.items[indexes[0]].result
         );
-        assert!(generated
-            .artifacts
-            .iter()
-            .all(|artifact| !artifact.contents.contains("pub fn oracle_")));
+        assert!(
+            generated
+                .artifacts
+                .iter()
+                .all(|artifact| !artifact.contents.contains("pub fn oracle_"))
+        );
     }
 }

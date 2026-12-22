@@ -15,27 +15,36 @@ mod generated {
         environment: sv::TypeEnvironment,
         left: &exact::Value,
         right: &exact::Value,
-        meter: &mut exact::Meter,
+        bounds: &exact::Bounds,
+        storage: &exact::StorageBudget,
     ) -> exact::Outcome<bool> {
         let mut prepared = environment_e_record_equal(Some(super::support::context()))
             .expect("original prepared capability");
         prepared.environment = environment;
-        let left_type = match &prepared.left_target { Some(target) => target, None => &prepared.left_source };
-        let right_type = match &prepared.right_target { Some(target) => target, None => &prepared.right_source };
-        prepared.type_refusal = comparison_type_refusal(&prepared.environment, left_type, right_type)
-            .expect("private semantic environment fault reaches no native stop");
-        oracle_e_record_equal(&prepared, left, right, meter)
+        let left_type = match &prepared.left_target {
+            Some(target) => target,
+            None => &prepared.left_source,
+        };
+        let right_type = match &prepared.right_target {
+            Some(target) => target,
+            None => &prepared.right_source,
+        };
+        prepared.type_refusal =
+            comparison_type_refusal(&prepared.environment, left_type, right_type)
+                .expect("private semantic environment fault reaches no native stop");
+        oracle_e_record_equal(&prepared, left, right, bounds, storage)
     }
 
     pub(super) fn record_with_boolean_comparison(
         left: &exact::Value,
         right: &exact::Value,
-        meter: &mut exact::Meter,
+        bounds: &exact::Bounds,
+        storage: &exact::StorageBudget,
     ) -> exact::Outcome<bool> {
         let mut prepared = environment_e_record_equal(Some(super::support::context()))
             .expect("original prepared capability");
         prepared.right_source = exact::ValueType::Boolean;
-        oracle_e_record_equal(&prepared, left, right, meter)
+        oracle_e_record_equal(&prepared, left, right, bounds, storage)
     }
 }
 use ix_trace_rs::trace;
@@ -55,17 +64,18 @@ fn original_shape_vectors_record_0() {
                 let left = record_point(&environment, lx, ly);
                 let right = record_point(&environment, rx, ry);
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_typed(composite_type(R_POINT)),
                 operand_typed(composite_type(R_POINT)),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_record_equal( // E_RECORD Equal
-                &generated::environment_e_record_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_record_equal( // E_RECORD Equal
+                &generated::environment_e_record_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
@@ -88,17 +98,18 @@ fn original_shape_vectors_record_6() {
                 let left = record_point(&environment, lx, ly);
                 let right = record_point(&environment, rx, ry);
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::NotEqual,
                 operand_typed(composite_type(R_POINT)),
                 operand_typed(composite_type(R_POINT)),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_record_not_equal( // E_RECORD NotEqual
-                &generated::environment_e_record_not_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_record_not_equal( // E_RECORD NotEqual
+                &generated::environment_e_record_not_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
@@ -149,10 +160,15 @@ fn tc_029_ac8_check_type_guards_the_oracle() {
     ] {
         let filament_semantic_value::declaration::TypeCheckError::Refused(expected) = empty
             .try_check_type(&rt_side::composite_type(R_POINT))
-            .expect_err("the actual Point key is absent") else { panic!("semantic missing-key refusal"); };
+            .expect_err("the actual Point key is absent")
+        else {
+            panic!("semantic missing-key refusal");
+        };
         let expected = expected.cause;
-        let mut meter = rt::Meter::new(rt_side::UNLIMITED);
-        let outcome = generated::record_with_replaced_environment(empty, &left, &right, &mut meter);
+        let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+        let outcome =
+            generated::record_with_replaced_environment(empty, &left, &right, &bounds, &storage);
         assert_eq!(
             outcome,
             rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
@@ -160,38 +176,6 @@ fn tc_029_ac8_check_type_guards_the_oracle() {
                     cause: expected
                 },
             })
-        );
-        assert!(
-            meter.admitted_charges().is_empty(),
-            "check_type guard must admit no charge before refusing"
-        );
-    }
-}
-
-#[trace("FR-018-AC-9", "TC-029")]
-#[test]
-fn tc_029_ac9_a_denied_charge_is_incomplete_never_a_completed_boolean() {
-    let environment = rt_side::environment_record();
-    let left = rt_side::record_point(&environment, 1, 2);
-    let right = rt_side::record_point(&environment, 1, 2);
-    let denied = rt_side::denials(rt_side::UNLIMITED, |meter| {
-        generated::oracle_e_record_equal(
-            // E_RECORD Equal
-            &generated::environment_e_record_equal(Some(support::context()))
-                .expect("same original admitted context"),
-            &left,
-            &right,
-            meter,
-        )
-    });
-    assert!(
-        !denied.is_empty(),
-        "the record oracle must admit at least one charge to deny"
-    );
-    for (point, occurrence, outcome, _) in denied {
-        assert!(
-            matches!(outcome, rt::Outcome::Incomplete(_)),
-            "denying {point:?}#{occurrence} did not yield Outcome::Incomplete: {outcome:?}"
         );
     }
 }
@@ -206,18 +190,19 @@ fn tc_029_ac11_operator_variants_produce_complementary_outcomes() {
     for (lx, ly, rx, ry) in [(1, 2, 1, 2), (1, 2, 3, 4)] {
         let left = rt_side::record_point(&rt_side::environment_record(), lx, ly);
         let right = rt_side::record_point(&rt_side::environment_record(), rx, ry);
-        let mut meter = rt::Meter::new(rt_side::UNLIMITED);
+        let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
         let equal_outcome = generated::oracle_e_record_equal(
             // E_RECORD Equal
-            &equal_env, &left, &right, &mut meter,
+            &equal_env, &left, &right, &bounds, &storage,
         );
-        let mut meter = rt::Meter::new(rt_side::UNLIMITED);
         let not_equal_outcome = generated::oracle_e_record_not_equal(
             // E_RECORD NotEqual
             &not_equal_env,
             &left,
             &right,
-            &mut meter,
+            &bounds,
+            &storage,
         );
         match (equal_outcome, not_equal_outcome) {
             (rt::Outcome::Completed(equal), rt::Outcome::Completed(not_equal)) => {
@@ -238,14 +223,14 @@ fn mismatched_real_prepared_bindings_use_descriptor_cause_before_charging() {
     let left = rt_side::record_point(&environment, 1, 2);
     let prepared = generated::environment_e_record_not_equal(Some(support::context()))
         .expect("real sibling capability");
-    let mut meter = rt::Meter::new(rt_side::UNLIMITED);
+    let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
     assert_eq!(
-        generated::oracle_e_record_equal(&prepared, &left, &left, &mut meter),
+        generated::oracle_e_record_equal(&prepared, &left, &left, &bounds, &storage),
         rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
             cause: filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
         })
     );
-    assert!(meter.admitted_charges().is_empty());
 }
 
 #[trace("TC-057", "FR-042-AC-1")]
@@ -262,14 +247,19 @@ fn actual_equality_check_rejection_preserves_its_original_typed_payload() {
         )
         .expect_err("both types exist but cannot be compared")
         .cause;
-    let mut meter = rt::Meter::new(rt_side::UNLIMITED);
+    let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
     assert_eq!(
-        generated::record_with_boolean_comparison(&left, &rt::Value::Boolean(true), &mut meter),
+        generated::record_with_boolean_comparison(
+            &left,
+            &rt::Value::Boolean(true),
+            &bounds,
+            &storage
+        ),
         rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
             cause: filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
                 cause: expected
             }
         })
     );
-    assert!(meter.admitted_charges().is_empty());
 }

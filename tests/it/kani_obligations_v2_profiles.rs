@@ -10,12 +10,13 @@
 
 use std::{path::PathBuf, time::Instant};
 
+use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
-    decode_v2_clause_falsification, execute_kani_obligation, negotiate_kani_native_obligations,
-    parse_assertion_playback, KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence,
-    KaniExecutionRequest, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
-    KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
-    ObligationKind, ProofCeilings, StateClauseHarness, StateClauseReplay, UnsupportedObligation,
+    KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation,
+    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
+    ObligationDisposition, ObligationItem, ObligationKind, ProofCeilings, StateClauseHarness,
+    StateClauseReplay, UnsupportedObligation, execute_kani_obligation,
+    negotiate_kani_native_obligations, parse_assertion_playback,
 };
 use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;
@@ -23,7 +24,7 @@ use fsl_replay::{ReplayResult, WitnessSettlement, WitnessValue};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
-use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
+use super::kani_obligations_v2_clause_controls::{ScratchCrate, subject_module};
 
 const UNWIND: u32 = 8;
 const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
@@ -226,8 +227,9 @@ fn the_state_reading_postcondition_yields_a_harness_with_requires_and_a_mut_subj
     let copy = position(
         "let mut linked_state = ::filament_user_crate::subject::Account { balance: pre_balance_current };",
     );
-    let call =
-        position("::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);");
+    let call = position(
+        "::filament_user_crate::subject::Account::check(&mut linked_state, parameter_amount_current);",
+    );
     let domain = position("the produced V2 state field lies in its admitted domain");
     let expected = position("let expected = ");
     let holds = position("the V2 postcondition holds for the produced state");
@@ -288,28 +290,42 @@ fn an_unadmitted_modulo_sibling_refuses_before_oracle_rendering() {
     .with_model_profile_declaration(UNDER_ONE_PREDICATE);
     let (outcome, post) = negotiate_postcondition(&twin);
     let records = outcome.records();
-    assert!(matches!(
-        &records[0].disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
-                operation_identity,
-                ..
-            }
-        } if operation_identity == "filament.op.integer.mod"
-    ), "{:?}", records[0].disposition);
+    assert!(
+        matches!(
+            &records[0].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
+                    operation_identity,
+                    ..
+                }
+            } if operation_identity == "filament.op.integer.mod"
+        ),
+        "{:?}",
+        records[0].disposition
+    );
     assert_eq!(records[1].kind, Some(ObligationKind::Postcondition));
-    assert!(matches!(
-        &records[1].disposition,
-        ObligationDisposition::Unsupported {
-            reason: UnsupportedObligation::V2ClauseSiblingRequiresNotRendered { .. }
-        }
-    ), "{:?}", records[1].disposition);
-    let KaniObligationOutcome::Emitted { v2_clause_harnesses, .. } = outcome else {
+    assert!(
+        matches!(
+            &records[1].disposition,
+            ObligationDisposition::Unsupported {
+                reason: UnsupportedObligation::V2ClauseSiblingRequiresNotRendered { .. }
+            }
+        ),
+        "{:?}",
+        records[1].disposition
+    );
+    let KaniObligationOutcome::Emitted {
+        v2_clause_harnesses,
+        ..
+    } = outcome
+    else {
         panic!("the request is emitted");
     };
-    assert!(v2_clause_harnesses
-        .iter()
-        .all(|harness| harness.identity.clause != post));
+    assert!(
+        v2_clause_harnesses
+            .iter()
+            .all(|harness| harness.identity.clause != post)
+    );
 }
 
 #[trace("FR-038-AC-4", "TC-025")]
@@ -406,9 +422,11 @@ fn assert_sibling_refused(twin: &Twin) {
     else {
         panic!("the request is emitted");
     };
-    assert!(v2_clause_harnesses
-        .iter()
-        .all(|harness| harness.identity.clause != post));
+    assert!(
+        v2_clause_harnesses
+            .iter()
+            .all(|harness| harness.identity.clause != post)
+    );
 }
 
 #[trace("FR-015-AC-43", "TC-025")]
@@ -719,7 +737,23 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
     .expect("the real playback parses");
     let (package, node) = twin.emitted_package("NonNegative");
     let object = harness.identity.state_fields[0].declaring_node_id.clone();
-    let mut inputs = twin.invariant_inputs(&package, &node, &object, "NonNegative", &["balance"]);
+    let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    ));
+    let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        1_000_000,
+    ));
+    let mut inputs = twin.invariant_inputs(
+        &bounds,
+        &storage,
+        &package,
+        &node,
+        &object,
+        "NonNegative",
+        &["balance"],
+    );
     inputs
         .decode_falsification(
             StateClauseHarness::V2Clause(&harness),
@@ -740,7 +774,7 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
         expected.to_string(),
         "the replayed state is the counterexample"
     );
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
+    let fsl_replay::ReplaySource::Witness(witness) = replay.wire().source.as_ref() else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(
@@ -869,8 +903,10 @@ fn assert_postcondition_falsified(label: &str, profile: &Twin) {
     let values =
         decode_v2_clause_falsification(&harness, &parsed, crate::unbounded_decode_limits())
             .expect("the playback decodes inside the drawn domains");
-    let [(balance_name, WitnessValue::Integer(balance)), (amount_name, WitnessValue::Integer(amount))] =
-        values.as_slice()
+    let [
+        (balance_name, WitnessValue::Integer(balance)),
+        (amount_name, WitnessValue::Integer(amount)),
+    ] = values.as_slice()
     else {
         panic!("one pre-state balance then one amount: {values:?}");
     };

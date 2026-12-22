@@ -7,16 +7,20 @@
 //! The installed E7-E9 control awaits a genuine V2 generated harness under IR-1047.
 
 use ix_trace_rs::trace;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
+use filament_contract_codegen::replay::function::{
+    replay_counterexample, replay_counterexample_through,
+    replay_falsification as replay_falsification_with_owners,
+};
 use filament_contract_codegen::{
     DependencyLock, DependencyLockError, EmbeddedOracle, EvidenceFailureCause, FunctionPacketError,
     HarnessSymbol, KaniBindingRole, KaniIntegerBounds, KaniObligationHarness,
     KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol,
     ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs, ReplayPackage,
     ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict, SpineReplayError,
-    WitnessDecodeLimits, parse_assertion_playback, replay_counterexample,
-    replay_counterexample_through, replay_falsification, replay_settlement, run_terminal_value,
+    WitnessDecodeLimits,
+    parse_assertion_playback, replay_settlement, run_terminal_value,
 };
 use filament_contract_model::{
     ClauseId, ClauseRef, IntegerDomain, OverflowPolicy, RequirementRef, SourceSpan,
@@ -26,7 +30,7 @@ use fsl_replay::{
     CallSiteRefusal, CanonicalAssignment, Code, DEFAULT_REPLAY_INPUT_BYTES, DeclaredDomain,
     DependencyInputRefusal, DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind,
     FiniteBound, Integer, ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal,
-    ReplayResultVerdict as Verdict, ReplaySource, ScalarLimits, WitnessSettlement,
+    ReplayResultVerdict as Verdict, ReplaySource, WitnessSettlement,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;
@@ -38,9 +42,53 @@ const FUNCTION: &str = "balance_never_grows";
 
 fn output_owner() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
+        projected_nodes: 1_000_000,
     })
+}
+
+fn request_owners() -> (
+    std::sync::Arc<filament_exact::Bounds>,
+    std::sync::Arc<filament_exact::StorageBudget>,
+) {
+    (
+        std::sync::Arc::new(filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        )),
+        std::sync::Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 20,
+        )),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn replay_falsification(
+    harness: &str,
+    check_text: &str,
+    values: &[(String, WitnessValue)],
+    parameters: &[ReplayParameter<'_>],
+    request: impl FnOnce(ReplaySource) -> fsl_replay::ReplayRequestWire,
+    replay_limits: ReplayLimits,
+    output_owner: &mut fsl_foundation::budget::OutputAdmission,
+) -> Result<fsl_replay::WitnessArmResult, SpineReplayError> {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    replay_falsification_with_owners(
+        harness,
+        check_text,
+        values,
+        parameters,
+        request,
+        replay_limits,
+        &bounds,
+        &storage,
+        output_owner,
+    )
 }
 
 /// The native twin of the clause over the subject: the FSL function the replay evaluates.
@@ -65,20 +113,6 @@ fn point_source(amount: i64, balance: i64) -> String {
     )
 }
 
-const UNLIMITED: ScalarLimits = ScalarLimits {
-    integer_bits: u64::MAX,
-    decimal_digits: u64::MAX,
-    scale_expansion: u64::MAX,
-    text_input_bytes: u64::MAX,
-    text_scalars: u64::MAX,
-    normalized_scalars: u64::MAX,
-    unit_edges: u64::MAX,
-    value_occurrences: u64::MAX,
-    work_units: u64::MAX,
-    result_units: u64::MAX,
-    projection_bytes: u64::MAX,
-};
-
 const FUNCTION_PLAYBACK_LIMITS: WitnessDecodeLimits = WitnessDecodeLimits {
     bytes: 4096,
     values: 2,
@@ -95,6 +129,7 @@ fn locked(identity: &str, bytes: &[u8]) -> LockedSource {
 /// The native twin's test lock: finite playback limits and unlimited accounting stand-ins,
 /// because this direct identity fixture has no installed proving run.
 fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
+    let (bounds, storage) = request_owners();
     ReplayInputs {
         clocks: Default::default(),
         decode_limits: FUNCTION_PLAYBACK_LIMITS,
@@ -109,7 +144,8 @@ fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
         )),
         source: locked(IDENTITY, source.as_bytes()),
         dependencies,
-        accounting_limits: UNLIMITED,
+        bounds,
+        storage,
         stage_limits: BTreeMap::from([("s1.input_bytes".to_owned(), DEFAULT_REPLAY_INPUT_BYTES)]),
         supplied_limits: None,
         declared_domains: Vec::new(),
@@ -144,10 +180,6 @@ fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::Repl
             panic!("the fixture requires a function replay source")
         }
     };
-    let package = package
-        .clone()
-        .with_kani_identity(&identity)
-        .expect("the test's selected function binds its harness identity");
     let packet = package
         .backend_witness_packet(&identity, witness)
         .expect("every parameter has a bound harness argument");
@@ -155,7 +187,7 @@ fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::Repl
         .request(&identity, packet)
         .expect("the selected function admits its backend packet");
     // Input-arm cases below exercise FSL's generic request behavior after CG's packet boundary.
-    request.source = source;
+    request.source = Arc::new(source);
     request
 }
 
@@ -261,19 +293,35 @@ fn node_key_of_entry_name(name: &str) -> fsl_replay::NodeKey {
         Text(String),
         Node(Entry),
     }
-    fn convert(entry: Entry) -> fsl_replay::NodeKey {
+    fn convert(
+        entry: Entry,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> fsl_replay::NodeKey {
         let path = entry
             .path
             .into_iter()
             .map(|segment| match segment {
                 Segment::Text(text) => filament_exact::PathSegment::Text(text),
-                Segment::Node(node) => filament_exact::PathSegment::Node(convert(node)),
+                Segment::Node(node) => {
+                    filament_exact::PathSegment::Node(convert(node, bounds, storage))
+                }
             })
             .collect();
-        fsl_replay::NodeKey::new(entry.package, path, entry.ordinal)
+        fsl_replay::NodeKey::construct(entry.package, path, entry.ordinal, bounds, storage)
             .expect("witness structural key")
     }
-    convert(serde_json::from_str(name).expect("a witness entry name spells a structural key"))
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    convert(
+        serde_json::from_str(name).expect("a witness entry name spells a structural key"),
+        &bounds,
+        &storage,
+    )
 }
 
 #[trace("FR-016-AC-9", "FR-032-AC-14", "TC-026", "TC-047")]
@@ -287,10 +335,6 @@ fn tc_026_a_falsifying_input_replays_through_fsl_to_the_same_violation() {
     );
     assert_eq!(result.category(), Category::Violation);
     assert!(result.disagreement().is_none());
-    assert!(
-        result.charges().work_units > 0,
-        "FSL charged the evaluation"
-    );
 }
 
 /// The verdict is FSL's evaluation at the witness point: the same twin holds the clause at
@@ -507,24 +551,41 @@ fn tc_026_the_request_package_reference_carries_the_lock_dependencies() {
     shared.identity = "test/mmm".to_owned();
     shared.source = locked("lib-mmm", b"a dependency source");
     let mut lock_inputs = inputs(&native, vec![lock.clone(), shared, earlier]);
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let declared = DeclaredDomain::new(
         ProofBound::new(
             DomainKey::Node {
-                node: fsl_replay::NodeKey::new(
-                    "skeleton-spine",
+                node: fsl_replay::NodeKey::construct(
+                    "skeleton-spine".to_owned(),
                     vec![filament_exact::PathSegment::Text("domain".to_owned())],
                     0,
+                    &bounds,
+                    &storage,
                 )
                 .expect("a structural node id"),
                 path: Vec::new(),
             },
             Some(DomainKind::Integer),
-            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64))
+            FiniteBound::integer_range(
+                Integer::from(0_i64),
+                Integer::from(9_i64),
+                &bounds,
+                &storage,
+            )
                 .expect("nonempty range"),
         )
         .expect("integer range pairs with integer"),
     );
-    lock_inputs.declared_domains.push(declared.clone());
+    lock_inputs.declared_domains.push(
+        declared
+            .checked_copy(&bounds, &storage)
+            .expect("declared domain copies under fixture owners"),
+    );
     let expected_stage_limits = lock_inputs.stage_limits.clone();
     let package = ReplayPackage::new(lock_inputs, FUNCTION).expect("the twin compiles");
     let wire = request_of(&package, ReplaySource::Input(Vec::new()));
@@ -708,17 +769,17 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
     let base = request_of(&package, ReplaySource::Input(Vec::new()));
     assert_eq!(base.dependencies.len(), 2);
 
-    let mut missing = base.clone();
+    let mut missing = request_of(&package, ReplaySource::Input(Vec::new()));
     missing.dependencies.pop();
-    let mut extra = base.clone();
+    let mut extra = request_of(&package, ReplaySource::Input(Vec::new()));
     extra.dependencies.push(fsl_replay::DependencyEntryWire {
         refinement_internals: None,
         identity: "test/other".to_owned(),
         sources: vec![(AUTHORITY.to_owned(), "lib-other".to_owned())],
     });
-    let mut reordered = base.clone();
+    let mut reordered = request_of(&package, ReplaySource::Input(Vec::new()));
     reordered.dependencies.swap(0, 1);
-    let mut changed = base.clone();
+    let mut changed = request_of(&package, ReplaySource::Input(Vec::new()));
     changed.dependencies[1].sources[0].1 = "lib-units-other".to_owned();
     changed.byte_provision.push((
         AUTHORITY.to_owned(),
@@ -726,7 +787,7 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
         units_library(BIG).bytes,
     ));
 
-    let mut changed_internals = base.clone();
+    let mut changed_internals = request_of(&package, ReplaySource::Input(Vec::new()));
     changed_internals.dependencies[1].refinement_internals = Some(Vec::new());
     for (case, wire, position) in [
         ("internal-step rows", changed_internals, 1),
@@ -739,10 +800,13 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
         let actual = wire.dependencies.get(position).cloned();
         let mut calls = 0;
         let refusal = package
-            .replay_request_through(wire, |_| {
-                calls += 1;
-                panic!("{case} dependency selection must stop before FSL replay")
-            })
+            .replay_request_through(
+                wire,
+                |_| -> Result<fsl_replay::ReplayResult, ReplayRefusal> {
+                    calls += 1;
+                    panic!("{case} dependency selection must stop before FSL replay")
+                },
+            )
             .expect_err("the admitted dependency selection must match exactly");
         let SpineReplayError::DependencySelectionMismatch(cause) = refusal else {
             panic!("{case} returned a different refusal: {refusal}")
@@ -780,7 +844,7 @@ fn tc_026_a_held_producer_identity_rejects_changed_claim_members() {
         .backend_witness_packet(&original, witness)
         .expect("the original claim binds to the selected function");
     let control = package
-        .request(&original, packet.clone())
+        .request(&original, packet)
         .expect("the matching claim admits its packet");
     assert_eq!(
         control.obligation_identity,
@@ -807,9 +871,12 @@ fn tc_026_a_held_producer_identity_rejects_changed_claim_members() {
                 .expect("FSL issued the identity"),
             "{name} is a record member, not an identity component"
         );
+        let packet = package
+            .backend_witness_packet(&original, Witness::parse("<<<assertion|h|c|>>>").unwrap())
+            .expect("packet construction keeps the original assertion");
         assert!(
             matches!(
-                package.request(&changed, packet.clone()),
+                package.request(&changed, packet),
                 Err(FunctionPacketError::ProvingRunMismatch)
             ),
             "{name} must refuse before a replay request exists"
@@ -1038,7 +1105,15 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
             &typed_playback(&playback(&harness, 1, 5)),
         )
         .expect("Codegen prepares the public function request");
-    let (wire, packages, limits, _envelope) = prepared.into_parts();
+    let (wire, packages, bounds, storage, limits, _envelope) = prepared.into_parts();
+    let mut eval = fsl_eval::context::EvalContext::route_root(
+        &bounds,
+        filament_eval::StorageLimits::default(),
+        fsl_eval::context::StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    );
     let selected_invocation = crate::test_invocation_ref();
     for (member, identity) in [
         ("invocation", wire.invocation.as_ref()),
@@ -1055,14 +1130,15 @@ fn ir492_tc_026_public_function_request_settles_as_reproduced() {
         request,
         &packages,
         limits,
+        &mut eval,
         &mut output_owner(),
+        &storage,
     ))
     .expect("Driver's FSL call reproduces the counterexample");
-    let outcome = Ok(ReplayE9Result::Function(Box::new(result)));
-    let settlement = replay_settlement(&outcome);
+    let settlement = replay_settlement(Ok(ReplayE9Result::Function(Box::new(result))));
     assert!(matches!(
         settlement,
-        filament_contract_codegen::ReplaySettlement::Reproduced
+        fsl_replay_base::proof_result::TerminalValue::Refuted
     ));
 }
 
@@ -1391,14 +1467,23 @@ fn tc_035_public_function_domain_boundaries_stop_before_replay() {
             &package,
             |wire| {
                 calls += 1;
+                let (bounds, storage) = request_owners();
+                let mut eval = fsl_eval::context::EvalContext::route_root(
+                    &bounds,
+                    filament_eval::StorageLimits::default(),
+                    fsl_eval::context::StorageSettings {
+                        builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+                        pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+                    },
+                );
+                let limits = ReplayLimits::default();
                 fsl_replay::replay(fsl_replay::ReplayJob::new(
-                    fsl_replay_certificate_check::request::decoder::decode(
-                        wire,
-                        ReplayLimits::default(),
-                    ),
+                    fsl_replay_certificate_check::request::decoder::decode(wire, limits),
                     &crate::empty_model_packages(),
-                    ReplayLimits::default(),
+                    limits,
+                    &mut eval,
                     &mut output_owner(),
+                    &storage,
                 ))
             },
         );

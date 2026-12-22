@@ -12,7 +12,7 @@ use std::{
 
 use ix_trace_rs::implements;
 use rustix::{
-    fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, openat, statat},
+    fs::{fstat, open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags},
     io::Errno,
 };
 use tempfile::{Builder, TempDir};

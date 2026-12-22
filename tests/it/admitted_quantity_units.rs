@@ -12,6 +12,30 @@ use fsl_replay::{
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;
 
+fn compile_request(request: fsl_replay::CompileRequest<'_>) -> EmittedUnit<AdmittedContext> {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        filament_exact::Cancel::new(),
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+            "storage.builder_bytes",
+        ),
+    );
+    compile_admitted(request, &exec).expect("genuine quantity source compiles")
+}
+
 const SOURCE: &str = r#"
 language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
@@ -30,7 +54,7 @@ function healthy using v(a: Int[0,9], b: Int[0,9]): Boolean pure { a = b }
 "#;
 
 fn compile() -> EmittedUnit<AdmittedContext> {
-    compile_admitted(fsl_replay::CompileRequest::new(
+    compile_request(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "quantity-owner-source"),
             package_name: "quantity-owner-source".to_owned(),
@@ -42,7 +66,6 @@ fn compile() -> EmittedUnit<AdmittedContext> {
         StageLimits::default(),
         ReplayLimits::default(),
     ))
-    .expect("genuine quantity and union source must compile without a quantity literal")
 }
 
 /// A refused request changes only its claim-map entry: all surviving output bytes,
@@ -216,7 +239,7 @@ fn nested_quantity_stays_unsupported_with_owner_metadata_and_healthy_unions() {
         }
     ));
 
-    let other = compile_admitted(fsl_replay::CompileRequest::new(
+    let other = compile_request(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "foreign-quantity-owner"),
             package_name: "foreign-quantity-owner".to_owned(),
@@ -229,8 +252,7 @@ fn nested_quantity_stays_unsupported_with_owner_metadata_and_healthy_unions() {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
-    ))
-    .expect("a distinct genuine owner compiles");
+    ));
     assert!(matches!(
         generate_items(&package, Some(other.context()), &items, &[]),
         Err(OracleGenerationError::ContextPackageMismatch { .. })

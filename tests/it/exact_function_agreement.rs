@@ -3,21 +3,21 @@
 use filament_contract_codegen::checked_function_key;
 use filament_contract_codegen::oracle::operator_catalog::IntegerOperator;
 use filament_contract_codegen::{
-    generate_exact_function_oracles, ClaimDisposition, EqualityOperatorKind, ExactFunctionBody,
-    ExactFunctionDeclaration, ExactFunctionItem, FunctionParameter,
+    ClaimDisposition, EqualityOperatorKind, ExactFunctionBody, ExactFunctionDeclaration,
+    ExactFunctionItem, FunctionParameter,
+    generate_exact_function_oracles as generate_exact_function_oracles_impl,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm,
 };
 use filament_eval::FamilyOutcome;
-use filament_exact::{
-    Integer, IntegerArithmetic, IntegerInterval, LimitKind, Meter, Outcome, ScalarLimits, Value,
-};
+use filament_exact::{Integer, IntegerArithmetic, IntegerInterval, Outcome, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_replay::{
-    acquire_checked_closure, ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName,
-    ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+    ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName, ReplayLimits,
+    SourceIdentity, StageLimits, SuppliedLibrary,
+    acquire_checked_closure as acquire_checked_closure_impl,
 };
 use ix_trace_rs::trace;
 
@@ -76,6 +76,64 @@ fn importer_identity() -> SourceIdentity {
 
 fn source_identity() -> SourceIdentity {
     SourceIdentity::new("agent-ix", "ir595-agreement")
+}
+
+fn request_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
+fn acquire_checked_closure(
+    unit: CompileUnit<'_>,
+    packages: &fsl_model_intake::ModelPackageInput,
+    dependencies: &DependencyInput,
+    stage_limits: StageLimits,
+    replay_limits: ReplayLimits,
+) -> Result<filament_contract_codegen::replay::CheckedClosureCompilation, impl std::fmt::Debug> {
+    let (bounds, storage) = request_owners();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.exact_function_agreement"),
+    );
+    acquire_checked_closure_impl(
+        unit,
+        packages,
+        dependencies,
+        stage_limits,
+        replay_limits,
+        &exec,
+    )
+}
+
+fn generate_exact_function_oracles(
+    source: &CheckedPackageV2,
+    package: &filament_contract_model::ContractPackageV1,
+    requested: &[filament_contract_codegen::ContractRequestPosition],
+    function_positions: &[usize],
+    functions: &[ExactFunctionDeclaration],
+    item_positions: &[usize],
+    items: &[ExactFunctionItem],
+) -> Result<
+    filament_contract_codegen::ExactFunctionOracles,
+    filament_contract_codegen::OracleGenerationError,
+> {
+    let (bounds, storage) = request_owners();
+    generate_exact_function_oracles_impl(
+        source,
+        package,
+        requested,
+        function_positions,
+        functions,
+        item_positions,
+        items,
+        &bounds,
+        &storage,
+    )
 }
 
 fn admitted_source_text(source: &str) -> CheckedPackageV2 {
@@ -1158,23 +1216,6 @@ fn tc_031_genuine_fsl_source_generates_four_direct_function_claims() {
     assert!(!source.contains("filament_contract_runtime"));
 }
 
-fn meter() -> Meter {
-    let ceiling = u64::from(u32::MAX);
-    Meter::new(ScalarLimits {
-        integer_bits: ceiling,
-        decimal_digits: ceiling,
-        scale_expansion: ceiling,
-        text_input_bytes: ceiling,
-        text_scalars: ceiling,
-        normalized_scalars: ceiling,
-        unit_edges: ceiling,
-        value_occurrences: ceiling,
-        work_units: ceiling,
-        result_units: ceiling,
-        projection_bytes: u64::MAX,
-    })
-}
-
 /// This leg uses FSL's own
 /// interpreter through an unregistered facade registry.
 #[trace("FR-021-AC-2", "FR-021-AC-35", "TC-031")]
@@ -1203,14 +1244,32 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
         ("multiply", Value::Integer(Integer::from(28_u64))),
     ] {
         let function = function_id(&package, name);
-        let wire =
-            checked_function_key(&package, &function).expect("admitted function wire identity");
+        let (bounds, storage) = request_owners();
+        let wire = checked_function_key(&package, &function, &bounds, &storage)
+            .expect("admitted function wire identity");
         let selection = handle
-            .lookup_callable(&owner, &wire)
+            .lookup_callable(&owner, &wire, &bounds, &storage)
             .expect("FSL selection");
         let mut registry = handle.registry();
         let environment = ApplicationEnvironment::new(ObjectClosure::default());
-        let mut meter = meter();
+        let bounds = filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let no_origins = filament_eval::origins::CheckedOriginMaps {
+            units: &[],
+            expression: None,
+        };
+        let mut exec = filament_eval::Exec::new(
+            &bounds,
+            &no_origins,
+            filament_eval::StorageLimits {
+                builder_bytes: storage.bound(),
+                pending_bytes: storage.bound(),
+            },
+        );
         let left = if name == "multiply" { 4_u64 } else { 3_u64 };
         let right = if name == "multiply" { 7_u64 } else { 4_u64 };
         let arguments = vec![
@@ -1218,7 +1277,7 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
             Value::Integer(Integer::from(right)),
         ];
         let evaluation = registry
-            .begin_call_default(&selection, arguments, &environment, &mut meter)
+            .begin_call_default(&selection, arguments, &environment, &mut exec)
             .expect("FSL accepts a direct call")
             .run()
             .expect("FSL interpreter completes");
@@ -1237,11 +1296,6 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
             }
             other => panic!("{name}: unexpected direct application {other:?}"),
         }
-        assert!(
-            meter.admission_count() > 0,
-            "{name} has application charges"
-        );
-        assert!(LimitKind::ALL.iter().any(|kind| meter.consumed(*kind) > 0));
     }
 }
 
@@ -1249,19 +1303,30 @@ fn tc_031_independent_fr485_session_runs_all_four_functions_without_registration
 #[trace("FR-014-AC-18", "FR-014-AC-21", "TC-024")]
 #[test]
 fn bounded_multiply_result_refuses_the_value_28() {
-    let domain = IntegerInterval::new(Integer::from(-9_i64), Integer::from(9_i64))
-        .expect("valid bounded result interval");
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    let domain = IntegerInterval::construct(
+        Integer::from(-9_i64),
+        Integer::from(9_i64),
+        &bounds,
+        &storage,
+    )
+    .expect("valid bounded result interval");
     let left = Integer::from(4_u64);
     let right = Integer::from(7_u64);
     let outcome = filament_exact::evaluate_integer_arithmetic(
         IntegerArithmetic::Multiply(&left, &right),
         Some(&domain),
-        &mut meter(),
+        &bounds,
+        &storage,
     );
-    assert!(matches!(
-        outcome,
-        Outcome::Refused(filament_exact::Refusal::IntegerOutOfDomain { .. })
-    ));
+    assert!(
+        matches!(outcome, filament_exact::Outcome::Stopped(_)),
+        "28 lies outside the admitted result interval"
+    );
 }
 
 /// The static request origin is checked against
@@ -1292,16 +1357,24 @@ fn tc_031_nested_static_origin_matches_the_fsl_checked_call_site() {
     .expect("fresh FSL checked closure");
     let handle = acquired.handle();
     let owner = LibraryName::new(package.name().to_owned()).expect("admitted owner");
-    let wire = checked_function_key(&package, &function_id(&package, "nested"))
-        .expect("source function wire id");
+    let (bounds, storage) = request_owners();
+    let wire = checked_function_key(
+        &package,
+        &function_id(&package, "nested"),
+        &bounds,
+        &storage,
+    )
+    .expect("source function wire id");
     let selection = handle
-        .lookup_callable(&owner, &wire)
+        .lookup_callable(&owner, &wire, &bounds, &storage)
         .expect("FSL nested selection");
     let site = filament_contract_codegen::selected_nested_call_site(
         &package,
         &body_id(&package, "nested"),
         &acquired,
         &selection,
+        &bounds,
+        &storage,
     )
     .expect("FSL issues the admitted nested call site");
     let (
@@ -1369,16 +1442,24 @@ fn tc_031_imported_static_origin_matches_the_fsl_checked_call_site() {
     .expect("FSL acquires importer and locked library");
     let handle = acquired.handle();
     let owner = LibraryName::new(library.name().to_owned()).expect("library owner");
-    let wire = checked_function_key(&library, &function_id(&library, "imported"))
-        .expect("imported function wire id");
+    let (bounds, storage) = request_owners();
+    let wire = checked_function_key(
+        &library,
+        &function_id(&library, "imported"),
+        &bounds,
+        &storage,
+    )
+    .expect("imported function wire id");
     let selection = handle
-        .lookup_callable(&owner, &wire)
+        .lookup_callable(&owner, &wire, &bounds, &storage)
         .expect("FSL selects imported caller");
     let site = filament_contract_codegen::selected_nested_call_site(
         &library,
         &body_id(&library, "imported"),
         &acquired,
         &selection,
+        &bounds,
+        &storage,
     )
     .expect("FSL issues the imported owner's call site");
     assert_eq!(site.owner_package_name(), &owner);
@@ -1522,13 +1603,15 @@ fn operand_type_refusal_retains_the_original_v2_frame() {
         .find(|node| node.node_id == call.argument_node_ids[0])
         .expect("original add argument");
     let bounded = argument.semantic_type.clone();
-    assert!(package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .any(|node| node.node_id == bounded
-            && node.node_tag.as_ref() == "bounded_domain"
-            && node.semantic_form.as_ref() == "integer_range"));
+    assert!(
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .any(|node| node.node_id == bounded
+                && node.node_tag.as_ref() == "bounded_domain"
+                && node.semantic_form.as_ref() == "integer_range")
+    );
     let mut declaration = declared_source_body(
         &package,
         "add",
@@ -1695,15 +1778,34 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
     );
     for (label, replacement) in [
         ("healthy", None),
-        ("wrong", Some("Outcome::Completed(value) => { let _ = value; Outcome::Completed(Value::Integer(exact::Integer::from(7_i64))) }")),
-        ("undefined", Some("Outcome::Completed(value) => { let _ = value; Outcome::Undefined(exact::Undefined::DivisionByZero) }")),
-        ("refused", Some("Outcome::Completed(value) => { let _ = value; Outcome::Refused(Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }) }")),
-        ("incomplete", Some("Outcome::Completed(value) => { let _ = value; Outcome::Incomplete(exact::Incomplete { limit_kind: exact::LimitKind::WorkUnits, limit: 9, consumed: 9, next_charge: exact::Integer::from(1_i64), charge_point: exact::ChargePoint::BooleanResultRetain }) }")),
+        (
+            "wrong",
+            Some(
+                "Outcome::Completed(value) => { let _ = value; Outcome::Completed(Value::Integer(exact::Integer::from(7_i64))) }",
+            ),
+        ),
+        (
+            "undefined",
+            Some(
+                "Outcome::Completed(value) => { let _ = value; Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Undefined(exact::Undefined::DivisionByZero))) }",
+            ),
+        ),
+        (
+            "refused",
+            Some(
+                "Outcome::Completed(value) => { let _ = value; Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }))) }",
+            ),
+        ),
         ("duplicate", None),
-        ("constructor_allocation", None), ("constructor_capacity", None),
-        ("membership_allocation", None), ("membership_capacity", None),
+        ("constructor_allocation", None),
+        ("constructor_capacity", None),
+        ("membership_allocation", None),
+        ("membership_capacity", None),
     ] {
-        let mut contents = replacement.map_or_else(|| source.clone(), |replacement| source.replace(complete, replacement));
+        let mut contents = replacement.map_or_else(
+            || source.clone(),
+            |replacement| source.replace(complete, replacement),
+        );
         if label == "duplicate" {
             let assembly = "        let environment = TypeEnvironment::bounded_with_cancel(";
             assert_eq!(contents.matches(assembly).count(), 1);
@@ -1713,12 +1815,23 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
         // constructor/membership implementation and emitted cause guards stay
         // unchanged, and production code gains no test-policy input.
         if label.starts_with("constructor_") {
-            contents = contents.replace("TypeEnvironment::bounded_with_cancel(", "TypeEnvironment::bounded_with_reservation(");
-            let decision = if label.ends_with("capacity") { "CapacityExceeded" } else { "AllocationDenied" };
+            contents = contents.replace(
+                "TypeEnvironment::bounded_with_cancel(",
+                "TypeEnvironment::bounded_with_reservation(",
+            );
+            let decision = if label.ends_with("capacity") {
+                "CapacityExceeded"
+            } else {
+                "AllocationDenied"
+            };
             contents = contents.replace("resources.environment_limits, &resources.cancel)", &format!("resources.environment_limits, &|_| sv::declaration::ReservationDecision::{decision})"));
         }
         if label.starts_with("membership_") {
-            let decision = if label.ends_with("capacity") { "CapacityExceeded" } else { "AllocationDenied" };
+            let decision = if label.ends_with("capacity") {
+                "CapacityExceeded"
+            } else {
+                "AllocationDenied"
+            };
             contents = contents.replace("environment.admits(&self.result, value)", &format!("environment.admits_with_reservation(&self.result, value, &|_| {{ REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); sv::declaration::ReservationDecision::{decision} }})"));
             contents.push_str("\npub(super) static REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n");
         }
@@ -1727,16 +1840,18 @@ pub(super) fn invoke_native_body(
     declaring_package: &CheckedPackageV2,
     acquired: &fsl_replay::CheckedClosureCompilation,
     selection: &fsl_replay::CallableSelection,
-    arguments: Vec<Value>, meter: &mut Meter,
+    arguments: Vec<Value>, live_context: &mut eval::LiveContext,
 ) -> Result<Transition, eval::BodyFailure> {{
     let prepared = PreparedFunction::new(declaring_package, acquired, selection, &Default::default(),
         sv::location::ExpressionLocation::root(sv::location::ExpressionOwner::Expression)).expect("same checked owner");
     let factory = body_{boolean_body_symbol}::Factory(std::sync::Arc::new(prepared));
-    factory.begin().resume(Resume::Start(arguments), &mut eval::LiveContext::new(u64::from(u32::MAX)), meter)
+    factory.begin().resume(Resume::Start(arguments), live_context)
 }}
 "#));
         contents.push_str(&aliases);
-        contents.push_str(include_str!("../exact_function_support/invariant_inspection.rs"));
+        contents.push_str(include_str!(
+            "../exact_function_support/invariant_inspection.rs"
+        ));
         artifacts.push((format!("{label}.rs"), contents));
     }
     let constants = format!("pub const SOURCE: &str = {SOURCE:?};\n");

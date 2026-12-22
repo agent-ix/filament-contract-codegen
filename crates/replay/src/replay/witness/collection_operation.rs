@@ -97,8 +97,8 @@ fn check(value: &WitnessValue, bounds: &SymbolicBounds) -> bool {
     }
 }
 
-fn value<'a>(
-    decoded: &mut impl Iterator<Item = &'a (String, WitnessValue)>,
+fn value(
+    decoded: &mut impl Iterator<Item = (String, WitnessValue)>,
     name: &str,
     bounds: &SymbolicBounds,
     kinds: &[CollectionKindIdentity],
@@ -115,7 +115,7 @@ fn value<'a>(
                 return Err(failure());
             };
             if active
-                && !(i128::from(*minimum_length)..=i128::from(*maximum_length)).contains(length)
+                && !(i128::from(*minimum_length)..=i128::from(*maximum_length)).contains(&length)
             {
                 return Err(failure());
             }
@@ -127,7 +127,7 @@ fn value<'a>(
                     name,
                     element,
                     child_kinds,
-                    active && i128::from(index) < *length,
+                    active && i128::from(index) < length,
                 )? {
                     if kind.is_unique() && elements.contains(&item) {
                         return Err(failure());
@@ -144,10 +144,10 @@ fn value<'a>(
         }
         _ => {
             let (_, value) = decoded.next().ok_or_else(failure)?;
-            if active && !check(value, bounds) {
+            if active && !check(&value, bounds) {
                 return Err(failure());
             }
-            Ok(active.then(|| value.clone()))
+            Ok(active.then_some(value))
         }
     }
 }
@@ -183,7 +183,7 @@ pub(super) fn decode(
         playback,
         limits,
     )?;
-    let mut cursor = decoded.iter();
+    let mut cursor = decoded.into_iter();
     let mut result = Vec::new();
     for field in &context.fields {
         let name = format!("self.{}", field.field_name);
@@ -211,8 +211,8 @@ pub(super) fn decode(
     Ok(result)
 }
 
-fn active_value<'a>(
-    decoded: &mut impl Iterator<Item = &'a (String, WitnessValue)>,
+fn active_value(
+    decoded: &mut impl Iterator<Item = (String, WitnessValue)>,
     name: &str,
     bounds: &SymbolicBounds,
     kinds: &[CollectionKindIdentity],

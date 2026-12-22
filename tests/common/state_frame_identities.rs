@@ -7,7 +7,20 @@ use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::NodeKey;
 
 fn key(package: &str, path: &str, ordinal: u64) -> NodeKey {
-    NodeKey::new(package, vec![PathSegment::Text(path.to_owned())], ordinal).expect("a node key")
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    NodeKey::construct(
+        package.to_owned(),
+        vec![PathSegment::Text(path.to_owned())],
+        ordinal,
+        &bounds,
+        &storage,
+    )
+    .expect("a node key")
 }
 
 /// The `contract` role's identity: no model, ordinal 3.
@@ -51,31 +64,43 @@ pub fn frame() -> ObligationIdentity {
 /// An identity whose node path holds a `Node` segment that itself nests a key with a `Node`
 /// segment.
 pub fn nested() -> ObligationIdentity {
-    let inner = NodeKey::new(
-        "ids",
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let inner = NodeKey::construct(
+        "ids".to_owned(),
         vec![
             PathSegment::Text("leaf".to_owned()),
             PathSegment::Text(String::new()),
         ],
         1,
+        &bounds,
+        &storage,
     )
     .expect("inner key");
-    let middle = NodeKey::new(
-        "ids",
+    let middle = NodeKey::construct(
+        "ids".to_owned(),
         vec![
             PathSegment::Text("middle".to_owned()),
             PathSegment::Node(inner),
         ],
         2,
+        &bounds,
+        &storage,
     )
     .expect("middle key");
-    let outer = NodeKey::new(
-        "ids",
+    let outer = NodeKey::construct(
+        "ids".to_owned(),
         vec![
             PathSegment::Node(middle),
             PathSegment::Text("tail".to_owned()),
         ],
         3,
+        &bounds,
+        &storage,
     )
     .expect("outer key");
     ObligationIdentity::new(outer, Some(ModelIdentity::new("model-n")), 11)

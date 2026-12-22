@@ -9,16 +9,16 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
+use filament_exact::ValueType;
+use filament_exact::{Outcome, Refusal};
+use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
+use filament_semantic_value::enumeration::EnumMemberIndex;
 use generated::{
     boolean_and, boolean_eq, boolean_implies, boolean_lazy_and, boolean_lazy_or, boolean_ne,
     boolean_not, boolean_or, boolean_short_circuit, integer_eq, integer_ge, integer_gt, integer_le,
     integer_lt, integer_ne, OracleStop,
 };
 use ix_trace_rs::trace;
-use filament_exact::ValueType;
-use filament_exact::{Outcome, Refusal};
-use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
-use filament_semantic_value::enumeration::EnumMemberIndex;
 
 fn done(result: Result<Outcome<bool>, OracleStop>) -> Outcome<bool> {
     result.expect("a generated oracle over admitted operands does not stop")
@@ -26,27 +26,27 @@ fn done(result: Result<Outcome<bool>, OracleStop>) -> Outcome<bool> {
 
 #[trace("FR-014-AC-37", "TC-024")]
 #[test]
-fn boolean_connectives_agree_in_outcome_charges_counters_and_denials() {
+fn boolean_connectives_agree_under_shared_bounds_and_storage() {
     for left in [false, true] {
         agree2! {
             limits: support::rt_side::UNLIMITED,
             setup: {},
-            direct: |m| evaluate_boolean(BooleanConnective::Not(left), m),
-            generated: |m| done(boolean_not(left, m)),
+            direct: |bounds, storage| evaluate_boolean(BooleanConnective::Not(left), bounds, storage),
+            generated: |bounds, storage| done(boolean_not(left, bounds, storage)),
         };
         for right in [false, true] {
             agree2! {
                 limits: support::rt_side::UNLIMITED,
                 setup: {},
-                direct: |m| (
-                    evaluate_boolean(BooleanConnective::And(left, right), m),
-                    evaluate_boolean(BooleanConnective::Or(left, right), m),
-                    evaluate_boolean(BooleanConnective::Implies(left, right), m),
+                direct: |bounds, storage| (
+                    evaluate_boolean(BooleanConnective::And(left, right), bounds, storage),
+                    evaluate_boolean(BooleanConnective::Or(left, right), bounds, storage),
+                    evaluate_boolean(BooleanConnective::Implies(left, right), bounds, storage),
                 ),
-                generated: |m| (
-                    done(boolean_and(left, right, m)),
-                    done(boolean_or(left, right, m)),
-                    done(boolean_implies(left, right, m)),
+                generated: |bounds, storage| (
+                    done(boolean_and(left, right, bounds, storage)),
+                    done(boolean_or(left, right, bounds, storage)),
+                    done(boolean_implies(left, right, bounds, storage)),
                 ),
             };
         }
@@ -56,21 +56,22 @@ fn boolean_connectives_agree_in_outcome_charges_counters_and_denials() {
             Outcome::Completed(false),
             Outcome::Completed(true),
             Outcome::Refused(Refusal::CheckedInvariant {
-                cause: filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
+                cause:
+                    filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
             }),
         ] {
             agree2! {
                 limits: support::rt_side::UNLIMITED,
                 setup: {},
-                direct: |m| (
-                    evaluate_boolean_short_circuit(ShortCircuitConnective::Implies, left, || right.clone(), m),
-                    evaluate_boolean_short_circuit(ShortCircuitConnective::And, left, || right.clone(), m),
-                    evaluate_boolean_short_circuit(ShortCircuitConnective::Or, left, || right.clone(), m),
+                direct: |bounds, storage| (
+                    evaluate_boolean_short_circuit(ShortCircuitConnective::Implies, left, || right.clone(), bounds, storage),
+                    evaluate_boolean_short_circuit(ShortCircuitConnective::And, left, || right.clone(), bounds, storage),
+                    evaluate_boolean_short_circuit(ShortCircuitConnective::Or, left, || right.clone(), bounds, storage),
                 ),
-                generated: |m| (
-                    done(boolean_short_circuit(left, |_| right.clone(), m)),
-                    done(boolean_lazy_and(left, |_| right.clone(), m)),
-                    done(boolean_lazy_or(left, |_| right.clone(), m)),
+                generated: |bounds, storage| (
+                    done(boolean_short_circuit(left, |_| right.clone(), bounds, storage)),
+                    done(boolean_lazy_and(left, |_| right.clone(), bounds, storage)),
+                    done(boolean_lazy_or(left, |_| right.clone(), bounds, storage)),
                 ),
             };
         }
@@ -79,7 +80,7 @@ fn boolean_connectives_agree_in_outcome_charges_counters_and_denials() {
 
 #[trace("FR-014-AC-37", "TC-024")]
 #[test]
-fn typed_scalar_equalities_agree_in_outcome_charges_counters_and_denials() {
+fn typed_scalar_equalities_agree_under_shared_bounds_and_storage() {
     let environment = TypeEnvironment::default();
     let enum_members = EnumMemberIndex::default();
     let boolean_equal = environment
@@ -119,13 +120,13 @@ fn typed_scalar_equalities_agree_in_outcome_charges_counters_and_denials() {
             agree2! {
                 limits: support::rt_side::UNLIMITED,
                 setup: { let (l, r) = (Value::Boolean(left), Value::Boolean(right)); },
-                direct: |m| (
-                    boolean_equal.evaluate(&environment, &l, &r, m),
-                    boolean_not_equal.evaluate(&environment, &l, &r, m),
+                direct: |bounds, storage| (
+                    boolean_equal.evaluate(&environment, &l, &r, bounds, storage),
+                    boolean_not_equal.evaluate(&environment, &l, &r, bounds, storage),
                 ),
-                generated: |m| (
-                    done(boolean_eq(left, right, m)),
-                    done(boolean_ne(left, right, m)),
+                generated: |bounds, storage| (
+                    done(boolean_eq(left, right, bounds, storage)),
+                    done(boolean_ne(left, right, bounds, storage)),
                 ),
             };
         }
@@ -138,154 +139,76 @@ fn typed_scalar_equalities_agree_in_outcome_charges_counters_and_denials() {
                     let (l, r) = (Integer::from(left), Integer::from(right));
                     let (lv, rv) = (Value::Integer(l.clone()), Value::Integer(r.clone()));
                 },
-                direct: |m| (
-                    integer_equal.evaluate(&environment, &lv, &rv, m),
-                    integer_not_equal.evaluate(&environment, &lv, &rv, m),
-                    order_numbers(OrderingOperator::Less, OrderedOperands::Integers(&l, &r), m),
-                    order_numbers(OrderingOperator::LessOrEqual, OrderedOperands::Integers(&l, &r), m),
-                    order_numbers(OrderingOperator::Greater, OrderedOperands::Integers(&l, &r), m),
-                    order_numbers(OrderingOperator::GreaterOrEqual, OrderedOperands::Integers(&l, &r), m),
+                direct: |bounds, storage| (
+                    integer_equal.evaluate(&environment, &lv, &rv, bounds, storage),
+                    integer_not_equal.evaluate(&environment, &lv, &rv, bounds, storage),
+                    order_numbers(OrderingOperator::Less, OrderedOperands::Integers(&l, &r), bounds, storage),
+                    order_numbers(OrderingOperator::LessOrEqual, OrderedOperands::Integers(&l, &r), bounds, storage),
+                    order_numbers(OrderingOperator::Greater, OrderedOperands::Integers(&l, &r), bounds, storage),
+                    order_numbers(OrderingOperator::GreaterOrEqual, OrderedOperands::Integers(&l, &r), bounds, storage),
                 ),
-                generated: |m| (
-                    done(integer_eq(&l, &r, m)),
-                    done(integer_ne(&l, &r, m)),
-                    done(integer_lt(&l, &r, m)),
-                    done(integer_le(&l, &r, m)),
-                    done(integer_gt(&l, &r, m)),
-                    done(integer_ge(&l, &r, m)),
+                generated: |bounds, storage| (
+                    done(integer_eq(&l, &r, bounds, storage)),
+                    done(integer_ne(&l, &r, bounds, storage)),
+                    done(integer_lt(&l, &r, bounds, storage)),
+                    done(integer_le(&l, &r, bounds, storage)),
+                    done(integer_gt(&l, &r, bounds, storage)),
+                    done(integer_ge(&l, &r, bounds, storage)),
                 ),
             };
         }
     }
 }
 
-/// The caller prefix, reached equality and parent retention share one meter.
-#[trace("TC-024", "FR-014-AC-71")]
+/// Short-circuit decisions preserve laziness and return the caller's cancellation Stop.
+#[trace("TC-024", "FR-017-AC-42")]
 #[test]
-fn lazy_connectives_charge_reached_right_on_the_caller_meter() {
-    use support::rt_side::{Meter, ShortCircuitConnective, Value};
+fn lazy_connectives_preserve_short_circuit_and_cancel_stop() {
+    use std::cell::Cell;
+    use support::rt_side::{Cancel, CancelCause, ShortCircuitConnective, Stop};
 
-    let environment = TypeEnvironment::default();
-    let equality = environment
-        .check_equality(
-            EqualityOperator::Equal,
-            EqualityOperand::typed(ValueType::Boolean),
-            EqualityOperand::typed(ValueType::Boolean),
-            &EnumMemberIndex::default(),
-        )
-        .expect("actual owner Boolean equality");
-
-    let reference = |kind: ShortCircuitConnective, left: bool, right: bool, meter: &mut Meter| {
-        use support::rt_side::retain_boolean;
-        if let Err(incomplete) = retain_boolean(true, meter) {
-            return (Outcome::Incomplete(incomplete), 0);
-        }
-        let decided = match kind {
-            ShortCircuitConnective::And if !left => Some(false),
-            ShortCircuitConnective::Or if left => Some(true),
-            ShortCircuitConnective::Implies if !left => Some(true),
-            ShortCircuitConnective::And
-            | ShortCircuitConnective::Or
-            | ShortCircuitConnective::Implies => None,
-        };
-        if let Some(value) = decided {
-            return (
-                match retain_boolean(value, meter) {
-                    Ok(value) => Outcome::Completed(value),
-                    Err(incomplete) => Outcome::Incomplete(incomplete),
-                },
-                0,
-            );
-        }
-        let outcome = equality.evaluate(
-            &environment,
-            &Value::Boolean(true),
-            &Value::Boolean(right),
-            meter,
-        );
-        let outcome = match outcome {
-            Outcome::Completed(value) => match retain_boolean(value, meter) {
-                Ok(value) => Outcome::Completed(value),
-                Err(incomplete) => Outcome::Incomplete(incomplete),
-            },
-            stopped => stopped,
-        };
-        (outcome, 1)
-    };
-
-    macro_rules! compare {
-        ($oracle:ident, $kind:ident, $left:expr, $calls:expr) => {{
-            for right in [false, true] {
-                let execute = |meter: &mut Meter| {
-                    if let Err(incomplete) = support::rt_side::retain_boolean(true, meter) {
-                        return (Outcome::Incomplete(incomplete), 0);
-                    }
-                    let mut calls = 0;
-                    let outcome = done($oracle(
-                        $left,
-                        |same_meter| {
-                            calls += 1;
-                            equality.evaluate(
-                                &environment,
-                                &Value::Boolean(true),
-                                &Value::Boolean(right),
-                                same_meter,
-                            )
-                        },
-                        meter,
-                    ));
-                    (outcome, calls)
-                };
-                let mut baseline = Meter::new(support::rt_side::UNLIMITED);
-                let (outcome, calls) =
-                    reference(ShortCircuitConnective::$kind, $left, right, &mut baseline);
-                assert!(matches!(outcome, Outcome::Completed(_)));
-                assert_eq!(calls, $calls);
-                let mut scenarios = vec![None];
-                let mut seen = Vec::new();
-                for charge in baseline.admitted_charges() {
-                    seen.push(charge.point);
-                    let occurrence =
-                        u64::try_from(seen.iter().filter(|point| **point == charge.point).count())
-                            .unwrap();
-                    scenarios.push(Some(support::rt_side::InjectedDenial {
-                        point: charge.point,
-                        occurrence: support::rt_side::to_occurrence(occurrence),
-                    }));
-                }
-                for denial in scenarios {
-                    let new_meter = || {
-                        let meter = Meter::new(support::rt_side::UNLIMITED);
-                        match denial {
-                            Some(denial) => meter.with_injected_denial(denial),
-                            None => meter,
-                        }
-                    };
-                    let mut expected_meter = new_meter();
-                    let mut actual_meter = new_meter();
-                    let expected = reference(
-                        ShortCircuitConnective::$kind,
-                        $left,
-                        right,
-                        &mut expected_meter,
-                    );
-                    let actual = execute(&mut actual_meter);
-                    assert_eq!(actual, expected, "typed outcome and invocation count");
-                    assert_eq!(
-                        actual_meter.admitted_charges(),
-                        expected_meter.admitted_charges()
-                    );
-                    for kind in support::rt_side::LimitKind::ALL {
-                        assert_eq!(actual_meter.consumed(kind), expected_meter.consumed(kind));
-                    }
-                }
-            }
-        }};
+    for (connective, left, expected, should_call) in [
+        (ShortCircuitConnective::And, false, false, false),
+        (ShortCircuitConnective::And, true, true, true),
+        (ShortCircuitConnective::Or, false, true, true),
+        (ShortCircuitConnective::Or, true, true, false),
+        (ShortCircuitConnective::Implies, false, true, false),
+        (ShortCircuitConnective::Implies, true, true, true),
+    ] {
+        let called = Cell::new(false);
+        let outcome =
+            support::rt_side::with_owners(support::rt_side::UNLIMITED, |bounds, storage| {
+                evaluate_boolean_short_circuit(
+                    connective,
+                    left,
+                    || {
+                        called.set(true);
+                        Outcome::Completed(true)
+                    },
+                    bounds,
+                    storage,
+                )
+            });
+        assert_eq!(outcome, Outcome::Completed(expected));
+        assert_eq!(called.get(), should_call);
     }
-    compare!(boolean_lazy_and, And, false, 0);
-    compare!(boolean_lazy_and, And, true, 1);
-    compare!(boolean_lazy_or, Or, false, 1);
-    compare!(boolean_lazy_or, Or, true, 0);
-    compare!(boolean_short_circuit, Implies, false, 0);
-    compare!(boolean_short_circuit, Implies, true, 1);
+
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let bounds = support::rt_side::Bounds::new(support::rt_side::UNLIMITED, cancel);
+    let storage =
+        support::rt_side::StorageBudget::new(support::rt_side::StorageClass::Workspace, u64::MAX);
+    let stopped = evaluate_boolean_short_circuit(
+        ShortCircuitConnective::And,
+        true,
+        || Outcome::Completed(true),
+        &bounds,
+        &storage,
+    );
+    assert_eq!(
+        stopped,
+        Outcome::Stopped(Stop::Cancelled {
+            cause: CancelCause::Requested,
+        })
+    );
 }

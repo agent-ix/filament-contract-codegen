@@ -23,17 +23,70 @@ use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    call_site, compile_package, AnchorKind, CallSiteRefusal, ClaimedChange, ClauseName, ClauseSite,
-    CompileRequest, CompileUnit, DependencyInput, DocumentRef, FrameReplayResult, Identifier,
-    OccurrenceKey, OperationName, OperationSite, ReplayLimits, ReplayRefusal, ScalarLimits,
-    SelectedAnchor, SelectedObject, SourceIdentity, StageLimits, WitnessEnvelope,
-    DEFAULT_REPLAY_INPUT_BYTES,
+    call_site, compile_package, AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection,
+    CallSiteUnit, ClaimedChange, ClauseName, ClauseSite, CompileRequest, CompileUnit,
+    DependencyInput, DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName,
+    OperationSite, ReplayLimits, ReplayRefusal, SelectedAnchor, SelectedObject, SourceIdentity,
+    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
 };
 use serde_json::{json, Value};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
 const PACKAGE: &str = "test/bank";
+
+fn scalar_harness_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: 65_536,
+        decimal_digits: 16_384,
+        scale_expansion: 4_096,
+        text_input_bytes: 1_048_576,
+        text_scalars: 1_048_576,
+        normalized_scalars: 4_194_304,
+        unit_edges: 1_024,
+        value_occurrences: 1_048_576,
+    }
+}
+
+fn locate<S: CallSiteSelection>(
+    identity: &str,
+    unit: &[u8],
+    domain: &[u8],
+    selection: &S,
+) -> Result<fsl_replay::CallSite<S::Site>, Box<CallSiteRefusal>> {
+    let bounds =
+        filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let packages = fsl_model_intake::package_input_from_documents([domain], &bounds, &storage)
+        .expect("the twin domain is a valid package input");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.native_twin.call_site"),
+    );
+    call_site(
+        &fsl_cst::ParserContext::new(),
+        SourceIdentity::new(AUTHORITY, identity),
+        CallSiteUnit::new(identity.to_owned(), identity, unit),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        selection,
+        &exec,
+    )
+}
+
+fn fixture_identifier(value: &str) -> Identifier {
+    let bounds =
+        filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    Identifier::construct(value.to_owned(), &bounds, &storage)
+        .expect("fixture identifier fits its owners")
+}
 
 pub(crate) fn node_matches_site(id: &CheckedNodeId, key: filament_exact::NodeKeyView<'_>) -> bool {
     if id.package.as_ref() != key.package() || id.ordinal != key.ordinal() {
@@ -408,22 +461,6 @@ impl Invocation {
     }
 }
 
-fn limits(seed: u64) -> ScalarLimits {
-    ScalarLimits {
-        integer_bits: seed,
-        decimal_digits: seed,
-        scale_expansion: seed,
-        text_input_bytes: seed,
-        text_scalars: seed,
-        normalized_scalars: seed,
-        unit_edges: seed,
-        value_occurrences: seed,
-        work_units: seed,
-        result_units: seed,
-        projection_bytes: u64::MAX,
-    }
-}
-
 fn document(bytes: &[u8]) -> ProvidedDocument {
     ProvidedDocument {
         bytes: bytes.to_vec(),
@@ -793,6 +830,8 @@ impl Twin {
     /// playback is empty: the test decodes it from a harness.
     pub fn invariant_inputs<'a>(
         &self,
+        bounds: &'a std::sync::Arc<filament_exact::Bounds>,
+        storage: &'a std::sync::Arc<filament_exact::StorageBudget>,
         package: &'a CheckedPackageV2,
         clause_node: &'a CheckedNodeId,
         object_node: &'a CheckedNodeId,
@@ -800,13 +839,18 @@ impl Twin {
         state_fields: &[&str],
     ) -> InvariantReplayInputs<'a> {
         InvariantReplayInputs {
-            run: self.run(),
+            bounds,
+            storage,
+            run: self.run_with_owners(
+                std::sync::Arc::clone(bounds),
+                std::sync::Arc::clone(storage),
+            ),
             packages: self.packages(),
             package,
             clause_node,
             object_node,
             state_fields: state_fields.iter().map(|name| (*name).to_owned()).collect(),
-            clause: ClauseName(Identifier::new(clause).expect("identifier")),
+            clause: ClauseName(fixture_identifier(clause)),
             object: StateObjectAddress {
                 population: population(),
                 key: "account".to_owned(),
@@ -2397,14 +2441,10 @@ impl Twin {
         object: &str,
         operation: &str,
     ) -> Result<OperationSite, Box<CallSiteRefusal>> {
-        call_site(
-            &fsl_cst::ParserContext::new(),
-            SourceIdentity::new(AUTHORITY, self.identity),
-            fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, &self.unit),
-            &fsl_model_intake::package_input([self.domain.as_slice()])
-                .expect("the twin domain is a valid package input"),
-            &DependencyInput::default(),
-            &fsl_replay::RequestClocks::default(),
+        locate(
+            self.identity,
+            &self.unit,
+            &self.domain,
             &self.operation_for_object(object, operation),
         )
         .map(|located| located.site)
@@ -2423,18 +2463,9 @@ impl Twin {
     /// requires (`claim_names`, `checked_term_data`, temporal rows, ...) is carried exactly as FSL
     /// wrote it, so a test that rewrites nodes starts from a document the reader admits.
     pub fn emitted_wire(&self, clause: &str) -> Value {
-        let name = ClauseName(Identifier::new(clause).expect("identifier"));
-        let located = call_site(
-            &fsl_cst::ParserContext::new(),
-            SourceIdentity::new(AUTHORITY, self.identity),
-            fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, &self.unit),
-            &fsl_model_intake::package_input([self.domain.as_slice()])
-                .expect("the twin domain is a valid package input"),
-            &DependencyInput::default(),
-            &fsl_replay::RequestClocks::default(),
-            &name,
-        )
-        .expect("the clause is located");
+        let name = ClauseName(fixture_identifier(clause));
+        let located =
+            locate(self.identity, &self.unit, &self.domain, &name).expect("the clause is located");
         serde_json::from_slice(&located.package).expect("FSL emits a JSON package")
     }
 
@@ -2449,22 +2480,39 @@ impl Twin {
             .iter()
             .map(|(name, point)| ((*name).to_owned(), point.clone()))
             .collect();
-        let compiled = compile_package(CompileRequest {
-            unit: CompileUnit {
-                source: SourceIdentity::new(AUTHORITY, self.identity),
-                package_name: self.identity.to_owned(),
-                path: self.identity,
-                bytes: &self.unit,
+        let bounds =
+            filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let packages = fsl_model_intake::package_input_from_documents(
+            [self.domain.as_slice()],
+            &bounds,
+            &storage,
+        )
+        .expect("the twin domain is a valid package input");
+        let dependencies = DependencyInput::default();
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.native_twin.compile"),
+        );
+        let compiled = compile_package(
+            CompileRequest {
+                unit: CompileUnit {
+                    source: SourceIdentity::new(AUTHORITY, self.identity),
+                    package_name: self.identity.to_owned(),
+                    path: self.identity,
+                    bytes: &self.unit,
+                },
+                packages: &packages,
+                dependencies: &dependencies,
+                execution_points: Some(&selected),
+                temporal_selections: &[],
+                integer_division: None,
+                limits: StageLimits::default(),
+                replay_limits: ReplayLimits::default(),
             },
-            packages: &fsl_model_intake::package_input([self.domain.as_slice()])
-                .expect("the twin domain is a valid package input"),
-            dependencies: &DependencyInput::default(),
-            execution_points: Some(&selected),
-            temporal_selections: &[],
-            integer_division: None,
-            limits: StageLimits::default(),
-            replay_limits: ReplayLimits::default(),
-        })
+            &exec,
+        )
         .expect("FSL accepts the authored clause points");
         let mut evidence = CheckedPackageEvidence::new();
         evidence
@@ -2653,18 +2701,9 @@ impl Twin {
         fsl_document: &[u8],
         selected_document: Vec<u8>,
     ) -> (CheckedPackageV2, CheckedNodeId) {
-        let name = ClauseName(Identifier::new(clause).expect("identifier"));
-        let located = call_site(
-            &fsl_cst::ParserContext::new(),
-            SourceIdentity::new(AUTHORITY, self.identity),
-            fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, unit),
-            &fsl_model_intake::package_input([fsl_document])
-                .expect("the selected domain document is valid"),
-            &DependencyInput::default(),
-            &fsl_replay::RequestClocks::default(),
-            &name,
-        )
-        .expect("the clause is located");
+        let name = ClauseName(fixture_identifier(clause));
+        let located =
+            locate(self.identity, unit, fsl_document, &name).expect("the clause is located");
         let mut evidence = CheckedPackageEvidence::new();
         evidence
             .insert_domain_package_document(PACKAGE, selected_document)
@@ -2909,6 +2948,22 @@ impl Twin {
 
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.
     fn run(&self) -> ReplayInputs {
+        let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
+            scalar_harness_limits(),
+            filament_exact::Cancel::new(),
+        ));
+        let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            4096,
+        ));
+        self.run_with_owners(bounds, storage)
+    }
+
+    fn run_with_owners(
+        &self,
+        bounds: std::sync::Arc<filament_exact::Bounds>,
+        storage: std::sync::Arc<filament_exact::StorageBudget>,
+    ) -> ReplayInputs {
         ReplayInputs {
             clocks: self.replay_clocks.clone(),
             decode_limits: unbounded_decode_limits(),
@@ -2924,7 +2979,8 @@ impl Twin {
                     .unwrap_or_else(|| self.unit.clone()),
             },
             dependencies: Vec::<DependencyLock>::new(),
-            accounting_limits: limits(1_000_000),
+            bounds,
+            storage,
             stage_limits: std::collections::BTreeMap::from([(
                 "s1.input_bytes".to_owned(),
                 DEFAULT_REPLAY_INPUT_BYTES,
@@ -2945,18 +3001,8 @@ impl Twin {
     /// The `ClauseSite` `fsl_replay::call_site` returns for the clause named `clause`: the
     /// identities FSL itself gives it, read directly and not through the crate under test.
     pub fn clause_site(&self, clause: &str) -> Result<ClauseSite, Box<CallSiteRefusal>> {
-        let name = ClauseName(Identifier::new(clause).expect("identifier"));
-        call_site(
-            &fsl_cst::ParserContext::new(),
-            SourceIdentity::new(AUTHORITY, self.identity),
-            fsl_replay::CallSiteUnit::new(self.identity.to_owned(), self.identity, &self.unit),
-            &fsl_model_intake::package_input([self.domain.as_slice()])
-                .expect("the twin domain is a valid package input"),
-            &DependencyInput::default(),
-            &fsl_replay::RequestClocks::default(),
-            &name,
-        )
-        .map(|located| located.site)
+        let name = ClauseName(fixture_identifier(clause));
+        locate(self.identity, &self.unit, &self.domain, &name).map(|located| located.site)
     }
 
     /// Source identity, unit and model bytes for a second S4 check of this fixture.
@@ -2976,7 +3022,7 @@ impl Twin {
     }
 
     fn operation_for_object(&self, object: &str, operation: &str) -> OperationName {
-        let identifier = |name| Identifier::new(name).expect("identifier");
+        let identifier = |name| fixture_identifier(name);
         OperationName {
             model: identifier("Bank"),
             object: identifier(object),
@@ -3008,7 +3054,7 @@ impl Twin {
             clause_node,
             state_fields: model::FIELDS.map(|(name, _)| name.to_owned()).to_vec(),
             operation: self.operation("deposit"),
-            clause: ClauseName(Identifier::new(clause).expect("identifier")),
+            clause: ClauseName(fixture_identifier(clause)),
             object: StateObjectAddress {
                 population: population(),
                 key: "account".to_owned(),
@@ -3071,15 +3117,21 @@ impl Twin {
             }
         }
         let replay_limits = ReplayLimits::default();
-        let envelope = WitnessEnvelope::reconstruct(packet, replay_limits)
+        let bounds =
+            filament_exact::Bounds::new(scalar_harness_limits(), filament_exact::Cancel::new());
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let envelope = WitnessEnvelope::reconstruct(packet, replay_limits, &bounds, &storage)
             .expect("a complete packet reconstructs");
-        let packages = fsl_model_intake::package_input(
+        let packages = fsl_model_intake::package_input_from_documents(
             self.packages()
                 .iter()
                 .map(|document| document.bytes.as_slice()),
+            &bounds,
+            &storage,
         )
         .expect("the twin domain is a valid package input");
-        fsl_replay::replay_frame(wire, &packages, &envelope, replay_limits)
+        fsl_replay::replay_frame(wire, &packages, &envelope, replay_limits, bounds.cancel())
     }
 }
 

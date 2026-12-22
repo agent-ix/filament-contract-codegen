@@ -7,17 +7,18 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
-use filament_contract_codegen::{checked_function_key, CheckedFunctionSource};
+use filament_contract_codegen::{CheckedFunctionSource, checked_function_key};
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult,
 };
-use filament_eval::FamilyOutcome;
-use filament_exact::{Integer, LimitKind, Meter, Outcome, ScalarLimits, Value};
+use filament_eval::{FamilyOutcome, StorageLimits};
+use filament_exact::{Bounds, Cancel, Integer, Outcome, StorageBudget, StorageClass, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
+use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_replay::{
-    acquire_checked_closure, ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName,
-    ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+    ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName, ReplayLimits,
+    SourceIdentity, StageLimits, SuppliedLibrary, acquire_checked_closure,
 };
 use std::sync::Arc;
 
@@ -29,20 +30,17 @@ fn importer_identity() -> SourceIdentity {
     SourceIdentity::new("agent-ix", "function-importer")
 }
 
-fn meter() -> Meter {
-    let ceiling = u64::from(u32::MAX);
-    Meter::new(ScalarLimits {
-        integer_bits: ceiling,
-        decimal_digits: ceiling,
-        scale_expansion: ceiling,
-        text_input_bytes: ceiling,
-        text_scalars: ceiling,
-        normalized_scalars: ceiling,
-        unit_edges: ceiling,
-        value_occurrences: ceiling,
-        work_units: ceiling,
-        result_units: ceiling, projection_bytes: u64::MAX,
-    })
+fn with_context<R>(operation: impl FnOnce(&mut EvalContext<'_>) -> R) -> R {
+    let bounds = Bounds::new(filament_exact::ValueLimits::default(), Cancel::new());
+    let mut context = EvalContext::route_root(
+        &bounds,
+        StorageLimits::default(),
+        StorageSettings {
+            builder: "test.builder_bytes",
+            pending: "test.pending_bytes",
+        },
+    );
+    operation(&mut context)
 }
 
 fn admitted(bytes: &[u8], library: Option<&CheckedPackageV2>) -> CheckedPackageV2 {
@@ -133,18 +131,19 @@ fn generated_library_body_matches_importer_facade_application() {
         replay_limits: ReplayLimits::default(),
         body_resources: Default::default(),
     };
-    let mut generated_meter = meter();
-    let actual = generated::oracle_imported(
-        source,
-        &unit,
-        &library,
-        &library,
-        arguments.clone(),
-        ObjectClosure::default(),
-        &mut generated_meter,
-    )
-    .expect("FSL selects and accepts generated imported body")
-    .expect("generated imported body completes");
+    let actual = with_context(|context| {
+        generated::oracle_imported(
+            source,
+            &unit,
+            &library,
+            &library,
+            arguments.clone(),
+            ObjectClosure::default(),
+            context.exec_mut(),
+        )
+        .expect("FSL selects and accepts generated imported body")
+        .expect("generated imported body completes")
+    });
 
     let fresh = acquire_checked_closure(
         CompileUnit {
@@ -161,20 +160,26 @@ fn generated_library_body_matches_importer_facade_application() {
     .expect("independent importer acquisition");
     let handle = fresh.handle();
     let owner = LibraryName::new(library.name().to_owned()).expect("exact library owner id");
-    let wire =
-        checked_function_key(&library, &function_id(&library)).expect("exact function wire id");
-    let selection = handle
-        .lookup_callable(&owner, &wire)
-        .expect("FSL selects imported callable");
-    assert_eq!(selection.owner_package_name(), &owner);
-    let mut registry = handle.registry();
-    let environment = ApplicationEnvironment::new(ObjectClosure::default());
-    let mut direct_meter = meter();
-    let expected = registry
-        .begin_call_default(&selection, arguments, &environment, &mut direct_meter)
-        .expect("FSL begins without generated registration")
-        .run()
-        .expect("FSL interpreter completes");
+    let expected = with_context(|context| {
+        let wire = checked_function_key(
+            &library,
+            &function_id(&library),
+            context.bounds(),
+            context.builder(),
+        )
+        .expect("exact function wire id");
+        let selection = handle
+            .lookup_callable(&owner, &wire, context.bounds(), context.builder())
+            .expect("FSL selects imported callable");
+        assert_eq!(selection.owner_package_name(), &owner);
+        let mut registry = handle.registry();
+        let environment = ApplicationEnvironment::new(ObjectClosure::default());
+        registry
+            .begin_call_default(&selection, arguments, &environment, context.exec_mut())
+            .expect("FSL begins without generated registration")
+            .run()
+            .expect("FSL interpreter completes")
+    });
     assert_eq!(
         format!("{:?}", actual.outcome),
         format!("{:?}", expected.outcome)
@@ -185,15 +190,4 @@ fn generated_library_body_matches_importer_facade_application() {
     ));
     assert_eq!(actual.location, expected.location);
     assert_eq!(actual.losses, expected.losses);
-    assert_eq!(
-        generated_meter.admitted_charges(),
-        direct_meter.admitted_charges()
-    );
-    for kind in LimitKind::ALL {
-        assert_eq!(
-            generated_meter.consumed(kind),
-            direct_meter.consumed(kind),
-            "{kind:?}"
-        );
-    }
 }

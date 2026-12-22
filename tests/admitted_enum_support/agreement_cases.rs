@@ -11,12 +11,20 @@ mod generated {
     fn wire(key: &exact::NodeKey) -> filament_contract_model::CheckedNodeId {
         filament_contract_model::CheckedNodeId {
             package: key.package().into(),
-            path: key.path().into_iter().map(|segment| match segment {
-                exact::PathSegment::Text(name) =>
-                    filament_contract_model::CheckedNodePathSegment::Name(name.into()),
-                exact::PathSegment::Node(child) =>
-                    filament_contract_model::CheckedNodePathSegment::Node(std::sync::Arc::new(wire(&child))),
-            }).collect(),
+            path: key
+                .path()
+                .into_iter()
+                .map(|segment| match segment {
+                    exact::PathSegment::Text(name) => {
+                        filament_contract_model::CheckedNodePathSegment::Name(name.into())
+                    }
+                    exact::PathSegment::Node(child) => {
+                        filament_contract_model::CheckedNodePathSegment::Node(std::sync::Arc::new(
+                            wire(&child),
+                        ))
+                    }
+                })
+                .collect(),
             ordinal: key.ordinal(),
         }
     }
@@ -117,7 +125,7 @@ mod generated {
 
     #[ix_trace_rs::trace("FR-018-AC-39", "FR-018-AC-42", "TC-029")]
     #[test]
-    fn nominal_absence_and_private_binding_faults_never_charge() {
+    fn nominal_absence_and_private_binding_faults_refuse_before_evaluation() {
         let (compiled, _) = super::native_values::native_compilation();
         let ordered = compiled
             .context()
@@ -137,8 +145,14 @@ mod generated {
             "{}enum Extra {{ X, Y }}\n",
             super::fixture::SOURCE
         ));
-        assert_eq!(other.context().package_name(), compiled.context().package_name());
-        assert_ne!(other.context().package_bytes(), compiled.context().package_bytes());
+        assert_eq!(
+            other.context().package_name(),
+            compiled.context().package_name()
+        );
+        assert_ne!(
+            other.context().package_bytes(),
+            compiled.context().package_bytes()
+        );
         for fault in ["absent", "wrong-present", "item", "package", "recipe"] {
             let mut prepared =
                 environment_ordered_same(Some(compiled.context())).expect("genuine preparation");
@@ -150,28 +164,32 @@ mod generated {
                 "recipe" => prepared.requires_context = false,
                 _ => panic!("finite test fixture"),
             }
-            let result = super::metered(|meter| {
-                oracle_ordered_same(&prepared, &values.values[0], &values.values[0], meter)
+            let result = super::with_owners(|bounds, storage| {
+                oracle_ordered_same(
+                    &prepared,
+                    &values.values[0],
+                    &values.values[0],
+                    bounds,
+                    storage,
+                )
             });
             assert_eq!(
-                result.0,
+                result,
                 filament_exact::Outcome::Refused(filament_exact::Refusal::CheckedInvariant {
                     cause:
                         filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
                 }),
                 "{fault}"
             );
-            assert!(result.1.is_empty(), "{fault} must stop before charging");
-            assert!(result.2.iter().all(|used| *used == 0));
         }
     }
 }
-use ix_trace_rs::trace;
 use filament_exact::{
-    ChargePoint, CheckedInvariantCause, InjectedDenial, LimitKind, Meter, Outcome, Refusal,
-    ScalarLimits,
+    Bounds, Cancel, CheckedInvariantCause, Outcome, Refusal, StorageBudget, StorageClass,
+    ValueLimits,
 };
 use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
+use ix_trace_rs::trace;
 
 type Constructor = for<'ctx> fn(
     Option<&'ctx fsl_replay::AdmittedContext>,
@@ -183,10 +201,11 @@ type Oracle = fn(
     &generated::PreparedEqualityEnvironment<'_>,
     &filament_exact::Value,
     &filament_exact::Value,
-    &mut Meter,
+    &Bounds,
+    &StorageBudget,
 ) -> Outcome<bool>;
 
-const LIMITS: ScalarLimits = ScalarLimits {
+const LIMITS: ValueLimits = ValueLimits {
     integer_bits: u64::MAX,
     decimal_digits: u64::MAX,
     scale_expansion: u64::MAX,
@@ -195,64 +214,17 @@ const LIMITS: ScalarLimits = ScalarLimits {
     normalized_scalars: u64::MAX,
     unit_edges: u64::MAX,
     value_occurrences: u64::MAX,
-    work_units: u64::MAX,
-    result_units: u64::MAX, projection_bytes: u64::MAX,
 };
 
-fn metered(
-    run: impl FnOnce(&mut Meter) -> Outcome<bool>,
-) -> (Outcome<bool>, Vec<ChargePoint>, Vec<u64>) {
-    let mut meter = Meter::new(LIMITS);
-    let outcome = run(&mut meter);
-    (
-        outcome,
-        meter
-            .admitted_charges()
-            .iter()
-            .map(|charge| charge.point)
-            .collect(),
-        LimitKind::ALL
-            .iter()
-            .map(|kind| meter.consumed(*kind))
-            .collect(),
-    )
-}
-
-fn denials(
-    run: impl Fn(&mut Meter) -> Outcome<bool>,
-) -> Vec<(ChargePoint, u64, Outcome<bool>, Vec<u64>)> {
-    let completed = metered(&run);
-    assert!(!completed.1.is_empty(), "real enum evaluation must charge");
-    let mut seen = Vec::new();
-    completed
-        .1
-        .into_iter()
-        .map(|point| {
-            seen.push(point);
-            let occurrence = u64::try_from(seen.iter().filter(|prior| **prior == point).count())
-                .expect("fixture occurrence fits");
-            let mut meter = Meter::new(LIMITS).with_injected_denial(InjectedDenial {
-                point,
-                occurrence: core::num::NonZeroU64::new(occurrence)
-                    .expect("count includes this charge"),
-            });
-            let outcome = run(&mut meter);
-            assert!(
-                matches!(outcome, Outcome::Incomplete(_)),
-                "a denied charge cannot complete a Boolean"
-            );
-            let counters = LimitKind::ALL
-                .iter()
-                .map(|kind| meter.consumed(*kind))
-                .collect();
-            (point, occurrence, outcome, counters)
-        })
-        .collect()
+fn with_owners<T>(run: impl FnOnce(&Bounds, &StorageBudget) -> T) -> T {
+    let bounds = Bounds::new(LIMITS, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    run(&bounds, &storage)
 }
 
 #[trace("FR-018-AC-34", "FR-018-AC-36", "TC-029")]
 #[test]
-fn complete_genuine_enum_pairs_match_outcomes_ordered_charges_counters_and_every_denial() {
+fn complete_genuine_enum_pairs_match_outcomes_under_shared_bounds_and_storage() {
     let (compiled, _) = native_values::native_compilation();
     assert!(!fixture::SOURCE.contains("::"));
     let cases: [(&str, Constructor, Oracle, EqualityOperator); 4] = [
@@ -302,13 +274,13 @@ fn complete_genuine_enum_pairs_match_outcomes_ordered_charges_counters_and_every
             .expect("real owner equality");
         for left in &data.values {
             for right in &data.values {
-                let direct = |meter: &mut Meter| checked.evaluate(&environment, left, right, meter);
-                let actual = |meter: &mut Meter| oracle(&prepared, left, right, meter);
-                let observed = metered(actual);
-                assert!(matches!(observed.0, Outcome::Completed(_)));
-                assert!(!observed.1.is_empty());
-                assert_eq!(observed, metered(direct));
-                assert_eq!(denials(actual), denials(direct));
+                let direct = with_owners(|bounds, storage| {
+                    checked.evaluate(&environment, left, right, bounds, storage)
+                });
+                let actual =
+                    with_owners(|bounds, storage| oracle(&prepared, left, right, bounds, storage));
+                assert!(matches!(actual, Outcome::Completed(_)));
+                assert_eq!(actual, direct);
             }
         }
     }
@@ -323,42 +295,54 @@ fn same_case_of_distinct_genuine_declarations_is_not_an_alias() {
     assert_eq!(ordered.names, other.names);
     for (left, right) in ordered.members.iter().zip(&other.members) {
         assert_ne!(left.variant(), right.variant());
-        let mut meter = Meter::new(LIMITS);
-        let refused = filament_semantic_value::enumeration::compare_enum(
-            filament_exact::ComparisonOperator::Equal,
-            left,
-            right,
-            &mut meter,
-        );
+        let refused = with_owners(|bounds, storage| {
+            filament_semantic_value::enumeration::compare_enum(
+                filament_exact::ComparisonOperator::Equal,
+                left,
+                right,
+                bounds,
+                storage,
+            )
+        });
         assert!(matches!(
             refused,
             Err(filament_exact::IllTyped {
                 cause: filament_exact::IllTypedCause::DistinctEnumDeclarations
             })
         ));
-        assert!(meter.admitted_charges().is_empty());
     }
     let prepared =
         generated::environment_ordered_same(Some(compiled.context())).expect("ordered prepared");
-    let result = metered(|meter| {
-        generated::oracle_ordered_same(&prepared, &ordered.values[0], &other.values[0], meter)
+    let result = with_owners(|bounds, storage| {
+        generated::oracle_ordered_same(
+            &prepared,
+            &ordered.values[0],
+            &other.values[0],
+            bounds,
+            storage,
+        )
     });
     assert_eq!(
-        result.0,
+        result,
         Outcome::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::EqualityOperandSourceNotAdmitted
         })
     );
-    assert!(result.1.is_empty());
 }
 
 #[trace("FR-018-AC-33", "FR-018-AC-36", "TC-029")]
 #[test]
-fn wrong_original_package_and_wrong_prepared_item_stop_before_lookup_or_charge() {
+fn wrong_original_package_and_wrong_prepared_item_refuse_before_evaluation() {
     let (compiled, _) = native_values::native_compilation();
     let changed = fixture::compile(&format!("{}enum Extra {{ X, Y }}\n", fixture::SOURCE));
-    assert_eq!(compiled.context().package_name(), changed.context().package_name());
-    assert_ne!(compiled.context().package_bytes(), changed.context().package_bytes());
+    assert_eq!(
+        compiled.context().package_name(),
+        changed.context().package_name()
+    );
+    assert_ne!(
+        compiled.context().package_bytes(),
+        changed.context().package_bytes()
+    );
     assert!(matches!(
         generated::environment_ordered_same(Some(changed.context())),
         Err(generated::EnvironmentError::ContextPackageContentMismatch)
@@ -366,14 +350,19 @@ fn wrong_original_package_and_wrong_prepared_item_stop_before_lookup_or_charge()
     let prepared =
         generated::environment_ordered_same(Some(compiled.context())).expect("real prepared");
     let data = native_values::enum_data(compiled.context(), "Unordered");
-    let result = metered(|meter| {
-        generated::oracle_unordered_same(&prepared, &data.values[0], &data.values[0], meter)
+    let result = with_owners(|bounds, storage| {
+        generated::oracle_unordered_same(
+            &prepared,
+            &data.values[0],
+            &data.values[0],
+            bounds,
+            storage,
+        )
     });
     assert_eq!(
-        result.0,
+        result,
         Outcome::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
         })
     );
-    assert!(result.1.is_empty());
 }

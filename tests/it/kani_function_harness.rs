@@ -20,18 +20,30 @@ use filament_contract_codegen::oracle::function::kani_harness::{
 };
 use filament_contract_codegen::{
     checked_composite_declarations, checked_function_declarations, generate_kani_function_harness,
-    select_checked_callable, CheckedFunctionErrorCode, CheckedFunctionResources,
-    KaniFunctionHarness, KaniFunctionRequest, OracleGenerationError,
+    select_checked_callable, CheckedFunctionErrorCode, KaniFunctionHarness, KaniFunctionRequest,
+    OracleGenerationError,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
-    CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult,
 };
 use fsl_replay::{
     acquire_checked_closure, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
     StageLimits, SuppliedLibrary,
 };
 use ix_trace_rs::trace;
+
+fn generate(request: &KaniFunctionRequest) -> Result<KaniFunctionHarness, OracleGenerationError> {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    generate_kani_function_harness(request, &bounds, &storage)
+}
 
 const SAME: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
@@ -78,6 +90,18 @@ fn host_prepared(
     source: &str,
     name: &str,
 ) -> (String, CheckedNodeId, Vec<u8>, CheckedPackageEvidence) {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_function_harness.host"),
+    );
     let compiled = acquire_checked_closure(
         CompileUnit {
             source: identity(),
@@ -89,6 +113,7 @@ fn host_prepared(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("genuine checked source");
     let bytes = compiled.package().package().bytes().to_vec();
@@ -113,15 +138,30 @@ fn host_prepared(
         .expect("named function")
         .node_id
         .clone();
-    let selection =
-        select_checked_callable(&package, &package, &function, &compiled).expect("selection");
-    let owner = checked_function_declarations(&package, &compiled, &selection).expect("owner");
-    let resources = CheckedFunctionResources::default();
-    let environment = filament_semantic_value::declaration::TypeEnvironment::bounded_with_cancel(
-        checked_composite_declarations(&owner).expect("declarations"),
+    let selection = select_checked_callable(
+        &package,
+        &package,
+        &function,
+        &compiled,
+        &bounds,
+        exec.storage().budget(),
+    )
+    .expect("selection");
+    let owner = checked_function_declarations(
+        &package,
+        &compiled,
+        &selection,
+        &bounds,
+        exec.storage().budget(),
+    )
+    .expect("owner");
+    let environment = filament_semantic_value::declaration::TypeEnvironment::bounded(
+        checked_composite_declarations(&owner, &bounds, exec.storage().budget())
+            .expect("declarations"),
         [],
-        resources.environment_limits,
-        &resources.cancel,
+        filament_semantic_value::declaration::TypeEnvironmentLimits::default(),
+        &bounds,
+        exec.storage().budget(),
     )
     .and_then(|mut environment| {
         for view in &owner {
@@ -140,6 +180,8 @@ fn host_prepared(
                     view.key().clone(),
                     view.node().clone(),
                     bindings,
+                    &bounds,
+                    exec.storage().budget(),
                 )?;
             }
         }
@@ -220,8 +262,7 @@ fn write_harness(label: &str, harness: &KaniFunctionHarness, supplement: &str) -
 /// Compile the emitted harness crate with `cfg(kani)` and return what its probe prints.
 fn run_probe(label: &str, source: &str, name: &str, probe: &str) -> (String, String) {
     let (expected, function, bytes, _) = host_prepared(source, name);
-    let harness = generate_kani_function_harness(&request(source, function, bytes))
-        .expect("the harness generates");
+    let harness = generate(&request(source, function, bytes)).expect("the harness generates");
     let root = write_harness(label, &harness, &format!("{HOST_KANI_STUB}\n{probe}"));
     let build = super::scratch_crate::lock_agreement_build();
     let compiled = Command::new(env!("CARGO"))
@@ -290,19 +331,14 @@ fn rebuilt_scalar_equality_matches_the_genuine_path_and_runs() {
 #[cfg(kani)]
 #[test]
 fn kani_probe() {
-    use filament_exact::{Integer, Meter, ScalarLimits};
+    use filament_exact::Integer;
     let factory = kani_factory_same();
     let prepared = factory.0.clone();
     assert!(prepared.ready().expect("ready").is_none());
     println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
-    let large = u64::from(u32::MAX);
-    let mut meter = Meter::new(ScalarLimits {
-        integer_bits: large, decimal_digits: large, scale_expansion: large, text_input_bytes: large,
-        text_scalars: large, normalized_scalars: large, unit_edges: large, value_occurrences: large,
-        work_units: large, result_units: large, projection_bytes: u64::MAX,
-    });
+    let mut live = eval::LiveContext::new(u64::from(u32::MAX));
     let transition = factory.begin()
-        .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut eval::LiveContext::new(u64::from(u32::MAX)), &mut meter)
+        .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut live)
         .expect("the rebuilt body runs");
     let Transition::Done(evaluation) = transition else { panic!("one step") };
     assert!(matches!(evaluation.outcome, FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(true)))));
@@ -366,8 +402,24 @@ fn linked_request() -> KaniFunctionRequest {
     const LIBRARY_PATH: &str = "function-library.native";
     const MODEL: &str = "acme/colors";
     let model_document = filament_specification::ACME_COLORS_DOMAIN_PACKAGE.as_bytes();
-    let model_packages = fsl_model_intake::package_input_from_documents([model_document])
-        .expect("genuine domain package document");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_function_harness.linked"),
+    );
+    let model_packages = fsl_model_intake::package_input_from_documents(
+        [model_document],
+        &bounds,
+        exec.storage().budget(),
+    )
+    .expect("genuine domain package document");
     let library_source = SourceIdentity::new("agent-ix", "function-library");
     let library = acquire_checked_closure(
         CompileUnit {
@@ -380,6 +432,7 @@ fn linked_request() -> KaniFunctionRequest {
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("genuine library package");
     let dependencies = DependencyInput::new([SuppliedLibrary {
@@ -405,6 +458,7 @@ fn linked_request() -> KaniFunctionRequest {
         &dependencies,
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("genuine checked source with a library import and selected model");
 
@@ -482,13 +536,12 @@ fn linked_request() -> KaniFunctionRequest {
 #[test]
 fn generated_harness_preserves_retained_inputs() {
     let mut request = linked_request();
-    request.read_limits.work = 2_000_000;
+    request.read_limits.bytes = 2_000_000;
     request.source.limits.insert("s1.tokens".to_owned(), 12_345);
     request.source.replay_input_bytes = 900_000;
     request.source.body_resources.ancestor_steps = 7;
-    request.source.body_resources.work_units = 11;
     request.source.body_resources.cancelled = Some(filament_exact::CancelCause::Deadline);
-    let harness = generate_kani_function_harness(&request).expect("the harness generates");
+    let harness = generate(&request).expect("the harness generates");
     let copy = harness
         .artifacts
         .iter()
@@ -518,7 +571,7 @@ fn generated_harness_preserves_retained_inputs() {
     let mut missing_evidence = request.clone();
     missing_evidence.evidence.dependency_packages.clear();
     assert!(matches!(
-        generate_kani_function_harness(&missing_evidence),
+        generate(&missing_evidence),
         Err(OracleGenerationError::KaniReaderRefused(refusal))
             if refusal.code == CheckedPackageRefusalCode::MissingImport
     ));
@@ -526,7 +579,7 @@ fn generated_harness_preserves_retained_inputs() {
     let mut missing_model_evidence = request.clone();
     missing_model_evidence.evidence.domain_packages.clear();
     assert!(matches!(
-        generate_kani_function_harness(&missing_model_evidence),
+        generate(&missing_model_evidence),
         Err(OracleGenerationError::KaniReaderRefused(refusal))
             if refusal.code == CheckedPackageRefusalCode::MissingImport
     ));
@@ -534,7 +587,7 @@ fn generated_harness_preserves_retained_inputs() {
     let mut missing_library_source = request.clone();
     missing_library_source.source.dependencies.clear();
     assert!(matches!(
-        generate_kani_function_harness(&missing_library_source),
+        generate(&missing_library_source),
         Err(OracleGenerationError::KaniOwnerPathRefused {
             code: CheckedFunctionErrorCode::Acquisition
         })
@@ -542,7 +595,7 @@ fn generated_harness_preserves_retained_inputs() {
 
     request.source.packages.clear();
     assert!(matches!(
-        generate_kani_function_harness(&request),
+        generate(&request),
         Err(OracleGenerationError::KaniOwnerPathRefused {
             code: CheckedFunctionErrorCode::Acquisition
         })
@@ -568,16 +621,26 @@ fn generated_harness_declines_undecodable_nested_evidence() {
     }
 
     let payload = serde_json::to_string(&request).expect("serialization supports the depth");
-    assert!(KaniFunctionRequest::from_embedded(&payload)
-        .expect_err("the host decoder limits nesting")
-        .to_string()
-        .contains("recursion limit exceeded"));
+    assert!(
+        KaniFunctionRequest::from_embedded(&payload)
+            .expect_err("the host decoder limits nesting")
+            .to_string()
+            .contains("recursion limit exceeded")
+    );
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
     assert!(matches!(
-        request.read(),
-        Ok(CheckedPackageV2ReadResult::Admitted(_))
+        request.read(&bounds, &storage),
+        Ok(CheckedPackageV2BudgetedReadResult::Admitted(_))
     ));
     assert!(matches!(
-        generate_kani_function_harness(&request),
+        generate(&request),
         Err(OracleGenerationError::KaniInputDecoding)
     ));
 }
@@ -586,8 +649,7 @@ fn generated_harness_declines_undecodable_nested_evidence() {
 #[test]
 fn generated_harness_carries_the_standalone_support_module() {
     let (_, node, package, _) = host_prepared(COMPOSITE, "add");
-    let harness = generate_kani_function_harness(&request(COMPOSITE, node, package))
-        .expect("supported scalar harness");
+    let harness = generate(&request(COMPOSITE, node, package)).expect("supported scalar harness");
     let source = &harness
         .artifacts
         .iter()

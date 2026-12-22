@@ -207,23 +207,62 @@ mod tests {
     use filament_exact::{Origin, Role};
     use ix_trace_rs::trace;
 
-    fn node(name: &str) -> NodeKey {
-        NodeKey::new("fixture", vec![PathSegment::Text(name.to_owned())], 0).expect("fixture node")
+    fn owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                filament_exact::ValueLimits {
+                    integer_bits: 4096,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 1 << 20,
+                    text_scalars: 1 << 20,
+                    normalized_scalars: 1 << 20,
+                    unit_edges: 1 << 20,
+                    value_occurrences: 1 << 20,
+                },
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+        )
     }
 
-    fn occurrence(node: NodeKey, ordinal: u64) -> OccurrenceKey {
-        OccurrenceKey::new(node, Origin::new(Role::new("declaration"), ordinal))
+    fn node(
+        name: &str,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> NodeKey {
+        NodeKey::construct(
+            "fixture".to_owned(),
+            vec![PathSegment::Text(name.to_owned())],
+            0,
+            bounds,
+            storage,
+        )
+        .expect("fixture node")
+    }
+
+    fn occurrence(
+        node: NodeKey,
+        ordinal: u64,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> OccurrenceKey {
+        let role =
+            Role::construct("declaration".to_owned(), bounds, storage).expect("declaration role");
+        let origin = Origin::construct(role, ordinal, bounds, storage).expect("origin");
+        OccurrenceKey::new(node, origin)
     }
 
     #[trace("TC-047", "FR-032-AC-14")]
     #[test]
     fn function_identity_is_the_producer_identity_for_every_kind_and_argument_list() {
-        let function = node("function");
-        let declaration = occurrence(function.clone(), 3);
+        let (bounds, storage) = owners();
+        let function = node("function", &bounds, &storage);
+        let declaration = occurrence(function.clone(), 3, &bounds, &storage);
         let producer = ObligationIdentity::new(function.clone(), None, 3);
         let argument = ContractArgument {
             identifier: "x".to_owned(),
-            parameter: node("x"),
+            parameter: node("x", &bounds, &storage),
             domain: ArgumentDomain::IntegerRange {
                 minimum: "0".to_owned(),
                 maximum: "9".to_owned(),
@@ -244,8 +283,9 @@ mod tests {
     #[trace("FR-016-AC-26", "TC-026")]
     #[test]
     fn large_declaration_ordinal_preserves_producer_identity() {
-        let function = node("function");
-        let declaration = occurrence(function.clone(), u64::from(u32::MAX) + 1);
+        let (bounds, storage) = owners();
+        let function = node("function", &bounds, &storage);
+        let declaration = occurrence(function.clone(), u64::from(u32::MAX) + 1, &bounds, &storage);
         let producer = ObligationIdentity::new(function, None, 0);
         assert_eq!(
             function_contract_identity(&producer, &declaration, ObligationKind::Postcondition, &[])

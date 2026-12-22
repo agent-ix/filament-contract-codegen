@@ -4,45 +4,38 @@
 //! Each original vector is run against an independent direct FSV environment and the
 //! actual emitted prepared oracle. The fixture recompiles its retained original source
 //! through the public replay facade solely to obtain genuine identities and complete enum
-//! membership; it does not claim a third FSL value-oracle or proof leg. Outcomes, ordered
-//! charges, every counter and every single-charge denial must agree.
+//! membership; it does not claim a third FSL value-oracle or proof leg. Semantic outcomes
+//! must agree under equivalent request bounds and storage budgets.
 
 #![allow(dead_code, unused_imports)]
 
 /// The exact source case used by this scratch run, admitted independently through the public root.
 pub fn context() -> &'static fsl_replay::AdmittedContext {
-    static ORIGINAL: std::sync::OnceLock<fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>> = std::sync::OnceLock::new();
-    ORIGINAL.get_or_init(|| {
-        let case = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/case-mode"))
-            .expect("host retained original source case");
-        crate::fixture::compile(&case)
-    }).context()
+    static ORIGINAL: std::sync::OnceLock<fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>> =
+        std::sync::OnceLock::new();
+    ORIGINAL
+        .get_or_init(|| {
+            let case = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/case-mode"))
+                .expect("host retained original source case");
+            crate::fixture::compile(&case)
+        })
+        .context()
 }
 
-/// Direct runtime and generated oracle agree, including every charge and
-/// every single-charge denial.
+/// Direct runtime and generated oracle agree under equivalent request owners.
 macro_rules! agree2 {
     (
         limits: $limits:expr,
         setup: { $($setup:tt)* },
-        direct: |$m:ident| $direct:expr,
-        generated: |$g:ident| $generated:expr $(,)?
+        direct: |$bounds:ident, $storage:ident| $direct:expr,
+        generated: |$gbounds:ident, $gstorage:ident| $generated:expr $(,)?
     ) => {{
         #[allow(unused_imports)]
         use self::support::rt_side::*;
         $($setup)*
         let limits = $limits;
-        let runtime = format!(
-            "{:?}",
-            (metered(limits, |$m: &mut Meter| $direct), denials(limits, |$m: &mut Meter| $direct))
-        );
-        let generated = format!(
-            "{:?}",
-            (
-                metered(limits, |$g: &mut Meter| $generated),
-                denials(limits, |$g: &mut Meter| $generated),
-            )
-        );
+        let runtime = with_owners(limits, |$bounds, $storage| $direct);
+        let generated = with_owners(limits, |$gbounds, $gstorage| $generated);
         assert_eq!(generated, runtime, "generated oracle disagrees with direct runtime");
     }};
 }
@@ -51,7 +44,7 @@ macro_rules! agree2 {
 /// differ.
 macro_rules! shared_helpers {
     () => {
-        pub const UNLIMITED: ScalarLimits = ScalarLimits {
+        pub const UNLIMITED: ValueLimits = ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -60,13 +53,11 @@ macro_rules! shared_helpers {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX, projection_bytes: u64::MAX,
         };
 
-        /// `ScalarLimitsV1` in field order.
-        pub fn limits(v: [u64; 10]) -> ScalarLimits {
-            ScalarLimits {
+        /// `ValueLimits` in field order.
+        pub fn limits(v: [u64; 8]) -> ValueLimits {
+            ValueLimits {
                 integer_bits: v[0],
                 decimal_digits: v[1],
                 scale_expansion: v[2],
@@ -75,68 +66,17 @@ macro_rules! shared_helpers {
                 normalized_scalars: v[5],
                 unit_edges: v[6],
                 value_occurrences: v[7],
-                work_units: v[8],
-                result_units: v[9], projection_bytes: u64::MAX,
             }
         }
 
-        /// An outcome with every admitted charge and every consumed counter.
-        pub fn metered<T>(
-            limits: ScalarLimits,
-            run: impl FnOnce(&mut Meter) -> T,
-        ) -> (T, Vec<ChargePoint>, Vec<u64>) {
-            let mut meter = Meter::new(limits);
-            let outcome = run(&mut meter);
-            let consumed = LimitKind::ALL
-                .iter()
-                .map(|kind| meter.consumed(*kind))
-                .collect();
-            (
-                outcome,
-                meter.admitted_charges().iter().map(|charge| charge.point).collect(),
-                consumed,
-            )
-        }
-
-        /// Deny each admitted charge occurrence in turn, discovered
-        /// dynamically from a full run: `(point, occurrence, outcome, every
-        /// counter of the run stopped immediately before that occurrence —
-        /// the denied charge is never applied, so this *is* that run's
-        /// final state)`. All ten `LimitKind`s are carried, not only
-        /// `ResultUnits`, so `agree2!`'s cross-leg `Debug` comparison checks
-        /// every counter that the direct runtime call and the generated
-        /// oracle each drive into a denied run, for every admitted charge
-        /// point in turn, not just one of them.
-        pub fn denials(
-            limits: ScalarLimits,
-            run: impl Fn(&mut Meter) -> Outcome<bool>,
-        ) -> Vec<(ChargePoint, u64, Outcome<bool>, Vec<u64>)> {
-            let mut meter = Meter::new(limits);
-            let _ = run(&mut meter);
-            let charges = meter.admitted_charges().iter().map(|charge| charge.point).collect::<Vec<_>>();
-            let mut seen: Vec<ChargePoint> = Vec::new();
-            charges
-                .into_iter()
-                .map(|point| {
-                    seen.push(point);
-                    let occurrence = seen.iter().filter(|p| **p == point).count() as u64;
-                    let mut denied = Meter::new(limits).with_injected_denial(InjectedDenial {
-                        point,
-                        // `InjectedDenial::occurrence` is a `NonZeroU64`
-                        // (deliberately, so a malformed 0-based request
-                        // cannot compile); `occurrence` here is always at
-                        // least 1 since `seen.push(point)` above runs before
-                        // this count.
-                        occurrence: core::num::NonZeroU64::new(occurrence).unwrap(),
-                    });
-                    let outcome = run(&mut denied);
-                    let counters: Vec<u64> = LimitKind::ALL
-                        .iter()
-                        .map(|kind| denied.consumed(*kind))
-                        .collect();
-                    (point, occurrence, outcome, counters)
-                })
-                .collect()
+        /// Evaluate once with request-owned bounds and storage.
+        pub fn with_owners<T>(
+            limits: ValueLimits,
+            run: impl FnOnce(&Bounds, &StorageBudget) -> T,
+        ) -> T {
+            let bounds = Bounds::new(limits, Cancel::new());
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            run(&bounds, &storage)
         }
 
         pub fn node_key(code: u32) -> NodeKey {
@@ -147,9 +87,18 @@ macro_rules! shared_helpers {
                 super::super::package::R_PAIR_OF_POINTS => "PairOfPoints",
                 other => panic!("no declared agreement type for code {other}"),
             };
-            super::context().composites().find(|declaration|
-                declaration.qualified_name().iter().map(|part| part.as_str()).eq([name])
-            ).expect("the selected original source declares this exact type").key().clone()
+            super::context()
+                .composites()
+                .find(|declaration| {
+                    declaration
+                        .qualified_name()
+                        .iter()
+                        .map(|part| part.as_str())
+                        .eq([name])
+                })
+                .expect("the selected original source declares this exact type")
+                .key()
+                .clone()
         }
 
         pub fn composite_type(code: u32) -> ValueType {
@@ -316,8 +265,10 @@ macro_rules! shared_helpers {
         pub fn text_value(text: &str) -> Value {
             let payload = TextPayload::from_utf8(text.as_bytes()).unwrap();
             let text_type = TextType::new(0, 16, TextProfile::Nfc).unwrap();
+            let bounds = Bounds::new(UNLIMITED, Cancel::new());
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             Value::Text(
-                admit_text(&payload, &text_type, &mut Meter::new(UNLIMITED))
+                admit_text(&payload, &text_type, &bounds, &storage)
                     .completed()
                     .unwrap(),
             )
@@ -355,7 +306,9 @@ macro_rules! shared_helpers {
                 .iter()
                 .map(|n| Value::Integer(Integer::from(*n)))
                 .collect();
-            form_collection(&sequence_type(), occurrences, &mut Meter::new(UNLIMITED))
+            let bounds = Bounds::new(UNLIMITED, Cancel::new());
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            form_collection(&sequence_type(), occurrences, &bounds, &storage)
                 .unwrap()
                 .completed()
                 .unwrap()
@@ -364,17 +317,44 @@ macro_rules! shared_helpers {
         /// The original source's complete admitted Phase shape.
         pub fn enum_status_type() -> ValueType {
             let declaration = enum_status();
-            let actual = super::context().enums().find(|item| item.qualified_name().iter().map(|part| part.as_str()).eq(["Phase"]))
+            let actual = super::context()
+                .enums()
+                .find(|item| {
+                    item.qualified_name()
+                        .iter()
+                        .map(|part| part.as_str())
+                        .eq(["Phase"])
+                })
                 .expect("the original enum source");
-            ValueType::Enum(EnumShape::new(actual.is_ordered(), actual.cases().iter().map(|case| declaration.member(case.case().as_str()).variant())))
+            ValueType::Enum(EnumShape::new(
+                actual.is_ordered(),
+                actual
+                    .cases()
+                    .iter()
+                    .map(|case| declaration.member(case.case().as_str()).variant()),
+            ))
         }
 
         pub fn enum_members() -> filament_semantic_value::enumeration::EnumMemberIndex {
             let mut index = filament_semantic_value::enumeration::EnumMemberIndex::default();
             for actual in super::context().enums() {
-                let declaration = EnumDeclaration::new(actual.key().clone(), actual.is_ordered(), actual.cases().iter().map(|case| case.case().as_str().to_owned()).collect())
-                    .expect("genuine full enum declaration");
-                for case in actual.cases() { index.record(declaration.member(case.case().as_str(), case.key().clone()).expect("actual admitted member")); }
+                let declaration = EnumDeclaration::new(
+                    actual.key().clone(),
+                    actual.is_ordered(),
+                    actual
+                        .cases()
+                        .iter()
+                        .map(|case| case.case().as_str().to_owned())
+                        .collect(),
+                )
+                .expect("genuine full enum declaration");
+                for case in actual.cases() {
+                    index.record(
+                        declaration
+                            .member(case.case().as_str(), case.key().clone())
+                            .expect("actual admitted member"),
+                    );
+                }
             }
             index
         }
@@ -421,7 +401,8 @@ macro_rules! shared_helpers {
             right: DirectOperand,
             left_value: &Value,
             right_value: &Value,
-            meter: &mut Meter,
+            bounds: &Bounds,
+            storage: &StorageBudget,
         ) -> Outcome<bool> {
             let left_operand = match left.target {
                 Some(target) => EqualityOperand::converted(left.source, target),
@@ -431,28 +412,33 @@ macro_rules! shared_helpers {
                 Some(target) => EqualityOperand::converted(right.source, target),
                 None => EqualityOperand::typed(right.source),
             };
-            let checked = match environment.check_equality(operator, left_operand, right_operand, &enum_members()) {
-                Ok(checked) => checked,
-                Err(error) => {
-                    return Outcome::Refused(Refusal::CheckedInvariant {
-                        cause: filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
-                            cause: error.cause,
-                        },
-                    })
-                }
-            };
-            checked.evaluate(environment, left_value, right_value, meter)
+            let checked =
+                match environment.check_equality(
+                    operator,
+                    left_operand,
+                    right_operand,
+                    &enum_members(),
+                ) {
+                    Ok(checked) => checked,
+                    Err(error) => return Outcome::Refused(Refusal::CheckedInvariant {
+                        cause:
+                            filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
+                                cause: error.cause,
+                            },
+                    }),
+                };
+            checked.evaluate(environment, left_value, right_value, bounds, storage)
         }
     };
 }
 
 pub mod rt_side {
+    pub use filament_exact::*;
     pub use filament_semantic_value::declaration::{
         CompositeDeclaration, CompositeShape, EqualityOperand, EqualityOperator, FieldDeclaration,
         ObjectTypeDeclaration, TypeEnvironment,
     };
     pub use filament_semantic_value::enumeration::{EnumDeclaration, EnumValue};
-    pub use filament_exact::*;
     shared_helpers!();
 
     /// Genuine original Phase declaration, including every admitted case key and canonical rank.
@@ -462,21 +448,48 @@ pub mod rt_side {
     }
 
     pub fn enum_status() -> EnumStatus {
-        let admitted = super::context().enums().find(|item| item.qualified_name().iter().map(|part| part.as_str()).eq(["Phase"]))
-            .expect("the original source declared Phase").clone();
-        let declaration = EnumDeclaration::new(admitted.key().clone(), admitted.is_ordered(), admitted.cases().iter().map(|case| case.case().as_str().to_owned()).collect()).expect("real original enum declaration");
-        EnumStatus { declaration, admitted }
+        let admitted = super::context()
+            .enums()
+            .find(|item| {
+                item.qualified_name()
+                    .iter()
+                    .map(|part| part.as_str())
+                    .eq(["Phase"])
+            })
+            .expect("the original source declared Phase")
+            .clone();
+        let declaration = EnumDeclaration::new(
+            admitted.key().clone(),
+            admitted.is_ordered(),
+            admitted
+                .cases()
+                .iter()
+                .map(|case| case.case().as_str().to_owned())
+                .collect(),
+        )
+        .expect("real original enum declaration");
+        EnumStatus {
+            declaration,
+            admitted,
+        }
     }
 
     impl EnumStatus {
         pub fn member(&self, case: &str) -> EnumValue {
             let name = Identifier::new(case).expect("case identifier");
-            let actual = super::context().enum_case(self.admitted.key(), &name).expect("real admitted case");
-            self.declaration.member(case, actual.key().clone()).expect("member belongs to original declaration")
+            let actual = super::context()
+                .enum_case(self.admitted.key(), &name)
+                .expect("real admitted case");
+            self.declaration
+                .member(case, actual.key().clone())
+                .expect("member belongs to original declaration")
         }
         pub fn value(&self, case: &str) -> Value {
             let member = self.member(case);
-            Value::Enum(EnumMember::new(member.variant(), u32::try_from(member.position()).expect("original rank fits u32")))
+            Value::Enum(EnumMember::new(
+                member.variant(),
+                u32::try_from(member.position()).expect("original rank fits u32"),
+            ))
         }
     }
 }

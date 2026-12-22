@@ -3,11 +3,16 @@
 use std::cell::Cell;
 
 use super::*;
-use filament_exact::{Identifier, NodeKey, PathSegment};
-use fsl_foundation::Setting;
+use filament_exact::{
+    Bounds, Cancel, Identifier, NodeKey, PathSegment, StorageBudget, StorageClass,
+};
+use fsl_foundation::{
+    exec::{Exec, StorageOwner},
+    Setting,
+};
 use fsl_replay::{
-    CallSiteUnit, DeclarationKey, DependencyInput, DocumentRef, OperationName, RequestClocks,
-    SelectedObject, SourceIdentity,
+    CallSiteInputs, CallSiteUnit, DeclarationKey, DependencyInput, DocumentRef, OperationName,
+    RequestClocks, SelectedObject, SourceIdentity,
 };
 use fsl_replay_base::{
     identity::ProfileSelection,
@@ -50,12 +55,50 @@ fn observed_read(
 }
 
 fn node(name: &str) -> NodeKey {
-    NodeKey::new(
-        "retained-component",
+    let (bounds, storage) = owners();
+    NodeKey::construct(
+        "retained-component".to_owned(),
         vec![PathSegment::Text(name.to_owned())],
         0,
+        &bounds,
+        &storage,
     )
     .unwrap()
+}
+
+fn identifier(name: &str) -> Identifier {
+    let (bounds, storage) = owners();
+    Identifier::construct(name.to_owned(), &bounds, &storage).unwrap()
+}
+
+fn owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        ),
+        StorageBudget::new(StorageClass::Workspace, 1 << 24),
+    )
+}
+
+fn exec<'a>(bounds: &'a Bounds, storage: &StorageBudget) -> Exec<'a> {
+    Exec::route_root(
+        bounds,
+        StorageOwner::new(storage.clone(), "codegen.retained_frame"),
+    )
+}
+
+fn input_assignments() -> Vec<CanonicalAssignment> {
+    vec![
+        CanonicalAssignment {
+            parameter: node("z"),
+            value: WitnessValue::Integer(7),
+        },
+        CanonicalAssignment {
+            parameter: node("a"),
+            value: WitnessValue::Boolean(false),
+        },
+    ]
 }
 
 fn request() -> ReplayRequestWire {
@@ -68,16 +111,7 @@ fn request() -> ReplayRequestWire {
         ],
         dependencies: Vec::new(),
         replay_target: RequestTargetWire::default(),
-        source: ReplaySource::Input(vec![
-            CanonicalAssignment {
-                parameter: node("z"),
-                value: WitnessValue::Integer(7),
-            },
-            CanonicalAssignment {
-                parameter: node("a"),
-                value: WitnessValue::Boolean(false),
-            },
-        ]),
+        source: std::sync::Arc::new(ReplaySource::Input(input_assignments())),
         invocation: None,
         observation: None,
         source_invocation: None,
@@ -85,7 +119,7 @@ fn request() -> ReplayRequestWire {
         obligation_identity: fsl_package::ObligationIdentity::new(node("frame"), None, 0),
         backend: "kani".to_owned(),
         state_environment: StateEnvironment::default(),
-        accounting_limits: CallerLimits::default().accounting.0,
+        value_limits: CallerLimits::default().value,
         stage_limits: Default::default(),
         supplied_limits: None,
         object_environment: None,
@@ -96,15 +130,27 @@ fn request() -> ReplayRequestWire {
 }
 
 fn metadata_packet(request: &ReplayRequestWire) -> WitnessPacket<FrameCounterexample> {
-    let ReplaySource::Input(assignments) = &request.source else {
+    let ReplaySource::Input(assignments) = request.source.as_ref() else {
         unreachable!()
     };
+    let (bounds, storage) = owners();
     WitnessPacket {
         profile_selections: Some(request.profile_selections.clone()),
-        run_limits: Some(request.accounting_limits),
-        declared_domains: Some(request.declared_domains.clone()),
+        run_limits: Some(request.value_limits),
+        declared_domains: Some(
+            request
+                .declared_domains
+                .iter()
+                .map(|d| d.checked_copy(&bounds, &storage).unwrap())
+                .collect(),
+        ),
         backend: Some(request.backend.clone()),
-        source: Some(EnvelopeSource::Input(assignments.clone())),
+        source: Some(EnvelopeSource::Input(
+            assignments
+                .iter()
+                .map(|a| a.checked_copy(&bounds, &storage).unwrap())
+                .collect(),
+        )),
         ..Default::default()
     }
 }
@@ -118,6 +164,7 @@ fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
     use fsl_replay_base::{identity::DeclaredDomain, witness::Witness};
 
     let mut request = request();
+    let (bounds, storage) = owners();
     let domain = |name: &str, upper: i64| {
         DeclaredDomain::new(
             ProofBound::new(
@@ -126,7 +173,13 @@ fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
                     path: vec![1],
                 },
                 Some(DomainKind::Integer),
-                FiniteBound::integer_range(Integer::from(0_i64), Integer::from(upper)).unwrap(),
+                FiniteBound::integer_range(
+                    Integer::from(0_i64),
+                    Integer::from(upper),
+                    &bounds,
+                    &storage,
+                )
+                .unwrap(),
             )
             .unwrap(),
         )
@@ -134,7 +187,7 @@ fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
     request.declared_domains = vec![domain("z", 7), domain("a", 9)];
     let control = metadata_packet(&request);
     compare_metadata(&request, &control, &Cancel::new()).unwrap();
-    let mut reversed = control.clone();
+    let mut reversed = metadata_packet(&request);
     reversed.declared_domains.as_mut().unwrap().reverse();
     assert!(matches!(
         compare_metadata(&request, &reversed, &Cancel::new()),
@@ -142,7 +195,7 @@ fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
             RetainedFrameMember::Domains
         ))
     ));
-    let mut changed = control.clone();
+    let mut changed = metadata_packet(&request);
     changed.declared_domains.as_mut().unwrap()[0] = domain("z", 8);
     assert!(matches!(
         compare_metadata(&request, &changed, &Cancel::new()),
@@ -160,7 +213,7 @@ fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
     ));
     let witness =
         Witness::parse("<<<assertion|module::harness|check|value=7>>>".to_owned()).unwrap();
-    request.source = ReplaySource::Witness(witness.clone());
+    request.source = std::sync::Arc::new(ReplaySource::Witness(witness.clone()));
     let mut packet = metadata_packet_for_witness(&request, witness);
     compare_metadata(&request, &packet, &Cancel::new()).unwrap();
     packet.source = Some(EnvelopeSource::Witness(
@@ -187,8 +240,17 @@ fn metadata_packet_for_witness(
 ) -> WitnessPacket<FrameCounterexample> {
     WitnessPacket {
         profile_selections: Some(request.profile_selections.clone()),
-        run_limits: Some(request.accounting_limits),
-        declared_domains: Some(request.declared_domains.clone()),
+        run_limits: Some(request.value_limits),
+        declared_domains: Some(
+            request
+                .declared_domains
+                .iter()
+                .map(|d| {
+                    let (bounds, storage) = owners();
+                    d.checked_copy(&bounds, &storage).unwrap()
+                })
+                .collect(),
+        ),
         backend: Some(request.backend.clone()),
         source: Some(EnvelopeSource::Witness(witness)),
         ..Default::default()
@@ -201,7 +263,7 @@ fn retained_metadata_keeps_order_and_each_input_assignment_value() {
     let request = request();
     let control = metadata_packet(&request);
     compare_metadata(&request, &control, &Cancel::new()).unwrap();
-    let mut reversed = control.clone();
+    let mut reversed = metadata_packet(&request);
     reversed.profile_selections.as_mut().unwrap().reverse();
     assert!(matches!(
         compare_metadata(&request, &reversed, &Cancel::new()),
@@ -209,7 +271,7 @@ fn retained_metadata_keeps_order_and_each_input_assignment_value() {
             RetainedFrameMember::Profiles
         ))
     ));
-    let mut changed = control.clone();
+    let mut changed = metadata_packet(&request);
     changed.profile_selections.as_mut().unwrap()[0] =
         ProfileSelection::new("profile-z".to_owned(), "changed".to_owned());
     assert!(matches!(
@@ -218,7 +280,7 @@ fn retained_metadata_keeps_order_and_each_input_assignment_value() {
             RetainedFrameMember::Profiles
         ))
     ));
-    let mut reversed = control.clone();
+    let mut reversed = metadata_packet(&request);
     let Some(EnvelopeSource::Input(rows)) = &mut reversed.source else {
         unreachable!()
     };
@@ -230,7 +292,7 @@ fn retained_metadata_keeps_order_and_each_input_assignment_value() {
         ))
     ));
     for index in 0..2 {
-        let mut changed = control.clone();
+        let mut changed = metadata_packet(&request);
         let Some(EnvelopeSource::Input(rows)) = &mut changed.source else {
             unreachable!()
         };
@@ -246,68 +308,57 @@ fn retained_metadata_keeps_order_and_each_input_assignment_value() {
 
 #[trace("FR-024-AC-81", "FR-024-AC-83")]
 #[test]
-fn raw_accounting_collision_precedes_a_stage_replacement_that_hides_it() {
+fn raw_value_limit_collision_is_reported_before_dispatch() {
     let mut request = request();
-    request.accounting_limits.work_units = 4;
+    request.value_limits.value_occurrences = 4;
     let mut packet = metadata_packet(&request);
-    packet.run_limits.as_mut().unwrap().work_units = 5;
-    request
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), 8);
-    assert_eq!(request.effective_accounting_limits().work_units, 8);
+    packet.run_limits.as_mut().unwrap().value_occurrences = 5;
     assert!(matches!(
         compare_metadata(&request, &packet, &Cancel::new()),
         Err(RetainedFrameReplayError::Collision(
-            RetainedFrameMember::Accounting
+            RetainedFrameMember::ValueLimits
         ))
     ));
-    assert_eq!(request.accounting_limits.work_units, 4);
-    assert_eq!(packet.run_limits.unwrap().work_units, 5);
+    assert_eq!(request.value_limits.value_occurrences, 4);
+    assert_eq!(packet.run_limits.unwrap().value_occurrences, 5);
 }
 
 #[trace("FR-024-AC-83")]
 #[test]
-fn equal_raw_budgets_cannot_launder_an_above_grant_replacement() {
+fn equal_value_limits_cannot_exceed_the_callers_named_grant() {
     let mut request = request();
     let mut caller = CallerLimits::default();
-    caller.accounting.0.work_units = 4;
-    request.accounting_limits = caller.accounting.0;
-    request
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), 5);
+    caller.value.value_occurrences = 4;
+    request.value_limits.value_occurrences = 5;
     let packet = metadata_packet(&request);
     compare_metadata(&request, &packet, &Cancel::new()).unwrap();
     assert!(matches!(
         admit_budgets(&request, &caller, &Cancel::new()),
         Err(RetainedFrameReplayError::Budget {
+            setting,
             requested: 5,
             granted: 4,
-            ..
-        })
+        }) if setting == "value_occurrences"
     ));
-    request
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), 4);
+    caller.value.value_occurrences = 5;
     admit_budgets(&request, &caller, &Cancel::new()).unwrap();
-    assert_eq!(request.accounting_limits.work_units, 4);
+    assert_eq!(request.value_limits.value_occurrences, 5);
 }
 
 #[test]
 #[trace("FR-024-AC-81", "FR-024-AC-83", "TC-035")]
 fn retained_frame_observation_grant_precedes_native_dispatch() {
-    let (request, packet) = native_pair();
     let mut caller = CallerLimits::default();
     let setting = Setting::ObservationInputBytes;
     let default = setting.default_bound().unwrap();
     caller.observation.document_bytes = 0;
 
-    let mut explicit = request.clone();
-    explicit
-        .stage_limits
-        .insert(setting.name().to_owned(), default);
-    for wire in [request.clone(), explicit] {
-        let (result, dispatches) =
-            observed_read(wire, packet.clone(), &caller, &Cancel::new(), None);
+    for explicit in [false, true] {
+        let (mut wire, packet) = native_pair();
+        if explicit {
+            wire.stage_limits.insert(setting.name().to_owned(), default);
+        }
+        let (result, dispatches) = observed_read(wire, packet, &caller, &Cancel::new(), None);
         assert!(
             matches!(result, Err(RetainedFrameReplayError::Budget { setting: name, requested, granted: 0 })
             if name == setting.name() && requested == default)
@@ -315,20 +366,21 @@ fn retained_frame_observation_grant_precedes_native_dispatch() {
         assert_eq!(dispatches, 0);
     }
 
-    let mut collision = packet.clone();
-    collision.run_limits.as_mut().unwrap().work_units -= 1;
+    let (collision_request, mut collision) = native_pair();
+    collision.run_limits.as_mut().unwrap().value_occurrences -= 1;
     let (result, dispatches) =
-        observed_read(request.clone(), collision, &caller, &Cancel::new(), None);
+        observed_read(collision_request, collision, &caller, &Cancel::new(), None);
     assert!(matches!(
         result,
         Err(RetainedFrameReplayError::Collision(
-            RetainedFrameMember::Accounting
+            RetainedFrameMember::ValueLimits
         ))
     ));
     assert_eq!(dispatches, 0);
 
     caller.observation.document_bytes = default;
     caller.format.output_bytes = 0;
+    let (request, packet) = native_pair();
     let (result, dispatches) = observed_read(request, packet, &caller, &Cancel::new(), None);
     result.expect("the native frame settles at the exact observation grant");
     assert_eq!(dispatches, 1);
@@ -337,17 +389,11 @@ fn retained_frame_observation_grant_precedes_native_dispatch() {
 #[test]
 #[trace("FR-024-AC-83", "TC-035")]
 fn retained_frame_final_poll_stops_the_original_cancel_before_dispatch() {
-    let (request, packet) = native_pair();
     let caller = CallerLimits::default();
     for cause in [CancelCause::Requested, CancelCause::Deadline] {
+        let (request, packet) = native_pair();
         let cancel = Cancel::new();
-        let (result, dispatches) = observed_read(
-            request.clone(),
-            packet.clone(),
-            &caller,
-            &cancel,
-            Some(cause),
-        );
+        let (result, dispatches) = observed_read(request, packet, &caller, &cancel, Some(cause));
         assert_eq!(cancel.cause(), Some(cause));
         assert!(
             matches!(result, Err(RetainedFrameReplayError::Cancelled(found)) if found == cause)
@@ -355,6 +401,7 @@ fn retained_frame_final_poll_stops_the_original_cancel_before_dispatch() {
         assert_eq!(dispatches, 0);
     }
 
+    let (request, packet) = native_pair();
     let (result, dispatches) = observed_read(request, packet, &caller, &Cancel::new(), None);
     result.expect("the same uncancelled frame settles through the native executor");
     assert_eq!(dispatches, 1);
@@ -398,20 +445,24 @@ fn native_pair() -> (ReplayRequestWire, WitnessPacket<FrameCounterexample>) {
             "kind": {"module": MODEL, "name": "population"}, "members": [OBJECT],
             "extent": "closed", "origin": provenance}]
     }));
-    let packages = fsl_model_intake::package_input([model.as_slice()]).unwrap();
+    let (bounds, storage) = owners();
+    let packages = fsl_model_intake::package_input([model.as_slice()], &bounds, &storage).unwrap();
     let operation = OperationName {
-        model: Identifier::new("M").unwrap(),
-        object: Identifier::new("Cell").unwrap(),
-        operation: Identifier::new("step").unwrap(),
+        model: identifier("M"),
+        object: identifier("Cell"),
+        operation: identifier("step"),
     };
     let located = crate::call_site_context()
         .call_site::<fsl_package::UseEmissionBudget, _>(
             SourceIdentity::new("test", "frame-source"),
             CallSiteUnit::new("frame-boundary", "frame-source", SOURCE),
-            &packages,
-            &DependencyInput::default(),
-            &RequestClocks::default(),
+            CallSiteInputs {
+                packages: &packages,
+                dependencies: &DependencyInput::default(),
+                clocks: &RequestClocks::default(),
+            },
             &operation,
+            &exec(&bounds, &storage),
         )
         .unwrap();
     let label = |identity| json!({"authority": "test", "identity": identity});
@@ -435,7 +486,7 @@ fn native_pair() -> (ReplayRequestWire, WitnessPacket<FrameCounterexample>) {
         ReplayPackage::read(&located.package, CallerLimits::default().replay.input_bytes).unwrap();
     request.profile_selections.clear();
     request.replay_target = RequestTargetWire::frame_operation(site.frame_operation.clone());
-    request.source = ReplaySource::Input(vec![]);
+    request.source = std::sync::Arc::new(ReplaySource::Input(vec![]));
     request.obligation_identity = site.obligation_identity().clone();
     request.backend = "fixture".to_owned();
     request.byte_provision = vec![(

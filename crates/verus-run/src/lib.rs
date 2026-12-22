@@ -452,9 +452,9 @@ fn recognized_rust_toolchain(value: &str) -> bool {
             !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
         })
         && !target.is_empty()
-        && target.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-        })
+        && target
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 fn version_component<'a>(versions: &'a ToolVersionSet, component: &str) -> Option<&'a str> {
@@ -1079,13 +1079,14 @@ mod tests {
     use filament_codegen_verus_gen::{
         generate_verus_operation_contract, VerusEmissionKind, VerusGenerationRequest,
     };
+    use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
     use filament_semantic_value::{
         checking::{CheckMode, CheckingLimits},
         provenance::OccurrenceKey,
     };
     use fsl_foundation::SourceIdentity;
     use fsl_package::{export_bindings, CheckedPackage};
-    use fsl_semantics::check::{PackageDeclarations, SourceUseBudget, SourceUseLocus};
+    use fsl_semantics::check::PackageDeclarations;
     use std::{
         fs,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1105,19 +1106,23 @@ abstraction A using v {
 "#;
     const CLAUSE: &str = "(result implies convert<Integer>(self.versionNumber) = pre(self.versionNumber) + 1) and (not result implies self.versionNumber = pre(self.versionNumber))";
 
-    struct Unlimited;
-
-    impl SourceUseBudget for Unlimited {
-        type Error = ();
-
-        fn charge(
-            &mut self,
-            _kind: filament_contract_model::NativeJoinChargeKind,
-            _amount: u128,
-            _locus: SourceUseLocus,
-        ) -> Result<(), Self::Error> {
-            Ok(())
-        }
+    fn request_owners() -> (Bounds, StorageBudget) {
+        (
+            Bounds::new(
+                ValueLimits {
+                    integer_bits: 4096,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 1 << 20,
+                    text_scalars: 1 << 20,
+                    normalized_scalars: 1 << 20,
+                    unit_edges: 1 << 20,
+                    value_occurrences: 1 << 20,
+                },
+                Cancel::default(),
+            ),
+            StorageBudget::new(StorageClass::Workspace, 1 << 24),
+        )
     }
 
     #[test]
@@ -1387,7 +1392,9 @@ abstraction A using v {
             Instant::now,
         );
         assert!(result.record.is_none());
-        assert!(matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("final version probe")));
+        assert!(
+            matches!(result.outcome, VerusRunOutcome::Refused { reason } if reason.contains("final version probe"))
+        );
         assert_eq!(version_probes, 2);
         let _ = fs::remove_file(path);
     }
@@ -2114,10 +2121,8 @@ abstraction A using v {
                     };
                     Ok((
                         Some(0),
-                        format!(
-                            "Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {toolchain}"
-                        )
-                        .into_bytes(),
+                        format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {toolchain}")
+                            .into_bytes(),
                         vec![],
                     ))
                 } else {
@@ -2494,8 +2499,9 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         );
         let model = filament_specification::published_file(MODEL_PATH)
             .expect("published ConfigVersion SemanticIR");
-        let packages =
-            fsl_model_intake::package_input([model.as_ref()]).expect("admitted published model");
+        let (bounds, storage) = request_owners();
+        let packages = fsl_model_intake::package_input([model.as_ref()], &bounds, &storage)
+            .expect("admitted published model");
         let parsed = fsl_cst::parse(
             &fsl_cst::ParserContext::new(),
             SourceIdentity::new("verus-run", "trust-fixture"),
@@ -2514,6 +2520,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
             &built.selections().models,
             &packages,
             fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+            &bounds,
+            &storage,
         )
         .expect("admit checked fixture model");
         let graph = PackageDeclarations::assemble(
@@ -2522,6 +2530,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
             built,
             models,
             Vec::new(),
+            &bounds,
+            &storage,
         )
         .expect("assemble checked fixture")
         .check(
@@ -2545,10 +2555,17 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         fs::write(library, source).unwrap();
         let package = checked_package();
         let occurrence = occurrence(package, "VersionAdvances");
-        let bindings = export_bindings(package, std::slice::from_ref(&occurrence))
-            .pop()
-            .unwrap()
-            .expect("complete owner binding export");
+        let (bounds, storage) = request_owners();
+        let bindings = export_bindings(
+            package,
+            std::slice::from_ref(&occurrence),
+            &bounds,
+            &storage,
+        )
+        .expect("owner-bounded binding export")
+        .pop()
+        .unwrap()
+        .expect("complete owner binding export");
         generate_verus_operation_contract(
             VerusGenerationRequest {
                 package,
@@ -2559,7 +2576,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
                 requires: None,
                 library_root: library,
             },
-            &mut Unlimited,
+            &bounds,
+            &storage,
         )
         .expect("normal checked Verus artifact generation")
     }
@@ -2611,13 +2629,11 @@ fn execute(
         },
         cancel,
     };
-    let run = run_bounded_process_with_env_removed(
-        request,
-        &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")],
-    )
-    .map_err(|error| VerusRunOutcome::Refused {
-        reason: format!("bounded process failed: {error}"),
-    })?;
+    let run =
+        run_bounded_process_with_env_removed(request, &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")])
+            .map_err(|error| VerusRunOutcome::Refused {
+                reason: format!("bounded process failed: {error}"),
+            })?;
     match run.outcome {
         ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),

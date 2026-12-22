@@ -4,23 +4,68 @@ use ix_trace_rs::trace;
 use std::collections::BTreeMap;
 
 use filament_contract_codegen::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, generate_routed,
-    negotiate_kani_obligations, routed_contract_lowering_profile, ContractDriverResultSelection,
-    ContractRequestPosition, GenerationContexts, KaniGenerationContext, KaniObligationOutcome,
-    KaniObligationRequest, KindOutput, ObligationDisposition, ObligationItem, RequirementGuard,
-    RequirementOccurrence, RequirementRecordInput, RequirementRecordMismatch, RequirementRecords,
-    RoutedGeneration, RoutedGenerationError, RoutedGenerationItem, RoutedRequirement,
-    UnsupportedObligation,
+    ContractDriverResultSelection, ContractRequestPosition, GenerationContexts,
+    KaniGenerationContext, KaniObligationOutcome, KaniObligationRequest, KindOutput,
+    ObligationDisposition, ObligationItem, RequirementGuard, RequirementOccurrence,
+    RequirementRecordInput, RequirementRecordMismatch, RequirementRecords, RoutedGeneration,
+    RoutedGenerationError, RoutedGenerationItem, RoutedRequirement, UnsupportedObligation,
+    derive_exact_scalar_items as derive_exact_scalar_items_impl,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl, generate_routed,
+    negotiate_kani_obligations, routed_contract_lowering_profile,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies,
     ContractOccurrenceKeyV1, ContractPackageReadResult, ContractPackageV1, ContractPackageWireV1,
 };
-use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
+use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
 
 use crate::kani_obligations::package;
 use crate::routed_generation::{admitted_routing_input, route};
+
+fn owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn derive_exact_scalar_items(
+    checked: &CheckedPackageV2,
+    roots: &[CheckedNodeId],
+) -> Vec<
+    Result<
+        filament_contract_codegen::ExactScalarItem,
+        filament_contract_codegen::ExactScalarRefusal,
+    >,
+> {
+    let (bounds, storage) = owner_pair();
+    derive_exact_scalar_items_impl(checked, roots, &bounds, &storage)
+        .expect("bounded exact scalar derivation completes")
+}
+
+fn generate_exact_scalar_oracles(
+    checked: &CheckedPackageV2,
+    items: &[filament_contract_codegen::ExactScalarItem],
+) -> filament_contract_codegen::ExactScalarOracles {
+    let (bounds, storage) = owner_pair();
+    generate_exact_scalar_oracles_impl(checked, items, &bounds, &storage)
+        .expect("bounded exact scalar generation completes")
+}
+
+fn lower_checked(
+    checked: &CheckedPackageV2,
+    roots: &[CheckedNodeId],
+    profile: &filament_contract_model::CompleteLoweringProfileV2,
+) -> filament_contract_model::CompleteLoweringResultV2 {
+    let (bounds, storage) = owner_pair();
+    checked
+        .lower(roots, profile, &bounds, &storage)
+        .expect("bounded complete lowering completes")
+}
 
 /// The persisted record of the harness a direct FR-015 caller gets for `x + 1` over
 /// `x: Int[0, 9]` into `Int[0, 10]`.
@@ -62,9 +107,7 @@ fn direct_outcome_guarded(code: u32, guard: Option<u32>) -> KaniObligationOutcom
         .next()
         .expect("one requested node is derived")
         .expect("the increment has a source-derived descriptor");
-    let claim_map = generate_exact_scalar_oracles(&checked, &[item])
-        .expect("the increment renders")
-        .claim_map;
+    let claim_map = generate_exact_scalar_oracles(&checked, &[item]).claim_map;
     let selection: &ContractDriverResultSelection = admitted
         .positions
         .iter()
@@ -114,18 +157,32 @@ fn fsl_package_with(
     rewrite: impl FnOnce(&mut serde_json::Value),
 ) -> CheckedPackageV2 {
     let path = format!("{name}.native");
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", &path),
-            package_name: name.to_owned(),
-            path: &path,
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel,
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", &path),
+                package_name: name.to_owned(),
+                path: &path,
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the source");
     let mut wire: serde_json::Value =
         serde_json::from_slice(compiled.package().bytes()).expect("FSL emits JSON");
@@ -275,7 +332,7 @@ impl Scenario {
             .iter()
             .map(|position| position.node_id().clone())
             .collect::<Vec<_>>();
-        let lowered = checked.lower(&roots, profile);
+        let lowered = lower_checked(&checked, &roots, profile);
         let package = admit(&checked, &lowered);
         let mut routes = Vec::new();
         let mut requirements = Vec::new();
@@ -918,7 +975,8 @@ fn not_applicable_items_with_records_are_refused() {
             node_id: f_add.clone(),
             result_selection: ContractDriverResultSelection::NotApplicable,
         }];
-        let lowered = scenario.checked.lower(
+        let lowered = lower_checked(
+            &scenario.checked,
             std::slice::from_ref(&f_add),
             &routed_contract_lowering_profile(),
         );
@@ -970,7 +1028,8 @@ fn not_applicable_items_with_records_are_refused() {
     }
 
     // a node with no record and no requirement keeps its unguarded behaviour
-    let lowered = scenario.checked.lower(
+    let lowered = lower_checked(
+        &scenario.checked,
         std::slice::from_ref(&g_add),
         &routed_contract_lowering_profile(),
     );
@@ -1405,8 +1464,7 @@ fn unlowerable_guards_settle_per_item_with_their_reason() {
 #[trace("FR-022-AC-32", "TC-033")]
 #[test]
 fn a_refused_guard_leaves_its_supported_sibling_untouched() {
-    let source =
-        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n\
+    let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n\
         function a using v(x: Int[0, 9]): Int[0, 11] pure { x + 2 }\n\
         function g using v(x: Int[0, 9]): Int[0, 9] pure { x }\n\
         function t using v(x: Int[0, 9]): Int[0, 12] pure { if g(x) > 5 then x + 3 else 0 }\n";
@@ -1418,11 +1476,13 @@ fn a_refused_guard_leaves_its_supported_sibling_untouched() {
     );
     let (supported, harness) = settle_at(&scenario, 0);
     assert_eq!(supported["disposition"], "supported");
-    assert!(harness
-        .expect("the unguarded sibling keeps its harness")
-        .identity
-        .guard_inputs
-        .is_empty());
+    assert!(
+        harness
+            .expect("the unguarded sibling keeps its harness")
+            .identity
+            .guard_inputs
+            .is_empty()
+    );
     let (refused, harness) = settle_at(&scenario, 1);
     assert!(harness.is_none());
     assert_eq!(refused["reason"]["code"], "path_guard_not_lowered");
@@ -1717,8 +1777,7 @@ fn a_guard_whose_context_root_is_dropped_refuses_the_whole_call() {
 #[trace("FR-022-AC-32", "TC-033")]
 #[test]
 fn a_guard_root_the_package_does_not_lower_is_not_lowered() {
-    let source =
-        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n\
+    let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n\
         function a using v(x: Int[0, 9]): Int[0, 11] pure { x + 2 }\n\
         function g using v(x: Int[0, 9]): Int[0, 9] pure { x }\n\
         function t using v(x: Int[0, 9]): Int[0, 12] pure { if g(x) > 5 then x + 3 else 0 }\n";
@@ -1769,9 +1828,7 @@ fn a_guard_inside_the_closure_but_not_a_requested_root_is_not_lowered() {
         .next()
         .expect("one requested node is derived")
         .expect("the increment has a source-derived descriptor");
-    let claim_map = generate_exact_scalar_oracles(checked, &[item])
-        .expect("the increment renders")
-        .claim_map;
+    let claim_map = generate_exact_scalar_oracles(checked, &[item]).claim_map;
     let selection = scenario
         .positions
         .iter()
@@ -1990,7 +2047,7 @@ fn a_value_validity_record_beside_the_narrow_does_not_make_the_node_ambiguous() 
         .next()
         .expect("one requested node is derived")
         .expect("the narrow's bound is the result bound");
-    generate_exact_scalar_oracles(&checked, &[item]).expect("the increment renders");
+    generate_exact_scalar_oracles(&checked, &[item]);
 }
 
 /// FR-014-AC-82: a claim that is not the `value_validity` record and uses the application beside

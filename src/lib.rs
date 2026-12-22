@@ -144,29 +144,29 @@ pub mod evidence {
 pub use filament_codegen_strategy::strategy;
 
 pub use strategy::census::{
-    compute_census, render_boundary_constants, render_edge_constants, BoundaryCensus, CensusCase,
-    CensusEdge, CensusNames, CensusRead, CensusTag, EdgeDirection, OutOfDomainCase,
-    UnrepresentableEdge,
+    BoundaryCensus, CensusCase, CensusEdge, CensusNames, CensusRead, CensusTag, EdgeDirection,
+    OutOfDomainCase, UnrepresentableEdge, compute_census, render_boundary_constants,
+    render_edge_constants,
 };
 pub use strategy::comparison::{
-    admit_v2_integer_comparison, V2ComparisonAdmission, V2ComparisonDiagnostic,
-    V2ComparisonRefusal, V2IntegerOracle,
+    V2ComparisonAdmission, V2ComparisonDiagnostic, V2ComparisonRefusal, V2IntegerOracle,
+    admit_v2_integer_comparison,
 };
 pub use strategy::numeric::{
-    generate_v2_numeric_strategy, V2NumericBundle, V2NumericDiagnostic, V2NumericErrorCode,
-    V2NumericIdentity, V2NumericPolicy, V2NumericRequest,
+    V2NumericBundle, V2NumericDiagnostic, V2NumericErrorCode, V2NumericIdentity, V2NumericPolicy,
+    V2NumericRequest, generate_v2_numeric_strategy,
 };
 pub use strategy::numeric_population::{
-    prepare_v2_numeric_population, V2NumericPopulation, V2PopulationDiagnostic,
+    V2NumericPopulation, V2PopulationDiagnostic, prepare_v2_numeric_population,
 };
 pub use strategy::population::{
-    render_population, side_values, Interval, PartnerRule, Population, PopulationRequest,
-    PopulationSide, RenderedPopulation, SideValues, ValueSet, EXPECTATION_FIELD,
+    EXPECTATION_FIELD, Interval, PartnerRule, Population, PopulationRequest, PopulationSide,
+    RenderedPopulation, SideValues, ValueSet, render_population, side_values,
 };
 pub use strategy::relation::{ComparisonOperator, Domain, OperandPosition, Partner, Relation};
 pub use strategy::selected_claim::{
-    select_v2_claim_execution_point, V2SelectedClaimDiagnostic, V2SelectedClaimKey,
-    V2SelectedClaimRequest,
+    V2SelectedClaimDiagnostic, V2SelectedClaimKey, V2SelectedClaimRequest,
+    select_v2_claim_execution_point,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -175,8 +175,8 @@ pub use filament_codegen_replay::replay::function::BoundedCorpusReplayError;
 
 pub use kani::generate::corpus::bounded_kani_corpus::{
     BoundedCorpusArtifacts, BoundedCorpusExpectation, BoundedCorpusFamily, BoundedCorpusRequest,
-    CorpusGenerationError, CorpusProofDependencyGraph, CorpusRenderError, CorpusRenderErrorCode,
-    EmittedCorpusIdentities, CORPUS_PROOF_GRAPH_SCHEMA,
+    CORPUS_PROOF_GRAPH_SCHEMA, CorpusGenerationError, CorpusProofDependencyGraph,
+    CorpusRenderError, CorpusRenderErrorCode, EmittedCorpusIdentities,
 };
 
 /// Complete codegen result for one supported corpus case.
@@ -255,31 +255,31 @@ pub fn generate_bounded_kani_corpus_case(
     .map(Into::into)
 }
 pub use kani::generate::lower::bounded_kani_profile::{
-    classify_bounded_kani_profile, BoundedKaniProfile,
+    BoundedKaniProfile, classify_bounded_kani_profile,
 };
 pub use kani::generate::lower::finite_reference_graphs::{
-    prepare_finite_graph_reaches, GraphLowering, GraphRequest,
+    GraphLowering, GraphRequest, prepare_finite_graph_reaches,
 };
 pub use oracle::claim::{
     ClaimDisposition, ClaimMap, KaniUnsupportedReason, OracleGenerationError, UpstreamBlocker,
 };
 pub use oracle::scalar::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, plan_exact_scalar_oracles,
-    render_exact_scalar_plan, BooleanOperator, BoundForm, ClaimDerivationRefusal,
-    ContractScalarError, DecimalOperator, EqualityOperandKind, ExactScalarClaim, ExactScalarItem,
+    BooleanOperator, BoundForm, ClaimDerivationRefusal, ContractScalarError, DecimalOperator,
+    EXACT_SCALAR_CRATE_NAME, EqualityOperandKind, ExactScalarClaim, ExactScalarItem,
     ExactScalarOperation, ExactScalarOracles, ExactScalarPlan, ExactScalarRefusal,
     GeneratedScalarClaim, IeeeArithmeticOperator, OperandRangeLimitKind, OperationClaim,
-    OperationProvenance, OrderingOperandKind, QuantityOperator, RationalOperator, ScalarForm,
-    EXACT_SCALAR_CRATE_NAME, SCALAR_LOWERING_SUPPORTED_TAGS, SCALAR_LOWERING_WORK_LIMIT,
+    OperationProvenance, OrderingOperandKind, QuantityOperator, RationalOperator,
+    SCALAR_LOWERING_SUPPORTED_TAGS, ScalarForm, derive_exact_scalar_items,
+    generate_exact_scalar_oracles, plan_exact_scalar_oracles, render_exact_scalar_plan,
 };
 
 pub use oracle::equality::{
-    generate_composite_equality_oracles, CompositeEqualityClaim, CompositeEqualityItem,
-    CompositeEqualityLimits, CompositeEqualityOracles, CompositeEqualityRefusal,
-    CompositeOperationClaim, CompositeOperationProvenance, DeclarationRefusalCause,
-    EqualityOperandDescriptor, EqualityOperatorKind, GeneratedCompositeEqualityClaim,
-    IllTypedCauseKind, RecordedDescriptor, RecordedSchedule, RecursionEdgesKind,
-    COMPOSITE_EQUALITY_CRATE_NAME, COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT,
+    COMPOSITE_EQUALITY_CRATE_NAME, CompositeEqualityClaim,
+    CompositeEqualityItem, CompositeEqualityLimits, CompositeEqualityOracles,
+    CompositeEqualityRefusal, CompositeOperationClaim, CompositeOperationProvenance,
+    DeclarationRefusalCause, EqualityOperandDescriptor, EqualityOperatorKind,
+    GeneratedCompositeEqualityClaim, IllTypedCauseKind, RecordedDescriptor, RecordedSchedule,
+    RecursionEdgesKind, generate_composite_equality_oracles,
 };
 
 pub use oracle::equality::closure::{
@@ -288,58 +288,57 @@ pub use oracle::equality::closure::{
 };
 
 pub use oracle::function::owner_path::{
-    apply_checked_function, checked_composite_declarations, checked_function_declarations,
-    checked_function_key, select_checked_callable, selected_nested_call_site, CheckedFunctionError,
-    CheckedFunctionErrorCode, CheckedFunctionResources, CheckedFunctionSource,
+    CheckedFunctionError, CheckedFunctionErrorCode, CheckedFunctionResources,
+    CheckedFunctionSource, apply_checked_function, checked_composite_declarations,
+    checked_function_declarations, checked_function_key, select_checked_callable,
+    selected_nested_call_site,
 };
 
 pub use oracle::function::kani_harness::{
-    generate_kani_function_harness, KaniFunctionHarness, KaniFunctionRequest,
+    KaniFunctionHarness, KaniFunctionRequest, generate_kani_function_harness,
 };
 pub use oracle::function::{
-    generate_exact_function_oracles, generate_function_schedules,
-    generate_function_schedules_with_limits, CallPointKind, ExactFunctionBody, ExactFunctionClaim,
+    CallPointKind, EXACT_FUNCTION_CRATE_NAME, ExactFunctionBody, ExactFunctionClaim,
     ExactFunctionDeclaration, ExactFunctionItem, ExactFunctionOracles, ExactFunctionRefusal,
     FunctionParameter, FunctionScheduleClaim, FunctionScheduleDeclaration,
     FunctionScheduleDisposition, FunctionScheduleGeneration, FunctionScheduleItem,
     FunctionScheduleLimits, FunctionScheduleParameter, GeneratedExactFunctionClaim,
     LocationMapEntry, RecordedLocation, RecordedOrigin, RefusedFunctionBody, ScheduledFunctionBody,
-    EXACT_FUNCTION_CRATE_NAME, EXACT_FUNCTION_LOWERING_WORK_LIMIT,
+    generate_exact_function_oracles, generate_function_schedules,
+    generate_function_schedules_with_limits,
 };
 
 pub use oracle::function::schedule::{
-    BlockId as FunctionScheduleBlockId, ControlAction as FunctionScheduleControlAction,
-    ControlBlock as FunctionScheduleControlBlock, ControlEdge as FunctionScheduleControlEdge,
-    EdgeCondition as FunctionScheduleEdgeCondition, Instruction as FunctionScheduleInstruction,
+    Instruction as FunctionScheduleInstruction,
     LocationQueryRefusal as FunctionScheduleLocationQueryRefusal,
     LocationRecord as FunctionScheduleLocation, Occurrence as FunctionScheduleOccurrence,
     Operand as FunctionScheduleOperand, Operation as FunctionScheduleOperation,
-    Schedule as FunctionBodySchedule, ScheduleRefusal as FunctionScheduleRefusal,
-    ScheduledOperation as FunctionScheduledOperation, SsaSlot as FunctionScheduleSlot,
-    ValueKind as FunctionScheduleValueKind, DEFAULT_GENERATION_WORK_LIMIT,
+    Schedule as FunctionBodySchedule, ScheduleGenerationError as FunctionScheduleGenerationError,
+    ScheduleRefusal as FunctionScheduleRefusal, ScheduledOperation as FunctionScheduledOperation,
+    SsaSlot as FunctionScheduleSlot, ValueKind as FunctionScheduleValueKind,
 };
 
 pub use evidence::common::BoundAnalysisState;
 pub use evidence::live_coverage::{
-    run_live_v2_numeric_coverage, LiveBoundCoverageError, LiveBoundCoverageLimits,
-    LiveV2NumericCoverageRun,
+    LiveBoundCoverageError, LiveBoundCoverageLimits, LiveV2NumericCoverageRun,
+    run_live_v2_numeric_coverage,
 };
 
 pub use evidence::vacuity::{
-    classify_clause, parse_llvm_coverage, ClauseCoverage, CoverageDiagnostic, CoverageErrorCode,
-    LlvmCoverage, ProbeObservation, MAX_COVERAGE_BYTES,
+    ClauseCoverage, CoverageDiagnostic, CoverageErrorCode, LlvmCoverage, MAX_COVERAGE_BYTES,
+    ProbeObservation, classify_clause, parse_llvm_coverage,
 };
 
 pub use evidence::llvm::{
-    analyze_v2_llvm_coverage, V2ClauseCoverageInput, V2CoverageAnalysis, V2_COVERAGE_FORMAT,
-    V2_COVERAGE_SCHEMA,
+    V2_COVERAGE_FORMAT, V2_COVERAGE_SCHEMA, V2ClauseCoverageInput, V2CoverageAnalysis,
+    analyze_v2_llvm_coverage,
 };
 
 #[cfg(test)]
 mod source_guards {
     use std::{fs, path::Path};
 
-    use syn::{visit::Visit, GenericArgument, ReturnType, Type};
+    use syn::{GenericArgument, ReturnType, Type, visit::Visit};
 
     #[derive(Default)]
     struct StringResultReturns(Vec<String>);
@@ -466,50 +465,50 @@ pub use crate::core::profile::{
     SEMANTIC_VALUE_DEPENDENCY_SOURCE, TRACE_DEPENDENCY_SOURCE,
 };
 pub use core::contract_package::{
-    routed_contract_lowering_profile, AdmittedItemAccounting, ContractDriverResultSelection,
-    ContractRequestPosition, PackageRequestError,
+    AdmittedItemAccounting, ContractDriverResultSelection, ContractRequestPosition,
+    PackageRequestError, routed_contract_lowering_profile,
 };
 pub use core::requirement::{
     RequirementGuard, RequirementOccurrence, RequirementRecordInput, RequirementRecordMismatch,
     RequirementRecords, RoutedRequirement,
 };
-pub use filament_exact::ScalarLimits;
+pub use filament_exact::ValueLimits;
 pub use kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver};
 pub use kani::census::{
     ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
     ProofExecutionState, ProofReadiness,
 };
 pub use kani::classify::{
-    classify_kani_run, parse_state_clause_falsification, proof_strength, ClassifiedRun,
-    KaniInconclusiveReason, KaniRunOutcome, ProofStrength, StateClausePlaybackError,
+    ClassifiedRun, KaniInconclusiveReason, KaniRunOutcome, ProofStrength, StateClausePlaybackError,
+    classify_kani_run, parse_state_clause_falsification, proof_strength,
 };
 pub use kani::generate::census_validation::{KaniDiagnostic, KaniErrorCode};
 pub use kani::generate::enum_scalar::{
-    generate_enum_scalar_harness, EnumCapability, EnumScalarHarness, EnumScalarOutcome,
-    EnumScalarRefusal, EnumScalarRequest,
+    EnumCapability, EnumScalarHarness, EnumScalarOutcome, EnumScalarRefusal, EnumScalarRequest,
+    generate_enum_scalar_harness,
 };
 pub use kani::generate::float_scalar::{
-    generate_float_scalar_harness, FloatCapability, FloatScalarHarness, FloatScalarOutcome,
-    FloatScalarRefusal, FloatScalarRequest,
+    FloatCapability, FloatScalarHarness, FloatScalarOutcome, FloatScalarRefusal,
+    FloatScalarRequest, generate_float_scalar_harness,
 };
 pub use kani::generate::shadow::composite::{
-    check_leaf_call_order, generate_composite_shadow, generate_composite_shadow_with_budget,
-    CompositeShadowItem, CompositeShadowRefusal, ShadowOperand, COMPOSITE_FAMILY,
-    UNEXERCISED_COVERAGE,
+    COMPOSITE_FAMILY, CompositeShadowItem, CompositeShadowRefusal, ShadowOperand,
+    UNEXERCISED_COVERAGE, check_leaf_call_order, generate_composite_shadow,
+    generate_composite_shadow_with_budget,
 };
 pub use kani::generate::shadow::source_check::{
-    check_shadow_source, check_straight_line, contains_loop, DrawnBound, ShadowSourceViolation,
+    DrawnBound, ShadowSourceViolation, check_shadow_source, check_straight_line, contains_loop,
 };
 pub use kani::generate::shadow::{
-    generate_shadow, generate_shadows, independent_helper_check, AbstractionClaim,
-    HelperCheckError, HelperCheckErrorCode, ShadowDisposition, ShadowItem, ShadowLeaf,
-    ShadowRefusal, ShadowShape, SHADOW_PAIR_NODE_BUDGET,
+    AbstractionClaim, HelperCheckError, HelperCheckErrorCode, SHADOW_PAIR_NODE_BUDGET,
+    ShadowDisposition, ShadowItem, ShadowLeaf, ShadowRefusal, ShadowShape, generate_shadow,
+    generate_shadows, independent_helper_check,
 };
-pub use kani::identity::leaf_binding::{check_leaf_bindings, ConflictMember, LeafBindingRefusal};
+pub use kani::identity::leaf_binding::{ConflictMember, LeafBindingRefusal, check_leaf_bindings};
 pub use kani::identity::refinement::{
-    plan_refinement, CaseCount, DomainBound, ProofSubject, RefinementBudget, RefinementClass,
+    CaseCount, DomainBound, MAX_PLANNED_CASES, ProofSubject, RefinementBudget, RefinementClass,
     RefinementDisagreement, RefinementOutcome, RefinementPlan, RefinementPlanError,
-    RefinementSummary, RefinementVersions, MAX_PLANNED_CASES,
+    RefinementSummary, RefinementVersions, plan_refinement,
 };
 pub use kani::identity::shadow::{
     AbstractionEvidence, AbstractionRecord, BackingState, CompositeIdentity, HelperMark,
@@ -525,49 +524,50 @@ pub use kani::output::report::{
     KaniReportRefusal, OtherCheckClass,
 };
 pub use kani::run::execute::refinement::{
-    execute_kani_refinement, KaniRefinementRefusal, KaniRefinementRequest, RefinementEvidence,
+    KaniRefinementRefusal, KaniRefinementRequest, RefinementEvidence, execute_kani_refinement,
 };
 pub use kani::run::execute::{
-    execute_kani_concrete_playback, execute_kani_obligation, execute_kani_obligations,
     KaniBatchInvocation, KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionEvidence,
     KaniExecutionRefusal, KaniExecutionRequest, KaniGroupRun, OUTPUT_OVER_LIMIT_CODE,
-    OUTPUT_UNREAD_CODE,
+    OUTPUT_UNREAD_CODE, execute_kani_concrete_playback, execute_kani_obligation,
+    execute_kani_obligations,
 };
 pub use kani::run::harness::KaniExecutableHarness;
 pub use kani::run::launch::CaptureStream;
 pub use kani::run::scalar::{
-    execute_kani_scalar_native, KaniScalarNativeError, KaniScalarNativeErrorClass,
-    KaniScalarNativeReceipt, KaniScalarNativeRequest, NativeMeterObservation, ScalarOracleStopKind,
-    SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE, SCALAR_NATIVE_CODE_DEPENDENCY_LOCK,
-    SCALAR_NATIVE_CODE_INVALID_REQUEST, SCALAR_NATIVE_CODE_KANI_EXECUTION,
-    SCALAR_NATIVE_CODE_NATIVE_LAUNCH, SCALAR_NATIVE_CODE_NATIVE_RESULT,
-    SCALAR_NATIVE_CODE_ORACLE_STOP, SCALAR_NATIVE_CODE_PROOF_NOT_VERIFIED,
-    SCALAR_NATIVE_CODE_SNAPSHOT_CHANGED, SCALAR_NATIVE_CODE_SNAPSHOT_IO,
+    KaniScalarNativeError, KaniScalarNativeErrorClass, KaniScalarNativeReceipt,
+    KaniScalarNativeRequest, NativeBoundsObservation, SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE,
+    SCALAR_NATIVE_CODE_DEPENDENCY_LOCK, SCALAR_NATIVE_CODE_INVALID_REQUEST,
+    SCALAR_NATIVE_CODE_KANI_EXECUTION, SCALAR_NATIVE_CODE_NATIVE_LAUNCH,
+    SCALAR_NATIVE_CODE_NATIVE_RESULT, SCALAR_NATIVE_CODE_ORACLE_STOP,
+    SCALAR_NATIVE_CODE_PROOF_NOT_VERIFIED, SCALAR_NATIVE_CODE_SNAPSHOT_CHANGED,
+    SCALAR_NATIVE_CODE_SNAPSHOT_IO, ScalarOracleStopKind, execute_kani_scalar_native,
 };
 pub use kani::run::tool::{KaniInstallation, KaniTool, KaniToolError};
 pub use kani::run::versions::{KaniToolVersions, KaniToolVersionsAbsence};
 pub use kani::terminal::tractable::{
-    execute_kani_obligation_decided, execute_kani_obligations_decided, refuse_if_not_tractable,
-    DecidedRunRefusal,
+    DecidedRunRefusal, execute_kani_obligation_decided, execute_kani_obligations_decided,
+    refuse_if_not_tractable,
 };
 pub use kani::terminal::{
-    ir_outcome_terminal_value, run_terminal_value, scalar_ir_outcome_terminal_value,
-    scalar_run_terminal_value, ReplaySettlement, ScalarSettlement, TerminalPairError,
+    ReplaySettlement, TerminalPairError, ir_outcome_terminal_value,
+    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
 };
 pub use routed::capability::{
+    BACKEND_PROVIDER_CONTRACT, BackendId, BackendKind, BackendProviderEnvelope,
+    CAPABILITY_VOCABULARY, Candidates, ContractItemSettlement, ContractNegotiationError,
+    ContractPackageIncompleteProjection, ContractPackageRefusalProjection, EnvelopeRefusal,
+    ItemSettlement, KaniForm, KaniRequestInput, RequestItem, RequestedKind,
     negotiate_backend_provider, negotiate_backend_provider_with_context,
     negotiate_contract_package, negotiate_item, project_contract_package_incomplete,
-    project_contract_package_refusal, BackendId, BackendKind, BackendProviderEnvelope, Candidates,
-    ContractItemSettlement, ContractNegotiationError, ContractPackageIncompleteProjection,
-    ContractPackageRefusalProjection, EnvelopeRefusal, ItemSettlement, KaniForm, KaniRequestInput,
-    RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
+    project_contract_package_refusal,
 };
 pub use routed::generate::{
-    generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
-    KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
-    RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
-    RoutedItemConstructionError, RoutedItemOutput, MAX_PERSISTED_ROUTED_GENERATION_BYTES,
-    MAX_PERSISTED_ROUTED_GENERATION_DEPTH, MAX_PERSISTED_ROUTED_GENERATION_ITEMS,
+    GenerationContexts, KaniGenerationContext, KindOutput, MAX_PERSISTED_ROUTED_GENERATION_BYTES,
+    MAX_PERSISTED_ROUTED_GENERATION_DEPTH, MAX_PERSISTED_ROUTED_GENERATION_ITEMS, RoutedGeneration,
+    RoutedGenerationError, RoutedGenerationItem, RoutedGenerationReadError,
+    RoutedGenerationSourceError, RoutedItemConstructionError, RoutedItemOutput, generate_routed,
+    generate_routed_admitted, generate_routed_native,
 };
 pub use routed::vocabulary::{
     BackendProfile, Candidate, CapabilityKind, Cause, Dynamics, EvidenceKind, ExtentClassification,
@@ -578,8 +578,8 @@ pub use routed::vocabulary::{
 };
 
 pub use crate::core::artifact::{
-    Artifact, ArtifactBundle, PublicationDestinationState, PublicationDiagnostic,
-    PublicationErrorCode, MAX_GENERATED_SOURCE_BYTES,
+    Artifact, ArtifactBundle, MAX_GENERATED_SOURCE_BYTES, PublicationDestinationState,
+    PublicationDiagnostic, PublicationErrorCode,
 };
 pub use crate::core::diagnostic::{
     GenerationDiagnostic, GenerationErrorCode, GenerationTerminalState,
@@ -590,11 +590,11 @@ pub use crate::core::native_integer::{
 };
 pub use crate::core::source_map::{SourceProbe, SourceRegion};
 pub use crate::oracle::clause::{
+    ClauseOracleInput, ClauseOracleStateField, NativeClauseCapabilityReason, V2ClauseClaim,
+    V2ClauseCoverageRegion, V2ClauseDescriptor, V2ClauseOracle, V2ClauseRefusal,
     derive_v2_clause_descriptor, derive_v2_clause_operation_features,
     derive_v2_clause_operation_widths, generate_v2_clause_claim_map,
-    generate_v2_clause_native_oracle, generate_v2_clause_oracle, interval_bits, ClauseOracleInput,
-    ClauseOracleStateField, NativeClauseCapabilityReason, V2ClauseClaim, V2ClauseCoverageRegion,
-    V2ClauseDescriptor, V2ClauseOracle, V2ClauseRefusal,
+    generate_v2_clause_native_oracle, generate_v2_clause_oracle, interval_bits,
 };
 pub use core::canonical::DigestError;
 pub use kani::generate::checked_rule::{
@@ -603,8 +603,8 @@ pub use kani::generate::checked_rule::{
 };
 pub use kani::generate::context::GenerationContext;
 pub use kani::generate::frame::{
-    generate_state_frame_obligations, StateFrameObligations, StateFrameRequest,
-    StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
+    StateFrameObligations, StateFrameRequest, StateFrameRoleIdentities,
+    StateFrameRoleIdentitiesError, generate_state_frame_obligations,
 };
 pub use kani::generate::negotiate::{
     negotiate_kani_native_obligations, negotiate_kani_obligations,
@@ -614,11 +614,11 @@ pub use kani::generate::outcome::{
     BoundNotResolvedCause, CollectionUnsupportedReason, DerivedDomain, GraphAccessorRefusal,
     GraphPopulationRefusal, GraphUnsupportedReason, InvalidObligationItem,
     InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
-    KaniObligationRequest, ModelMemberRangeReason, ObligationDisposition, ObligationItem,
-    ObligationRecord, ObligationSubject, OptionNotLoweredReason, PathGuardRefusal,
-    StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole, UnsupportedFrameEffect,
-    UnsupportedObligation, V2ClauseControlReason, V2ClauseFunctionRefusalReason,
-    MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+    KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ModelMemberRangeReason,
+    ObligationDisposition, ObligationItem, ObligationRecord, ObligationSubject,
+    OptionNotLoweredReason, PathGuardRefusal, StateFrameLoweringRefusal, StateFrameRefusal,
+    StateFrameRole, UnsupportedFrameEffect, UnsupportedObligation, V2ClauseControlReason,
+    V2ClauseFunctionRefusalReason,
 };
 pub use kani::generate::rule_function::{OwnedRuleFunctionLink, RuleFunctionLink};
 pub use kani::identity::{
@@ -632,53 +632,48 @@ pub use kani::identity::{
     ObligationBinding, ObligationKind, ScalarGuardDomain, ScalarGuardInput,
     ScalarIntegerRepresentation, ScalarObligationArgument, ScalarObligationIdentity,
     ScalarOriginalLimitsError, StateComparison, StateFieldDomain, StateFrameHarness,
-    StateFrameIdentity, StateFrameProperty, StateFrameRecordError, StateFrameScope,
+    StateFrameIdentity, StateFrameProperty, StateFrameScope,
     StateUnrangedField, StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField,
     V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationIdentity,
     V2ClauseObligationRecord, V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
     V2ClauseSelection, V2ClauseStateField,
 };
 pub use kani::output::playback::{
-    parse_assertion_playback, select_counterexample, CounterexamplePlayback, Playback,
-    PlaybackRefusal, PlaybackRefusalCode, WitnessDecodeLimits,
+    CounterexamplePlayback, Playback, PlaybackRefusal, PlaybackRefusalCode, WitnessDecodeLimits,
+    parse_assertion_playback, select_counterexample,
 };
 pub use kani::tractability::{
-    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerDivisionProfile, IntegerRoute,
-    NotTractable, OperationWidth, RowVerdict, StaleNotTractable, TractabilityDecider,
-    TractabilityLoadError, TractabilityRow, TractabilityTable, VerusProof, WallSeconds,
-    GENERATOR_VERSION, KERNEL_VERSION,
+    ClauseFeatures, Decision, GENERATOR_VERSION, GenerationOptions, InputBound,
+    IntegerDivisionProfile, IntegerRoute, KERNEL_VERSION, NotTractable, OperationWidth, RowVerdict,
+    StaleNotTractable, TractabilityDecider, TractabilityLoadError, TractabilityRow,
+    TractabilityTable, VerusProof, WallSeconds,
 };
-pub use publication::publish::{write_bundle_atomic, PublishedBundleIdentity};
+pub use publication::publish::{PublishedBundleIdentity, write_bundle_atomic};
 pub use replay::composite::{
-    composite_parity_terminal_value, verified_shadow_terminal_value, CompositeParitySettlement,
     CompositeReportError, VerifiedShadowSettlement,
+    composite_parity_terminal_value, verified_shadow_terminal_value,
 };
 pub use replay::composite_builder::{
-    CompositeBuildError, CompositePacketMember, ContextComparisonRefusal,
+    CompositeBuildError, CompositePacketMember,
     OriginalCompositeEqContext, OriginalCompositeEqReport, OriginalCompositeEqRequest,
     OriginalCompositeFalsifiedReport,
 };
 pub use replay::composite_leaves::{
-    decode_composite_falsification, rebuild_composite_operands, reconstruct_composite_operands,
-    DecodedCompositeLeaves,
+    DecodedCompositeLeaves, decode_composite_falsification, rebuild_composite_operands,
+    reconstruct_composite_operands,
 };
 pub use replay::composite_shadow_route::{
-    refinement_state, settle_composite_shadow, shadow_harness_bounds, CompositeShadowError,
-    CompositeShadowSettlement, DriverFalsification, ParityReport, ShadowClaim, ShadowRoute,
-    ShadowRun,
+    CompositeShadowError, CompositeShadowSettlement, DriverFalsification, ParityReport,
+    ShadowClaim, ShadowRoute, ShadowRun, refinement_state, settle_composite_shadow,
+    shadow_harness_bounds,
 };
 pub use replay::e9::{
-    replay_settlement, FrameReplayRequest, FunctionReplayRequest, ReplayE9Result,
-    StateClauseReplayRequest,
+    FrameReplayRequest, FunctionReplayRequest, ReplayE9Result, StateClauseReplayRequest,
+    replay_settlement,
 };
 pub use replay::frame::{
     FrameClaimMember, FrameReplay, FrameReplayError, FrameReplayInputs, PreStateFault, ScopeMember,
     SelectedFrameItem, SelectedFrameTarget, SelectedTargetMember,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use replay::function::{
-    replay_counterexample, replay_counterexample_through, replay_enum_witness,
-    replay_falsification, replay_float_witness,
 };
 pub use replay::function::{
     DependencyLock, DependencyLockError, EvidenceFailureCause, FunctionPacketError,
@@ -686,16 +681,21 @@ pub use replay::function::{
     ReplayInputs, ReplayPackage, ReplayPackageError, ReplayParameter, ReplayVerdict,
     SpineReplayError,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use replay::function::{
+    replay_counterexample, replay_counterexample_through, replay_enum_witness,
+    replay_falsification, replay_float_witness,
+};
 pub use replay::obligation::ObligationIdentityError;
 #[cfg(any(test, feature = "test-support"))]
 pub use replay::retained_frame::replay_retained_frame;
 pub use replay::retained_frame::{
-    prepare_retained_frame, RetainedFrameMember, RetainedFrameReplayError,
-    RetainedFrameReplayRequest,
+    RetainedFrameMember, RetainedFrameReplayError, RetainedFrameReplayRequest,
+    prepare_retained_frame,
 };
 pub use replay::scalar::{
-    decode_enum_falsification, decode_float_falsification, decode_scalar_falsification,
-    EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,
+    EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES, decode_enum_falsification,
+    decode_float_falsification, decode_scalar_falsification,
 };
 pub use replay::state_clause::graph::{GraphReplayAddress, GraphReplayInputs, GraphWitness};
 pub use replay::state_clause::invariant::{InvariantReplayInputs, StateClauseHarness};
@@ -705,8 +705,8 @@ pub use replay::state_clause::{
     StateClauseReplayInputs, StateClauseReplayPreparation, StateObjectAddress,
 };
 pub use replay::witness::{
-    decode_falsification, decode_v2_clause_falsification,
-    settle_v2_collection_precondition_falsification, DecodeFailure,
+    DecodeFailure, decode_falsification, decode_v2_clause_falsification,
+    settle_v2_collection_precondition_falsification,
 };
 pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};
 
@@ -727,17 +727,17 @@ pub use kani::identity::constrained::{
     ConstrainedFieldIdentity, ConstrainedMethodIdentity, ConstrainedObligationIdentity,
     ConstrainedOperationIdentity, ConstrainedValueDomain, KaniConstrainedMethodHarness,
 };
-pub use kani::run::constrained::{execute_constrained_method, ConstrainedBackendEvidence};
+pub use kani::run::constrained::{ConstrainedBackendEvidence, execute_constrained_method};
 pub use kani::terminal::constrained::{
-    classify_constrained_method, constrained_terminal_value, ConstrainedBindingRefusal,
-    ConstrainedMethodResult, ConstrainedMethodStatus, ConstrainedOwnerObservation,
-    ConstrainedReplaySettlement, ConstraintBoundary,
+    ConstrainedBindingRefusal, ConstrainedMethodResult, ConstrainedMethodStatus,
+    ConstrainedOwnerObservation, ConstrainedReplaySettlement, ConstraintBoundary,
+    classify_constrained_method, constrained_terminal_value,
 };
 
 /// Checked operator-level scalar replay construction; execution remains driver-owned.
 pub use replay::scalar_builder::{
     CompletedScalarReplay, OriginalScalarContext, ScalarBuildError, ScalarDriverObservation,
-    ScalarReplayPlan, ScalarSentRequest,
+    ScalarReplayPlan, ScalarSentRequest, VerifiedScalarSend,
 };
 
 /// Independent native-only original composite artifact authentication.

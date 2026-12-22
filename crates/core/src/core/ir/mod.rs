@@ -14,3 +14,4 @@ pub mod original_encoding;
 pub mod scalar;
 /// Shared scalar bound readers used by scalar and equality oracles.
 pub mod scalar_bounds;
+pub mod traversal;

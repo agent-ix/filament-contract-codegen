@@ -20,20 +20,20 @@
 //! (`render_with_bounds`); the package, `D`, the carrier and the clause rules stay unchanged.
 
 use crate::{
+    KaniObligationRequest,
     kani::{
         classify::KaniRunOutcome, generate::graph::render_with_bounds,
         identity::KaniGraphObligationHarness, output::playback::parse_assertion_playback,
         test_support::proof_ceilings::proof_ceilings_with_wall_clock,
     },
-    kani_graph_private::{authored, harness, run_falsified, run_outcome, Authored},
-    KaniObligationRequest,
+    kani_graph_private::{Authored, authored, harness, run_falsified, run_outcome},
 };
 use filament_contract_model::{
-    selected_population::{
-        select_population, CheckedSelectedPopulationOutcome as Population,
-        CheckedSelectedPopulationSource,
-    },
     CheckedNodeId, CheckedTerm,
+    selected_population::{
+        CheckedSelectedPopulationOutcome as Population, CheckedSelectedPopulationSource,
+        select_population,
+    },
 };
 use ix_trace_rs::trace;
 use std::{collections::HashMap, time::Duration};

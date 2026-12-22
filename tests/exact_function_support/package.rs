@@ -73,7 +73,6 @@ fn test_local_profile() -> CompleteLoweringProfileV2 {
             CheckedNodeTag::Correspondence,
         ]),
         require_bounds: false,
-        work_limit: 65_536,
     }
 }
 
@@ -82,7 +81,24 @@ fn admitted_function_contract_under(
     requested: &[CheckedNodeId],
     profile: &CompleteLoweringProfileV2,
 ) -> ContractPackageV1 {
-    let lowered = checked.lower(requested, profile);
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: 4096,
+            decimal_digits: 4096,
+            scale_expansion: 4096,
+            text_input_bytes: 4_000_000,
+            text_scalars: 4_000_000,
+            normalized_scalars: 4_000_000,
+            unit_edges: 4_000_000,
+            value_occurrences: 4_000_000,
+        },
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    let lowered = checked
+        .lower(requested, profile, &bounds, &storage)
+        .expect("the exact function fixture lowers within its owners");
     match ContractPackageWireV1::read_with_source(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -584,9 +600,7 @@ pub fn source_bound_call_package_with_name_segments(
 /// Restore the canonical order the reader requires after IDs changed: graph nodes and source map
 /// by node ID, and each node's dependencies.
 fn sort_by_node_id(wire: &mut serde_json::Value) {
-    let id = |value: &serde_json::Value| -> CheckedNodeId {
-        serde_json::from_value(value.clone()).expect("node ID")
-    };
+    let id = checked_node_id;
     for pointer in ["/semantic_graph/nodes", "/source_map"] {
         wire.pointer_mut(pointer)
             .and_then(serde_json::Value::as_array_mut)
@@ -601,6 +615,41 @@ fn sort_by_node_id(wire: &mut serde_json::Value) {
             .as_array_mut()
             .expect("node dependencies")
             .sort_by_key(|dependency| id(dependency));
+    }
+}
+
+fn checked_node_id(value: &serde_json::Value) -> CheckedNodeId {
+    use CheckedNodePathSegment as Segment;
+    let package = value["package"].as_str().expect("node package").into();
+    let path = value["path"]
+        .as_array()
+        .expect("node path")
+        .iter()
+        .map(|segment| {
+            if let Some(name) = segment.as_str() {
+                Segment::Name(name.into())
+            } else if let Some(operand) = segment.get("operand").and_then(serde_json::Value::as_u64)
+            {
+                Segment::Operand(operand)
+            } else if let (Some(node), Some(package)) = (
+                segment.get("node").and_then(serde_json::Value::as_u64),
+                segment.get("package").and_then(serde_json::Value::as_str),
+            ) {
+                Segment::Dependency {
+                    package: package.into(),
+                    node,
+                }
+            } else if let Some(index) = segment.get("node").and_then(serde_json::Value::as_u64) {
+                Segment::Index(index)
+            } else {
+                panic!("unsupported flat node path segment: {segment}");
+            }
+        })
+        .collect();
+    CheckedNodeId {
+        package,
+        path,
+        ordinal: value["ordinal"].as_u64().expect("node ordinal"),
     }
 }
 
@@ -924,14 +973,7 @@ pub fn byte_ceiling_package_with_shape(body_count: u32, call_count: u32) -> Pack
         }
     }
     let map = wire["source_map"].as_array_mut().expect("source map");
-    map.retain(|entry| {
-        !replaced.contains(
-            &serde_json::from_value::<filament_contract_model::CheckedNodeId>(
-                entry["node_id"].clone(),
-            )
-            .expect("source node key"),
-        )
-    });
+    map.retain(|entry| !replaced.contains(&checked_node_id(&entry["node_id"])));
     map.extend(entries);
     PackageBuilder::from_wire(wire)
 }

@@ -1,21 +1,21 @@
 //! Genuine FSL-emitted source/package routes with explicitly synthetic playback, not Kani evidence.
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
+use filament_contract_codegen::replay::retained_frame::replay_retained_frame;
 use filament_contract_codegen::{
-    replay_retained_frame, FrameReplay, ProofCeilings, RetainedFrameMember as Member,
-    RetainedFrameReplayError as Error,
+    FrameReplay, ProofCeilings, RetainedFrameMember as Member, RetainedFrameReplayError as Error,
 };
 use filament_exact::{Cancel, CancelCause, Identifier, Origin, Role};
 use filament_semantic_value::catalog::Category;
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
-    prepare_frame_replay_selection, CallerLimits, CanonicalAssignment, ClaimedChange,
-    DeclaredDomain, DisagreementCause, DomainKey, DomainKind, EnvelopeSource, EvaluatedValue,
-    FiniteBound, FrameChange, FrameReplayAssociationReason, FrameReplayPreparationRefusal,
-    FrameReplayResult, InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound,
-    ReplayOverBinding, ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness,
-    WitnessSettlement, WitnessValue,
+    CallerLimits, CanonicalAssignment, ClaimedChange, DeclaredDomain, DisagreementCause, DomainKey,
+    DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, FrameChange,
+    FrameReplayAssociationReason, FrameReplayPreparationRefusal, FrameReplayResult,
+    InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound, ReplayOverBinding,
+    ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness, WitnessSettlement,
+    WitnessValue, prepare_frame_replay_selection,
 };
 use ix_trace_rs::trace;
 
@@ -27,6 +27,22 @@ use crate::kani_obligations_state_frame::{
 
 const CHECK: &str = "operation `deposit` changed `audit`, which its frame does not modify";
 type Mutation = fn(&mut FrameReplay);
+
+fn fixture_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
+    )
+}
+
+fn fixture_identifier(value: &str) -> Identifier {
+    let (bounds, storage) = fixture_owners();
+    Identifier::construct(value.to_owned(), &bounds, &storage)
+        .expect("fixture identifier fits its owners")
+}
 
 fn pair(permitted: bool) -> FrameReplay {
     let harness = capture_recipe::forbidden_harness(ProofCeilings {
@@ -93,7 +109,7 @@ fn retained_reader_returns_complete_native_witness_and_input_results() {
             .clone()
             .unwrap();
         if input {
-            pair.wire.source = ReplaySource::Input(Vec::new());
+            pair.wire.source = Arc::new(ReplaySource::Input(Vec::new()));
             pair.packet.source = Some(EnvelopeSource::Input(Vec::new()));
         }
         let result = read(pair, &CallerLimits::default()).expect("native replay completes");
@@ -246,20 +262,25 @@ fn changed_occurrence(
     member: usize,
     wrong_node: &filament_exact::NodeKey,
 ) -> OccurrenceKey {
+    let (bounds, storage) = fixture_owners();
     OccurrenceKey::new(
         if member == 0 {
             wrong_node.clone()
         } else {
             original.node().clone()
         },
-        Origin::new(
+        Origin::construct(
             if member == 1 {
-                Role::new("declaration")
+                Role::construct("declaration".to_owned(), &bounds, &storage)
+                    .expect("fixture role fits its owners")
             } else {
                 original.origin().role().clone()
             },
             original.origin().ordinal() + u64::from(member == 2),
-        ),
+            &bounds,
+            &storage,
+        )
+        .expect("fixture origin fits its owners"),
     )
 }
 
@@ -281,7 +302,7 @@ fn retained_reader_checks_every_envelope_identity_and_both_complete_occurrences(
                 .frame_operation
                 .as_mut()
                 .unwrap()
-                .operation = Identifier::new("withdraw").unwrap()
+                .operation = fixture_identifier("withdraw")
         }),
         (Member::Clause, |pair| {
             pair.packet.clause_node =
@@ -345,6 +366,7 @@ fn retained_reader_checks_every_envelope_identity_and_both_complete_occurrences(
 
 fn metadata_pair() -> FrameReplay {
     let mut pair = pair(false);
+    let (bounds, storage) = fixture_owners();
     pair.wire.profile_selections = vec![
         ProfileSelection::new("filament.profile.v1".to_owned(), "second".to_owned()),
         ProfileSelection::new("filament.profile.v1".to_owned(), "first".to_owned()),
@@ -365,6 +387,8 @@ fn metadata_pair() -> FrameReplay {
                     FiniteBound::integer_range(
                         Integer::from(0_i64),
                         Integer::from(7_i64 + index as i64),
+                        &bounds,
+                        &storage,
                     )
                     .unwrap(),
                 )
@@ -372,7 +396,17 @@ fn metadata_pair() -> FrameReplay {
             )
         })
         .collect();
-    pair.packet.declared_domains = Some(pair.wire.declared_domains.clone());
+    pair.packet.declared_domains = Some(
+        pair.wire
+            .declared_domains
+            .iter()
+            .map(|domain| {
+                domain
+                    .checked_copy(&bounds, &storage)
+                    .expect("declared domain copies under fixture owners")
+            })
+            .collect(),
+    );
     let assignments = vec![
         CanonicalAssignment {
             parameter: payload.anchor.clone(),
@@ -383,8 +417,17 @@ fn metadata_pair() -> FrameReplay {
             value: WitnessValue::Boolean(false),
         },
     ];
-    pair.wire.source = ReplaySource::Input(assignments.clone());
-    pair.packet.source = Some(EnvelopeSource::Input(assignments));
+    pair.packet.source = Some(EnvelopeSource::Input(
+        assignments
+            .iter()
+            .map(|assignment| {
+                assignment
+                    .checked_copy(&bounds, &storage)
+                    .expect("assignment copies under fixture owners")
+            })
+            .collect(),
+    ));
+    pair.wire.source = Arc::new(ReplaySource::Input(assignments));
     pair
 }
 
@@ -529,51 +572,6 @@ fn retained_reader_uses_original_native_document_identity_refusals_and_lazy_mode
 }
 
 #[test]
-#[trace("FR-024-AC-81", "FR-024-AC-83", "TC-035")]
-fn retained_reader_checks_raw_budget_collision_before_replacement_and_denies_equal_overgrant() {
-    let caller = CallerLimits::default();
-    let granted = caller.accounting.0.work_units;
-    let over = granted.checked_add(1).expect("finite caller work grant");
-    let mut collision = pair(false);
-    collision.wire.accounting_limits = caller.accounting.0;
-    collision.packet.run_limits = Some(caller.accounting.0);
-    collision.packet.run_limits.as_mut().unwrap().work_units -= 1;
-    collision
-        .wire
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), over);
-    assert!(matches!(
-        read(collision, &caller),
-        Err(Error::Collision(Member::Accounting))
-    ));
-    for replacement in [false, true] {
-        let mut pair = pair(false);
-        pair.wire.accounting_limits = caller.accounting.0;
-        pair.packet.run_limits = Some(caller.accounting.0);
-        if replacement {
-            pair.wire
-                .stage_limits
-                .insert("accounting.work_units".to_owned(), over);
-        } else {
-            pair.wire.accounting_limits.work_units = over;
-            pair.packet.run_limits.as_mut().unwrap().work_units = over;
-        }
-        assert!(
-            matches!(read(pair, &caller), Err(Error::Budget { setting, requested, granted: actual })
-            if setting == "accounting.work_units" && requested == over && actual == granted)
-        );
-    }
-    let mut exact = pair(false);
-    exact.wire.accounting_limits = caller.accounting.0;
-    exact.packet.run_limits = Some(caller.accounting.0);
-    exact
-        .wire
-        .stage_limits
-        .insert("accounting.work_units".to_owned(), granted);
-    assert_violation(&read(exact, &caller).unwrap(), false);
-}
-
-#[test]
 #[trace("FR-024-AC-82", "TC-035")]
 fn retained_reader_keeps_original_missing_state_and_malformed_model_failures() {
     let mut missing = pair(false);
@@ -672,7 +670,7 @@ fn original_reader_boundary_pair() -> (FrameReplay, u64) {
     let mut original = pair(false);
     let limit = original.wire.stage_limits["s1.input_bytes"];
     let measured = original_request_bytes(&original);
-    let ReplaySource::Witness(witness) = &original.wire.source else {
+    let ReplaySource::Witness(witness) = original.wire.source.as_ref() else {
         panic!("the original pair retains Witness source")
     };
     // The native Witness reader discards empty semicolon-delimited binding entries.
@@ -686,7 +684,7 @@ fn original_reader_boundary_pair() -> (FrameReplay, u64) {
     assert_eq!(padded.harness_symbol(), witness.harness_symbol());
     assert_eq!(padded.check_text(), witness.check_text());
     assert_eq!(padded.concrete_values(), witness.concrete_values());
-    original.wire.source = ReplaySource::Witness(padded.clone());
+    original.wire.source = Arc::new(ReplaySource::Witness(padded.clone()));
     original.packet.source = Some(EnvelopeSource::Witness(padded));
     assert_eq!(original_request_bytes(&original), limit);
     (original, limit)

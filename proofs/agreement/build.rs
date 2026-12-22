@@ -53,7 +53,7 @@ fn composite_equality_step_obligation(expression: &str) -> String {
         let prefix_eq: bool = kani::any();
         let field_eq: bool = kani::any();
         truth(
-            evaluate_boolean(BooleanConnective::And(prefix_eq, field_eq), &mut composite_meter()),
+            evaluate_boolean(BooleanConnective::And(prefix_eq, field_eq), &value_bounds()),
             {expression},
             false,
         );
@@ -70,7 +70,7 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
             kani::assume(x.checked_mul(y).is_some());
             let (lo,hi,domain) = bounds();
             let (a,b) = (i128::from(x),i128::from(y));
-            let exact = evaluate_native_integer_multiply_i64(NativeInteger::new(a),NativeInteger::new(b),Some(domain),&mut meter()).unwrap();
+            let exact = evaluate_native_integer_multiply_i64(NativeInteger::new(a),NativeInteger::new(b),Some(domain),&value_bounds(),&storage()).unwrap();
             check(exact,{expr},lo,hi);"#
         ),
         ("integer.add", Domain::Add)
@@ -100,7 +100,7 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
                 let right = NativeIntegerInterval::new(b,b).unwrap();
                 let plan = NativeIntegerPlan::new(NativeIntegerOperation::{kind} {{{intervals}}},Some(domain)).unwrap();
                 let op = plan.admit(NativeIntegerOperands::{operands}).unwrap();
-                let exact = evaluate_native_integer_non_division(op.into_non_division().unwrap(), &mut meter());
+                let exact = evaluate_native_integer_non_division(op.into_non_division().unwrap(), &value_bounds(), &storage());
                 check(exact,{expr},lo,hi);"#
             )
         }
@@ -135,7 +135,7 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
         (_, Domain::I128) => {
             let exact = match op {
                 "integer.eq" | "integer.ne" => {
-                    "evaluate_native_integer_equality(left,right,&mut meter())".to_owned()
+                    "evaluate_native_integer_equality(left,right,&value_bounds())".to_owned()
                 }
                 _ => {
                     let kind = match op {
@@ -146,7 +146,7 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
                         _ => panic!("no comparison reference for {op}"),
                     };
                     format!(
-                        "evaluate_native_integer_ordering(OrderingOperator::{kind},left,right,&mut meter())"
+                        "evaluate_native_integer_ordering(OrderingOperator::{kind},left,right,&value_bounds())"
                     )
                 }
             };
@@ -162,7 +162,7 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
         (_, Domain::Bool) => {
             let exact = match op {
                 "boolean.eq" | "boolean.ne" => {
-                    "evaluate_native_boolean_equality(a,b,&mut meter())".to_owned()
+                    "evaluate_native_boolean_equality(a,b,&value_bounds())".to_owned()
                 }
                 _ => {
                     let kind = match op {
@@ -172,7 +172,7 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
                         "boolean.not" => "Not(a)",
                         _ => panic!("no Boolean reference for {op}"),
                     };
-                    format!("evaluate_boolean(BooleanConnective::{kind},&mut meter())")
+                    format!("evaluate_boolean(BooleanConnective::{kind},&value_bounds())")
                 }
             };
             let invert = op == "boolean.ne";

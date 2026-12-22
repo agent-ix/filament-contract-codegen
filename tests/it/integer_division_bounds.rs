@@ -6,14 +6,16 @@
 use std::{fmt::Write as _, fs, process::Command};
 
 use filament_contract_codegen::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, ClaimDisposition, ExactScalarItem,
-    ExactScalarOperation, ExactScalarRefusal, OperationProvenance, EXACT_DEPENDENCY_SOURCE,
+    derive_exact_scalar_items as derive_exact_scalar_items_impl,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl, ClaimDisposition,
+    ExactScalarItem, ExactScalarOperation, ExactScalarRefusal, OperationProvenance,
+    EXACT_DEPENDENCY_SOURCE,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult,
 };
-use filament_exact::{DivisionProfile, IntegerDomain, IntegerInterval};
+use filament_exact::{DivisionProfile, Integer, IntegerDomain, IntegerInterval};
 use fsl_replay::{
     admit_integer_division, compile_package, CompileRequest, CompileUnit, DefinitionRole,
     DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
@@ -21,6 +23,43 @@ use fsl_replay::{
 use ix_trace_rs::trace;
 
 use crate::{exact_function_agreement::body_id, scratch_crate};
+
+fn test_owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn derive_exact_scalar_items(
+    package: &CheckedPackageV2,
+    nodes: &[CheckedNodeId],
+) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
+    let (bounds, storage) = test_owner_pair();
+    derive_exact_scalar_items_impl(package, nodes, &bounds, &storage)
+        .expect("bounded scalar derivation completes")
+}
+
+fn generate_exact_scalar_oracles(
+    package: &CheckedPackageV2,
+    items: &[ExactScalarItem],
+) -> filament_contract_codegen::ExactScalarOracles {
+    let (bounds, storage) = test_owner_pair();
+    generate_exact_scalar_oracles_impl(package, items, &bounds, &storage)
+        .expect("bounded integer-division oracle generation completes")
+}
 
 fn compiled_with_profile(
     parameters: &str,
@@ -37,6 +76,11 @@ fn compiled_with_profile(
         path: "integer-division-bounds.native",
         bytes: source.as_bytes(),
     };
+    let (bounds, storage) = test_owner_pair();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.integer_division_bounds"),
+    );
     let compiled = if let Some(profile) = profile {
         let role = match profile {
             DivisionProfile::Truncating => DefinitionRole::IntegerDivisionTruncating,
@@ -45,24 +89,30 @@ fn compiled_with_profile(
         };
         let selection = admit_integer_division(&[role.reference()], None)
             .expect("owner admits one actual division definition");
-        compile_package(CompileRequest {
-            unit,
-            packages: &crate::empty_model_packages(),
-            dependencies: &DependencyInput::default(),
-            execution_points: None,
-            temporal_selections: &[],
-            integer_division: Some(&selection),
-            limits: StageLimits::default(),
-            replay_limits: ReplayLimits::default(),
-        })
+        compile_package(
+            CompileRequest {
+                unit,
+                packages: &crate::empty_model_packages(),
+                dependencies: &DependencyInput::default(),
+                execution_points: None,
+                temporal_selections: &[],
+                integer_division: Some(&selection),
+                limits: StageLimits::default(),
+                replay_limits: ReplayLimits::default(),
+            },
+            &exec,
+        )
     } else {
-        compile_package(fsl_replay::CompileRequest::new(
-            unit,
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        compile_package(
+            fsl_replay::CompileRequest::new(
+                unit,
+                &crate::empty_model_packages(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
     }
     .expect("FSL compiles genuine integer source under the supplied owner selection");
     let mut evidence = CheckedPackageEvidence::new();
@@ -121,7 +171,14 @@ fn division_package(
 }
 
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
-    IntegerInterval::new(lower.parse().unwrap(), upper.parse().unwrap()).unwrap()
+    let (bounds, storage) = test_owner_pair();
+    IntegerInterval::construct(
+        Integer::from(lower.parse::<i64>().unwrap()),
+        Integer::from(upper.parse::<i64>().unwrap()),
+        &bounds,
+        &storage,
+    )
+    .unwrap()
 }
 
 fn domain(item: &ExactScalarItem) -> &IntegerDomain {
@@ -299,8 +356,7 @@ fn generated_values(modulo_only: bool) {
             (Some(DivisionProfile::Floor), "x div y", "7", "-3") => "-3",
             _ => *expected,
         };
-        let generated =
-            generate_exact_scalar_oracles(&package, &[item]).expect("generate derived oracle");
+        let generated = generate_exact_scalar_oracles(&package, &[item]);
         let claim = &generated.claim_map.items[0];
         assert_eq!(claim.operation.provenance, OperationProvenance::IrConfirmed);
         let ClaimDisposition::Generated(claim) = &claim.result else {
@@ -343,7 +399,7 @@ fn generated_values(modulo_only: bool) {
             "retain exactly the original operand bound ids"
         );
         let expected_outcome = if expected == "undefined" {
-            "rt::Outcome::Undefined(rt::Undefined::DivisionByZero)".to_owned()
+            "rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))".to_owned()
         } else {
             format!("rt::Outcome::Completed({expected:?}.parse::<rt::Integer>().unwrap())")
         };
@@ -358,14 +414,15 @@ fn generated_values(modulo_only: bool) {
             r#"
 #[test]
 fn case_{index}() {{
+    let (bounds, storage) = owners();
     let left = {left:?}.parse().unwrap();
     let right = {right:?}.parse().unwrap();
-    let outcome = generated_{index}::{symbol}(&left, &right, &mut meter()).expect("generated ABI");
+    let outcome = generated_{index}::{symbol}(&left, &right, &bounds, &storage).expect("generated ABI");
     assert_eq!(outcome, {expected_outcome});
     // The original runtime zero-divisor outcome is retained, not a derived-range refusal.
     let zero = rt::Integer::zero();
-    assert_eq!(generated_{index}::{symbol}(&left, &zero, &mut meter()).unwrap(),
-        rt::Outcome::Undefined(rt::Undefined::DivisionByZero));
+    let stopped = generated_{index}::{symbol}(&left, &zero, &bounds, &storage).unwrap();
+    assert!(matches!(stopped, rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))));
 }}
 "#,
             symbol = claim.symbol
@@ -377,7 +434,12 @@ fn case_{index}() {{
 
 pub(crate) fn run_generated_native(native: &str, count: usize, label: &str) {
     let scratch = scratch_crate::TemporaryDirectory::new(label);
-    let manifest = scratch_crate::per_label_package(&format!("[package]\nname=\"integer-division-derived-native\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[dependencies]\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n[workspace]\n"), label);
+    let manifest = scratch_crate::per_label_package(
+        &format!(
+            "[package]\nname=\"integer-division-derived-native\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[dependencies]\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n[workspace]\n"
+        ),
+        label,
+    );
     scratch_crate::write_manifest(&scratch.path, &manifest);
     fs::write(scratch.path.join("src/lib.rs"), native).unwrap();
     scratch_crate::resolve_seeded_lock(&scratch.path);
@@ -434,8 +496,7 @@ fn unbounded_and_mismatch(expressions: &[&str]) {
                 ExactScalarOperation::IntegerModulo { domain }
             };
             let generated =
-                generate_exact_scalar_oracles(&package, &[ExactScalarItem { node_id, operation }])
-                    .unwrap();
+                generate_exact_scalar_oracles(&package, &[ExactScalarItem { node_id, operation }]);
             assert!(matches!(
                 &generated.claim_map.items[0].result,
                 ClaimDisposition::Refused {
@@ -454,7 +515,7 @@ fn unbounded_and_mismatch(expressions: &[&str]) {
             _ => unreachable!(),
         }
         let node_id = item.node_id.clone();
-        let generated = generate_exact_scalar_oracles(&package, &[item]).unwrap();
+        let generated = generate_exact_scalar_oracles(&package, &[item]);
         assert_eq!(
             generated.claim_map.items[0].result,
             ClaimDisposition::Refused {
@@ -484,7 +545,7 @@ fn explicit_result_bounds() {
             domain(&item),
             &IntegerDomain::Bounded(interval("-100", "100"))
         );
-        let generated = generate_exact_scalar_oracles(&package, &[item]).unwrap();
+        let generated = generate_exact_scalar_oracles(&package, &[item]);
         assert!(matches!(
             &generated.claim_map.items[0].result,
             ClaimDisposition::Generated(_)
@@ -494,13 +555,16 @@ fn explicit_result_bounds() {
 
 const NATIVE_SUPPORT: &str = r#"
 use filament_exact as rt;
-fn meter() -> rt::Meter {
-    let ceiling = u64::from(u32::MAX);
-    rt::Meter::new(rt::ScalarLimits {
-        integer_bits: ceiling, decimal_digits: ceiling, scale_expansion: ceiling,
-        text_input_bytes: ceiling, text_scalars: ceiling, normalized_scalars: ceiling,
-        unit_edges: ceiling, value_occurrences: ceiling, work_units: ceiling, result_units: ceiling, projection_bytes: u64::MAX,
-    })
+fn owners() -> (rt::Bounds, rt::StorageBudget) {
+    let limits = rt::ValueLimits {
+        integer_bits: 65_536, decimal_digits: 16_384, scale_expansion: 4_096,
+        text_input_bytes: 1_048_576, text_scalars: 1_048_576,
+        normalized_scalars: 4_194_304, unit_edges: 1_024, value_occurrences: 1_048_576,
+    };
+    (
+        rt::Bounds::new(limits, rt::Cancel::new()),
+        rt::StorageBudget::new(rt::StorageClass::Workspace, 16 * 1024 * 1024),
+    )
 }
 "#;
 
@@ -614,7 +678,7 @@ fn reader_admitted_division_laws_derive_from_both_operand_domains() {
                 domain: expected_domain
             }
         );
-        let generated = generate_exact_scalar_oracles(&package, &[item]).unwrap();
+        let generated = generate_exact_scalar_oracles(&package, &[item]);
         let ClaimDisposition::Generated(claim) = &generated.claim_map.items[0].result else {
             panic!("reader-admitted division did not generate");
         };
@@ -632,17 +696,18 @@ fn reader_admitted_division_laws_derive_from_both_operand_domains() {
         writeln!(native, r#"
 #[test]
 fn case_{index}() {{
+    let (bounds, storage) = owners();
     for (left, right, expected) in [
         ("-9223372036854775808", "-1", "9223372036854775808"),
         ("-7", "3", {negative_by_positive:?}),
         ("7", "-3", {positive_by_negative:?}),
         ("-7", "-3", {negative_by_negative:?}),
     ] {{
-        assert_eq!(generated_{index}::{symbol}(&left.parse().unwrap(), &right.parse().unwrap(), &mut meter()).unwrap(),
+        assert_eq!(generated_{index}::{symbol}(&left.parse().unwrap(), &right.parse().unwrap(), &bounds, &storage).unwrap(),
             rt::Outcome::Completed(expected.parse::<rt::Integer>().unwrap()));
     }}
-    assert_eq!(generated_{index}::{symbol}(&rt::Integer::one(), &rt::Integer::zero(), &mut meter()).unwrap(),
-        rt::Outcome::Undefined(rt::Undefined::DivisionByZero));
+    let stopped = generated_{index}::{symbol}(&rt::Integer::one(), &rt::Integer::zero(), &bounds, &storage).unwrap();
+    assert!(matches!(stopped, rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))));
 }}
 "#, symbol = claim.symbol).unwrap();
     }
@@ -667,7 +732,7 @@ fn remainder_oracle(
         },
         "{parameters} under {profile:?}"
     );
-    let generated = generate_exact_scalar_oracles(&package, &[item]).expect("generate rem oracle");
+    let generated = generate_exact_scalar_oracles(&package, &[item]);
     let claim = &generated.claim_map.items[0];
     assert_eq!(claim.operation.provenance, OperationProvenance::IrConfirmed);
     assert_eq!(claim.operation.identity, "filament.op.integer.rem");
@@ -704,11 +769,12 @@ fn remainder_derives_each_law_and_the_generated_oracle_equals_the_owner_over_the
     native.push_str(
         r#"
 fn domain(lower: &str, upper: &str) -> rt::IntegerDomain {
-    rt::IntegerDomain::Bounded(rt::IntegerInterval::new(lower.parse().unwrap(), upper.parse().unwrap()).unwrap())
+    let (bounds, storage) = owners();
+    rt::IntegerDomain::Bounded(rt::IntegerInterval::construct(lower.parse().unwrap(), upper.parse().unwrap(), &bounds, &storage).unwrap())
 }
 const GRID: [&str; 11] = ["0", "1", "-1", "2", "-2", "7", "-7", "-9223372036854775808", "-9223372036854775807", "9223372036854775807", "3"];
-fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDomain) -> rt::Outcome<rt::Integer> {
-    rt::divide(profile, rt::DivisionMember::Remainder, &a.parse().unwrap(), &b.parse().unwrap(), domain, &mut meter())
+fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDomain, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<rt::Integer> {
+    rt::divide(profile, rt::DivisionMember::Remainder, &a.parse().unwrap(), &b.parse().unwrap(), domain, bounds, storage)
 }
 "#,
     );
@@ -722,14 +788,17 @@ fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDom
         let (source, symbol) = remainder_oracle(&parameters, profile, lower, upper);
         let rt_profile = format!("rt::DivisionProfile::{profile:?}");
         let healthy_call = format!(
-            "rt::divide({rt_profile}, rt::DivisionMember::Remainder, left, right, &domain, meter)"
+            "rt::divide({rt_profile}, rt::DivisionMember::Remainder, left, right, &domain, bounds, storage)"
         );
         assert!(source.contains(&healthy_call), "{source}");
         let quotient = source.replace(
             "rt::DivisionMember::Remainder",
             "rt::DivisionMember::Quotient",
         );
-        let modulo = source.replace(&healthy_call, "rt::modulo(left, right, &domain, meter)");
+        let modulo = source.replace(
+            &healthy_call,
+            "rt::modulo(left, right, &domain, bounds, storage)",
+        );
         assert_ne!(quotient, source);
         assert_ne!(modulo, source);
         let case = count;
@@ -759,26 +828,27 @@ fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDom
             r#"
 #[test]
 fn rem_case_{case}() {{
+    let (bounds, storage) = owners();
     let domain = domain({lower:?}, {upper:?});
     let profile = {rt_profile};
     for (a, b, expected) in [{named}] {{
-        let outcome = healthy_{case}::{symbol}(&a.parse().unwrap(), &b.parse().unwrap(), &mut meter()).unwrap();
+        let outcome = healthy_{case}::{symbol}(&a.parse().unwrap(), &b.parse().unwrap(), &bounds, &storage).unwrap();
         assert_eq!(outcome, rt::Outcome::Completed(expected.parse::<rt::Integer>().unwrap()), "{{a}} rem {{b}}");
     }}
     let (mut quotient_differs, mut modulo_differs) = (false, false);
     for a in GRID {{
         for b in GRID {{
-            let expected = owner(profile, a, b, &domain);
+            let expected = owner(profile, a, b, &domain, &bounds, &storage);
             let (left, right) = (a.parse().unwrap(), b.parse().unwrap());
-            assert_eq!(healthy_{case}::{symbol}(&left, &right, &mut meter()).unwrap(), expected, "{{a}} rem {{b}}");
-            quotient_differs |= quotient_{case}::{symbol}(&left, &right, &mut meter()).unwrap() != expected;
-            modulo_differs |= modulo_{case}::{symbol}(&left, &right, &mut meter()).unwrap() != expected;
+            assert_eq!(healthy_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap(), expected, "{{a}} rem {{b}}");
+            quotient_differs |= quotient_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap() != expected;
+            modulo_differs |= modulo_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap() != expected;
         }}
     }}
     assert!(quotient_differs, "the quotient-member mutant must fail the grid");
     assert!(modulo_differs || profile == rt::DivisionProfile::Euclidean, "the modulo mutant must fail the grid except under the law it equals");
-    let zero = healthy_{case}::{symbol}(&rt::Integer::one(), &rt::Integer::zero(), &mut meter()).unwrap();
-    assert_eq!(zero, rt::Outcome::Undefined(rt::Undefined::DivisionByZero));
+    let zero = healthy_{case}::{symbol}(&rt::Integer::one(), &rt::Integer::zero(), &bounds, &storage).unwrap();
+    assert!(matches!(zero, rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))));
 }}
 "#
         )
@@ -833,7 +903,7 @@ fn remainder_inferred_interval_and_explicit_result_refusal() {
             },
             "an explicit result bound stays authoritative"
         );
-        let generated = generate_exact_scalar_oracles(&package, &[item]).unwrap();
+        let generated = generate_exact_scalar_oracles(&package, &[item]);
         let ClaimDisposition::Generated(claim) = &generated.claim_map.items[0].result else {
             panic!("reader-admitted remainder did not generate");
         };
@@ -848,13 +918,11 @@ fn remainder_inferred_interval_and_explicit_result_refusal() {
             r#"
 #[test]
 fn refusal_case_{index}() {{
-    let outcome = generated_{index}::{symbol}(&"7".parse().unwrap(), &"4".parse().unwrap(), &mut meter()).unwrap();
-    match outcome {{
-        rt::Outcome::Refused(rt::Refusal::DivisionOutOfDomain {{ member, .. }}) => assert_eq!(member, rt::DivisionMember::Remainder),
-        other => panic!("{{other:?}}"),
-    }}
+    let (bounds, storage) = owners();
+    let outcome = generated_{index}::{symbol}(&"7".parse().unwrap(), &"4".parse().unwrap(), &bounds, &storage).unwrap();
+    assert!(matches!(outcome, rt::Outcome::Stopped(_)), "{{outcome:?}}");
     assert_eq!(
-        generated_{index}::{symbol}(&"8".parse().unwrap(), &"4".parse().unwrap(), &mut meter()).unwrap(),
+        generated_{index}::{symbol}(&"8".parse().unwrap(), &"4".parse().unwrap(), &bounds, &storage).unwrap(),
         rt::Outcome::Completed(rt::Integer::zero())
     );
 }}

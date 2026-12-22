@@ -8,20 +8,22 @@
 //! its application to the population of the edge type (QSL-1904); a package without the link
 //! refuses typed, and the field-edge tests below assert whichever side the FSL under test is on.
 
-use crate::scratch_crate::{runtime_dependency, write_manifest, TemporaryDirectory};
+use crate::scratch_crate::{TemporaryDirectory, runtime_dependency, write_manifest};
 use filament_contract_codegen::{
-    execute_kani_obligation, negotiate_kani_obligations, GraphAccessorRefusal,
-    GraphUnsupportedReason, KaniExecutableHarness, KaniExecutionEvidence, KaniExecutionRequest,
-    KaniGraphObligationHarness, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
-    KaniRunOutcome, ObligationDisposition, ObligationItem, ProofCeilings, UnsupportedObligation,
+    GraphAccessorRefusal, GraphUnsupportedReason, KaniExecutableHarness, KaniExecutionEvidence,
+    KaniExecutionRequest, KaniGraphObligationHarness, KaniInstallation, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, ObligationDisposition, ObligationItem, ProofCeilings,
+    UnsupportedObligation, execute_kani_obligation, negotiate_kani_obligations,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
 };
-use fsl_replay::{call_site, ClauseName, DependencyInput, Identifier, SourceIdentity};
+use fsl_replay::{
+    CallSiteInputs, ClauseName, DependencyInput, Identifier, SourceIdentity, call_site,
+};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
 
 /// One FSL-emitted and IR-admitted graph package.
@@ -117,14 +119,35 @@ fn try_authored_clause(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"ir268.test/domain\";\n{bound}predicate inspect using v (input: M::Node): Boolean {{ true }}\n{}\n",
         declarations.join("\n")
     );
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let packages = fsl_model_intake::package_input([bytes.as_slice()], &bounds, &storage)
+        .map_err(|error| format!("model package input: {error:?}"))?;
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.symbolic_graph"),
+    );
+    let clause_name = ClauseName(
+        Identifier::construct(clause_name.to_owned(), &bounds, &storage)
+            .map_err(|error| format!("bounded clause name: {error:?}"))?,
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", "graph.native"),
         fsl_replay::CallSiteUnit::new("graph".to_owned(), "graph.native", source.as_bytes()),
-        &crate::model_packages([bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new(clause_name).unwrap()),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &clause_name,
+        &exec,
     )
     .map_err(|error| format!("{error:?}"))?;
     let mut evidence = CheckedPackageEvidence::new();
@@ -318,10 +341,12 @@ fn the_population_maximum_is_the_authored_bound_including_zero_and_one() {
         let authored = authored("invariant", "not reaches(self, self, kids)", Some(maximum));
         let harness = emitted(&authored.package, &[0]);
         assert_eq!(harness.identity.maximum_population, maximum);
-        assert!(harness
-            .rust
-            .contents
-            .contains(&format!("object_count <= {maximum}_i64")));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains(&format!("object_count <= {maximum}_i64"))
+        );
     }
 }
 
@@ -698,10 +723,12 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
     ));
     // A claim over `self` for both operands forces start and target equal.
     let same = fixture("not reaches(self, self, kids)");
-    assert!(emitted(&same.package, &[0])
-        .rust
-        .contents
-        .contains("start == target"));
+    assert!(
+        emitted(&same.package, &[0])
+            .rust
+            .contents
+            .contains("start == target")
+    );
 }
 
 /// Graph location errors remain prior to the imported-operation refusal.
@@ -922,9 +949,11 @@ fn graph_run_evidence_preserves_every_ordered_identity_option() {
     let options = &harness.identity.options;
     assert_eq!(&received[1..=options.len()], options.as_slice());
     assert!(options.windows(2).any(|pair| pair == ["--unwind", "8"]));
-    assert!(options
-        .windows(2)
-        .any(|pair| pair == ["--solver", "cadical"]));
+    assert!(
+        options
+            .windows(2)
+            .any(|pair| pair == ["--solver", "cadical"])
+    );
     assert!(!harness.identity.witness_options.is_empty());
     assert_eq!(evidence.unwind, harness.identity.unwind);
     assert_eq!(evidence.solver, harness.identity.solver);
@@ -1204,7 +1233,10 @@ fn verified(label: &str, condition: &str, maximum: u64, path: &[usize]) {
     let evidence = run_graph_kani(&installation, &harness, label);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{label}");
     assert_eq!(evidence.exit_code, Some(0));
-    assert_eq!(evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+    assert_eq!(
+        evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+    );
 }
 
 /// Smoke run over a unique `{0,3}` end: the claim is a tautology, so `Verified` shows only that

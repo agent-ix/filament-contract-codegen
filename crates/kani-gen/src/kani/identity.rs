@@ -1344,7 +1344,7 @@ impl KaniCollectionObligationHarness {
 /// Why the original scalar renderer limits cannot be read from a retained harness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarOriginalLimitsError {
-    /// This harness was not produced with a retained scalar meter context.
+    /// This harness was not produced with a retained scalar bounds context.
     Unavailable,
     /// The retained identity, source or record differs from the generator-origin seal.
     GeneratedArtifactChanged,
@@ -1378,7 +1378,7 @@ pub struct KaniScalarObligationHarness {
     generated_rust: Artifact,
     generated_record: Artifact,
     generated_artifacts: Option<Vec<Artifact>>,
-    original_scalar_limits: Option<filament_exact::ScalarLimits>,
+    original_scalar_limits: Option<filament_exact::ValueLimits>,
     original_scalar_package: Option<std::sync::Arc<filament_contract_model::CheckedPackageV2>>,
     scalar_replay_body: Result<
         crate::core::scalar_authority::ScalarReplayBody,
@@ -1437,12 +1437,12 @@ impl KaniScalarObligationHarness {
         }
     }
 
-    /// Seal the actual meter limits supplied by the scalar renderer beside its generated source.
+    /// Seal the actual value limits supplied by the scalar renderer beside its generated source.
     pub fn generated_with_scalar_limits(
         identity: ScalarObligationIdentity,
         rust: Artifact,
         record: Artifact,
-        limits: filament_exact::ScalarLimits,
+        limits: filament_exact::ValueLimits,
     ) -> Self {
         let mut harness = Self::generated(identity, rust, record);
         harness.original_scalar_limits = Some(limits);
@@ -1509,7 +1509,7 @@ impl KaniScalarObligationHarness {
         self.scalar_replay_body = body;
     }
 
-    /// The original accounting limits supplied to the meter in this generated scalar source.
+    /// The original accounting limits supplied to the bounds in this generated scalar source.
     ///
     /// These limits come from generation, independently of any later native or replay budget.
     /// The private generator seal retains them beside the exact source and identity that the
@@ -1519,10 +1519,10 @@ impl KaniScalarObligationHarness {
     /// # Errors
     /// Returns [`ScalarOriginalLimitsError::GeneratedArtifactChanged`] if any public retained
     /// field changed, or [`ScalarOriginalLimitsError::Unavailable`] for a harness without a
-    /// retained scalar meter context.
+    /// retained scalar bounds context.
     pub fn original_scalar_limits(
         &self,
-    ) -> Result<filament_exact::ScalarLimits, ScalarOriginalLimitsError> {
+    ) -> Result<filament_exact::ValueLimits, ScalarOriginalLimitsError> {
         if !self.has_valid_provenance() {
             return Err(ScalarOriginalLimitsError::GeneratedArtifactChanged);
         }
@@ -1682,7 +1682,7 @@ pub struct StateFrameScope {
 }
 
 /// Everything a generated harness proves, persisted with it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateFrameIdentity {
     /// Request resource ceilings the backend must run under.
@@ -1747,55 +1747,6 @@ pub enum StateUnrangedReason {
     TypeNotRange,
 }
 
-/// A persisted state-frame record is not a state-frame identity: it is no JSON object of the
-/// record's shape, or it lacks a member the identity requires, `state_fields` among them.
-#[derive(Debug)]
-pub enum StateFrameRecordError {
-    /// The record is not a JSON object of the record's shape, or lacks a member.
-    Json(serde_json::Error),
-    /// A state field is listed twice: the draw order would type two playback positions as one.
-    RepeatedField {
-        /// The repeated field.
-        field: String,
-    },
-}
-
-impl std::fmt::Display for StateFrameRecordError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Json(cause) => write!(
-                formatter,
-                "the record is not a state-frame identity: {cause}"
-            ),
-            Self::RepeatedField { field } => {
-                write!(
-                    formatter,
-                    "the record lists the state field `{field}` twice"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for StateFrameRecordError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Json(cause) => Some(cause),
-            Self::RepeatedField { .. } => None,
-        }
-    }
-}
-
-/// The persisted `kani-obligations/<module>.json` record of a state-frame harness: its identity
-/// and the path of the source it was generated beside.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StateFrameRecord {
-    identity: StateFrameIdentity,
-    #[serde(rename = "rustPath")]
-    _rust_path: String,
-}
-
 impl StateFrameIdentity {
     /// The `module::harness` path of this harness.
     #[must_use]
@@ -1804,41 +1755,6 @@ impl StateFrameIdentity {
             module: self.module_symbol.clone(),
             harness: self.harness_symbol.clone(),
         }
-    }
-
-    /// The identity a persisted state-frame record holds.
-    ///
-    /// # Errors
-    ///
-    /// [`StateFrameRecordError`] when `record` is not a state-frame record: a record written
-    /// before the identity carried `state_fields` has no draw order to decode a playback by and
-    /// is refused, not read with a guessed one, and so is a record that lists a state field
-    /// twice.
-    pub fn from_record(record: &str) -> Result<Self, StateFrameRecordError> {
-        let identity = serde_json::from_str::<StateFrameRecord>(record)
-            .map(|record| record.identity)
-            .map_err(StateFrameRecordError::Json)?;
-        let mut seen = std::collections::BTreeSet::new();
-        if let Some(field) = identity
-            .state_fields
-            .iter()
-            .find(|field| !seen.insert(field.as_str()))
-        {
-            return Err(StateFrameRecordError::RepeatedField {
-                field: field.clone(),
-            });
-        }
-        seen.clear();
-        if let Some(field) = identity
-            .unranged
-            .iter()
-            .find(|field| !seen.insert(field.field.as_str()))
-        {
-            return Err(StateFrameRecordError::RepeatedField {
-                field: field.field.clone(),
-            });
-        }
-        Ok(identity)
     }
 }
 

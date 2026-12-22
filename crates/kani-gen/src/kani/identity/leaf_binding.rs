@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use ix_trace_rs::implements;
 
-use filament_exact::Integer;
+use filament_exact::{Bounds, Integer, Stop, StorageBudget};
 use fsl_replay_base::witness::{WitnessField, WitnessSlot, WitnessValue};
 
 use serde::Serialize;
@@ -560,16 +560,21 @@ pub fn check_leaf_bindings(identity: &ShadowIdentity) -> Result<(), LeafBindingR
 
 /// Why the operands of an identity cannot be rebuilt from decoded leaves.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RebuildFailure {
-    /// Stable machine-readable cause code.
-    pub code: &'static str,
-    /// What the failure concerns.
-    pub context: String,
+pub enum RebuildFailure {
+    /// Stable refusal to rebuild the operand shape.
+    Refused {
+        /// Machine-readable cause code.
+        code: &'static str,
+        /// What the failure concerns.
+        context: String,
+    },
+    /// Caller-owned cancellation, deadline, value or storage stop.
+    Stopped(Stop),
 }
 
 impl From<LeafBindingRefusal> for RebuildFailure {
     fn from(refusal: LeafBindingRefusal) -> Self {
-        Self {
+        Self::Refused {
             code: refusal.code(),
             context: format!("{refusal:?}"),
         }
@@ -579,12 +584,14 @@ impl From<LeafBindingRefusal> for RebuildFailure {
 struct Builder<'a> {
     composite: &'a CompositeIdentity,
     values: &'a [Option<i64>],
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
     cursor: usize,
 }
 
 impl Builder<'_> {
     fn fail(&self, code: &'static str, context: &str) -> RebuildFailure {
-        RebuildFailure {
+        RebuildFailure::Refused {
             code,
             context: context.to_owned(),
         }
@@ -624,8 +631,17 @@ impl Builder<'_> {
                     .iter()
                     .find(|declaration| &declaration.key == key)
                     .ok_or_else(|| self.fail("cg_composite_declaration_unknown", key))?;
-                let node = fsl_package::wire_id::structural_key(&declaration.node_id)
-                    .map_err(|_| self.fail("cg_composite_declaration_key", key))?;
+                let node = fsl_package::wire_id::structural_key(
+                    &declaration.node_id,
+                    self.bounds,
+                    self.storage,
+                )
+                .map_err(|error| match error {
+                    fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                        RebuildFailure::Stopped(stop)
+                    }
+                    _ => self.fail("cg_composite_declaration_key", key),
+                })?;
                 let mut slots = Vec::new();
                 let mut live = true;
                 for member in &declaration.members {
@@ -704,6 +720,8 @@ fn pinned_values(
 pub fn rebuild_operands(
     identity: &ShadowIdentity,
     drawn: &[(String, Vec<Option<i64>>)],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<[WitnessValue; 2], RebuildFailure> {
     check_leaf_bindings(identity)?;
     let composite = identity
@@ -711,7 +729,7 @@ pub fn rebuild_operands(
         .as_ref()
         .ok_or(LeafBindingRefusal::NotComposite)?;
     let expected = expected_leaves(composite)?;
-    let missing = |context: &str| RebuildFailure {
+    let missing = |context: &str| RebuildFailure::Refused {
         code: "cg_composite_leaf_missing",
         context: context.to_owned(),
     };
@@ -731,6 +749,8 @@ pub fn rebuild_operands(
         let mut builder = Builder {
             composite,
             values: &values,
+            bounds,
+            storage,
             cursor: 0,
         };
         rebuilt.push(builder.build(&composite.operand_types.left)?);

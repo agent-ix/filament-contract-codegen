@@ -5,9 +5,9 @@ use super::super::owner_path::{CheckedFunctionResources, CheckedFunctionSource};
 use filament_contract_model::{
     CheckedArtifactRef, CheckedExtensionDefinition, CheckedNodeId, CheckedPackageEvidence,
     CheckedPackageEvidenceInsertionError, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2ReadResult,
+    CheckedPackageV2BudgetedReadResult,
 };
-use filament_exact::{Cancel, CancelCause};
+use filament_exact::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
 use filament_semantic_value::declaration::TypeEnvironmentLimits;
 use fsl_foundation::source::SourceIdentity;
 use fsl_replay_base::bounds::ReplayLimits;
@@ -43,7 +43,6 @@ struct ReadLimits {
     edges: u64,
     occurrences: u64,
     diagnostics: u64,
-    work: u64,
 }
 
 /// Inputs retained before constructing the strict reader's evidence.
@@ -76,7 +75,11 @@ pub struct KaniReaderDependency {
 }
 
 impl KaniReaderEvidence {
-    fn admit(&self) -> Result<CheckedPackageEvidence, KaniHarnessInputRefusal> {
+    fn admit(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedPackageEvidence, KaniHarnessInputRefusal> {
         let mut evidence = CheckedPackageEvidence::new();
         for (identity, bytes) in &self.domain_packages {
             evidence.insert_domain_package_document(identity.as_str(), bytes.as_slice())?;
@@ -88,26 +91,28 @@ impl KaniReaderEvidence {
             evidence.support_feature(feature.as_str());
         }
         for dependency in &self.dependency_packages {
-            let local = dependency.evidence.admit()?;
-            let package = match CheckedPackageV2::read(
+            let local = dependency.evidence.admit(bounds, storage)?;
+            let package = match CheckedPackageV2::read_with_budget_bounded(
                 &dependency.package_bytes,
                 dependency.read_limits,
                 &local,
+                bounds,
+                storage,
             ) {
-                CheckedPackageV2ReadResult::Admitted(package) => package,
-                CheckedPackageV2ReadResult::Refused(cause) => {
+                CheckedPackageV2BudgetedReadResult::Admitted(package) => package,
+                CheckedPackageV2BudgetedReadResult::Refused(cause) => {
                     return Err(KaniHarnessInputRefusal::DependencyPackageRefused {
                         identity: dependency.identity.clone(),
                         cause: Box::new(cause),
                     });
                 }
-                CheckedPackageV2ReadResult::Incomplete(cause) => {
+                CheckedPackageV2BudgetedReadResult::Incomplete(cause) => {
                     return Err(KaniHarnessInputRefusal::DependencyPackageIncomplete {
                         identity: dependency.identity.clone(),
                         cause: Box::new(cause),
                     });
                 }
-                CheckedPackageV2ReadResult::CatalogUnavailable(cause) => {
+                CheckedPackageV2BudgetedReadResult::CatalogUnavailable(cause) => {
                     return Err(
                         KaniHarnessInputRefusal::DependencyPackageCatalogUnavailable {
                             identity: dependency.identity.clone(),
@@ -115,10 +120,10 @@ impl KaniReaderEvidence {
                         },
                     );
                 }
-                CheckedPackageV2ReadResult::HostAllocationFailed(cause) => {
-                    return Err(KaniHarnessInputRefusal::DependencyPackageAllocationFailed {
+                CheckedPackageV2BudgetedReadResult::Stopped(cause) => {
+                    return Err(KaniHarnessInputRefusal::DependencyPackageStopped {
                         identity: dependency.identity.clone(),
-                        cause: Box::new(cause),
+                        cause,
                     });
                 }
             };
@@ -290,14 +295,27 @@ impl KaniFunctionSource {
     }
 }
 
+/// The value limits a rebuilt generated function body runs under.
+pub const BODY_VALUE_LIMITS: ValueLimits = ValueLimits {
+    integer_bits: 65_536,
+    decimal_digits: 16_384,
+    scale_expansion: 4_096,
+    text_input_bytes: 1_048_576,
+    text_scalars: 1_048_576,
+    normalized_scalars: 4_194_304,
+    unit_edges: 1_024,
+    value_occurrences: 1_048_576,
+};
+
+/// Live storage bound of a rebuilt generated function body.
+pub const BODY_STORAGE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The two supported cancellation states and the caller's environment ceilings.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KaniBodyResources {
     /// The maximum nominal ancestor steps.
     pub ancestor_steps: u64,
-    /// The maximum environment work.
-    pub work_units: u64,
     /// A cancellation cause already present at the start of the request.
     #[serde(with = "cancel_cause")]
     pub cancelled: Option<CancelCause>,
@@ -308,7 +326,6 @@ impl Default for KaniBodyResources {
         let limits = TypeEnvironmentLimits::default();
         Self {
             ancestor_steps: limits.ancestor_steps,
-            work_units: limits.work_units,
             cancelled: None,
         }
     }
@@ -325,9 +342,9 @@ impl KaniBodyResources {
         CheckedFunctionResources {
             environment_limits: TypeEnvironmentLimits {
                 ancestor_steps: self.ancestor_steps,
-                work_units: self.work_units,
             },
-            cancel,
+            bounds: Bounds::new(BODY_VALUE_LIMITS, cancel),
+            storage: StorageBudget::new(StorageClass::Workspace, BODY_STORAGE_BYTES),
         }
     }
 }
@@ -385,12 +402,12 @@ pub enum KaniHarnessInputRefusal {
         /// The strict reader's catalog error.
         cause: Box<filament_contract_model::CatalogReadError>,
     },
-    /// The host refused allocation during the dependency read.
-    DependencyPackageAllocationFailed {
+    /// The dependency read stopped without a verdict.
+    DependencyPackageStopped {
         /// Identity supplied by the caller for this dependency.
         identity: String,
-        /// The strict reader's host allocation failure.
-        cause: Box<filament_contract_model::CheckedPackageHostAllocationFailed>,
+        /// The strict reader's stop.
+        cause: filament_exact::Stop,
     },
     /// The source library inputs were refused by FSL.
     DependencyInput(Box<DependencyInputRefusal>),
@@ -427,8 +444,12 @@ impl KaniFunctionRequest {
     /// # Errors
     /// Returns a typed failure to build the reader evidence.
     #[doc(hidden)]
-    pub fn read(&self) -> Result<CheckedPackageV2ReadResult, KaniHarnessInputRefusal> {
-        self.read_bytes(&self.package_bytes)
+    pub fn read(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedPackageV2BudgetedReadResult, KaniHarnessInputRefusal> {
+        self.read_bytes(&self.package_bytes, bounds, storage)
     }
 
     /// Run the same reader with an alternate byte slice for a differential control.
@@ -439,9 +460,17 @@ impl KaniFunctionRequest {
     pub fn read_bytes(
         &self,
         bytes: &[u8],
-    ) -> Result<CheckedPackageV2ReadResult, KaniHarnessInputRefusal> {
-        let evidence = self.evidence.admit()?;
-        Ok(CheckedPackageV2::read(bytes, self.read_limits, &evidence))
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedPackageV2BudgetedReadResult, KaniHarnessInputRefusal> {
+        let evidence = self.evidence.admit(bounds, storage)?;
+        Ok(CheckedPackageV2::read_with_budget_bounded(
+            bytes,
+            self.read_limits,
+            &evidence,
+            bounds,
+            storage,
+        ))
     }
 
     /// Decode the exact request embedded in an emitted harness.

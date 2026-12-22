@@ -52,10 +52,30 @@ pub(crate) const fn unbounded_decode_limits() -> filament_contract_codegen::Witn
     }
 }
 
+pub(crate) fn decode_v2_clause_falsification_with_test_owners(
+    harness: &filament_contract_codegen::KaniV2ClauseObligationHarness,
+    playback: &filament_contract_codegen::Playback<'_>,
+    limits: filament_contract_codegen::WitnessDecodeLimits,
+) -> Result<
+    Vec<(String, fsl_replay_base::witness::WitnessValue)>,
+    filament_contract_codegen::DecodeFailure,
+> {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.witness_decode"),
+    );
+    filament_contract_codegen::decode_v2_clause_falsification(harness, playback, limits, &exec)
+}
+
 pub(crate) fn test_output_owner() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
+        projected_nodes: 1_000_000,
     })
 }
 
@@ -284,23 +304,17 @@ pub(crate) fn assert_terminal_option(
 
 #[macro_export]
 macro_rules! assert_terminal_result_eq {
-    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
-        $crate::assert_terminal_result($actual, $expected)
-    }};
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{ $crate::assert_terminal_result($actual, $expected) }};
 }
 
 #[macro_export]
 macro_rules! assert_terminal_option_eq {
-    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
-        $crate::assert_terminal_option($actual.as_ref(), $expected.as_ref())
-    }};
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{ $crate::assert_terminal_option($actual.as_ref(), $expected.as_ref()) }};
 }
 
 #[macro_export]
 macro_rules! assert_terminal_value_eq {
-    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
-        $crate::assert_terminal_value(&$actual, &$expected)
-    }};
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{ $crate::assert_terminal_value(&$actual, &$expected) }};
 }
 
 #[path = "../common/empty_model_packages.rs"]
@@ -310,7 +324,14 @@ pub(crate) use model_packages_support::empty_model_packages;
 pub(crate) fn model_packages<'a>(
     documents: impl IntoIterator<Item = &'a [u8]>,
 ) -> fsl_model_intake::ModelPackageInput {
-    fsl_model_intake::package_input(documents).expect("test model package documents are valid")
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    fsl_model_intake::package_input(documents, &bounds, &storage)
+        .expect("test model package documents are valid")
 }
 
 pub(crate) fn test_invocation_ref() -> fsl_replay::InvocationDocumentRef {

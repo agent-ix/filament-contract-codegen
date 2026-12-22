@@ -7,20 +7,17 @@
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedTerm, ContractFeatureRecordV1, ContractSourceKeyV1,
 };
+use filament_exact::{Bounds, Integer, IntegerInterval, Stop, StorageBudget};
 
 use super::{CheckedGraph, ContractLookup};
 use crate::{
-    core::ir::{
-        checked_term::{aggregate_members, literal_integer},
-        scalar::identity,
-        scalar_bounds::read_integer_range,
-    },
+    core::ir::{checked_term::aggregate_members, scalar::identity},
     core::requirement::RequirementGuard,
     kani::generate::outcome::PathGuardRefusal,
     kani::generate::scalar::guard::{
-        Comparison, DeclaredDomain, GuardForm, GuardParameter, GuardPlan, GuardRefusal, GuardSide,
-        ResolvedGuard,
+        Comparison, DeclaredDomain, GuardForm, GuardParameter, GuardPlan, GuardSide, ResolvedGuard,
     },
+    kani::generate::scalar::GuardResolutionError,
     oracle::scalar::lower::scalar_type_form,
 };
 
@@ -42,6 +39,7 @@ enum Fault {
     Unbounded(CheckedNodeId),
     /// An integer literal outside `i64`.
     LiteralNotI64(String),
+    Stopped(Stop),
 }
 
 /// Lower the item's path condition, or name the first guard that is not lowered. `operand_targets`
@@ -50,13 +48,20 @@ pub(super) fn resolve_guards(
     lookup: &ContractLookup<'_>,
     path_condition: &[RequirementGuard],
     operand_targets: &[Option<CheckedNodeId>],
-) -> Result<GuardPlan, GuardRefusal> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<GuardPlan, GuardResolutionError> {
     let mut plan = GuardPlan {
         path_condition: path_condition.to_vec(),
         ..GuardPlan::default()
     };
     for guard in path_condition {
-        let refuse = |reason| Err(Box::new((guard.occurrence.clone(), reason)));
+        let refuse = |reason| {
+            Err(GuardResolutionError::Refused(Box::new((
+                guard.occurrence.clone(),
+                reason,
+            ))))
+        };
         let node = lookup
             .admitted_node(&guard.occurrence.node_id)
             .filter(|_| root_lowered(lookup, &guard.occurrence.node_id))
@@ -72,10 +77,17 @@ pub(super) fn resolve_guards(
                 operand_targets,
             ))
         } else {
-            let Some((operator, left, right)) = comparison(lookup, &node.node_id) else {
+            let Some((operator, left, right)) = comparison(lookup, &node.node_id, bounds, storage)
+            else {
                 return refuse(PathGuardRefusal::UnsupportedGuardForm);
             };
             let sides = [left, right];
+            if let Some(stop) = sides.iter().find_map(|side| match side {
+                Err(Fault::Stopped(stop)) => Some(stop.clone()),
+                _ => None,
+            }) {
+                return Err(GuardResolutionError::Stopped(stop));
+            }
             if sides.iter().any(|side| matches!(side, Err(Fault::Form)))
                 || matches!(sides, [Ok(Side::Literal(_)), Ok(Side::Literal(_))])
             {
@@ -175,12 +187,21 @@ fn is_boolean_parameter(
 type Comparison3 = (Comparison, Result<Side, Fault>, Result<Side, Fault>);
 
 /// The operator and both operands of an IR-confirmed integer comparison.
-fn comparison(lookup: &ContractLookup<'_>, node: &CheckedNodeId) -> Option<Comparison3> {
+fn comparison(
+    lookup: &ContractLookup<'_>,
+    node: &CheckedNodeId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Option<Comparison3> {
     let operator = Comparison::from_identity(identity(lookup.graph.term(node))?)?;
     let [left, right] = lookup.graph.arguments(node)? else {
         return None;
     };
-    Some((operator, side(lookup, left), side(lookup, right)))
+    Some((
+        operator,
+        side(lookup, left, bounds, storage),
+        side(lookup, right, bounds, storage),
+    ))
 }
 
 /// The side a conversion of `inner` is: only a literal passes through it, with a literal outside
@@ -188,14 +209,31 @@ fn comparison(lookup: &ContractLookup<'_>, node: &CheckedNodeId) -> Option<Compa
 fn through_conversion(inner: Result<Side, Fault>) -> Result<Side, Fault> {
     match inner {
         literal @ (Ok(Side::Literal(_)) | Err(Fault::LiteralNotI64(_))) => literal,
+        stopped @ Err(Fault::Stopped(_)) => stopped,
         _ => Err(Fault::Form),
     }
 }
 
-fn side(lookup: &ContractLookup<'_>, term: &CheckedTerm) -> Result<Side, Fault> {
+fn side(
+    lookup: &ContractLookup<'_>,
+    term: &CheckedTerm,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Side, Fault> {
     let graph: &CheckedGraph<'_> = &lookup.graph;
     let literal = |term: &CheckedTerm| {
-        let value = literal_integer(term).ok_or(Fault::Form)?.to_string();
+        let spelling = crate::core::ir::checked_term::literal(
+            term,
+            filament_contract_model::LiteralKind::Integer,
+        )
+        .ok_or(Fault::Form)?;
+        let integer =
+            Integer::parse_canonical(spelling, bounds, storage).map_err(Fault::Stopped)?;
+        let value = integer
+            .to_decimal_text(bounds, storage)
+            .map_err(Fault::Stopped)?
+            .as_str()
+            .to_owned();
         value
             .parse::<i64>()
             .map(Side::Literal)
@@ -218,7 +256,7 @@ fn side(lookup: &ContractLookup<'_>, term: &CheckedTerm) -> Result<Side, Fault> 
     // so the conversion keeps the literal's value and needs no second range check here.
     if identity(graph.term(&node.node_id)) == Some("filament.op.numeric.narrow") {
         if let Some([argument]) = graph.arguments(&node.node_id) {
-            return through_conversion(side(lookup, argument));
+            return through_conversion(side(lookup, argument, bounds, storage));
         }
     }
     let original = lookup.original_node(&node.node_id).ok_or(Fault::Form)?;
@@ -227,13 +265,46 @@ fn side(lookup: &ContractLookup<'_>, term: &CheckedTerm) -> Result<Side, Fault> 
     }
     let typing = graph.node(&node.semantic_type).ok_or(Fault::Form)?;
     if &*typing.node_tag == CheckedNodeTag::BoundedDomain.as_wire() {
-        let range = aggregate_members(graph.term(&typing.node_id))
-            .and_then(read_integer_range)
-            .ok_or(Fault::Form)?;
+        let Some(members) = aggregate_members(graph.term(&typing.node_id)) else {
+            return Err(Fault::Form);
+        };
+        let Some([lower, upper]) =
+            crate::core::ir::checked_term::bound_members(members, ["min", "max"])
+        else {
+            return Err(Fault::Form);
+        };
+        let Some(lower) = crate::core::ir::checked_term::literal(
+            lower,
+            filament_contract_model::LiteralKind::Integer,
+        ) else {
+            return Err(Fault::Form);
+        };
+        let Some(upper) = crate::core::ir::checked_term::literal(
+            upper,
+            filament_contract_model::LiteralKind::Integer,
+        ) else {
+            return Err(Fault::Form);
+        };
+        let lower = Integer::parse_canonical(lower, bounds, storage).map_err(Fault::Stopped)?;
+        let upper = Integer::parse_canonical(upper, bounds, storage).map_err(Fault::Stopped)?;
+        let range =
+            IntegerInterval::construct(lower, upper, bounds, storage).map_err(Fault::Stopped)?;
+        let lower = range
+            .lower()
+            .to_decimal_text(bounds, storage)
+            .map_err(Fault::Stopped)?
+            .as_str()
+            .to_owned();
+        let upper = range
+            .upper()
+            .to_decimal_text(bounds, storage)
+            .map_err(Fault::Stopped)?
+            .as_str()
+            .to_owned();
         return Ok(Side::Parameter {
             node: original.clone(),
-            lower: range.lower().to_string(),
-            upper: range.upper().to_string(),
+            lower,
+            upper,
         });
     }
     if scalar_type_form(graph, &node.semantic_type).as_deref() == Some("integer") {

@@ -26,10 +26,8 @@ use filament_exact::Outcome;
 use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::declaration::EqualityOperator;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound};
-use fsl_foundation::budget::OutputAdmission;
 use fsl_replay::{
-    CompositeEvidence, CompositeIdentity, EqualityOutcome, FalsifiedParity,
-    NativeParityObservation, Refinement, VerifiedShadow,
+    EqualityOutcome, FalsifiedParity, NativeParityObservation, Refinement, VerifiedShadow,
 };
 use fsl_replay_base::{
     proof_result::{Certification, InconclusiveCause, ProofBasis, TerminalValue},
@@ -40,8 +38,8 @@ use ix_trace_rs::implements;
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,
     composite_builder::{
-        wire_node, CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
-        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
+        CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
+        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport, wire_node,
     },
     composite_leaves::reconstruct_composite_operands,
     witness::DecodeFailure,
@@ -51,14 +49,14 @@ use crate::{
     kani::{
         classify::KaniRunOutcome,
         identity::{
-            leaf_binding::{integer_positions, LeafBindingRefusal},
+            SymbolicArgumentBounds, SymbolicBounds,
+            leaf_binding::{LeafBindingRefusal, integer_positions},
             refinement::{ProofSubject, RefinementClass, RefinementSummary},
             shadow::{KaniShadowHarness, OperandSource, ShadowIdentity},
-            SymbolicArgumentBounds, SymbolicBounds,
         },
         output::playback::parse_assertion_playback,
         run::execute::KaniExecutionEvidence,
-        terminal::{run_terminal_value, ReplaySettlement, TerminalPairError},
+        terminal::{ReplaySettlement, TerminalPairError, run_terminal_value},
     },
 };
 
@@ -73,8 +71,6 @@ pub struct ShadowClaim<'a> {
     pub occurrence: &'a CheckedOccurrence,
     /// The claimed operation.
     pub operator: EqualityOperator,
-    /// The work ceiling of the owning operand projection.
-    pub work_limit: u64,
 }
 
 /// One executed run of the claim's shadow harness, with the refinement evidence of the same
@@ -255,7 +251,12 @@ pub fn shadow_harness_bounds(
                 _ => None,
             })
             .ok_or(CompositeShadowError::OperandMismatch)?;
-        let key = wire_node(package, child)?;
+        let key = wire_node(
+            package,
+            child,
+            request.value_bounds(),
+            request.storage_budget(),
+        )?;
         for (path, indexes) in &positions {
             let leaf = identity
                 .leaves
@@ -270,6 +271,8 @@ pub fn shadow_harness_bounds(
             let range = FiniteBound::integer_range(
                 Integer::from(leaf.drawn.0),
                 Integer::from(leaf.drawn.1),
+                request.value_bounds(),
+                request.storage_budget(),
             )
             .map_err(|cause| drawn(format!("{cause:?}")))?;
             bounds.push(
@@ -377,28 +380,13 @@ fn consistent(artifact: &Outcome<bool>, native: &NativeParityObservation) -> boo
             | NativeParityObservation::Incomplete(_)
             | NativeParityObservation::ExecutionFault(_),
         ) => false,
-        (Outcome::Refused(_), NativeParityObservation::Refused(_)) => true,
         (
-            Outcome::Refused(_),
-            NativeParityObservation::Completed(_)
-            | NativeParityObservation::Incomplete(_)
-            | NativeParityObservation::ExecutionFault(_),
-        ) => false,
-        (
-            Outcome::Incomplete(_),
+            Outcome::Stopped(_),
             NativeParityObservation::Incomplete(_) | NativeParityObservation::ExecutionFault(_),
         ) => true,
         (
-            Outcome::Incomplete(_),
+            Outcome::Stopped(_),
             NativeParityObservation::Completed(_) | NativeParityObservation::Refused(_),
-        ) => false,
-        // An undefined operation has no native observation of its own.
-        (
-            Outcome::Undefined(_),
-            NativeParityObservation::Completed(_)
-            | NativeParityObservation::Refused(_)
-            | NativeParityObservation::Incomplete(_)
-            | NativeParityObservation::ExecutionFault(_),
         ) => false,
     }
 }
@@ -416,7 +404,6 @@ pub fn settle_composite_shadow(
     claim: &ShadowClaim<'_>,
     run: &ShadowRun<'_>,
     driver: Option<&DriverFalsification<'_>>,
-    output_owner: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let context = claim.context;
     let original = context.original_context();
@@ -434,10 +421,10 @@ pub fn settle_composite_shadow(
     if refinement == Refinement::Disagreed
         && !matches!(evidence.outcome, KaniRunOutcome::Cancelled { .. })
     {
-        return verified_entry(request, evidence, refinement, output_owner);
+        return verified_entry(request, evidence, refinement);
     }
     match &evidence.outcome {
-        KaniRunOutcome::Verified => verified_entry(request, evidence, refinement, output_owner),
+        KaniRunOutcome::Verified => verified_entry(request, evidence, refinement),
         KaniRunOutcome::Falsified { counterexample } => {
             let limits = original.inputs.decode_limits;
             let operands = parse_assertion_playback(
@@ -455,7 +442,13 @@ pub fn settle_composite_shadow(
                 )
             })
             .and_then(|playback| {
-                reconstruct_composite_operands(&run.harness.identity, &playback, limits)
+                reconstruct_composite_operands(
+                    &run.harness.identity,
+                    &playback,
+                    limits,
+                    &original.inputs.bounds,
+                    &original.inputs.storage,
+                )
             });
             let operands = match operands {
                 Ok(operands) => operands,
@@ -469,7 +462,7 @@ pub fn settle_composite_shadow(
                 }
             };
             let driver = driver.ok_or(CompositeShadowError::MissingDriverEvidence)?;
-            falsified_entry(request, operands, refinement, driver, output_owner)
+            falsified_entry(request, operands, refinement, driver)
         }
         KaniRunOutcome::CoverUnsatisfied { .. }
         | KaniRunOutcome::Inconclusive { .. }
@@ -481,20 +474,16 @@ fn claim_request(
     claim: &ShadowClaim<'_>,
     bounds: &[ProofBound],
 ) -> Result<OriginalCompositeEqRequest, CompositeShadowError> {
-    let packet = claim.context.parity_packet(
-        claim.node,
-        claim.occurrence,
-        claim.operator,
-        bounds,
-        claim.work_limit,
-    )?;
+    let packet =
+        claim
+            .context
+            .parity_packet(claim.node, claim.occurrence, claim.operator, bounds)?;
     Ok(claim.context.request_from_packet(
         packet,
         claim.node,
         claim.occurrence,
         claim.operator,
         bounds,
-        claim.work_limit,
     )?)
 }
 
@@ -503,15 +492,11 @@ fn verified_entry(
     request: OriginalCompositeEqRequest,
     evidence: &KaniExecutionEvidence,
     refinement: Refinement,
-    output_owner: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
-    let report = request.settle_verified(
-        VerifiedShadow {
-            success_checks: evidence.success_checks,
-            refinement,
-        },
-        output_owner,
-    )?;
+    let report = request.settle_verified(VerifiedShadow {
+        success_checks: evidence.success_checks,
+        refinement,
+    })?;
     let terminal = report
         .settlement()
         .map_err(|cause| CompositeShadowError::from(CompositeBuildError::Report(cause)))?
@@ -540,24 +525,12 @@ fn falsified_entry(
     operands: [WitnessValue; 2],
     refinement: Refinement,
     driver: &DriverFalsification<'_>,
-    output_owner: &mut OutputAdmission,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let artifact = driver.artifact;
-    let (_, artifact_claim, _) = artifact.request();
-    let tie = |claim: &fsl_replay::CompositeParityClaim| {
-        CompositeIdentity::new(
-            request.wire().obligation_identity.clone(),
-            claim,
-            CompositeEvidence::Verified(VerifiedShadow {
-                success_checks: 0,
-                refinement: Refinement::NotExhausted,
-            }),
-        )
-    };
-    if tie(&artifact_claim) != tie(request.claim()) || artifact.operands() != &operands {
+    if artifact.operands() != &operands || !artifact.matches_request(&request)? {
         return Err(CompositeShadowError::ArtifactMismatch);
     }
-    artifact.check_sent_context(request.wire(), request.replay_limits(), output_owner)?;
+    artifact.check_sent_context(request.wire(), request.replay_limits())?;
     let native = driver
         .native
         .clone()
@@ -565,23 +538,17 @@ fn falsified_entry(
     if !consistent(artifact.native_outcome(), &native) {
         return Err(CompositeShadowError::NativeContradictsArtifact);
     }
-    let report = request.settle_falsified(
-        FalsifiedParity {
-            operands,
-            shadow: driver.shadow,
-            native,
-            refinement,
-        },
-        output_owner,
-    )?;
-    let terminal = report
-        .settlement()
-        .map_err(|cause| CompositeShadowError::from(CompositeBuildError::Report(cause)))?
-        .terminal_value();
+    let report = request.settle_falsified(FalsifiedParity {
+        operands,
+        shadow: driver.shadow,
+        native,
+        refinement,
+    })?;
+    let terminal = report.into_terminal_value();
     Ok(CompositeShadowSettlement {
         terminal,
         route: ShadowRoute::Parity,
-        report: Some(ParityReport::Falsified(Box::new(report))),
+        report: None,
         defect: None,
     })
 }

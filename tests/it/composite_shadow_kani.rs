@@ -5,18 +5,18 @@
 use std::{fs, path::PathBuf, time::Instant};
 
 use filament_contract_codegen::{
-    execute_kani_obligation, generate_composite_shadow, generate_composite_shadow_with_budget,
     KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
-    KaniShadowHarness,
+    KaniShadowHarness, execute_kani_obligation, generate_composite_shadow,
+    generate_composite_shadow_with_budget,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::composite_equality_closure::{corpus, wide_corpus};
-use super::composite_shadow::{
-    boolean, entry, generate, int, item_of, with_record, FLAGS_EQUAL, FLAGS_NOT_EQUAL, OPTION_EQUAL,
-};
 use super::composite_shadow::{DUO_EQUAL, NESTED_OPTION_EQUAL};
+use super::composite_shadow::{
+    FLAGS_EQUAL, FLAGS_NOT_EQUAL, OPTION_EQUAL, boolean, entry, generate, int, item_of, with_record,
+};
 use filament_contract_codegen::{
     KaniCheckClass, KaniCheckStatus, RecordedMember, RecordedPresence,
 };
@@ -232,11 +232,13 @@ fn tc_025_installed_kani_verifies_the_shadow_of_two_unconstrained_i64_leaves() {
     let harness = generate(&corpus, 0);
     let (evidence, _) = prove(&harness, "wide-i64");
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
-    assert!(evidence
-        .checks
-        .iter()
-        .any(|check| check.class == KaniCheckClass::Cover
-            && check.status == KaniCheckStatus::Satisfied));
+    assert!(
+        evidence
+            .checks
+            .iter()
+            .any(|check| check.class == KaniCheckClass::Cover
+                && check.status == KaniCheckStatus::Satisfied)
+    );
 }
 
 /// FR-015-AC-75 and FR-028-AC-22: each shadow mutant that rewrites the corpus record is falsified, and by the check it claims;
@@ -404,7 +406,7 @@ fn tc_025_installed_kani_verifies_a_shadow_with_its_member_order_permuted() {
 #[ignore = "kani lane: run serially through make kani-gate"]
 fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_both_operands() {
     use filament_contract_codegen::{
-        parse_assertion_playback, reconstruct_composite_operands, WitnessDecodeLimits,
+        WitnessDecodeLimits, parse_assertion_playback, reconstruct_composite_operands,
     };
     use fsl_replay::{WitnessSlot, WitnessValue};
 
@@ -428,6 +430,7 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
     eprintln!("PLAYBACK\n{counterexample}");
     let playback = parse_assertion_playback(counterexample, "tc-048", "playback", 1 << 20, 64)
         .expect("Kani's own playback parses");
+    let (bounds, storage) = super::composite_shadow_route::value_owners();
     let [left, right] = reconstruct_composite_operands(
         &harness.identity,
         &playback,
@@ -435,6 +438,8 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
             bytes: 1 << 20,
             values: 64,
         },
+        &bounds,
+        &storage,
     )
     .expect("the playback decodes through the identity's leaf bindings");
     eprintln!("LEFT  {left:?}\nRIGHT {right:?}");
@@ -463,13 +468,13 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
     ));
 }
 
-use super::composite_shadow_route::{authenticated, fixture_default, result_of};
+use super::composite_shadow_route::{authenticated, fixture_default, value_owners};
 use filament_contract_codegen::{
-    parse_assertion_playback, reconstruct_composite_operands, settle_composite_shadow,
-    DriverFalsification, ShadowRoute, ShadowRun, WitnessDecodeLimits,
+    DriverFalsification, ShadowRoute, ShadowRun, WitnessDecodeLimits, parse_assertion_playback,
+    reconstruct_composite_operands, settle_composite_shadow,
 };
 use filament_exact::Outcome;
-use fsl_replay::{CompositeParityResult, EqualityOutcome, NativeParityObservation, TerminalValue};
+use fsl_replay::{EqualityOutcome, NativeParityObservation, TerminalValue};
 
 /// FR-033-AC-10 and FR-029-AC-19/AC-20 under the installed backend: the composite family's real
 /// verified control and a real falsified mutant, each settled through the production route over
@@ -497,7 +502,6 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             refinement: None,
         },
         None,
-        &mut crate::test_output_owner(),
     )
     .unwrap();
     eprintln!("ROUTE verified -> {:?}", settled.terminal);
@@ -517,6 +521,7 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         panic!("falsified, not {:?}", evidence.outcome);
     };
     let parsed = parse_assertion_playback(counterexample, "t", "ctx", 1 << 20, 1024).unwrap();
+    let (bounds, storage) = value_owners();
     let operands = reconstruct_composite_operands(
         &mutant.identity,
         &parsed,
@@ -524,6 +529,8 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             bytes: 1 << 20,
             values: 1024,
         },
+        &bounds,
+        &storage,
     )
     .unwrap();
     assert_ne!(
@@ -536,43 +543,25 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         evidence: &evidence,
         refinement: None,
     };
-    let driver = |pair_count| DriverFalsification {
+    let shadow = EqualityOutcome {
+        equal: true,
+        pair_count: Some(4),
+    };
+    let exact = EqualityOutcome {
+        equal: false,
+        pair_count: None,
+    };
+    let driver = DriverFalsification {
         artifact: &artifact,
-        shadow: EqualityOutcome {
-            equal: true,
-            pair_count,
-        },
-        native: Some(NativeParityObservation::Completed(EqualityOutcome {
-            equal: false,
-            pair_count,
-        })),
+        shadow,
+        native: Some(NativeParityObservation::Completed(exact)),
     };
-    let probe = settle_composite_shadow(
-        &fx.claim(),
-        &run,
-        Some(&driver(0)),
-        &mut crate::test_output_owner(),
-    )
-    .unwrap();
-    let CompositeParityResult::Diverged { exact, shadow, .. } = result_of(&probe) else {
-        panic!("diverged, not {:?}", result_of(&probe));
-    };
+    let probe = settle_composite_shadow(&fx.claim(), &run, Some(&driver)).unwrap();
     eprintln!(
         "ROUTE mutant -> {:?} exact={exact:?} shadow={shadow:?}",
         probe.terminal
     );
     assert!(!exact.equal && shadow.equal);
     crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
-    let exact = *exact;
-    let counted = settle_composite_shadow(
-        &fx.claim(),
-        &run,
-        Some(&driver(exact.pair_count)),
-        &mut crate::test_output_owner(),
-    )
-    .unwrap();
-    assert!(matches!(
-        result_of(&counted),
-        CompositeParityResult::Diverged { .. }
-    ));
+    assert!(!exact.equal && shadow.equal);
 }

@@ -6,10 +6,12 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
-use filament_exact::{Integer, Meter, Outcome, ScalarLimits, Value, ValueType};
+use filament_exact::{
+    Bounds, Cancel, Integer, Outcome, StorageBudget, StorageClass, Value, ValueLimits, ValueType,
+};
 use filament_semantic_value::declaration::{EqualityOperand, EqualityOperator, TypeEnvironment};
 
-const LIMITS: ScalarLimits = ScalarLimits {
+const LIMITS: ValueLimits = ValueLimits {
     integer_bits: u64::MAX,
     decimal_digits: u64::MAX,
     scale_expansion: u64::MAX,
@@ -18,8 +20,6 @@ const LIMITS: ScalarLimits = ScalarLimits {
     normalized_scalars: u64::MAX,
     unit_edges: u64::MAX,
     value_occurrences: u64::MAX,
-    work_units: u64::MAX,
-    result_units: u64::MAX, projection_bytes: u64::MAX,
 };
 
 #[ix_trace_rs::trace("FR-018-AC-47", "TC-029")]
@@ -39,9 +39,24 @@ fn generated_integer_equality_values_match_direct_runtime() {
     for (left, right, expected) in [(2_i64, 2_i64, true), (2, 3, false), (3, 2, false)] {
         let left = Value::Integer(Integer::from(left));
         let right = Value::Integer(Integer::from(right));
-        let actual =
-            generated::oracle_literal_equal(&prepared, &left, &right, &mut Meter::new(LIMITS));
-        let direct = checked.evaluate(&environment, &left, &right, &mut Meter::new(LIMITS));
+        let actual_bounds = Bounds::new(LIMITS, Cancel::new());
+        let actual_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let actual = generated::oracle_literal_equal(
+            &prepared,
+            &left,
+            &right,
+            &actual_bounds,
+            &actual_storage,
+        );
+        let direct_bounds = Bounds::new(LIMITS, Cancel::new());
+        let direct_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let direct = checked.evaluate(
+            &environment,
+            &left,
+            &right,
+            &direct_bounds,
+            &direct_storage,
+        );
         assert_eq!(actual, direct, "generated and direct equality must agree");
         assert_eq!(actual, Outcome::Completed(expected));
     }

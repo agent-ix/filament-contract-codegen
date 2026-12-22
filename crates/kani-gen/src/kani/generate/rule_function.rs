@@ -41,8 +41,13 @@ impl OwnedRuleFunctionLink {
 }
 
 impl RuleFunctionLink<'_> {
-    pub(super) fn resolve(self, facts: &RangeFacts) -> Result<ResolvedFunction, ResolveError> {
-        resolve_in_crate(self.bound, self.user_crate, facts)
+    pub(super) fn resolve(
+        self,
+        facts: &RangeFacts,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<ResolvedFunction, ResolveError> {
+        resolve_in_crate(self.bound, self.user_crate, facts, bounds, storage)
     }
 
     pub(super) fn resolve_for_clause(
@@ -50,21 +55,25 @@ impl RuleFunctionLink<'_> {
         package: &CheckedPackageV2,
         clause: &CheckedNodeId,
         facts: &RangeFacts,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
         // Check structural membership in the selected IR package. The caller pairs
         // the full FSL occurrence, including its source role and ordinal.
-        if package
-            .structural_key(clause)
-            .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
-            .as_ref()
-            != Some(self.bound.item.node())
+        if checked_structural_key(
+            package,
+            clause,
+            bounds,
+            storage,
+            &format!("{:?}", self.bound.item),
+        )? != *self.bound.item.node()
         {
             return Err(link_error(
                 ResolveCode::WrongSelection,
-                self.bound.item.to_string(),
+                format!("{:?}", self.bound.item),
             ));
         }
-        self.resolve(facts)
+        self.resolve(facts, bounds, storage)
     }
 
     pub(super) fn resolve_for_occurrence(
@@ -72,6 +81,8 @@ impl RuleFunctionLink<'_> {
         package: &CheckedPackageV2,
         occurrence: &RequirementOccurrence,
         facts: &RangeFacts,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
         let origin = self.bound.item.origin();
         if origin.ordinal() != occurrence.ordinal
@@ -79,10 +90,10 @@ impl RuleFunctionLink<'_> {
         {
             return Err(link_error(
                 ResolveCode::WrongSelection,
-                self.bound.item.to_string(),
+                format!("{:?}", self.bound.item),
             ));
         }
-        self.resolve_for_clause(package, &occurrence.node_id, facts)
+        self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
     }
 
     /// Resolve an operation link against its checked frame node and the invariant's context.
@@ -96,6 +107,8 @@ impl RuleFunctionLink<'_> {
         operation: &CheckedModelOperation<'_>,
         context: &CheckedNodeId,
         facts: &RangeFacts,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedPreservationFunction, ResolveError> {
         let (key, frame) = self
             .bound
@@ -106,7 +119,7 @@ impl RuleFunctionLink<'_> {
                 _ => None,
             })
             .ok_or_else(|| link_error(ResolveCode::MissingBinding, "operation frame"))?;
-        if !self.operation_package_matches(package, operation_node) {
+        if !self.operation_package_matches(package, operation_node, bounds, storage)? {
             return Err(link_error(
                 ResolveCode::WrongSelection,
                 key.operation.as_str(),
@@ -116,27 +129,29 @@ impl RuleFunctionLink<'_> {
             .frame_nodes()
             .map(|nodes| nodes.frame())
             .ok_or_else(|| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
-        let expected = package
-            .structural_key(operation_node)
-            .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
-            .ok_or_else(|| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
+        let expected = checked_structural_key(
+            package,
+            operation_node,
+            bounds,
+            storage,
+            key.operation.as_str(),
+        )?;
         if frame_node != expected {
             return Err(link_error(
                 ResolveCode::WrongSelection,
                 key.operation.as_str(),
             ));
         }
-        let resolved = resolve_in_crate_for_preservation(self.bound, self.user_crate, facts)?;
+        let resolved =
+            resolve_in_crate_for_preservation(self.bound, self.user_crate, facts, bounds, storage)?;
         if resolved.function.model_operation != operation.name()
             || operation.context() != context
             || key.operation.as_str() != operation.name()
         {
             return Err(link_error(ResolveCode::WrongSelection, operation.name()));
         }
-        check_declaring_object(package, context, &resolved.function)
-            .map_err(|_| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
-        check_receiver_object(package, context, &resolved.function)
-            .map_err(|_| link_error(ResolveCode::WrongSelection, key.operation.as_str()))?;
+        check_declaring_object(package, context, &resolved.function, bounds, storage)?;
+        check_receiver_object(package, context, &resolved.function, bounds, storage)?;
         Ok(resolved)
     }
 
@@ -144,37 +159,54 @@ impl RuleFunctionLink<'_> {
         self,
         package: &CheckedPackageV2,
         operation_node: &CheckedNodeId,
-    ) -> bool {
-        self.bound.item.node().package() == package.name()
-            || package
-                .structural_key(operation_node)
-                .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
-                .as_ref()
-                == Some(self.bound.item.node())
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<bool, ResolveError> {
+        Ok(self.bound.item.node().package() == package.name()
+            || checked_structural_key(
+                package,
+                operation_node,
+                bounds,
+                storage,
+                &format!("{:?}", self.bound.item),
+            )? == *self.bound.item.node())
     }
 
     pub(super) fn operation_context_matches(
         self,
         package: &CheckedPackageV2,
         context: &CheckedNodeId,
-    ) -> bool {
-        let actual = self.bound.bindings.iter().find_map(|(key, binding)| {
-            let (AbstractionKey::Frame(key), CheckedBinding::Frame(_)) = (key, binding) else {
-                return None;
-            };
-            fsl_semantics::model::key::object_type_node_key(&key.declaring).ok()
-        });
-        let expected = package
-            .structural_key(context)
-            .and_then(|node| fsl_package::wire_id::structural_key(node).ok());
-        actual.is_some() && actual == expected
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<bool, ResolveError> {
+        let declaration = self
+            .bound
+            .bindings
+            .iter()
+            .find_map(|(key, binding)| {
+                let (AbstractionKey::Frame(key), CheckedBinding::Frame(_)) = (key, binding) else {
+                    return None;
+                };
+                Some(&key.declaring)
+            })
+            .ok_or_else(|| link_error(ResolveCode::MissingBinding, "operation frame"))?;
+        let actual = fsl_semantics::model::key::object_type_node_key(declaration, bounds, storage)
+            .map_err(|stop| ResolveError {
+                code: ResolveCode::Stopped,
+                element: declaration.node.as_str().to_owned(),
+                stop: Some(stop),
+            })?;
+        Ok(actual
+            == checked_structural_key(package, context, bounds, storage, "operation context")?)
     }
 
     pub(super) fn operation_frame_matches(
         self,
         package: &CheckedPackageV2,
         operation_node: &CheckedNodeId,
-    ) -> bool {
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<bool, ResolveError> {
         let frames = self
             .bound
             .bindings
@@ -187,12 +219,12 @@ impl RuleFunctionLink<'_> {
             });
         let frames = frames.collect::<Vec<_>>();
         let [Some(frame_node)] = frames.as_slice() else {
-            return false;
+            return Ok(false);
         };
-        package
-            .structural_key(operation_node)
-            .and_then(|node| fsl_package::wire_id::structural_key(node).ok())
-            .is_some_and(|expected| expected == *frame_node)
+        Ok(
+            checked_structural_key(package, operation_node, bounds, storage, "operation frame")?
+                == *frame_node,
+        )
     }
 
     pub(super) fn operation_anchor(self) -> Option<filament_exact::NodeKey> {
@@ -206,6 +238,20 @@ impl RuleFunctionLink<'_> {
                 _ => None,
             })
     }
+}
+
+fn checked_structural_key(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+    element: &str,
+) -> Result<filament_exact::NodeKey, ResolveError> {
+    let identity = package
+        .structural_key(node)
+        .ok_or_else(|| link_error(ResolveCode::WrongSelection, element))?;
+    fsl_package::wire_id::structural_key(identity, bounds, storage)
+        .map_err(|error| wire_id_error(error, element))
 }
 
 pub(super) fn crate_path(parts: &[String]) -> String {
@@ -228,6 +274,18 @@ pub(super) fn link_error(code: ResolveCode, element: impl Into<String>) -> Resol
     ResolveError {
         code,
         element: element.into(),
+        stop: None,
+    }
+}
+
+fn wire_id_error(error: fsl_package::wire_id::WireIdError, element: &str) -> ResolveError {
+    match error {
+        fsl_package::wire_id::WireIdError::Stopped(stop) => ResolveError {
+            code: ResolveCode::Stopped,
+            element: element.to_owned(),
+            stop: Some(stop),
+        },
+        _ => link_error(ResolveCode::WrongSelection, element),
     }
 }
 
@@ -250,12 +308,16 @@ pub(super) fn check_declaring_object(
     package: &CheckedPackageV2,
     declaring: &CheckedNodeId,
     function: &ResolvedFunction,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(), ResolveError> {
     check_object_key(
         package,
         declaring,
         &function.declaring_object,
         &function.model_operation,
+        bounds,
+        storage,
     )
 }
 
@@ -263,12 +325,16 @@ pub(super) fn check_receiver_object(
     package: &CheckedPackageV2,
     context: &CheckedNodeId,
     function: &ResolvedFunction,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(), ResolveError> {
     check_object_key(
         package,
         context,
         &function.receiver_object,
         &crate_path(&function.receiver),
+        bounds,
+        storage,
     )
 }
 
@@ -277,11 +343,16 @@ fn check_object_key(
     object: &CheckedNodeId,
     expected: &filament_exact::NodeKey,
     name: &str,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(), ResolveError> {
-    let key = package
-        .structural_key(object)
-        .and_then(|id| fsl_package::wire_id::structural_key(id).ok());
-    if key.as_ref() == Some(expected) {
+    let Some(id) = package.structural_key(object) else {
+        return Err(link_error(ResolveCode::WrongSelection, name));
+    };
+    let key =
+        fsl_package::wire_id::structural_key(id, bounds, storage)
+            .map_err(|error| wire_id_error(error, name))?;
+    if &key == expected {
         Ok(())
     } else {
         Err(link_error(ResolveCode::WrongSelection, name))

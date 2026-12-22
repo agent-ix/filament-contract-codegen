@@ -19,20 +19,21 @@ use filament_contract_model::{
     CheckedPackageIncomplete, CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedScalarOperandChild, CheckedSourceRef, ContractSourceKeyV1,
 };
-use filament_exact::{Identifier, Origin, Role};
+use filament_exact::{Bounds, Identifier, Origin, Role, StorageBudget};
 use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::declaration::EqualityOperator;
 use filament_semantic_value::provenance::OccurrenceKey;
-use fsl_foundation::bound::ProofBound;
-use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use fsl_foundation::QualifiedName;
+use fsl_foundation::bound::ProofBound;
+use fsl_foundation::exec::{Exec, StorageOwner};
+use fsl_replay::replay_composite_parity;
 use fsl_replay::{
-    compile_admitted, decode_replay_request, parity_obligation, settle_verified_shadow,
     BoundEntries, CompositeEvidence, CompositeIdentity, CompositeParityClaim, Domain,
     FalsifiedParity, OperandIdentity, ParityArgument, ParityPreimage, ReplayRequestWire,
-    VerifiedShadow, VerifiedShadowReport,
+    VerifiedShadow, VerifiedShadowReport, compile_admitted, parity_obligation,
+    settle_verified_shadow,
 };
-use fsl_replay::{replay_composite_parity, CompositeParityReport};
+use fsl_replay_base::limits::spine_limits::{StageLimits, StageLimitsExt};
 use fsl_replay_base::{
     request::ReplayRequestRefusal,
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
@@ -42,39 +43,23 @@ use fsl_replay_spine::spine::call_site::value_identity::IdentityEncodeError;
 use fsl_replay_spine::{
     admitted::{AdmittedContext, AdmittedRefusal},
     spine::{
+        DependencyInput,
         compile::{CompileRequest, CompileUnit},
         lifecycle::EmittedUnit,
-        DependencyInput,
     },
 };
+use fsl_semantics_model::model::intake::ReadFailure;
+use fsl_semantics_model::model::normalize::ModelRefusal;
 
 use super::{
     composite::{
-        composite_parity_terminal_value, verified_shadow_terminal_value, CompositeParitySettlement,
-        CompositeReportError, VerifiedShadowSettlement,
+        CompositeReportError, VerifiedShadowSettlement, composite_parity_terminal_value,
+        verified_shadow_terminal_value,
     },
     function::{DependencyLockError, LockedSource, ReplayInputs},
 };
 
 const PARITY_PRODUCER: &str = "filament-contract-codegen";
-
-/// A context comparison refused either by its charged owner or by the bounded nesting guard.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ContextComparisonRefusal {
-    /// The caller-owned output admission refused comparison work.
-    Admission(OutputAdmissionFailure),
-    /// A caller-owned nested value exceeded the bounded comparison depth.
-    NestingLimit {
-        /// The maximum number of nested values accepted by the comparison walker.
-        maximum: usize,
-    },
-}
-
-impl From<OutputAdmissionFailure> for ContextComparisonRefusal {
-    fn from(cause: OutputAdmissionFailure) -> Self {
-        Self::Admission(cause)
-    }
-}
 
 /// A pre-invocation construction refusal. No FSL report or terminal value exists on this path.
 #[derive(Debug)]
@@ -115,8 +100,8 @@ pub enum CompositeBuildError {
     PackageReadLimit(CheckedPackageIncomplete),
     /// The owner operation catalog is unavailable, independently of package validity.
     CatalogUnavailable(filament_contract_model::CatalogReadError),
-    /// The host refused an allocation the package read needed; the package was not judged.
-    HostAllocationFailed(filament_contract_model::CheckedPackageHostAllocationFailed),
+    /// The package read stopped on a limit, storage refusal or cancellation; the package was not judged.
+    Stopped(filament_exact::Stop),
     /// The original application has no complete admitted structural equality operand projection.
     Operands(Box<CheckedCompositeOperandError>),
     /// The requested equality operator differs from the original application's operator.
@@ -139,8 +124,8 @@ pub enum CompositeBuildError {
     PacketMismatch(CompositePacketMember),
     /// A genuine FSL report did not bind to the request actually sent.
     Report(CompositeReportError),
-    /// Owner-funded comparison of actual facade context was refused.
-    ContextFunding(ContextComparisonRefusal),
+    /// FSL refused replay after the request was admitted.
+    Replay(Box<fsl_replay::ReplayRefusal>),
 }
 
 /// The checked parity claim member that did not match an independently supplied packet.
@@ -158,8 +143,8 @@ pub enum CompositePacketMember {
     SourceDigests,
     /// The packet's profile selections differ from the request context.
     Profiles,
-    /// The packet's accounting limits differ from the checked claim context.
-    Limits,
+    /// The packet's value limits differ from the checked claim context.
+    ValueLimits,
     /// The packet's declared domains differ from the checked claim context.
     Domains,
     /// The packet names a different claim producer.
@@ -211,9 +196,7 @@ impl fmt::Display for CompositeBuildError {
                 cause.limit, cause.consumed
             ),
             Self::CatalogUnavailable(cause) => cause.fmt(f),
-            Self::HostAllocationFailed(_) => {
-                f.write_str("host allocation failed during checked-package read")
-            }
+            Self::Stopped(_) => f.write_str("checked-package read stopped"),
             Self::Operands(cause) => cause.fmt(f),
             Self::OperatorMismatch { requested, actual } => {
                 write!(
@@ -232,9 +215,7 @@ impl fmt::Display for CompositeBuildError {
                 )
             }
             Self::Report(cause) => cause.fmt(f),
-            Self::ContextFunding(cause) => {
-                write!(f, "original context comparison funding refused: {cause:?}")
-            }
+            Self::Replay(cause) => cause.fmt(f),
         }
     }
 }
@@ -305,8 +286,7 @@ impl OriginalCompositeEqContext {
     /// body and occurrence membership at invocation, returning a binding-checked refusal report.
     /// Projection and identity refusals precede recompilation: public FSL stage-limit decoding
     /// requires the genuine parity request, so this boundary authenticates context after projection.
-    /// The supplied work ceiling
-    /// bounds the IR operand projection. A requested operator absent from the original node,
+    /// The request's shared bounds and storage owners bound the IR operand projection. A requested operator absent from the original node,
     /// unsupported operations and inline operands refuse.
     ///
     /// # Errors
@@ -320,12 +300,16 @@ impl OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<SelectedParityClaim, CompositeBuildError> {
         let operands = self
             .context
             .original
-            .composite_application_operands(node, occurrence, work_limit)
+            .composite_application_operands(
+                node,
+                occurrence,
+                &self.context.inputs.bounds,
+                &self.context.inputs.storage,
+            )
             .map_err(|cause| CompositeBuildError::Operands(Box::new(cause)))?;
         let actual = match operands.operator {
             CheckedCompositeOperator::Eq => EqualityOperator::Equal,
@@ -343,23 +327,52 @@ impl OriginalCompositeEqContext {
             let CheckedScalarOperandChild::GraphChild(child) = &operand.child else {
                 return Err(CompositeBuildError::OperandShape);
             };
-            let child = wire_node(&self.context.original, child)?;
+            let child = wire_node(
+                &self.context.original,
+                child,
+                &self.context.inputs.bounds,
+                &self.context.inputs.storage,
+            )?;
             let bounds = match &operand.domain {
                 CheckedCompositeOperandDomain::Literal => Vec::new(),
                 CheckedCompositeOperandDomain::Parameter { .. } => harness_bounds.iter()
                     .filter(|bound| matches!(bound.domain(), DomainKey::Node { node, .. } if *node == child))
-                    .cloned().collect(),
+                    .map(|bound| bound.checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+                        .map_err(CompositeBuildError::Stopped))
+                    .collect::<Result<Vec<_>, _>>()?,
             };
             Ok(ParityArgument {
                 identity: OperandIdentity::GraphChild(child),
-                domain: Domain::Bounds(BoundEntries::new(bounds).map_err(CompositeBuildError::Identity)?),
+                domain: Domain::Bounds(BoundEntries::new(
+                    bounds,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )
+                .map_err(|error| match error {
+                    fsl_replay_engine::execute::ParityIdentityError::Stopped(stop) => {
+                        CompositeBuildError::Stopped(stop)
+                    }
+                    fsl_replay_engine::execute::ParityIdentityError::Encode(_) => {
+                        CompositeBuildError::OperandShape
+                    }
+                })?),
             })
         }).collect::<Result<Vec<_>, _>>()?;
         if arguments.len() != 2 {
             return Err(CompositeBuildError::OperandShape);
         }
-        let node = wire_node(&self.context.original, node)?;
-        let occurrence = origin(occurrence);
+        let node = wire_node(
+            &self.context.original,
+            node,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )?;
+        let occurrence = origin(
+            occurrence,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )
+        .map_err(CompositeBuildError::Stopped)?;
         let preimage = ParityPreimage {
             node: node.clone(),
             occurrence: occurrence.clone(),
@@ -377,9 +390,13 @@ impl OriginalCompositeEqContext {
             harness_bounds: harness_bounds
                 .iter()
                 .filter(|bound| matches!(bound.domain(), DomainKey::Node { .. }))
-                .cloned()
-                .collect(),
-            limits: self.context.inputs.accounting_limits,
+                .map(|bound| {
+                    bound
+                        .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+                        .map_err(CompositeBuildError::Stopped)
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            limits: *self.context.inputs.bounds.limits(),
         };
         Ok(SelectedParityClaim {
             operands,
@@ -400,10 +417,8 @@ impl OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<WitnessPacket<NoPayload>, CompositeBuildError> {
-        let selected =
-            self.selected_claim(node, occurrence, operator, harness_bounds, work_limit)?;
+        let selected = self.selected_claim(node, occurrence, operator, harness_bounds)?;
         Ok(WitnessPacket {
             obligation_identity: Some(selected.obligation),
             occurrence_key: Some(OccurrenceKey::new(
@@ -413,8 +428,19 @@ impl OriginalCompositeEqContext {
             clause_node: Some(selected.preimage.node),
             replay_target: ReplayTargetMembers::function(self.context.selection.clone()),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(self.context.inputs.accounting_limits),
-            declared_domains: Some(self.context.inputs.declared_domains.clone()),
+            run_limits: Some(*self.context.inputs.bounds.limits()),
+            declared_domains: Some(
+                self.context
+                    .inputs
+                    .declared_domains
+                    .iter()
+                    .map(|domain| {
+                        domain
+                            .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+                            .map_err(CompositeBuildError::Stopped)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
             backend: Some(PARITY_PRODUCER.to_owned()),
             trace_position: Some(None),
             source: Some(EnvelopeSource::Input(Vec::new())),
@@ -434,12 +460,15 @@ impl OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<OriginalCompositeEqRequest, CompositeBuildError> {
-        let selected =
-            self.selected_claim(node, occurrence, operator, harness_bounds, work_limit)?;
-        let envelope = WitnessEnvelope::reconstruct(packet, self.context.inputs.replay_limits)
-            .map_err(|cause| CompositeBuildError::PacketAdmission(Box::new(cause)))?;
+        let selected = self.selected_claim(node, occurrence, operator, harness_bounds)?;
+        let envelope = WitnessEnvelope::reconstruct(
+            packet,
+            self.context.inputs.replay_limits,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )
+        .map_err(|cause| CompositeBuildError::PacketAdmission(Box::new(cause)))?;
         if envelope.replay_target() != &ReplayTarget::function(self.context.selection.clone(), None)
         {
             return Err(CompositeBuildError::PacketMismatch(
@@ -466,9 +495,9 @@ impl OriginalCompositeEqContext {
                 CompositePacketMember::Profiles,
             ));
         }
-        if envelope.run_limits() != self.context.inputs.accounting_limits {
+        if envelope.run_limits() != *self.context.inputs.bounds.limits() {
             return Err(CompositeBuildError::PacketMismatch(
-                CompositePacketMember::Limits,
+                CompositePacketMember::ValueLimits,
             ));
         }
         if envelope.declared_domains() != self.context.inputs.declared_domains.as_slice() {
@@ -496,13 +525,21 @@ impl OriginalCompositeEqContext {
                 CompositePacketMember::Target,
             ));
         };
-        let mut wire = self.context.inputs.wire(
-            self.context.raw_package.clone(),
-            RequestTargetWire::function(name.clone(), envelope.occurrence_key().clone()),
-            envelope.source().clone().into(),
-            envelope.obligation_identity().clone(),
-            &[],
-        );
+        let source = envelope
+            .source()
+            .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+            .map_err(CompositeBuildError::Stopped)?;
+        let mut wire = self
+            .context
+            .inputs
+            .wire(
+                self.context.raw_package.clone(),
+                RequestTargetWire::function(name.clone(), envelope.occurrence_key().clone()),
+                source.into(),
+                envelope.obligation_identity().clone(),
+                &[],
+            )
+            .map_err(CompositeBuildError::Stopped)?;
         // ReplayInputs is shared with Kani witness paths; input parity's producer is this
         // checked-claim context, so retain the admitted packet's backend identity here.
         wire.backend = envelope.backend().as_str().to_owned();
@@ -514,6 +551,8 @@ impl OriginalCompositeEqContext {
             operands: selected.operands,
             preimage: selected.preimage,
             replay_limits: self.context.inputs.replay_limits,
+            bounds: std::sync::Arc::clone(&self.context.inputs.bounds),
+            storage: std::sync::Arc::clone(&self.context.inputs.storage),
         })
     }
 }
@@ -524,15 +563,33 @@ impl OriginalCompositeEqContext {
 pub fn wire_node(
     source: &CheckedPackageV2,
     node: &CheckedNodeId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<filament_exact::NodeKey, CompositeBuildError> {
     let key = ContractSourceKeyV1::from_v2_request(source, node)
         .ok_or(CompositeBuildError::NodeIdentity)?;
-    fsl_package::wire_id::structural_key(key.structural_key())
-        .map_err(|_| CompositeBuildError::NodeIdentity)
+    fsl_package::wire_id::structural_key(key.structural_key(), bounds, storage).map_err(|error| {
+        match error {
+            fsl_package::wire_id::WireIdError::Stopped(stop) => CompositeBuildError::Stopped(stop),
+            _ => CompositeBuildError::NodeIdentity,
+        }
+    })
 }
 
-pub fn origin(occurrence: &CheckedOccurrence) -> Origin {
-    Origin::new(Role::new(occurrence.role.as_wire()), occurrence.ordinal)
+pub fn origin(
+    occurrence: &CheckedOccurrence,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Origin, filament_exact::Stop> {
+    let role = Role::construct(occurrence.role.as_wire().to_owned(), bounds, storage)?;
+    Origin::construct(role, occurrence.ordinal, bounds, storage)
+}
+
+fn model_intake_error(error: ReadFailure<ModelRefusal>) -> CompositeBuildError {
+    match error {
+        ReadFailure::Refused(cause) => CompositeBuildError::ModelIntake(Box::new(cause)),
+        ReadFailure::Stopped(cause) => CompositeBuildError::Stopped(cause),
+    }
 }
 
 fn recompile_failure(cause: AdmittedRefusal) -> CompositeBuildError {
@@ -547,18 +604,32 @@ mod admitted_failure_tests {
     #[trace("FR-018-AC-35", "TC-029")]
     #[test]
     fn boundary_mapping_retains_a_genuine_malformed_source_package_refusal() {
-        let cause = compile_admitted(CompileRequest::new(
-            CompileUnit {
-                source: fsl_foundation::SourceIdentity::new("test", "invalid.native"),
-                package_name: "invalid".to_owned(),
-                path: "invalid.native",
-                bytes: b"language \"ix:native\" edition \"1-draft\"; record { ",
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            fsl_replay_base::limits::spine_limits::StageLimits::default(),
-            fsl_replay_base::bounds::ReplayLimits::default(),
-        ))
+        let bounds = Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let exec = Exec::route_root(
+            &bounds,
+            StorageOwner::new(
+                StorageBudget::new(filament_exact::StorageClass::Builder, 1 << 20),
+                "storage.builder_bytes",
+            ),
+        );
+        let cause = compile_admitted(
+            CompileRequest::new(
+                CompileUnit {
+                    source: fsl_foundation::SourceIdentity::new("test", "invalid.native"),
+                    package_name: "invalid".to_owned(),
+                    path: "invalid.native",
+                    bytes: b"language \"ix:native\" edition \"1-draft\"; record { ",
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                fsl_replay_base::limits::spine_limits::StageLimits::default(),
+                fsl_replay_base::bounds::ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect_err("malformed source cannot produce an admitted context");
         assert!(matches!(cause, AdmittedRefusal::Package(_)));
         let CompositeBuildError::Recompile(cause) = recompile_failure(cause) else {
@@ -595,6 +666,8 @@ pub struct OriginalCompositeEqRequest {
     operands: CheckedCompositeOperands,
     preimage: ParityPreimage,
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
+    bounds: std::sync::Arc<Bounds>,
+    storage: std::sync::Arc<StorageBudget>,
 }
 
 impl fmt::Debug for OriginalCompositeEqRequest {
@@ -609,6 +682,14 @@ impl fmt::Debug for OriginalCompositeEqRequest {
 }
 
 impl OriginalCompositeEqRequest {
+    pub(crate) fn value_bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    pub(crate) fn storage_budget(&self) -> &StorageBudget {
+        &self.storage
+    }
+
     /// The checked original claim for a driver's genuine facade invocation.
     pub fn claim(&self) -> &CompositeParityClaim {
         &self.claim
@@ -622,6 +703,11 @@ impl OriginalCompositeEqRequest {
     /// The typed request that carries the admitted packet's replay selection and occurrence.
     pub fn wire(&self) -> &ReplayRequestWire {
         &self.wire
+    }
+
+    /// Consume this request into the exact wire and claim arguments for FSL's public facade.
+    pub fn into_request(self) -> (ReplayRequestWire, CompositeParityClaim) {
+        (self.wire, self.claim)
     }
 
     /// The retained original operands and their package-authored domains, in positional order.
@@ -651,24 +737,30 @@ impl OriginalCompositeEqRequest {
     pub fn settle_verified(
         self,
         verified: VerifiedShadow,
-        output_owner: &mut OutputAdmission,
     ) -> Result<OriginalCompositeEqReport, CompositeBuildError> {
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
             &self.claim,
             CompositeEvidence::Verified(verified),
-        );
-        let packages =
-            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| CompositeBuildError::ModelIntake(Box::new(cause)))?;
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(CompositeBuildError::Stopped)?;
+        let packages = crate::replay::intake::package_input(
+            self.wire.documents.iter().map(Vec::as_slice),
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(model_intake_error)?;
         let report = settle_verified_shadow(
             self.wire,
             &packages,
             self.claim,
             verified,
             self.replay_limits,
-            output_owner,
-        );
+            self.bounds.cancel(),
+        )
+        .map_err(|cause| CompositeBuildError::Replay(Box::new(cause)))?;
         verified_shadow_terminal_value(&sent, Some(&report))
             .map_err(CompositeBuildError::Report)?;
         Ok(OriginalCompositeEqReport { sent, report })
@@ -688,27 +780,36 @@ impl OriginalCompositeEqRequest {
     pub fn settle_falsified(
         self,
         falsified: FalsifiedParity,
-        output_owner: &mut OutputAdmission,
     ) -> Result<OriginalCompositeFalsifiedReport, CompositeBuildError> {
+        let copied = falsified
+            .checked_copy(&self.bounds, &self.storage)
+            .map_err(CompositeBuildError::Stopped)?;
         let sent = CompositeIdentity::new(
             self.wire.obligation_identity.clone(),
             &self.claim,
-            CompositeEvidence::Falsified(Box::new(falsified.clone())),
-        );
-        let packages =
-            crate::replay::intake::package_input(self.wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| CompositeBuildError::ModelIntake(Box::new(cause)))?;
+            CompositeEvidence::Falsified(Box::new(copied)),
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(CompositeBuildError::Stopped)?;
+        let packages = crate::replay::intake::package_input(
+            self.wire.documents.iter().map(Vec::as_slice),
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(model_intake_error)?;
         let report = replay_composite_parity(
             self.wire,
             &packages,
             self.claim,
             falsified,
             self.replay_limits,
-            output_owner,
-        );
-        composite_parity_terminal_value(&sent, Some(&report))
+            self.bounds.cancel(),
+        )
+        .map_err(|cause| CompositeBuildError::Replay(Box::new(cause)))?;
+        let terminal = composite_parity_terminal_value(&sent, Some(report))
             .map_err(CompositeBuildError::Report)?;
-        Ok(OriginalCompositeFalsifiedReport { sent, report })
+        Ok(OriginalCompositeFalsifiedReport { sent, terminal })
     }
 }
 
@@ -716,7 +817,7 @@ impl OriginalCompositeEqRequest {
 #[derive(Debug)]
 pub struct OriginalCompositeFalsifiedReport {
     sent: CompositeIdentity,
-    report: CompositeParityReport,
+    terminal: fsl_replay_base::proof_result::TerminalValue,
 }
 
 impl OriginalCompositeFalsifiedReport {
@@ -725,17 +826,9 @@ impl OriginalCompositeFalsifiedReport {
         &self.sent
     }
 
-    /// FSL's genuine public facade report.
-    pub fn report(&self) -> &CompositeParityReport {
-        &self.report
-    }
-
-    /// Read the report through the binding-checked converter.
-    ///
-    /// # Errors
-    /// Returns the converter's typed full-identity refusal, without a value.
-    pub fn settlement(&self) -> Result<CompositeParitySettlement<'_>, CompositeReportError> {
-        composite_parity_terminal_value(&self.sent, Some(&self.report))
+    /// Consume the FSL result's owned terminal value after claim binding.
+    pub fn into_terminal_value(self) -> fsl_replay_base::proof_result::TerminalValue {
+        self.terminal
     }
 }
 
@@ -786,7 +879,8 @@ impl OriginalReplayContext {
         read_limits: CheckedPackageReadLimits,
     ) -> Result<Self, CompositeBuildError> {
         let identifier =
-            Identifier::new(function).map_err(|_| CompositeBuildError::InvalidFunction)?;
+            Identifier::construct(function.to_owned(), &inputs.bounds, &inputs.storage)
+                .map_err(CompositeBuildError::Stopped)?;
         let selection = QualifiedName::new(vec![identifier])
             .map_err(|_| CompositeBuildError::InvalidFunction)?;
         let source = &inputs.source;
@@ -841,20 +935,33 @@ impl OriginalReplayContext {
         &self,
         wire: &ReplayRequestWire,
     ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
-        let request = decode_replay_request(wire.clone(), self.inputs.replay_limits)
-            .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
-        let compiled = compile_admitted(CompileRequest::new(
-            CompileUnit {
-                source: self.inputs.source.source_identity(),
-                package_name: self.original.name().to_owned(),
-                path: &self.inputs.source.identity,
-                bytes: &self.inputs.source.bytes,
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &self.dependencies,
-            request.stage_limits().clone(),
-            self.inputs.replay_limits,
-        ))
+        if wire.value_limits != *self.inputs.bounds.limits() {
+            return Err(CompositeBuildError::ContextMismatch);
+        }
+        let stage_limits = StageLimits::decode(wire.stage_limits.clone(), false)
+            .map_err(|_| CompositeBuildError::ContextMismatch)?;
+        let exec = Exec::route_root(
+            &self.inputs.bounds,
+            StorageOwner::new(
+                self.inputs.storage.as_ref().clone(),
+                "storage.builder_bytes",
+            ),
+        );
+        let compiled = compile_admitted(
+            CompileRequest::new(
+                CompileUnit {
+                    source: self.inputs.source.source_identity(),
+                    package_name: self.original.name().to_owned(),
+                    path: &self.inputs.source.identity,
+                    bytes: &self.inputs.source.bytes,
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &self.dependencies,
+                stage_limits,
+                self.inputs.replay_limits,
+            ),
+            &exec,
+        )
         .map_err(recompile_failure)?;
         if compiled.package().bytes() != self.raw_package.bytes() {
             return Err(CompositeBuildError::ContextMismatch);
@@ -875,8 +982,8 @@ impl OriginalReplayContext {
                 CheckedPackageV2ReadResult::Incomplete(cause) => {
                     return Err(CompositeBuildError::PackageReadLimit(cause));
                 }
-                CheckedPackageV2ReadResult::HostAllocationFailed(cause) => {
-                    return Err(CompositeBuildError::HostAllocationFailed(cause));
+                CheckedPackageV2ReadResult::Stopped(stop) => {
+                    return Err(CompositeBuildError::Stopped(stop));
                 }
             };
         if self.original.as_ref() != recompiled.as_ref() {

@@ -1,5 +1,6 @@
 use super::control_fixture::{function_application, package, read_node, scalar_type_node};
 use super::*;
+use filament_exact::{Cancel, StorageClass, ValueLimits};
 use ix_trace_rs::trace;
 
 #[test]
@@ -19,6 +20,8 @@ fn reader<'a, 'view>(
     nodes: &'view ClauseGraphView<'a>,
     allowed: &[&CheckedNodeId],
     scopes: Vec<(String, usize)>,
+    bounds: &'view Bounds,
+    storage: &'view StorageBudget,
 ) -> Reader<'a, 'view> {
     Reader {
         package,
@@ -31,10 +34,34 @@ fn reader<'a, 'view>(
         allowed_parameters: allowed.iter().map(|id| (*id).clone()).collect(),
         inputs: BTreeSet::new(),
         visiting: BTreeSet::new(),
-        visits: 0,
-        scopes,
+        scopes: scopes
+            .into_iter()
+            .map(|(name, binder)| (name, None, binder))
+            .collect(),
         next_binder: 0,
+        bounds,
+        storage,
+        stopped: None,
     }
+}
+
+fn test_owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            Cancel::default(),
+        ),
+        StorageBudget::new(StorageClass::Workspace, 1 << 20),
+    )
 }
 
 /// The `case` application that is the body of the source function `function`.
@@ -80,8 +107,9 @@ fn a_case_reads_one_arm_per_member_in_declaration_order_whatever_the_source_orde
     let package = package();
     let view = ClauseGraphView::new(&package);
     let arguments = case_arguments(&package, "pick");
+    let (bounds, storage) = test_owners();
     let parameter = read_node(&arguments[0]);
-    let mut reader = reader(&package, &view, &[parameter], Vec::new());
+    let mut reader = reader(&package, &view, &[parameter], Vec::new(), &bounds, &storage);
     // The source writes the arms `C`, `A`, `B`.
     let term = reader
         .case_term(arguments, ClauseInputSide::Current)
@@ -114,8 +142,9 @@ fn a_case_binds_finite_payload_components_in_declared_member_order() {
     let package = package();
     let view = ClauseGraphView::new(&package);
     let arguments = case_arguments(&package, "finite_area");
+    let (bounds, storage) = test_owners();
     let parameter = read_node(&arguments[0]);
-    let mut reader = reader(&package, &view, &[parameter], Vec::new());
+    let mut reader = reader(&package, &view, &[parameter], Vec::new(), &bounds, &storage);
     let term = reader
         .case_term(arguments, ClauseInputSide::Current)
         .expect("bounded scalar union payloads are admitted");
@@ -166,24 +195,32 @@ fn a_case_is_refused_for_an_unbounded_payload_a_duplicate_arm_a_wrong_side_or_a_
     let pick = case_arguments(&package, "pick");
     let parameter = read_node(&pick[0]);
     let current = ClauseInputSide::Current;
+    let (bounds, storage) = test_owners();
     // An unbounded Integer payload has no finite physical draw domain.
     let area = case_arguments(&package, "area");
-    let mut payload = reader(&package, &view, &[read_node(&area[0])], Vec::new());
+    let mut payload = reader(
+        &package,
+        &view,
+        &[read_node(&area[0])],
+        Vec::new(),
+        &bounds,
+        &storage,
+    );
     assert!(payload.case_term(area, current).is_none());
     // A duplicate arm: three arms, one member twice.
     let mut duplicated = pick.to_vec();
     duplicated[3] = duplicated[1].clone();
-    let mut reader_dup = reader(&package, &view, &[parameter], Vec::new());
+    let mut reader_dup = reader(&package, &view, &[parameter], Vec::new(), &bounds, &storage);
     assert!(reader_dup.case_term(&duplicated, current).is_none());
     // A missing arm.
-    let mut reader_short = reader(&package, &view, &[parameter], Vec::new());
+    let mut reader_short = reader(&package, &view, &[parameter], Vec::new(), &bounds, &storage);
     assert!(reader_short.case_term(&pick[..3], current).is_none());
     // The scrutinee read on another side.
-    let mut reader_pre = reader(&package, &view, &[parameter], Vec::new());
+    let mut reader_pre = reader(&package, &view, &[parameter], Vec::new(), &bounds, &storage);
     assert!(reader_pre.case_term(pick, ClauseInputSide::Pre).is_none());
     // A parameter the clause does not declare.
     let other = read_node(&area[0]);
-    let mut foreign = reader(&package, &view, &[other], Vec::new());
+    let mut foreign = reader(&package, &view, &[other], Vec::new(), &bounds, &storage);
     assert!(foreign.case_term(pick, current).is_none());
 }
 
@@ -194,8 +231,9 @@ fn a_parameter_read_resolves_to_the_innermost_binder_of_its_declared_name() {
     let view = ClauseGraphView::new(&package);
     let pick = case_arguments(&package, "pick");
     let parameter = read_node(&pick[0]);
+    let (bounds, storage) = test_owners();
     let resolve = |scopes: Vec<(String, usize)>| {
-        reader(&package, &view, &[parameter], scopes).binder(parameter)
+        reader(&package, &view, &[parameter], scopes, &bounds, &storage).binder(parameter)
     };
     assert_eq!(
         resolve(Vec::new()),

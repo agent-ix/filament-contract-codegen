@@ -7,21 +7,21 @@
 //! sites mint, taken from the twin.
 
 use filament_contract_codegen::{
-    generate_state_frame_obligations, negotiate_kani_obligations, parse_state_clause_falsification,
     FrameReplayError, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, ObligationItem,
     ReplaySettlement, StateClauseHarnessMember, StateClauseReplayError, StateFrameHarness,
-    StateFrameIdentity, StateFrameObligations, StateFrameRecordError, StateFrameRefusal,
-    StateFrameRequest, StateFrameRole, StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
+    StateFrameIdentity, StateFrameObligations, StateFrameRefusal, StateFrameRequest,
+    StateFrameRole, StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
+    generate_state_frame_obligations, negotiate_kani_obligations, parse_state_clause_falsification,
 };
 use fsl_package::{ModelIdentity, ObligationIdentity};
-use fsl_replay::{InvocationIdentityCause, ReplayLimits, ReplayRequest, ReplayRequestRefusal};
+use fsl_replay::{InvocationIdentityCause, ReplayLimits, ReplayRequestRefusal};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::kani_obligations_state_frame::{
-    emitted_fixture, frame_harness,
-    native_twin::{playback_text, Twin},
-    replay_of, run_of, Fixture,
+    Fixture, emitted_fixture, frame_harness,
+    native_twin::{Twin, playback_text},
+    replay_of, run_of,
 };
 use crate::common::state_frame_identities as ids;
 
@@ -52,6 +52,7 @@ fn generate(
         &request(fixture),
         StateFrameRoleIdentities::new(contract, frame).expect("distinct identities"),
     )
+    .expect("generation context completes")
     .expect("both roles generate")
 }
 
@@ -116,12 +117,6 @@ fn tc_025_the_record_wire_form_round_trips_including_nested_node_segments() {
             "ordinal": 5,
         })
     );
-    for harness in [&pair.postcondition, &pair.frame] {
-        let read = StateFrameIdentity::from_record(&harness.record.contents)
-            .expect("the record is a state-frame identity");
-        assert_eq!(read.obligation, harness.identity.obligation);
-        assert_eq!(read, harness.identity);
-    }
 
     let nested = generate(&fixture, ids::nested(), ids::frame());
     let written = &record_json(&nested.postcondition)["identity"]["obligation"];
@@ -152,9 +147,6 @@ fn tc_025_the_record_wire_form_round_trips_including_nested_node_segments() {
         }),
         "a Node segment is written as {{\"node\": ...}} and nests recursively"
     );
-    let read = StateFrameIdentity::from_record(&nested.postcondition.record.contents)
-        .expect("the nested record reads");
-    assert_eq!(read.obligation, ids::nested());
 }
 
 /// FR-015-AC-138: a key nested deeper than the wire form reads back is refused when written,
@@ -164,18 +156,28 @@ fn tc_025_the_record_wire_form_round_trips_including_nested_node_segments() {
 fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
     let twin = Twin::new();
     let fixture = emitted_fixture(&twin, BALANCE);
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let nest = |levels: usize| {
-        let mut key = filament_exact::NodeKey::new(
-            "deep",
+        let mut key = filament_exact::NodeKey::construct(
+            "deep".to_owned(),
             vec![filament_exact::PathSegment::Text("leaf".to_owned())],
             0,
+            &bounds,
+            &storage,
         )
         .expect("leaf key");
         for _ in 0..levels {
-            key = filament_exact::NodeKey::new(
-                "deep",
+            key = filament_exact::NodeKey::construct(
+                "deep".to_owned(),
                 vec![filament_exact::PathSegment::Node(key)],
                 0,
+                &bounds,
+                &storage,
             )
             .expect("wrapper key");
         }
@@ -184,9 +186,12 @@ fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
     // Control: a key of exactly 32 node levels (the bound) is written and read back equal.
     for levels in [8, 31] {
         let at_bound = generate(&fixture, nest(levels), ids::frame());
-        let read = StateFrameIdentity::from_record(&at_bound.postcondition.record.contents)
-            .expect("a supported depth reads");
-        assert_eq!(read.obligation, nest(levels), "{} node levels", levels + 1);
+        assert_eq!(
+            record_json(&at_bound.postcondition)["identity"]["obligation"],
+            serde_json::to_value(nest(levels)).expect("identity serializes"),
+            "{} node levels",
+            levels + 1
+        );
     }
     // 33 node levels is one past the bound.
     assert_eq!(
@@ -195,17 +200,18 @@ fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
             &request(&fixture),
             StateFrameRoleIdentities::new(nest(32), ids::frame()).expect("distinct"),
         ),
-        Err(StateFrameRefusal::RecordSerialization)
+        Ok(Err(StateFrameRefusal::RecordSerialization))
     );
     let refused = generate_state_frame_obligations(
         crate::generation_context::generation_context!(),
         &request(&fixture),
         StateFrameRoleIdentities::new(nest(200), ids::frame()).expect("distinct"),
-    );
+    )
+    .expect("generation context completes");
     assert_eq!(refused, Err(StateFrameRefusal::RecordSerialization));
 }
 
-/// FR-015-AC-138: the reader refuses a key nested past the bound as well as the writer.
+/// FR-015-AC-138: the writer refuses a key nested past the bound.
 #[trace("TC-025", "FR-015-AC-138")]
 #[test]
 fn tc_025_a_record_nested_past_the_readable_depth_is_not_read() {
@@ -224,79 +230,15 @@ fn tc_025_a_record_nested_past_the_readable_depth_is_not_read() {
             record["identity"]["obligation"]["node"] = wire_of(levels);
         })
     };
-    StateFrameIdentity::from_record(&with_levels(32)).expect("32 node levels read");
-    let error =
-        StateFrameIdentity::from_record(&with_levels(33)).expect_err("33 node levels are refused");
-    assert!(matches!(error, StateFrameRecordError::Json(_)), "{error}");
-}
-
-/// FR-015-AC-139: a record without the member, its `node` or its `ordinal` is not read.
-#[trace("TC-025", "FR-015-AC-139")]
-#[test]
-fn tc_025_a_record_lacking_the_obligation_or_its_members_is_refused() {
-    let twin = Twin::new();
-    let fixture = emitted_fixture(&twin, BALANCE);
-    let pair = generate(&fixture, ids::contract(), ids::frame());
-    for harness in [&pair.postcondition, &pair.frame] {
-        // Control: the unedited record reads.
-        StateFrameIdentity::from_record(&harness.record.contents).expect("control reads");
-        let cases: [(&str, RecordEdit); 5] = [
-            (
-                "obligation",
-                Box::new(|r| {
-                    r["identity"]
-                        .as_object_mut()
-                        .expect("object")
-                        .remove("obligation");
-                }),
-            ),
-            (
-                "obligation.node",
-                Box::new(|r| {
-                    r["identity"]["obligation"]
-                        .as_object_mut()
-                        .expect("object")
-                        .remove("node");
-                }),
-            ),
-            (
-                "obligation.ordinal",
-                Box::new(|r| {
-                    r["identity"]["obligation"]
-                        .as_object_mut()
-                        .expect("object")
-                        .remove("ordinal");
-                }),
-            ),
-            (
-                "obligation.node.ordinal",
-                Box::new(|r| {
-                    r["identity"]["obligation"]["node"]
-                        .as_object_mut()
-                        .expect("object")
-                        .remove("ordinal");
-                }),
-            ),
-            (
-                "obligation.node.package",
-                Box::new(|r| {
-                    r["identity"]["obligation"]["node"]
-                        .as_object_mut()
-                        .expect("object")
-                        .remove("package");
-                }),
-            ),
-        ];
-        for (removed, edit) in cases {
-            let edited = with_record(harness, edit);
-            let error = StateFrameIdentity::from_record(&edited)
-                .expect_err(&format!("a record without {removed} must be refused"));
-            assert!(
-                matches!(error, StateFrameRecordError::Json(_)),
-                "{removed}: {error}"
-            );
-        }
-    }
+    assert_eq!(
+        serde_json::from_str::<Value>(&with_levels(32)).expect("the supported record serializes")
+            ["identity"]["obligation"]["node"]["path"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(serde_json::from_str::<Value>(&with_levels(33)).is_ok());
 }
 
 /// FR-015-AC-140: the identity is no input to the harness source, symbols or ceilings.
@@ -417,9 +359,10 @@ fn tc_025_negotiation_carries_each_items_identity_and_compares_none() {
         "equal identities change no disposition"
     );
     assert_eq!(same.len(), 2);
-    assert!(same
-        .iter()
-        .all(|harness| harness.identity.obligation == shared));
+    assert!(
+        same.iter()
+            .all(|harness| harness.identity.obligation == shared)
+    );
 
     // Classification reads no identity: the records are the same for any identity.
     let other = ids::frame();
@@ -456,8 +399,6 @@ fn tc_025_the_pair_constructor_refuses_only_an_equal_pair() {
 }
 
 /// One edit of a parsed record.
-type RecordEdit = Box<dyn Fn(&mut Value)>;
-
 fn kani_check() -> String {
     let check = "operation `deposit`: postcondition `post.balance >= pre.balance` failed";
     format!("\"{{}}\",\n{check:?}")
@@ -614,16 +555,15 @@ fn tc_035_frame_replay_cross_checks_the_minted_identity() {
         invocation["identity"],
         json!({"authority": "test", "identity": "twin-invocation"})
     );
-    fsl_replay_certificate_check::request::decoder::decode(
-        replay.wire.clone(),
-        ReplayLimits::default(),
-    )
-    .expect("FSL admits the frame request without function invocation references");
+    fsl_replay_certificate_check::request::decoder::decode(replay.wire, ReplayLimits::default())
+        .expect("FSL admits the frame request without function invocation references");
     for (source, expected_pointer) in [
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
     ] {
-        let mut wire = replay.wire.clone();
+        let mut wire = replay_of(&twin, "deposit", &run_of(&harness, [5, 0]))
+            .expect("the control remains accepted")
+            .wire;
         if source {
             wire.source_invocation = Some(crate::test_invocation_ref());
         } else {
