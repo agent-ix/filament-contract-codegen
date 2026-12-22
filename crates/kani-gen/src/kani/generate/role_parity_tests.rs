@@ -75,7 +75,7 @@ fn role_identities() -> StateFrameRoleIdentities {
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     let node = |name: &str| {
         filament_exact::NodeKey::construct(
-            "fixture",
+            "fixture".to_owned(),
             vec![filament_exact::PathSegment::Text(name.to_owned())],
             0,
             &bounds,
@@ -526,8 +526,9 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         generate_state_frame_obligations(
             crate::generation_context::generation_context!(),
             &direct,
-            identities.clone()
-        ),
+            identities.clone(),
+        )
+        .expect("obligation generation completes"),
         Err(refusals[0].clone())
     );
 }
