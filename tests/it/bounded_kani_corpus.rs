@@ -6,7 +6,6 @@
 use std::{fs, process::Command};
 
 use crate::scratch_crate::TemporaryDirectory;
-use filament_contract_codegen::replay::function::BoundedCorpusReplay;
 use filament_contract_codegen::{
     BoundedCorpusCase, BoundedCorpusRequest, CORPUS_PROOF_GRAPH_SCHEMA, CorpusGenerationError,
     CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering, GraphRequest,
@@ -40,6 +39,31 @@ fn typed_playback(transcript: &str, limits: WitnessDecodeLimits) -> Playback<'_>
         limits.values,
     )
     .expect("the complete assertion playback parses")
+}
+
+fn replay_case(
+    case: &BoundedCorpusCase,
+    playback: &Playback<'_>,
+    limits: WitnessDecodeLimits,
+    output_owner: &mut fsl_foundation::budget::OutputAdmission,
+) -> Result<ReplayVerdict, filament_contract_codegen::BoundedCorpusReplayError> {
+    let invocation = crate::test_invocation_ref();
+    let observation = crate::function_source_observation(
+        &invocation,
+        filament_semantic_value::value_path::ObservationIdentity {
+            authority: "agent-ix".to_owned(),
+            identity: "corpus:pre-snapshot".to_owned(),
+        },
+    );
+    filament_contract_codegen::replay::function::replay_bounded_corpus_case(
+        &case.artifacts,
+        &case.harness_symbol,
+        invocation,
+        observation,
+        playback,
+        limits,
+        output_owner,
+    )
 }
 
 /// A generated case can carry only an expectation; it has no run-authenticated
@@ -361,21 +385,7 @@ fn tc_023_real_corpus_playback_replays_through_its_fsl_source() {
     };
     let parsed = typed_playback(&playback, limits);
     assert!(matches!(
-        graph
-            .replay_counterexample(
-                crate::test_invocation_ref(),
-                crate::function_source_observation(
-                    &crate::test_invocation_ref(),
-                    filament_semantic_value::value_path::ObservationIdentity {
-                        authority: "agent-ix".to_owned(),
-                        identity: "corpus:pre-snapshot".to_owned(),
-                    },
-                ),
-                &parsed,
-                limits,
-                &mut output_owner(),
-            )
-            .unwrap(),
+        replay_case(&graph, &parsed, limits, &mut output_owner()).unwrap(),
         ReplayVerdict::Reproduced
     ));
 }
@@ -410,20 +420,7 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
     };
     let parsed = typed_playback(&playback, limits);
     assert!(matches!(
-        case.replay_counterexample(
-            crate::test_invocation_ref(),
-            crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "corpus:pre-snapshot".to_owned(),
-                },
-            ),
-            &parsed,
-            limits,
-            &mut output_owner(),
-        )
-        .unwrap(),
+        replay_case(&case, &parsed, limits, &mut output_owner()).unwrap(),
         ReplayVerdict::Reproduced
     ));
     let poisoned = format!("{playback}\ntrailing captured output");
@@ -445,40 +442,14 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         .as_str(),
         "cg_witness_decode_bytes_limit"
     );
-    let verdict = case
-        .replay_counterexample(
-            crate::test_invocation_ref(),
-            crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "corpus:pre-snapshot".to_owned(),
-                },
-            ),
-            &parsed,
-            limits,
-            &mut output_owner(),
-        )
+    let verdict = replay_case(&case, &parsed, limits, &mut output_owner())
         .expect("over-bound evidence yields a verdict");
     assert!(matches!(
         verdict,
         ReplayVerdict::EvidenceFailure(filament_contract_codegen::EvidenceFailureCause::Decode(ref cause))
         if cause.code == "cg_witness_decode_bytes_limit"
     ));
-    let control = case
-        .replay_counterexample(
-            crate::test_invocation_ref(),
-            crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "corpus:pre-snapshot".to_owned(),
-                },
-            ),
-            &parsed,
-            wider_bytes,
-            &mut output_owner(),
-        )
+    let control = replay_case(&case, &parsed, wider_bytes, &mut output_owner())
         .expect("the complete source fits the byte bound");
     assert!(matches!(control, ReplayVerdict::Reproduced));
     let poisoned_value = playback.replace(
@@ -508,40 +479,14 @@ fn tc_026_corpus_replay_refuses_poisoned_suffixes_at_both_decode_bounds() {
         .as_str(),
         "cg_witness_decode_values_limit"
     );
-    let verdict = case
-        .replay_counterexample(
-            crate::test_invocation_ref(),
-            crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "corpus:pre-snapshot".to_owned(),
-                },
-            ),
-            &parsed,
-            zero_values,
-            &mut output_owner(),
-        )
+    let verdict = replay_case(&case, &parsed, zero_values, &mut output_owner())
         .expect("over-bound value yields a verdict");
     assert!(matches!(
         verdict,
         ReplayVerdict::EvidenceFailure(filament_contract_codegen::EvidenceFailureCause::Decode(ref cause))
         if cause.code == "cg_witness_decode_values_limit"
     ));
-    let control = case
-        .replay_counterexample(
-            crate::test_invocation_ref(),
-            crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "corpus:pre-snapshot".to_owned(),
-                },
-            ),
-            &parsed,
-            one_value,
-            &mut output_owner(),
-        )
+    let control = replay_case(&case, &parsed, one_value, &mut output_owner())
         .expect("extra value yields a decode verdict");
     assert!(matches!(
         control,
