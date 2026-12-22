@@ -3398,7 +3398,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         )
         .expect("changed generation option remains valid");
         assert_eq!(
-            RoutedGeneration::from_persisted_json(&record, Some(&changed_owner), &input.package),
+            RoutedGeneration::from_persisted_json(&record, Some(changed_owner), &input.package),
             Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
         );
     }
@@ -3426,7 +3426,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
     )
     .expect("changed resource limit remains valid");
     assert_eq!(
-        RoutedGeneration::from_persisted_json(&record, Some(&changed_owner), &input.package),
+        RoutedGeneration::from_persisted_json(&record, Some(changed_owner), &input.package),
         Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
     );
 
