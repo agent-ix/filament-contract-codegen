@@ -668,7 +668,7 @@ fn original_reader_boundary_pair() -> (FrameReplay, u64) {
     let mut original = pair(false);
     let limit = original.wire.stage_limits["s1.input_bytes"];
     let measured = original_request_bytes(&original);
-    let ReplaySource::Witness(witness) = &original.wire.source else {
+    let ReplaySource::Witness(witness) = original.wire.source.as_ref() else {
         panic!("the original pair retains Witness source")
     };
     // The native Witness reader discards empty semicolon-delimited binding entries.
