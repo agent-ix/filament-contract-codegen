@@ -48,8 +48,10 @@ const LOCKED_DEPENDENCIES: [(&str, &str); 2] = [
 ///
 /// The runner owns the private crate path and retains the staged bytes.
 pub struct KaniScalarNativeRequest<'a> {
-    /// Caller cancellation.
-    pub cancel: &'a Cancel,
+    /// Caller value-size limits and cancellation handle.
+    pub bounds: &'a Bounds,
+    /// Caller-owned storage budget for this request.
+    pub storage: &'a StorageBudget,
     /// Installed bounded Kani launcher.
     pub installation: &'a KaniInstallation,
     /// The generated scalar harness retained by the routed result.
@@ -58,8 +60,6 @@ pub struct KaniScalarNativeRequest<'a> {
     pub oracle_artifacts: &'a [Artifact],
     /// Concrete integer operands in the generated oracle's argument order.
     pub operands: &'a [i64],
-    /// Limits retained by the admitted native request.
-    pub scalar_limits: ValueLimits,
     /// Caller-owned Cargo target root; execution files remain in a private snapshot.
     pub target_directory: &'a Path,
 }
@@ -97,7 +97,6 @@ pub struct KaniScalarNativeReceipt {
     cleanup_diagnostic: Option<String>,
     harness_identity: crate::kani::identity::ScalarObligationIdentity,
     operands: Vec<i64>,
-    scalar_limits: ValueLimits,
     proof: KaniExecutionEvidence,
     native: Outcome<Integer>,
     observation: NativeBoundsObservation,
@@ -147,12 +146,6 @@ impl KaniScalarNativeReceipt {
     #[must_use]
     pub fn operands(&self) -> &[i64] {
         &self.operands
-    }
-
-    /// Exact value limits installed in the native invocation.
-    #[must_use]
-    pub const fn scalar_limits(&self) -> &ValueLimits {
-        &self.scalar_limits
     }
 
     /// Backend evidence for the same staged harness source.
@@ -451,6 +444,7 @@ pub fn execute_with_cleanup(
         &request.harness.identity.oracle_symbol,
         request.harness.identity.arguments.len(),
         request.harness.identity.integer_representation,
+        request.storage.bound(),
         snapshot.path(),
     )?;
     generate_lockfile(request, snapshot.path())?;
@@ -461,7 +455,7 @@ pub fn execute_with_cleanup(
     ensure_snapshot_matches(snapshot.path(), &entries)?;
     let proof_target = request.target_directory.join("kani-scalar-proof");
     let evidence = execute_kani_obligation_library(&KaniExecutionRequest {
-        cancel: request.cancel,
+        cancel: request.bounds.cancel(),
         installation: request.installation,
         harness: KaniExecutableHarness::Scalar(request.harness),
         crate_directory: snapshot.path(),
@@ -487,7 +481,6 @@ pub fn execute_with_cleanup(
         cleanup_diagnostic,
         harness_identity: request.harness.identity.clone(),
         operands: request.operands.to_vec(),
-        scalar_limits: request.scalar_limits,
         proof: evidence,
         native,
         observation,
@@ -775,6 +768,7 @@ fn write_observer(
     oracle_symbol: &str,
     argument_count: usize,
     representation: ScalarIntegerRepresentation,
+    storage_bytes: u64,
     root: &Path,
 ) -> Result<(), KaniScalarNativeError> {
     let operand_bindings = (0..argument_count)
@@ -872,9 +866,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
  let limits = rt::ValueLimits {{
 {limits}
  }};
+ let storage_bytes = next_u64(&mut arguments)?;
  if arguments.next().is_some() {{ return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "extra native request argument").into()); }}
  let bounds = rt::Bounds::new(limits, rt::Cancel::new());
- let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes});
+ let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, storage_bytes);
  let result = generated::{}({}, &bounds, &storage);
  match result {{
    Ok(rt::Outcome::Completed(value)) => println!("IR791_NATIVE_V2\tcompleted\t{{}}", {completed_value}),
@@ -886,9 +881,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
  Ok(())
 }}
 "#,
-        oracle_symbol,
-        parameters,
-        storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        oracle_symbol, parameters,
     );
     write_private(&root.join("src/bin/ir791_native.rs"), helper.as_bytes())?;
     write_private(
@@ -903,7 +896,9 @@ fn execute_native(
     root: &Path,
 ) -> Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError> {
     let mut command = Command::new(request.installation.scalar_native_launcher());
-    let arguments = native_arguments(request.operands, request.scalar_limits);
+    let limits = *request.bounds.limits();
+    let storage_bytes = request.storage.bound();
+    let arguments = native_arguments(request.operands, limits, storage_bytes);
     command.args(&arguments);
     command.current_dir(root);
     command.env(
@@ -916,16 +911,16 @@ fn execute_native(
         request.harness.identity.ceilings.wall_clock,
         std::num::NonZeroUsize::MIN,
         deadline,
-        request.cancel,
+        request.bounds.cancel(),
         request.installation.owners(),
     )
     .map_err(|cause| {
         KaniScalarNativeError::NativeLaunch(format!("native launcher I/O failed: {cause}"))
     })?;
-    decode_native_launch(result.outcome, request.scalar_limits)
+    decode_native_launch(result.outcome, request.bounds, request.storage)
 }
 
-fn native_arguments(operands: &[i64], limits: ValueLimits) -> Vec<String> {
+fn native_arguments(operands: &[i64], limits: ValueLimits, storage_bytes: u64) -> Vec<String> {
     let mut arguments = vec![
         "run".to_owned(),
         "--quiet".to_owned(),
@@ -938,12 +933,14 @@ fn native_arguments(operands: &[i64], limits: ValueLimits) -> Vec<String> {
     ];
     arguments.extend(operands.iter().map(ToString::to_string));
     arguments.extend(limits_array(limits).map(|value| value.to_string()));
+    arguments.push(storage_bytes.to_string());
     arguments
 }
 
 fn decode_native_launch(
     outcome: LaunchOutcome,
-    limits: ValueLimits,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError> {
     let LaunchOutcome::Completed {
         exited_successfully: true,
@@ -955,12 +952,13 @@ fn decode_native_launch(
             "native cargo run did not complete successfully: {outcome:?}"
         )));
     };
-    decode_native_output(&streams.merged_text(), limits)
+    decode_native_output(&streams.merged_text(), bounds, storage)
 }
 
 fn decode_native_output(
     text: &str,
-    expected_limits: ValueLimits,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<(Outcome<Integer>, NativeBoundsObservation), KaniScalarNativeError> {
     if text.lines().any(|line| {
         line.starts_with("IR791_")
@@ -975,13 +973,8 @@ fn decode_native_output(
     }
     let result = single_record(text, "IR791_NATIVE_V2")?;
     let fields = result.split('\t').collect::<Vec<_>>();
-    let bounds = Bounds::new(expected_limits, Cancel::new());
-    let storage = StorageBudget::new(
-        StorageClass::Workspace,
-        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
-    );
     let parse_integer = |value: &str| {
-        Integer::parse_canonical(value, &bounds, &storage).map_err(|_| {
+        Integer::parse_canonical(value, bounds, storage).map_err(|_| {
             KaniScalarNativeError::NativeResult("invalid or over-bound native integer".into())
         })
     };
@@ -1139,8 +1132,7 @@ fn decode_native_output(
         value_occurrences: values[7],
     };
     let storage_bytes = values[8];
-    if limits != expected_limits || storage_bytes != crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
-    {
+    if limits != *bounds.limits() || storage_bytes != storage.bound() {
         return Err(KaniScalarNativeError::NativeResult(
             "native bounds differ from request".into(),
         ));
@@ -1215,7 +1207,7 @@ fn generate_lockfile(
         request.harness.identity.ceilings.wall_clock,
         std::num::NonZeroUsize::MIN,
         deadline,
-        request.cancel,
+        request.bounds.cancel(),
         request.installation.owners(),
     )
     .map_err(|cause| {
@@ -1350,6 +1342,7 @@ pub fn observe_staged_native_for_test(
         &request.harness.identity.oracle_symbol,
         request.harness.identity.arguments.len(),
         request.harness.identity.integer_representation,
+        request.storage.bound(),
         snapshot.path(),
     )?;
     generate_lockfile(request, snapshot.path())?;
@@ -1376,6 +1369,7 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
         &request.harness.identity.oracle_symbol,
         request.operands.len(),
         request.harness.identity.integer_representation,
+        request.storage.bound(),
         root,
     )
     .unwrap();
@@ -1447,22 +1441,22 @@ pub fn qualify_staged_native_for_test(request: &KaniScalarNativeRequest<'_>) {
     .status
     .success());
     ensure_snapshot_matches(root, &entries).unwrap();
+    let limits = *request.bounds.limits();
+    let storage_bytes = request.storage.bound();
     let output = run(
         root,
-        &native_arguments(request.operands, request.scalar_limits),
+        &native_arguments(request.operands, limits, storage_bytes),
     );
     assert!(output.status.success());
     let (outcome, observation) = decode_native_output(
         std::str::from_utf8(&output.stdout).unwrap(),
-        request.scalar_limits,
+        request.bounds,
+        request.storage,
     )
     .unwrap();
     assert_eq!(outcome, Outcome::Completed(Integer::from(5_i64)));
-    assert_eq!(observation.limits(), &request.scalar_limits);
-    assert_eq!(
-        observation.storage_bytes(),
-        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
-    );
+    assert_eq!(observation.limits(), &limits);
+    assert_eq!(observation.storage_bytes(), storage_bytes);
     ensure_snapshot_matches(root, &entries).unwrap();
     let (bounded_outcome, bounded_observation) = execute_native(request, root).unwrap();
     assert_eq!(bounded_outcome, outcome);
@@ -1504,6 +1498,7 @@ mod tests {
             "checked_oracle",
             2,
             ScalarIntegerRepresentation::Native,
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
             snapshot.path(),
         )
         .unwrap();
@@ -1603,7 +1598,14 @@ mod tests {
              Ok(filament_exact::Outcome::Completed(value.clone())) }\n",
         )
         .unwrap();
-        write_observer("oracle", 1, ScalarIntegerRepresentation::General, root).unwrap();
+        write_observer(
+            "oracle",
+            1,
+            ScalarIntegerRepresentation::General,
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            root,
+        )
+        .unwrap();
 
         let run = |directory: &Path, args: &[&str]| {
             let observer_cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
@@ -1860,7 +1862,7 @@ mod tests {
         }
     }
 
-    fn helper_output(values: &[u64]) -> String {
+    fn helper_output(values: &[u64], storage_bytes: u64) -> String {
         format!(
             "IR791_NATIVE_V2\tcompleted\t5\nIR791_BOUNDS_V2\t{}\t{}\n",
             values
@@ -1868,7 +1870,14 @@ mod tests {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\t"),
-            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            storage_bytes,
+        )
+    }
+
+    fn decoding_owner(limits: ValueLimits, storage_bytes: u64) -> (Bounds, StorageBudget) {
+        (
+            Bounds::new(limits, Cancel::new()),
+            StorageBudget::new(StorageClass::Workspace, storage_bytes),
         )
     }
 
@@ -1876,22 +1885,47 @@ mod tests {
     #[test]
     fn native_decoder_retains_actual_limits_and_rejects_each_mismatch() {
         let expected = unequal_limits();
+        let expected_storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
+        let (bounds, storage) = decoding_owner(expected, expected_storage_bytes);
         let values = limits_array(expected);
-        let text = helper_output(&values);
-        let (native, observation) = decode_native_output(&text, expected).unwrap();
+        let text = helper_output(&values, expected_storage_bytes);
+        let (native, observation) = decode_native_output(&text, &bounds, &storage).unwrap();
         assert_eq!(native, Outcome::Completed(5_i64.into()));
         assert_eq!(*observation.limits(), expected);
-        assert_eq!(
-            observation.storage_bytes(),
-            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES
+        assert_eq!(observation.storage_bytes(), expected_storage_bytes);
+        let cancelled = format!(
+            "IR791_NATIVE_V2\tcancelled\trequested\nIR791_BOUNDS_V2\t{}\t{}\n",
+            values
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\t"),
+            expected_storage_bytes,
         );
+        let (stopped, stop_observation) =
+            decode_native_output(&cancelled, &bounds, &storage).unwrap();
+        assert_eq!(
+            stopped,
+            Outcome::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested,
+            })
+        );
+        assert_eq!(stop_observation, observation);
         for index in 0..8 {
             let mut changed = values;
             changed[index] += 1;
-            assert_native_result(decode_native_output(&helper_output(&changed), expected));
+            assert_native_result(decode_native_output(
+                &helper_output(&changed, expected_storage_bytes),
+                &bounds,
+                &storage,
+            ));
             let mut swapped = values;
             swapped.swap(index, (index + 1) % 8);
-            assert_native_result(decode_native_output(&helper_output(&swapped), expected));
+            assert_native_result(decode_native_output(
+                &helper_output(&swapped, expected_storage_bytes),
+                &bounds,
+                &storage,
+            ));
         }
         for malformed in [
             text.replace("IR791_BOUNDS_V2", "UNKNOWN_LIMITS"),
@@ -1914,7 +1948,7 @@ mod tests {
             ),
             "".into(),
         ] {
-            assert_native_result(decode_native_output(&malformed, expected));
+            assert_native_result(decode_native_output(&malformed, &bounds, &storage));
         }
         for (name, kind) in [
             ("ill_typed", ScalarOracleStopKind::IllTyped),
@@ -1923,7 +1957,8 @@ mod tests {
         ] {
             let error = decode_native_output(
                 &text.replace("completed\t5", &format!("oracle_stop\t{name}")),
-                expected,
+                &bounds,
+                &storage,
             )
             .unwrap_err();
             assert!(matches!(&error, KaniScalarNativeError::OracleStop(value) if *value == kind));
@@ -2538,7 +2573,11 @@ mod tests {
     #[trace("FR-017-AC-42")]
     #[test]
     fn native_launch_failure_is_an_environment_fault_without_a_receipt() {
-        let error = decode_native_launch(LaunchOutcome::TimedOut, unequal_limits()).unwrap_err();
+        let (bounds, storage) = decoding_owner(
+            unequal_limits(),
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        );
+        let error = decode_native_launch(LaunchOutcome::TimedOut, &bounds, &storage).unwrap_err();
         assert!(matches!(error, KaniScalarNativeError::NativeLaunch(_)));
         assert_eq!(error.code(), "native_launch");
         assert_eq!(error.class(), KaniScalarNativeErrorClass::EnvironmentFault);
@@ -2561,13 +2600,15 @@ mod tests {
     #[test]
     fn regression_bare_native_result_records_are_counted_and_refused() {
         let limits = unequal_limits();
-        let valid = helper_output(&limits_array(limits));
+        let storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
+        let (bounds, storage) = decoding_owner(limits, storage_bytes);
+        let valid = helper_output(&limits_array(limits), storage_bytes);
         for text in [
             format!("{valid}IR791_NATIVE_V2\n"),
             format!("IR791_NATIVE_V2\n{valid}"),
             valid.replace("IR791_NATIVE_V2\tcompleted\t5", "IR791_NATIVE_V2"),
         ] {
-            assert_native_result(decode_native_output(&text, limits));
+            assert_native_result(decode_native_output(&text, &bounds, &storage));
         }
     }
     #[trace(
@@ -2587,13 +2628,18 @@ mod tests {
         let cancel = Cancel::new();
         let installation = crate::kani::run::tool::KaniInstallation::new("cargo-kani");
         let limits = unequal_limits();
+        let bounds = Bounds::new(limits, cancel.clone());
+        let storage = StorageBudget::new(
+            StorageClass::Workspace,
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        );
         let request = KaniScalarNativeRequest {
-            cancel: &cancel,
+            bounds: &bounds,
+            storage: &storage,
             installation: &installation,
             harness: &harness,
             oracle_artifacts: &artifacts,
             operands: &[4, 1],
-            scalar_limits: limits,
             target_directory: Path::new("unused-by-host-staging"),
         };
         validate_request(&request).unwrap();
@@ -2603,6 +2649,7 @@ mod tests {
             &harness.identity.oracle_symbol,
             harness.identity.arguments.len(),
             harness.identity.integer_representation,
+            request.storage.bound(),
             snapshot.path(),
         )
         .unwrap();
@@ -2698,7 +2745,11 @@ mod tests {
     #[test]
     fn native_command_selects_only_the_companion_and_preserves_ordered_inputs() {
         let limits = unequal_limits();
-        let args = native_arguments(&[4, -1], limits);
+        let args = native_arguments(
+            &[4, -1],
+            limits,
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        );
         assert_eq!(
             &args[..9],
             [
@@ -2715,8 +2766,12 @@ mod tests {
         );
         assert_eq!(args[9], "-1");
         assert_eq!(
-            args[10..],
-            limits_array(limits).map(|value| value.to_string())
+            &args[10..18],
+            &limits_array(limits).map(|value| value.to_string())
+        );
+        assert_eq!(
+            args[18],
+            crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES.to_string()
         );
         assert!(!args
             .iter()

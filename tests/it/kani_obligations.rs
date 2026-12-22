@@ -461,7 +461,7 @@ fn tc_025_boolean_implication_with_lazy_right_calls_its_oracle_with_an_outcome()
         package::fixture_ids_for(&package).resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
     let (harness, _, _) = boolean_implies_scalar_from(package, node);
     assert!(harness.rust.contents.contains(&format!(
-        "{}(left, |_| rt::Outcome::Completed(right), &mut meter)",
+        "{}(left, |_| rt::Outcome::Completed(right), &bounds, &storage)",
         harness.identity.oracle_symbol
     )));
 }
@@ -2743,20 +2743,25 @@ pub(crate) fn verify_routed_scalar_harness_real_kani() {
 #[test]
 #[ignore = "kani lane: run serially through make kani"]
 fn tc_027_attested_scalar_receipt_binds_real_proof_and_native_result() {
-    use filament_exact::{ChargePoint, LimitKind, Outcome};
+    use filament_exact::{LimitKind, Outcome};
     let (harness, artifacts) = native_scalar_increment_with_artifacts();
     let operands = [4_i64, 1_i64];
-    let limits = attested_scalar_limits();
+    let limits = attested_value_limits();
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kani-scalar-attested");
+    let bounds = filament_exact::Bounds::new(limits, cancel.clone());
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
     let receipt = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &operands,
-        scalar_limits: limits,
         target_directory: &target,
     })
     .unwrap_or_else(|error| {
@@ -2764,25 +2769,25 @@ fn tc_027_attested_scalar_receipt_binds_real_proof_and_native_result() {
     });
     assert_eq!(receipt.proof_evidence().outcome, KaniRunOutcome::Verified);
     assert_eq!(receipt.operands(), operands);
-    assert_eq!(receipt.scalar_limits(), &limits);
+    assert_eq!(receipt.bounds_observation().limits(), &limits);
     assert_retained_scalar_content(&receipt, &harness, &artifacts);
     assert!(
         matches!(receipt.native_outcome(), Outcome::Completed(value) if value.to_string() == "5")
     );
-    assert!(receipt
-        .meter_observation()
-        .consumed()
-        .iter()
-        .any(|count| *count > 0));
     let mut constrained_limits = limits;
-    constrained_limits.result_units = 0;
+    constrained_limits.integer_bits = 0;
+    let constrained_bounds = filament_exact::Bounds::new(constrained_limits, cancel.clone());
+    let constrained_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
     let constrained_receipt = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &constrained_bounds,
+        storage: &constrained_storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &operands,
-        scalar_limits: constrained_limits,
         target_directory: &target,
     })
     .unwrap_or_else(|error| {
@@ -2797,29 +2802,23 @@ fn tc_027_attested_scalar_receipt_binds_real_proof_and_native_result() {
         KaniRunOutcome::Verified
     );
     assert_eq!(constrained_receipt.operands(), operands);
-    assert_eq!(constrained_receipt.scalar_limits(), &constrained_limits);
+    assert_eq!(
+        constrained_receipt.bounds_observation().limits(),
+        &constrained_limits
+    );
     assert_retained_scalar_content(&constrained_receipt, &harness, &artifacts);
     assert_eq!(
         receipt.staged_entries(),
         constrained_receipt.staged_entries(),
         "native request limits do not change the staged proof content"
     );
-    let Outcome::Incomplete(incomplete) = constrained_receipt.native_outcome() else {
-        panic!("zero result_units must stop integer result retention");
+    let Outcome::Stopped(filament_exact::Stop::ValueLimit { limit, bound, .. }) =
+        constrained_receipt.native_outcome()
+    else {
+        panic!("zero integer_bits must stop integer result retention");
     };
-    assert_eq!(incomplete.limit_kind, LimitKind::ResultUnits);
-    assert_eq!(incomplete.limit, 0);
-    assert_eq!(incomplete.consumed, 0);
-    assert_eq!(incomplete.next_charge, 1_i64.into());
-    assert_eq!(
-        incomplete.charge_point,
-        ChargePoint::IntegerArithmeticResultRetain
-    );
-    assert_eq!(constrained_receipt.meter_observation().consumed()[9], 0);
-    assert!(!constrained_receipt
-        .meter_observation()
-        .admitted_charges()
-        .contains(&ChargePoint::IntegerArithmeticResultRetain));
+    assert_eq!(*limit, LimitKind::IntegerBits);
+    assert_eq!(*bound, 0);
 }
 
 /// The routed subtraction fixture retains two independently bounded symbolic operands.
@@ -2848,19 +2847,20 @@ fn tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders() {
         .arguments
         .iter()
         .all(|argument| argument.minimum == 0 && argument.maximum == 9));
-    let limits = attested_scalar_limits();
+    let limits = attested_value_limits();
     let cancel = filament_exact::Cancel::new();
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kani-scalar-attested-orders");
 
     let left_first = [4_i64, 1_i64];
+    let (left_bounds, left_storage) = native_owners(&cancel, limits);
     let left_first_receipt = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &left_bounds,
+        storage: &left_storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &left_first,
-        scalar_limits: limits,
         target_directory: &target,
     })
     .unwrap_or_else(|error| {
@@ -2868,13 +2868,14 @@ fn tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders() {
     });
 
     let right_first = [1_i64, 4_i64];
+    let (right_bounds, right_storage) = native_owners(&cancel, limits);
     let right_first_receipt = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &right_bounds,
+        storage: &right_storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &artifacts,
         operands: &right_first,
-        scalar_limits: limits,
         target_directory: &target,
     })
     .unwrap_or_else(|error| {
@@ -2891,8 +2892,8 @@ fn tc_027_attested_scalar_subtraction_receipts_bind_both_operand_orders() {
     );
     assert_eq!(left_first_receipt.operands(), left_first);
     assert_eq!(right_first_receipt.operands(), right_first);
-    assert_eq!(left_first_receipt.scalar_limits(), &limits);
-    assert_eq!(right_first_receipt.scalar_limits(), &limits);
+    assert_eq!(left_first_receipt.bounds_observation().limits(), &limits);
+    assert_eq!(right_first_receipt.bounds_observation().limits(), &limits);
     assert_retained_scalar_content(&left_first_receipt, &harness, &artifacts);
     assert_retained_scalar_content(&right_first_receipt, &harness, &artifacts);
     assert_eq!(
@@ -2959,15 +2960,12 @@ fn assert_retained_scalar_content(
             .1,
         harness.record.contents.as_bytes()
     );
-    assert_eq!(
-        receipt.meter_observation().limits(),
-        receipt.scalar_limits()
-    );
+    assert!(receipt.bounds_observation().storage_bytes() > 0);
     assert!(receipt.cleanup_diagnostic().is_none());
 }
 
-fn attested_scalar_limits() -> filament_exact::ScalarLimits {
-    filament_exact::ScalarLimits {
+fn attested_value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
         integer_bits: 10000,
         decimal_digits: 10001,
         scale_expansion: 10002,
@@ -2976,10 +2974,20 @@ fn attested_scalar_limits() -> filament_exact::ScalarLimits {
         normalized_scalars: 10005,
         unit_edges: 10006,
         value_occurrences: 10007,
-        work_units: 10008,
-        result_units: 10009,
-        projection_bytes: u64::MAX,
     }
+}
+
+fn native_owners(
+    cancel: &filament_exact::Cancel,
+    limits: filament_exact::ValueLimits,
+) -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(limits, cancel.clone()),
+        filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        ),
+    )
 }
 
 /// Mismatched staged paths, retained scalar identity and operands refuse before either child starts.
@@ -3006,7 +3014,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
     }
     let installation = KaniInstallation::new(launcher);
     let target = control_directory.join("target");
-    let limits = attested_scalar_limits();
+    let limits = attested_value_limits();
+    let bounds = filament_exact::Bounds::new(limits, cancel.clone());
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
     let operands = [4_i64, 1_i64];
     let assert_not_launched = || assert!(!marker.exists(), "preflight failure launched a child");
 
@@ -3017,12 +3030,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
         .expect("generated oracle library")
         .path = "src/renamed.rs".to_owned();
     let changed_path = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &changed_path_artifacts,
         operands: &operands,
-        scalar_limits: limits,
         target_directory: &target,
     });
     assert_eq!(changed_path.as_ref().unwrap_err().code(), "invalid_request");
@@ -3045,12 +3058,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
         .expect("generated oracle library");
     source.contents = source.contents.replacen("pub fn ", "fn ", 1);
     let changed_bytes = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &changed_bytes_artifacts,
         operands: &operands,
-        scalar_limits: limits,
         target_directory: &target,
     });
     assert!(matches!(
@@ -3067,12 +3080,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
         .operation_identity
         .push_str(".changed");
     let changed_identity = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &changed_scalar_identity,
         oracle_artifacts: &valid_artifacts,
         operands: &operands,
-        scalar_limits: limits,
         target_directory: &target,
     });
     assert!(matches!(
@@ -3092,12 +3105,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
     assert_ne!(renamed_harness, changed_oracle_symbol.rust.contents);
     changed_oracle_symbol.rust.contents = renamed_harness;
     let wrong_symbol = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &changed_oracle_symbol,
         oracle_artifacts: &valid_artifacts,
         operands: &operands,
-        scalar_limits: limits,
         target_directory: &target,
     });
     assert!(matches!(
@@ -3110,12 +3123,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
 
     let one_operand = [4_i64];
     let wrong_operand_count = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &valid_artifacts,
         operands: &one_operand,
-        scalar_limits: limits,
         target_directory: &target,
     });
     assert!(matches!(
@@ -3128,12 +3141,12 @@ fn tc_027_attested_scalar_rejects_preflight_mismatches_without_launch() {
 
     let out_of_bounds_operands = [i64::MAX, 1_i64];
     let out_of_bounds = execute_kani_scalar_native(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &harness,
         oracle_artifacts: &valid_artifacts,
         operands: &out_of_bounds_operands,
-        scalar_limits: limits,
         target_directory: &target,
     });
     assert!(matches!(
@@ -3280,30 +3293,19 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
 
 #[test]
 #[trace("TC-027", "FR-017-AC-51")]
-fn tc_027_scalar_limits_is_available_at_codegen_root_with_request_type_identity() {
-    use filament_contract_codegen::{KaniScalarNativeRequest, ScalarLimits};
+fn tc_027_native_request_exposes_caller_owned_bounds_and_storage() {
+    use filament_contract_codegen::KaniScalarNativeRequest;
 
-    // This function's return type proves that the public root export is the
-    // exact type of the existing request field, without naming Runtime.
-    fn request_limits<'a>(request: &'a KaniScalarNativeRequest<'a>) -> &'a ScalarLimits {
-        &request.scalar_limits
+    fn request_bounds<'a>(request: &'a KaniScalarNativeRequest<'a>) -> &'a filament_exact::Bounds {
+        request.bounds
+    }
+    fn request_storage<'a>(
+        request: &'a KaniScalarNativeRequest<'a>,
+    ) -> &'a filament_exact::StorageBudget {
+        request.storage
     }
 
-    let limits = ScalarLimits {
-        integer_bits: 64,
-        decimal_digits: 20,
-        scale_expansion: 20,
-        text_input_bytes: 1024,
-        text_scalars: 1024,
-        normalized_scalars: 1024,
-        unit_edges: 100,
-        value_occurrences: 100,
-        work_units: 1000,
-        result_units: 1000,
-        projection_bytes: u64::MAX,
-    };
-    let _typed_accessor = request_limits;
-    let _kernel_limits: filament_exact::ScalarLimits = limits;
+    let _typed_accessors = (request_bounds, request_storage);
 }
 
 /// The structural key as a generated message renders it: `%` and the characters that would

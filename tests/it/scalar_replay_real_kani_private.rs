@@ -39,8 +39,7 @@ const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \
 
 fn scalar_output_admission() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
+        projected_nodes: 1_000_000,
     })
 }
 
@@ -289,14 +288,20 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
     // The driver's native observation of the same staged bytes, at the decoded vector.
     let installation = KaniInstallation::discover().expect("cargo-kani is installed");
     let cancel = filament_exact::Cancel::new();
+    let value_limits = mutant.original_scalar_limits().unwrap();
+    let bounds = filament_exact::Bounds::new(value_limits, cancel.clone());
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
     let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/ir631-native-observe");
     let (native, executed) = observe_staged_native_for_test(&KaniScalarNativeRequest {
-        cancel: &cancel,
+        bounds: &bounds,
+        storage: &storage,
         installation: &installation,
         harness: &mutant,
         oracle_artifacts: &artifacts,
         operands: &operands,
-        scalar_limits: plan.scalar_limits(),
         target_directory: &target,
     })
     .expect("the staged mutant runs natively");
