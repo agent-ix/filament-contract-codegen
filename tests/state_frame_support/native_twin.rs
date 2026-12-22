@@ -1710,6 +1710,69 @@ impl Twin {
         }
     }
 
+    /// The authored FSL value type for the first operation parameter of this fixture.
+    pub fn amount_parameter_view(&self) -> String {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let types = document["types"].as_array().expect("domain types");
+        let account = types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .expect("account type");
+        let type_ref = account["operations"]
+            .as_array()
+            .and_then(|operations| operations.iter().find(|operation| operation["name"] == "deposit"))
+            .and_then(|operation| operation["params"].as_array())
+            .and_then(|parameters| parameters.first())
+            .and_then(|parameter| parameter["typeRef"].as_str())
+            .expect("amount parameter type");
+        fn view(type_ref: &str, types: &[Value]) -> String {
+            let declaration = types
+                .iter()
+                .find(|ty| ty["identity"] == type_ref)
+                .expect("parameter value type declaration");
+            if declaration["kind"] == "option" {
+                return format!(
+                    "Option<{}>",
+                    view(
+                        declaration["inner"].as_str().expect("option inner type"),
+                        types,
+                    )
+                );
+            }
+            let bound = |keyword: &str| {
+                declaration["constraints"]
+                    .as_array()?
+                    .iter()
+                    .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                    .as_i64()
+                    .or_else(|| {
+                        declaration["constraints"]
+                            .as_array()?
+                            .iter()
+                            .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                            .as_str()?
+                            .parse::<i64>()
+                            .ok()
+                    })
+            };
+            if declaration["scalar"] == "string" {
+                let minimum = bound("minLength").expect("text minimum");
+                let maximum = bound("maxLength").expect("text maximum");
+                let profile = declaration["constraints"]
+                    .as_array()
+                    .and_then(|constraints| constraints.iter().find(|constraint| constraint["keyword"] == "format"))
+                    .and_then(|constraint| constraint["operands"]["name"].as_str())
+                    .and_then(|name| name.strip_prefix("text-profile:"))
+                    .expect("text profile");
+                return format!("Text[{minimum}, {maximum}; {profile}]");
+            }
+            let minimum = bound("min").expect("integer minimum");
+            let maximum = bound("max").expect("integer maximum");
+            format!("Int[{minimum}, {maximum}]")
+        }
+        view(type_ref, types)
+    }
+
     /// Add a second operation parameter of type Option over the balance range.
     pub fn with_additional_option_parameter(self) -> Self {
         self.with_other_parameter(true)
