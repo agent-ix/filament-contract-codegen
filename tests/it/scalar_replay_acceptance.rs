@@ -414,7 +414,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
             report.result()
         );
         crate::assert_terminal_value_eq!(
-            report.terminal_value(),
+            report.into_terminal_value(),
             TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::StaleDependency)),
             "node member {member}"
         );
@@ -438,7 +438,7 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
         ScalarIdentityMismatch::Obligation { .. }
     ));
     crate::assert_terminal_value_eq!(
-        report.terminal_value(),
+        report.into_terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::StaleDependency))
     );
 }
