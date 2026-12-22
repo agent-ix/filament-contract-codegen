@@ -7,7 +7,7 @@ use std::{
 };
 
 use filament_checked::key::DeclarationKey;
-use filament_exact::{Bounds, Cancel, NodeKey, PathSegment, ValueLimits};
+use filament_exact::{Bounds, Cancel, NodeKey, PathSegment};
 use filament_semantic_value::bound::DomainKey;
 use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_eval::{
@@ -396,6 +396,12 @@ impl TemporalRequestFixture {
     }
 
     fn subject(&self) -> CheckedSubject<'_> {
+        let bounds = Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
         CheckedSubject {
             package: SubjectPackage::Source {
                 package: self.checked.package(),
