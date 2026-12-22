@@ -1724,7 +1724,7 @@ fn compile_with_owners(
         &bounds,
         fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
     );
-    compile_package(request, &exec)
+    fsl_replay::compile_package(request, &exec)
 }
 
 fn nested_fsl_package() -> CheckedPackageV2 {
