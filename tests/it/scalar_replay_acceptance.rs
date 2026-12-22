@@ -418,7 +418,16 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     ));
 
     let (bounds, storage) = test_owners();
-    let source_path = source.path();
+    let source_path = source
+        .view()
+        .path()
+        .map(|segment| match segment {
+            filament_exact::PathSegmentView::Text(text) => PathSegment::Text(text.to_owned()),
+            filament_exact::PathSegmentView::Node(_) => {
+                panic!("scalar source identity has a text-only path")
+            }
+        })
+        .collect();
     let nodes = [
         fixture_node(
             "other-package",

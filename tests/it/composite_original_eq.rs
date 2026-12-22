@@ -414,7 +414,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
     let source_body = request.preimage();
     let (copy_bounds, copy_storage) = key_owners();
     let changed_body = ParityPreimage {
-        node: source_body.node.try_clone().unwrap(),
+        node: source_body.node.clone(),
         occurrence: Origin::construct(
             source_body.occurrence.role().clone(),
             source_body.occurrence.ordinal(),
@@ -428,9 +428,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
             .iter()
             .map(|argument| ParityArgument {
                 identity: match &argument.identity {
-                    OperandIdentity::GraphChild(node) => {
-                        OperandIdentity::GraphChild(node.try_clone().unwrap())
-                    }
+                    OperandIdentity::GraphChild(node) => OperandIdentity::GraphChild(node.clone()),
                     OperandIdentity::InlineLiteral => OperandIdentity::InlineLiteral,
                 },
                 domain: match &argument.domain {
@@ -446,6 +444,8 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
                                     entry.checked_copy(&copy_bounds, &copy_storage).unwrap()
                                 })
                                 .collect(),
+                            &copy_bounds,
+                            &copy_storage,
                         )
                         .unwrap(),
                     ),
