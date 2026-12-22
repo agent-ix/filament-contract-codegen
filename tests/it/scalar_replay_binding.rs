@@ -278,7 +278,7 @@ fn original_scalar_driver_executes_independent_repeated_draws_and_binds_real_qsl
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(
         matches!(report.result(), OperatorParityResult::Agrees { .. }),
@@ -342,7 +342,7 @@ fn scalar_actual_sent_context_and_every_driver_tie_are_independently_checked() {
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         report.result(),
