@@ -251,7 +251,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     let observed = observe(&package, &original, false);
     assert_eq!(observed.outcome, Outcome::Completed(true));
     let body = original.body().clone();
-    let authenticated = original.complete(&body, observed.clone()).unwrap();
+    let authenticated = original.complete(&body, observed).unwrap();
     assert_eq!(authenticated.native_outcome(), &Outcome::Completed(true));
     let (wire, claim, replay_limits) = authenticated.request();
     authenticated
@@ -324,7 +324,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
 
         assert!(
             matches!(
-                held.complete(&changed, observed.clone()),
+                held.complete(&changed, observe(&package, &held, false)),
                 Err(CompositeBuildError::RetainedBodyMismatch)
             ),
             "body member {member}"
@@ -338,13 +338,16 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         fsl_replay::parity_obligation(changed_bounds.body()).unwrap()
     );
     assert!(matches!(
-        changed_bounds.complete(&reordered_body, observed.clone()),
+        changed_bounds.complete(
+            &reordered_body,
+            observe(&package, &changed_bounds, false),
+        ),
         Err(CompositeBuildError::RetainedBodyMismatch)
     ));
     for member in 0..6 {
         let retained = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
         let original = retained.body().clone();
-        let mut changed = observed.clone();
+        let mut changed = observe(&package, &retained, false);
         match member {
             0 => changed.operands.swap(0, 1),
             1 => changed.value_limits.integer_bits -= 1,
