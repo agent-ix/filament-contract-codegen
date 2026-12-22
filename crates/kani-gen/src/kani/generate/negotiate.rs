@@ -49,8 +49,8 @@ mod guard;
 
 use super::clause::value;
 use crate::kani::generate::graph::{
-    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
-    LoweredGraph,
+    GraphRefusal, LoweredGraph, graph_kind, lower_graph, refusal as graph_refusal,
+    render_graph_with_context,
 };
 use filament_codegen_core::core::ir::traversal;
 use filament_exact::Stop;
@@ -59,10 +59,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
-    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1,
-    StateClauseKind,
+    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
+    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1, StateClauseKind,
+    compare_checked_node_ids,
 };
 
 use fsl_package::ObligationIdentity;
@@ -82,30 +82,30 @@ use crate::{
     core::naming::unique_names,
     core::requirement::{RequirementGuard, RequirementOccurrence},
     kani::census::{
-        normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
-        ProofDependencyState,
+        ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
+        normalize_dependencies,
     },
     kani::generate::clause::{
-        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
-        ClauseLoweringError, LoweredV2Clause,
+        ClauseLoweringError, LoweredV2Clause, lower as lower_v2_clause,
+        render_clause_with_context as render_v2_clause_with_context,
     },
     kani::generate::collection::{
-        collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
-        preconditions_by_anchor, render_collection_operation_with_context,
-        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
-        CollectionOperationLoweringError, LoweredCollectionClaim,
+        CollectionDomainRefusal, CollectionGraph, CollectionOperationLoweringError,
+        LoweredCollectionClaim, collection_symbols_conflict, lower_collection_claim,
+        lower_collection_operation, preconditions_by_anchor,
+        render_collection_operation_with_context, render_collection_with_context,
     },
-    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
+    kani::generate::frame::{StateFrameRequest, generate_state_frame_role_with_context},
     kani::generate::outcome::{
-        state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
-        InvariantConstraintSelectionReason, InvariantOperationLinkReason, KaniObligationError,
-        KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
-        ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
+        CollectionUnsupportedReason, InvalidObligationItem, InvariantConstraintSelectionReason,
+        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
+        KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ObligationDisposition,
+        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
+        UnsupportedObligation, state_frame_disposition,
     },
     kani::generate::scalar::{
-        derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
-        LoweredScalarClaim, ScalarLoweringRefusal,
+        LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
+        render_scalar, scalar_stem, unsatisfiable,
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
@@ -114,7 +114,7 @@ use crate::{
     oracle::checked_graph::CheckedGraph,
     oracle::claim::{ClaimDisposition, ClaimMap, UpstreamBlocker},
     oracle::scalar::{
-        lower::operand_ranges, ExactScalarClaim, ExactScalarRefusal, OperationProvenance,
+        ExactScalarClaim, ExactScalarRefusal, OperationProvenance, lower::operand_ranges,
     },
 };
 
@@ -3340,6 +3340,18 @@ mod tests {
 
     use super::*;
 
+    fn assert_record_matches_at(
+        actual: &crate::kani::generate::outcome::ObligationRecord,
+        expected: &crate::kani::generate::outcome::ObligationRecord,
+        index: usize,
+    ) {
+        assert_eq!(actual.request_index, index);
+        assert_eq!(actual.kind, expected.kind);
+        assert_eq!(actual.subject, expected.subject);
+        assert_eq!(actual.checked_rule, expected.checked_rule);
+        assert_eq!(actual.disposition, expected.disposition);
+    }
+
     #[trace("FR-015-AC-77", "FR-015-AC-174", "FR-038-AC-4")]
     #[test]
     fn linked_withdraw_uses_narrow_receiver_field_and_parameter() {
@@ -3414,10 +3426,12 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(harness
-            .rust
-            .contents
-            .contains("::filament_user_crate::Ledger { cents:"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("::filament_user_crate::Ledger { cents:")
+        );
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
@@ -3426,10 +3440,12 @@ abstraction Bindings using link {
             "{}",
             harness.rust.contents
         );
-        assert!(harness
-            .rust
-            .contents
-            .contains("i128::from(linked_state.cents)"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("i128::from(linked_state.cents)")
+        );
         let missing = generate(None);
         assert!(matches!(
             &missing.records()[1].disposition,
@@ -3554,10 +3570,8 @@ abstraction Bindings using link {
             },
             filament_exact::Cancel::default(),
         );
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            1 << 20,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let occurrence = package
             .source_map()
             .iter()
@@ -3799,7 +3813,7 @@ abstraction Bindings using link {
         );
         let mut lookups = CheckedLookups::new();
         let cancel = filament_exact::Cancel::new();
-        let context = &mut super::context::test_context(cancel.clone(), 1_000_000);
+        let context = &mut crate::kani::generate::context::test_context(cancel.clone(), 1_000_000);
         for _ in 0..4 {
             let left_view = checked_lookup(&mut lookups, &left, context, 0).unwrap();
             assert_eq!(left_view.occurrences(&clause), left_expected);
@@ -3886,13 +3900,8 @@ abstraction Bindings using link {
         for items in [[good, refused], [refused, good]] {
             let actual = evaluate(&items);
             for (index, item) in items.iter().enumerate() {
-                let mut record = evaluate(&[*item]).records()[0].clone();
-                record.request_index = index;
-                assert_eq!(
-                    actual.records()[index],
-                    record,
-                    "exact record and source occurrence order"
-                );
+                let expected = evaluate(&[*item]);
+                assert_record_matches_at(&actual.records()[index], &expected.records()[0], index);
             }
             let KaniObligationOutcome::Emitted {
                 v2_clause_harnesses,
@@ -4054,7 +4063,7 @@ abstraction Bindings using link {
         };
 
         let complete = negotiate_kani_obligations(
-            &mut super::context::test_context(cancel.clone(), 1_000_000),
+            &mut crate::kani::generate::context::test_context(cancel.clone(), 1_000_000),
             &request,
         )
         .unwrap();
@@ -4062,7 +4071,7 @@ abstraction Bindings using link {
         let cancelled = Cancel::new();
         cancelled.cancel(filament_exact::CancelCause::Requested);
         let result = negotiate_kani_obligations(
-            &mut super::context::test_context(cancelled.clone(), 1_000_000),
+            &mut crate::kani::generate::context::test_context(cancelled.clone(), 1_000_000),
             &request,
         );
         assert!(
@@ -4127,9 +4136,11 @@ abstraction Bindings using link {
                     let constructions = take_collection_graph_builds();
                     let mut expected_harnesses = Vec::new();
                     for (index, baseline) in baselines.into_iter().enumerate() {
-                        let mut record = baseline.records()[0].clone();
-                        record.request_index = index;
-                        assert_eq!(actual.records()[index], record, "complete ordered record");
+                        assert_record_matches_at(
+                            &actual.records()[index],
+                            &baseline.records()[0],
+                            index,
+                        );
                         let KaniObligationOutcome::Emitted {
                             collection_harnesses,
                             ..
@@ -4235,9 +4246,7 @@ abstraction Bindings using link {
         let constructions = take_collection_graph_builds();
         let mut expected_harnesses = Vec::new();
         for (index, baseline) in expected.into_iter().enumerate() {
-            let mut record = baseline.records()[0].clone();
-            record.request_index = index;
-            assert_eq!(actual.records()[index], record);
+            assert_record_matches_at(&actual.records()[index], &baseline.records()[0], index);
             let KaniObligationOutcome::Emitted {
                 collection_harnesses,
                 ..

@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::KaniInvariantProofEvidence;
 use crate::kani::output::playback::{
-    parse_assertion_playback, PlaybackRefusal, WitnessDecodeLimits,
+    PlaybackRefusal, WitnessDecodeLimits, parse_assertion_playback,
 };
 
 #[derive(Debug)]
@@ -251,6 +251,12 @@ mod tests {
 
     #[test]
     fn undefined_constraint_assertion_is_classified_before_invocation() {
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
         let operation = InvariantPreservationOperation {
             name: "deposit".to_owned(),
             frame: filament_contract_model::CheckedNodeId {
@@ -261,10 +267,12 @@ mod tests {
                 ordinal: 0,
             },
             anchor: fsl_foundation::node_wire::WireNodeId(
-                filament_exact::NodeKey::new(
+                filament_exact::NodeKey::construct(
                     "bank",
                     vec![filament_exact::PathSegment::Text("anchor".to_owned())],
                     0,
+                    &bounds,
+                    &storage,
                 )
                 .expect("a node key"),
             ),

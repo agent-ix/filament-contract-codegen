@@ -9,9 +9,9 @@
 
 use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
-    negotiate_kani_native_obligations, KaniInconclusiveReason, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition,
-    ObligationItem, ProofCeilings, UnsupportedObligation, V2ClauseControlReason,
+    KaniInconclusiveReason, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome,
+    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem, ProofCeilings,
+    UnsupportedObligation, V2ClauseControlReason, negotiate_kani_native_obligations,
 };
 use ix_trace_rs::trace;
 
@@ -36,6 +36,18 @@ fn ceilings() -> ProofCeilings {
         memory_bytes: std::num::NonZeroU64::new(24 * 1024 * 1024 * 1024).unwrap(),
         wall_clock: std::time::Duration::from_secs(30 * 60),
     }
+}
+
+fn native_oracle_source(package: &CheckedPackageV2, clause: &CheckedNodeId) -> String {
+    let mut context = crate::generation_context::generation_context!();
+    filament_contract_codegen::generate_v2_clause_native_oracle(
+        package,
+        clause,
+        context.bounds(),
+        context.storage(),
+    )
+    .expect("the native clause oracle is generated")
+    .source
 }
 
 /// What the generator makes of the clause `result = (condition)` over the bounded amount fixture.
@@ -134,9 +146,9 @@ fn negotiate_packages_with_links<'a>(
         } => {
             let mut harnesses = v2_clause_harnesses.into_iter();
             records
-                .iter()
-                .map(|record| match &record.disposition {
-                    ObligationDisposition::Unsupported { reason } => Err(reason.clone()),
+                .into_iter()
+                .map(|record| match record.disposition {
+                    ObligationDisposition::Unsupported { reason } => Err(reason),
                     _ => Ok(harnesses.next()),
                 })
                 .collect()
@@ -158,24 +170,28 @@ pub(crate) fn negotiate_condition(
 /// integers, so a bounded node is a constructed package, admitted through Contract IR.
 fn bounded_addition(twin: &Twin) -> (CheckedPackageV2, CheckedNodeId) {
     let mut changed = 0;
-    let package = rewrite_nodes(twin, "BalanceNeverDrops", |frame, nodes, _, node| {
-        if node["body"]["operation"]["identity"] != "filament.op.integer.add" {
-            return false;
-        }
-        let bound_position = nodes
-            .iter()
-            .position(|node| {
-                node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
-            })
-            .expect("the amount range");
-        let bound = frame
-            .document_value(&nodes[bound_position]["node_id"])
-            .unwrap();
-        node["semantic_type"] = bound.clone();
-        node["body"]["result_type"] = bound;
-        changed += 1;
-        true
-    });
+    let package = rewrite_nodes(
+        twin,
+        "BalanceNeverDrops",
+        |frame, nodes, _, node, bounds, storage| {
+            if node["body"]["operation"]["identity"] != "filament.op.integer.add" {
+                return false;
+            }
+            let bound_position = nodes
+                .iter()
+                .position(|node| {
+                    node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
+                })
+                .expect("the amount range");
+            let bound = frame
+                .document_value_bounded(&nodes[bound_position]["node_id"], bounds, storage)
+                .unwrap();
+            node["semantic_type"] = bound.clone();
+            node["body"]["result_type"] = bound;
+            changed += 1;
+            true
+        },
+    );
     assert_eq!(changed, 1, "one addition node is bounded");
     package
 }
@@ -191,17 +207,27 @@ pub(crate) fn rewrite_nodes(
         &[serde_json::Value],
         usize,
         &mut serde_json::Value,
+        &filament_exact::Bounds,
+        &filament_exact::StorageBudget,
     ) -> bool,
 ) -> (CheckedPackageV2, CheckedNodeId) {
     let (package, clause) = twin.emitted_package(clause_name);
     let mut wire = twin.emitted_wire(clause_name);
-    let frame =
-        fsl_package::wire_id::WireGraph::of_package_value(&wire).expect("original holding rows");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire, &bounds, &storage)
+        .expect("original holding rows");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().clone();
     let package_name = wire["name"].as_str().unwrap().to_owned();
     for (position, node) in nodes.iter().enumerate() {
-        let mut node = frame.document_value(node).unwrap();
-        if !edit(&frame, &nodes, position, &mut node) {
+        let mut node = frame
+            .document_value_bounded(node, &bounds, &storage)
+            .unwrap();
+        if !edit(&frame, &nodes, position, &mut node, &bounds, &storage) {
             continue;
         }
         let mut row = Vec::new();
@@ -240,7 +266,7 @@ fn renamed_let_package(
 ) -> (Twin, CheckedPackageV2, CheckedNodeId) {
     let twin = Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(999);
     let mut changes = 0;
-    let (package, clause) = rewrite_nodes(&twin, "BalanceNeverDrops", |_, _, _, node| {
+    let (package, clause) = rewrite_nodes(&twin, "BalanceNeverDrops", |_, _, _, node, _, _| {
         let body = &mut node["body"];
         if body["operation"]["identity"] == "filament.op.control.let"
             && body["arguments"][0]["name"] == "renamed"
@@ -273,12 +299,11 @@ fn renamed_let_harness(condition: &str, replacement: &str) -> KaniV2ClauseObliga
 
 fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
     let (_, package, clause) = renamed_let_package(condition, replacement);
-    let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
-        .expect("the admitted lexical scope lowers");
+    let oracle = native_oracle_source(&package, &clause);
     let result = |value| {
         super::kani_obligations_v2_option::direct_oracle_result(
             &format!("{label}-{value}"),
-            &oracle.source,
+            &oracle,
             &format!("oracle_clause(&nx::NativeInteger::new(999_i128), {value}, &mut meter)"),
         )
     };
@@ -323,9 +348,7 @@ fn constructed_native_source(condition: &str, maximum: i64) -> String {
     let twin =
         Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(maximum);
     let (package, clause) = bounded_addition(&twin);
-    filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
-        .expect("the constructed clause has a native oracle")
-        .source
+    native_oracle_source(&package, &clause)
 }
 
 // ---- default lane: the generated source and the typed refusals -----------------------------
@@ -333,9 +356,7 @@ fn constructed_native_source(condition: &str, maximum: i64) -> String {
 fn oracle_of(condition: &str) -> String {
     let twin = Twin::with_bounded_amount_implication_condition(condition);
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
-        .expect("the control clause lowers")
-        .source
+    native_oracle_source(&package, &clause)
 }
 
 fn obligation_source(condition: &str) -> String {
@@ -350,12 +371,14 @@ fn obligation_source(condition: &str) -> String {
 #[test]
 fn tc_025_a_case_inside_let_links_the_nullary_union_index_and_lowers_an_if_arm() {
     let harness = case_harness();
-    let [filament_contract_codegen::V2ClauseArgumentGroup::Union {
-        parameter,
-        draw,
-        members,
-        ..
-    }] = harness.identity.argument_groups.as_slice()
+    let [
+        filament_contract_codegen::V2ClauseArgumentGroup::Union {
+            parameter,
+            draw,
+            members,
+            ..
+        },
+    ] = harness.identity.argument_groups.as_slice()
     else {
         panic!(
             "sealed union argument: {:?}",
@@ -393,18 +416,20 @@ fn case_harness() -> KaniV2ClauseObligationHarness {
 #[test]
 fn tc_036_payload_case_preserves_nullary_wire_and_playback() {
     use filament_contract_codegen::{
-        decode_v2_clause_falsification, kani::output::playback::RenderedValue, Playback,
-        V2ClauseArgumentGroup, WitnessDecodeLimits,
+        Playback, V2ClauseArgumentGroup, WitnessDecodeLimits, decode_v2_clause_falsification,
+        kani::output::playback::RenderedValue,
     };
     use fsl_replay_base::witness::WitnessValue;
     let harness = case_harness();
-    let [group @ V2ClauseArgumentGroup::Union {
-        parameter,
-        draw,
-        declaration,
-        members,
-        ..
-    }] = harness.identity.argument_groups.as_slice()
+    let [
+        group @ V2ClauseArgumentGroup::Union {
+            parameter,
+            draw,
+            declaration,
+            members,
+            ..
+        },
+    ] = harness.identity.argument_groups.as_slice()
     else {
         panic!("{:?}", harness.identity.argument_groups);
     };
@@ -425,10 +450,12 @@ fn tc_036_payload_case_preserves_nullary_wire_and_playback() {
     };
     let old_wire = serde_json::to_string(&legacy).unwrap();
     assert_eq!(serde_json::to_string(group).unwrap(), old_wire);
-    assert!(harness
-        .rust
-        .contents
-        .contains(&format!("let {draw}: i64 = kani::any();")));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains(&format!("let {draw}: i64 = kani::any();"))
+    );
     assert_eq!(harness.identity.arguments.len(), 1);
     let entries = harness
         .identity
@@ -467,10 +494,8 @@ fn tc_036_payload_case_preserves_nullary_wire_and_playback() {
         WitnessValue::Union { member, components, .. } if member == "B" && components.is_empty())));
 }
 
-const PAYLOAD_CASE: &str =
-    "result = (let selected = (case amount { A(n): (n >= other and other >= n); B(flag): flag; C: false; }) in selected)";
-const RETURN_CASE: &str =
-    "case result { A(n): if amount <= 0 then (n <= 1 and n >= 1) else (n <= amount and amount <= n); B(flag): false; C: false; }";
+const PAYLOAD_CASE: &str = "result = (let selected = (case amount { A(n): (n >= other and other >= n); B(flag): flag; C: false; }) in selected)";
+const RETURN_CASE: &str = "case result { A(n): if amount <= 0 then (n <= 1 and n >= 1) else (n <= amount and amount <= n); B(flag): false; C: false; }";
 
 #[trace("FR-015-AC-162", "FR-025-AC-22", "TC-025", "TC-036")]
 #[test]
@@ -511,8 +536,8 @@ fn returned_payload_case_harness() -> KaniV2ClauseObligationHarness {
 #[test]
 fn tc_036_payload_case_preserves_checked_occurrence_and_sealed_positions() {
     use filament_contract_codegen::{
-        decode_v2_clause_falsification, kani::output::playback::RenderedValue, Playback,
-        V2ClauseArgumentGroup, WitnessDecodeLimits,
+        Playback, V2ClauseArgumentGroup, WitnessDecodeLimits, decode_v2_clause_falsification,
+        kani::output::playback::RenderedValue,
     };
     use fsl_replay_base::witness::WitnessValue;
     let twin = payload_case_twin();
@@ -524,20 +549,28 @@ fn tc_036_payload_case_preserves_checked_occurrence_and_sealed_positions() {
     );
     assert!(harness.has_valid_provenance());
     assert_eq!(harness.identity.clause, clause);
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
     assert_eq!(
         package
             .structural_key(&clause)
-            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
+            .and_then(|id| fsl_package::wire_id::structural_key(id, &bounds, &storage).ok())
             .as_ref(),
         Some(harness.obligation.node()),
     );
-    let [V2ClauseArgumentGroup::Union {
-        draw,
-        parameter_node_id: Some(_),
-        parameter_slot: Some(0),
-        payloads: Some(payloads),
-        ..
-    }] = harness.identity.argument_groups.as_slice()
+    let [
+        V2ClauseArgumentGroup::Union {
+            draw,
+            parameter_node_id: Some(_),
+            parameter_slot: Some(0),
+            payloads: Some(payloads),
+            ..
+        },
+    ] = harness.identity.argument_groups.as_slice()
     else {
         panic!("{:?}", harness.identity.argument_groups);
     };
@@ -704,11 +737,13 @@ fn tc_036_payload_case_reads_one_actual_return_and_refuses_wrong_component_famil
     let harness = returned_payload_case_harness();
     assert!(harness.has_valid_provenance());
     assert!(harness.identity.argument_groups.is_empty());
-    assert!(harness
-        .identity
-        .arguments
-        .iter()
-        .all(|draw| !draw.identifier.contains("result")));
+    assert!(
+        harness
+            .identity
+            .arguments
+            .iter()
+            .all(|draw| !draw.identifier.contains("result"))
+    );
     let rust = &harness.rust.contents;
     assert_eq!(rust.matches("return_payload_case(").count(), 1, "{rust}");
     assert!(rust.contains("match &subject_result"), "{rust}");
@@ -740,7 +775,7 @@ fn tc_036_payload_case_reads_one_actual_return_and_refuses_wrong_component_famil
 #[ignore = "installed Kani proof and concrete playback"]
 fn tc_036_installed_payload_union_healthy_and_mutant() {
     use filament_contract_codegen::{
-        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
     };
     use fsl_replay_base::witness::WitnessValue;
     const CLAUSE: &str = r#"
@@ -772,11 +807,12 @@ impl Account {
     );
     let run = run_installed(&healthy, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
-    assert!(run
-        .evidence
-        .checks
-        .iter()
-        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied")
+    );
 
     let mutant_subject = SUBJECT.replace(
         "/* BODY */",
@@ -835,11 +871,14 @@ impl Account {
     };
     let balance = receiver_field("balance");
     let audit = receiver_field("audit");
-    let replay = ScratchCrate::new_native("payload-union-replay", &format!(
-        "{mutant_subject}\n#[test] fn replay_return() {{\n\
+    let replay = ScratchCrate::new_native(
+        "payload-union-replay",
+        &format!(
+            "{mutant_subject}\n#[test] fn replay_return() {{\n\
          let mut account = Account {{ balance: {balance}, audit: {audit} }};\n\
          assert!(matches!(account.map_payload_case(PayloadKind::A({input})), PayloadKind::A(8)));\n}}"
-    ));
+        ),
+    );
     let (passed, output) = replay.host_test("replay_return");
     assert!(passed, "{output}");
     println!("Payload playback selected A({input}); the same mutant subject returned A(8)");
@@ -884,11 +923,12 @@ fn tc_025_installed_linked_case_healthy_verifies() {
     );
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
-    assert!(run
-        .evidence
-        .checks
-        .iter()
-        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied")
+    );
 }
 
 #[trace(
@@ -902,14 +942,21 @@ fn tc_025_installed_linked_case_healthy_verifies() {
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_installed_linked_case_mutant_is_falsified_at_member_b() {
     use filament_contract_codegen::{
-        decode_v2_clause_falsification, parse_assertion_playback, WitnessDecodeLimits,
+        WitnessDecodeLimits, decode_v2_clause_falsification, parse_assertion_playback,
     };
     use fsl_replay_base::witness::WitnessValue;
     let harness = arithmetic_case_harness();
-    let scratch = ScratchCrate::new("ir1447-case-mutant",
-        &format!("{}{}", harness.rust.contents, case_subject(
-            "(match amount { 0 => other + 1, 1 if other == 400 => other * 3, 1 => other * 2, _ => 0 }) >= 1000",
-        )), None);
+    let scratch = ScratchCrate::new(
+        "ir1447-case-mutant",
+        &format!(
+            "{}{}",
+            harness.rust.contents,
+            case_subject(
+                "(match amount { 0 => other + 1, 1 if other == 400 => other * 3, 1 => other * 2, _ => 0 }) >= 1000",
+            )
+        ),
+        None,
+    );
     let run = run_installed(&scratch, &harness);
     let counterexample = super::kani_obligations_v2_clause_controls::assert_two_phase_structure(
         &run,
@@ -932,10 +979,12 @@ fn tc_025_installed_linked_case_mutant_is_falsified_at_member_b() {
         decode_v2_clause_falsification(&harness, &playback, limits).expect("typed union playback");
     assert!(values.iter().any(|(name, value)| name == "amount" &&
         matches!(value, WitnessValue::Union { member, components, .. } if member == "B" && components.is_empty())));
-    assert!(values
-        .iter()
-        .any(|(name, value)| name == "parameter_other_current"
-            && matches!(value, WitnessValue::Integer(400))));
+    assert!(
+        values
+            .iter()
+            .any(|(name, value)| name == "parameter_other_current"
+                && matches!(value, WitnessValue::Integer(400)))
+    );
 }
 
 #[trace("FR-015-AC-162", "FR-015-AC-167", "TC-025")]
@@ -1027,10 +1076,12 @@ fn tc_025_a_let_of_a_guarded_option_value_passes_the_control_gate() {
         "result = ((present(amount) implies (let payload = value(amount) in payload <= 1000)) and self.balance >= 0)",
     ).with_option_amount();
     let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_option");
-    assert!(harness
-        .rust
-        .contents
-        .contains("parameter_amount_value_current"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("parameter_amount_value_current")
+    );
 }
 
 fn expectation_of(source: &str) -> String {
@@ -1192,7 +1243,7 @@ fn tc_025_a_let_of_an_option_parameter_is_a_control_refusal_not_an_option_refusa
 // ---- kani lane ---------------------------------------------------------------------------
 
 use super::kani_obligations_v2_clause_controls::{
-    assert_two_phase_falsified, run_installed, subject_module, ScratchCrate, RESULT_CHECK,
+    RESULT_CHECK, ScratchCrate, assert_two_phase_falsified, run_installed, subject_module,
 };
 
 const LET: &str = "result = (let y = amount + 1 in y <= 1000)";
@@ -1206,8 +1257,7 @@ const IF_HEALTHY: &str = "(if amount < 500 { amount + 1 } else { amount - 1 }) >
 const IF_MUTANT: &str = "(if amount <= 500 { amount + 1 } else { amount - 1 }) >= 500";
 
 const INTEGER_CONVERT: &str = "result = (convert<Integer>(amount) >= 1 and self.balance >= 0)";
-const INTEGER_NARROW: &str =
-    "result = ((if amount >= 1 and amount <= 999 then convert<Int[1,999]>(amount) >= 999 else false) and self.balance >= 0)";
+const INTEGER_NARROW: &str = "result = ((if amount >= 1 and amount <= 999 then convert<Int[1,999]>(amount) >= 999 else false) and self.balance >= 0)";
 
 fn kani_crate(
     label: &str,
@@ -1411,10 +1461,21 @@ fn imported_package_from_libraries(
 ) -> (CheckedPackageV2, CheckedNodeId) {
     use filament_contract_model::{CheckedPackageEvidence, CheckedPackageReadLimits};
     use fsl_replay::{
-        acquire_checked_closure, call_site, CallSiteUnit, CompileUnit, DependencyInput,
-        ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+        CallSiteInputs, CallSiteUnit, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
+        StageLimits, SuppliedLibrary, acquire_checked_closure, call_site,
     };
     use std::sync::Arc;
+
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.v2_control_import"),
+    );
 
     let (_, package_name, original_unit, domain) = twin.link_fixture_inputs();
     let original_unit = std::str::from_utf8(original_unit).expect("native unit");
@@ -1443,6 +1504,7 @@ fn imported_package_from_libraries(
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("FSL admits each standalone dependency library");
         supplied.push(SuppliedLibrary {
@@ -1466,14 +1528,23 @@ fn imported_package_from_libraries(
     }
     let dependency = DependencyInput::new(supplied)
         .expect("the source selects the admitted dependency libraries");
+    let packages = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+        .expect("the selected model package is valid");
+    let clocks = fsl_replay::RequestClocks::default();
     let located = call_site(
         &fsl_cst::ParserContext::new(),
-        SourceIdentity::new("agent-ix", package_name),
+        SourceIdentity::new("agent-ix", package_name.clone()),
         CallSiteUnit::new(package_name.to_owned(), package_name, unit.as_bytes()),
-        &fsl_model_intake::package_input([domain]).expect("the selected model package is valid"),
-        &dependency,
-        &fsl_replay::RequestClocks::default(),
-        &fsl_replay::ClauseName(fsl_replay::Identifier::new(clause_name).unwrap()),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependency,
+            clocks: &clocks,
+        },
+        &fsl_replay::ClauseName(
+            filament_exact::Identifier::construct(clause_name.to_owned(), &bounds, &storage)
+                .expect("fixture clause identifier is bounded"),
+        ),
+        &exec,
     )
     .expect("FSL emits the source-selected clause with its imported call");
 
@@ -1524,10 +1595,21 @@ fn nested_imported_predicate_package(
 ) -> (CheckedPackageV2, CheckedNodeId) {
     use filament_contract_model::{CheckedPackageEvidence, CheckedPackageReadLimits};
     use fsl_replay::{
-        acquire_checked_closure, call_site, CallSiteUnit, CompileUnit, DependencyInput,
-        ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
+        CallSiteInputs, CallSiteUnit, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
+        StageLimits, SuppliedLibrary, acquire_checked_closure, call_site,
     };
     use std::sync::Arc;
+
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.v2_control_nested_import"),
+    );
 
     const LEAF: &str = "test/function-leaf";
     const ENTRY: &str = "test/function-entry";
@@ -1557,6 +1639,7 @@ fn nested_imported_predicate_package(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("FSL admits the leaf dependency");
     let mut leaf_evidence = CheckedPackageEvidence::new();
@@ -1589,6 +1672,7 @@ fn nested_imported_predicate_package(
         &leaf_dependency,
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("FSL admits the entry library calling a second library");
     let mut entry_evidence = CheckedPackageEvidence::new();
@@ -1627,14 +1711,23 @@ fn nested_imported_predicate_package(
         1,
     );
     assert_ne!(unit, original_unit);
+    let packages = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+        .expect("the selected model package is valid");
+    let clocks = fsl_replay::RequestClocks::default();
     let located = call_site(
         &fsl_cst::ParserContext::new(),
-        SourceIdentity::new("agent-ix", package_name),
+        SourceIdentity::new("agent-ix", package_name.clone()),
         CallSiteUnit::new(package_name.to_owned(), package_name, unit.as_bytes()),
-        &fsl_model_intake::package_input([domain]).expect("the selected model package is valid"),
-        &entry_dependency,
-        &fsl_replay::RequestClocks::default(),
-        &fsl_replay::ClauseName(fsl_replay::Identifier::new(clause_name).unwrap()),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &entry_dependency,
+            clocks: &clocks,
+        },
+        &fsl_replay::ClauseName(
+            filament_exact::Identifier::construct(clause_name.to_owned(), &bounds, &storage)
+                .expect("fixture clause identifier is bounded"),
+        ),
+        &exec,
     )
     .expect("FSL emits the clause with a nested imported predicate call");
     let mut importer_evidence = CheckedPackageEvidence::new();
@@ -1677,6 +1770,20 @@ fn imported_predicate_kani_harness(
     use fsl_replay::{CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
     use fsl_semantics::{check::AdmittedImport, library::LibraryName};
 
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            storage.clone(),
+            "test.v2_control_imported_harness",
+        ),
+    );
+
     let twin = Twin::with_bounded_amount_result_postcondition(1000, "lib::UnderOne(amount)");
     let (package, clause) = imported_predicate_package(&twin, "BalanceNeverDrops");
     let (identity, name, unit, domain) = twin.link_fixture_inputs();
@@ -1693,6 +1800,7 @@ fn imported_predicate_kani_harness(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("compile the imported predicate library");
     let checked_library = imported.handle().fixture_package();
@@ -2083,10 +2191,12 @@ fn tc_1456_nonrecursive_wrapper_can_call_bounded_recursive_function() {
         filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
     );
     assert!(harness.rust.contents.contains("fn __fsl_function_wrapper_"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("fn __fsl_function_countdown_"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("fn __fsl_function_countdown_")
+    );
 }
 
 #[test]
@@ -2122,14 +2232,18 @@ fn tc_1456_bounded_recursive_function_derives_unwind_and_emits_descent_check() {
         harness.identity.unwind,
         filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4)
     );
-    assert!(harness
-        .rust
-        .contents
-        .contains("decreases on every recursive edge"));
-    assert!(harness
-        .rust
-        .contents
-        .contains("__fsl_recursive_arg_0 < __fsl_arg_0"));
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("decreases on every recursive edge")
+    );
+    assert!(
+        harness
+            .rust
+            .contents
+            .contains("__fsl_recursive_arg_0 < __fsl_arg_0")
+    );
 }
 
 #[test]
@@ -2244,11 +2358,12 @@ fn assert_verified_renamed_let(
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert!(run.evidence.proof_phase.is_none());
-    assert!(run
-        .evidence
-        .checks
-        .iter()
-        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied")
+    );
 }
 
 fn assert_falsified_renamed_let_at(
@@ -2283,10 +2398,12 @@ fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
             Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some(identity)
         )));
         let harness = super::kani_obligations_v2_option::linked_harness(&twin, "check_case");
-        assert!(harness
-            .rust
-            .contents
-            .contains("check_case(&mut linked_state"));
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("check_case(&mut linked_state")
+        );
     }
 }
 
@@ -2295,13 +2412,11 @@ fn tc_025_integer_conversions_generate_linkable_clause_harnesses() {
 fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
     let twin = Twin::with_bounded_amount_implication_condition(INTEGER_NARROW);
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let oracle = filament_contract_codegen::generate_v2_clause_native_oracle(&package, &clause)
-        .expect("the native integer narrowing oracle");
+    let oracle = native_oracle_source(&package, &clause);
     let stop = oracle
-        .source
         .find("return Err(ClauseStop::IntegerOutOfDomain);")
         .expect("the conversion has its own range stop");
-    let signature = oracle.source[..stop]
+    let signature = oracle[..stop]
         .lines()
         .rev()
         .find_map(|line| line.strip_prefix("fn value_"))
@@ -2333,7 +2448,9 @@ fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
     let call = format!("[{}]", calls.join(", "));
     assert_eq!(
         super::kani_obligations_v2_option::direct_oracle_result(
-            "ir1452-narrow-edges", &oracle.source, &call,
+            "ir1452-narrow-edges",
+            &oracle.source,
+            &call,
         ),
         "[Err(IntegerOutOfDomain), Ok(NativeInteger(1)), Ok(NativeInteger(999)), Err(IntegerOutOfDomain)]"
     );
@@ -2352,13 +2469,16 @@ fn tc_025_decimal_comparison_refusal_preserves_its_nested_conversion_identity() 
     )));
 
     let refusal = negotiate_packages(&[(&package, &clause)]).remove(0);
-    assert!(matches!(
-        &refusal,
-        Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
-            operation_identity,
-            ..
-        }) if operation_identity == "filament.op.decimal.ge"
-    ), "the outer Decimal comparison refusal is reported and no clause harness is emitted: {refusal:?}");
+    assert!(
+        matches!(
+            &refusal,
+            Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
+                operation_identity,
+                ..
+            }) if operation_identity == "filament.op.decimal.ge"
+        ),
+        "the outer Decimal comparison refusal is reported and no clause harness is emitted: {refusal:?}"
+    );
 }
 
 #[trace("FR-015-AC-183", "TC-025")]
@@ -2410,11 +2530,12 @@ impl Account {{
     } else {
         assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
         assert!(run.evidence.proof_phase.is_none());
-        assert!(run
-            .evidence
-            .checks
-            .iter()
-            .any(|check| format!("{:?}", check.status) == "Satisfied"));
+        assert!(
+            run.evidence
+                .checks
+                .iter()
+                .any(|check| format!("{:?}", check.status) == "Satisfied")
+        );
     }
 }
 
@@ -2632,7 +2753,7 @@ fn kani_crate_from(label: &str, rust: &str, subject_body: &str) -> ScratchCrate 
 
 fn stop_of_oracle_at(label: &str, rust: &str, amount: i64) -> String {
     let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let mut meter = rt::Meter::new(rt::ScalarLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX, work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX }});\n        let outcome = oracle_clause(&nx::NativeInteger::new({amount}_i128), true, &mut meter);\n        println!(\"STOP {{outcome:?}}\");\n    }}\n}}\n"
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let outcome = oracle_clause(&nx::NativeInteger::new({amount}_i128), true);\n        println!(\"STOP {{outcome:?}}\");\n    }}\n}}\n"
     );
     let scratch = ScratchCrate::new(label, &format!("{rust}{test}"), None);
     let (success, output) = scratch.host_test("stop_probe::stop_at");
@@ -2702,11 +2823,12 @@ fn tc_025_installed_lazy_branch_healthy_verifies() {
     let scratch = kani_crate_from("ir1447-lazy-healthy", &harness.rust.contents, LAZY_SUBJECT);
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
-    assert!(run
-        .evidence
-        .checks
-        .iter()
-        .any(|check| format!("{:?}", check.status) == "Satisfied"));
+    assert!(
+        run.evidence
+            .checks
+            .iter()
+            .any(|check| format!("{:?}", check.status) == "Satisfied")
+    );
 }
 
 #[trace("FR-015-AC-169", "FR-017-AC-63", "TC-025")]

@@ -3,7 +3,7 @@
 
 use super::scalar_playback::{replay_fixture, transcript};
 use super::scalar_replay_binding::{context, observe, plan};
-use filament_contract_codegen::{ScalarBuildError, ScalarSentRequest};
+use filament_contract_codegen::ScalarBuildError;
 use filament_contract_model::{CheckedOccurrenceRole, CheckedScalarOperandChild};
 use filament_exact::Integer;
 use fsl_replay::{NativeOutcome, OperatorParityResult};
@@ -92,12 +92,7 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             "independent arithmetic oracle: {expression}"
         );
         let completed = original.complete(observation).unwrap();
-        let (wire, claim, limits, _verified) = completed.request();
-        let sent = ScalarSentRequest {
-            wire: wire.clone(),
-            claim: claim.clone(),
-            replay_limits: limits,
-        };
+        let (wire, claim, limits, verified) = completed.request();
         let report = fsl_replay::replay_operator_parity(
             wire,
             &crate::empty_model_packages(),
@@ -111,10 +106,8 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             report.result()
         );
         assert!(matches!(
-            completed
-                .settlement(&sent, Some(&report), &mut crate::test_output_owner())
-                .unwrap(),
-            filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
+            filament_contract_codegen::CompletedScalarReplay::settlement(verified, Some(report)),
+            Ok(fsl_replay::TerminalValue::Inconclusive(_))
         ));
     }
 }

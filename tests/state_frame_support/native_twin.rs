@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
-    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
-    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
-    StateObjectAddress,
+    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
+    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
+    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
+    parse_assertion_playback,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    call_site, compile_package, AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection,
-    CallSiteUnit, ClaimedChange, ClauseName, ClauseSite, CompileRequest, CompileUnit,
+    AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection, CallSiteUnit, ClaimedChange,
+    ClauseName, ClauseSite, CompileRequest, CompileUnit, DEFAULT_REPLAY_INPUT_BYTES,
     DependencyInput, DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName,
     OperationSite, ReplayLimits, ReplayRefusal, SelectedAnchor, SelectedObject, SourceIdentity,
-    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
+    StageLimits, WitnessEnvelope, call_site, compile_package,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -820,6 +820,8 @@ impl Twin {
     /// playback is empty: the test decodes it from a harness.
     pub fn invariant_inputs<'a>(
         &self,
+        bounds: &'a std::sync::Arc<filament_exact::Bounds>,
+        storage: &'a std::sync::Arc<filament_exact::StorageBudget>,
         package: &'a CheckedPackageV2,
         clause_node: &'a CheckedNodeId,
         object_node: &'a CheckedNodeId,
@@ -827,7 +829,12 @@ impl Twin {
         state_fields: &[&str],
     ) -> InvariantReplayInputs<'a> {
         InvariantReplayInputs {
-            run: self.run(),
+            bounds,
+            storage,
+            run: self.run_with_owners(
+                std::sync::Arc::clone(bounds),
+                std::sync::Arc::clone(storage),
+            ),
             packages: self.packages(),
             package,
             clause_node,
@@ -2933,6 +2940,22 @@ impl Twin {
 
     /// The proving run's lock: the unit, no dependency, and the limits the twin replays under.
     fn run(&self) -> ReplayInputs {
+        let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ));
+        let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            4096,
+        ));
+        self.run_with_owners(bounds, storage)
+    }
+
+    fn run_with_owners(
+        &self,
+        bounds: std::sync::Arc<filament_exact::Bounds>,
+        storage: std::sync::Arc<filament_exact::StorageBudget>,
+    ) -> ReplayInputs {
         ReplayInputs {
             clocks: self.replay_clocks.clone(),
             decode_limits: unbounded_decode_limits(),
@@ -2948,6 +2971,8 @@ impl Twin {
                     .unwrap_or_else(|| self.unit.clone()),
             },
             dependencies: Vec::<DependencyLock>::new(),
+            bounds,
+            storage,
             stage_limits: std::collections::BTreeMap::from([(
                 "s1.input_bytes".to_owned(),
                 DEFAULT_REPLAY_INPUT_BYTES,

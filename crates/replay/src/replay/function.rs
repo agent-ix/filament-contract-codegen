@@ -270,6 +270,7 @@ fn replay_with_intake(
     .map_err(|refusal| SpineReplayError::Refused(Box::new(refusal)))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn route_eval_context(bounds: &Bounds) -> EvalContext<'_> {
     EvalContext::route_root(
         bounds,

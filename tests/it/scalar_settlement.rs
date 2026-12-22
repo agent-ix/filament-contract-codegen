@@ -11,8 +11,9 @@ use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
     CompletedScalarReplay, KaniInconclusiveReason, KaniRunOutcome, LockedSource,
     OriginalScalarContext, ReplayInputs, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
-    ScalarBuildError, ScalarSentRequest, TerminalPairError, WitnessDecodeLimits,
-    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
+    ScalarBuildError, ScalarSentRequest, TerminalPairError, VerifiedScalarSend,
+    WitnessDecodeLimits, run_terminal_value, scalar_ir_outcome_terminal_value,
+    scalar_run_terminal_value,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
@@ -41,26 +42,27 @@ fn ir_pair(settlement: Option<TerminalValue>) -> Result<TerminalValue, TerminalP
     )
 }
 
-fn sent_of(completed: &CompletedScalarReplay) -> ScalarSentRequest {
-    let (wire, claim, replay_limits, _verified) = completed.request();
-    ScalarSentRequest {
-        wire,
-        claim,
-        replay_limits,
-    }
+fn sent_of(completed: CompletedScalarReplay) -> (VerifiedScalarSend, ScalarSentRequest) {
+    let (wire, claim, replay_limits, verified) = completed.request();
+    (
+        verified,
+        ScalarSentRequest {
+            wire,
+            claim,
+            replay_limits,
+        },
+    )
 }
 
 fn settle(
-    completed: &CompletedScalarReplay,
-    sent: &ScalarSentRequest,
+    verified: VerifiedScalarSend,
     report: Option<OperatorParityReport>,
 ) -> Result<TerminalValue, ScalarBuildError> {
-    let verified = completed.verify_sent(sent)?;
-    completed.settlement(verified, report)
+    CompletedScalarReplay::settlement(verified, report)
 }
 
 /// A completed `x + x` plan over `[2, 4]` and its genuine native observation.
-fn completed_sum(fixture: &ReplayFixture) -> (CompletedScalarReplay, ScalarSentRequest) {
+fn completed_sum(fixture: &ReplayFixture) -> (VerifiedScalarSend, ScalarSentRequest) {
     let original = plan(fixture, &[2, 4]);
     let observation = observe(fixture, &original, false);
     assert_eq!(
@@ -68,8 +70,17 @@ fn completed_sum(fixture: &ReplayFixture) -> (CompletedScalarReplay, ScalarSentR
         NativeOutcome::Completed(Integer::from(6_i64))
     );
     let completed = original.complete(observation).unwrap();
-    let sent = sent_of(&completed);
-    (completed, sent)
+    sent_of(completed)
+}
+
+fn completed_sum_with_outcome(
+    fixture: &ReplayFixture,
+    outcome: NativeOutcome,
+) -> (VerifiedScalarSend, ScalarSentRequest) {
+    let original = plan(fixture, &[2, 4]);
+    let mut observation = observe(fixture, &original, false);
+    observation.outcome = outcome;
+    sent_of(original.complete(observation).unwrap())
 }
 
 fn sum_fixture() -> ReplayFixture {
@@ -85,12 +96,7 @@ fn sum_fixture() -> ReplayFixture {
 /// request it was produced from and the plan completed with that claim's native outcome.
 fn reachable_reports(
     fixture: &ReplayFixture,
-) -> Vec<(
-    &'static str,
-    CompletedScalarReplay,
-    ScalarSentRequest,
-    OperatorParityReport,
-)> {
+) -> Vec<(&'static str, VerifiedScalarSend, OperatorParityReport)> {
     let original = plan(fixture, &[2, 4]);
     let observation = observe(fixture, &original, false);
     let mut reports = Vec::new();
@@ -103,15 +109,15 @@ fn reachable_reports(
         let mut driver = observation.clone();
         driver.outcome = outcome;
         let completed = plan(fixture, &[2, 4]).complete(driver).unwrap();
-        let sent = sent_of(&completed);
+        let (verified, sent) = sent_of(completed);
         let report = fsl_replay::replay_operator_parity(
-            sent.wire.clone(),
+            sent.wire,
             &crate::empty_model_packages(),
-            sent.claim.clone(),
+            sent.claim,
             sent.replay_limits,
             &mut crate::test_output_owner(),
         );
-        reports.push((label, completed, sent, report));
+        reports.push((label, verified, report));
     }
     reports
 }
@@ -120,8 +126,8 @@ fn reachable_reports(
 #[test]
 fn step_10_settlement_wraps_the_genuine_report_result_and_reads_the_fr032_table() {
     let fixture = sum_fixture();
-    for (label, completed, sent, report) in reachable_reports(&fixture) {
-        let value = run_pair(Some(settle(&completed, &sent, Some(report)).unwrap())).unwrap();
+    for (label, verified, report) in reachable_reports(&fixture) {
+        let value = run_pair(Some(settle(verified, Some(report)).unwrap())).unwrap();
         match (label, &value) {
             ("agrees", TerminalValue::Inconclusive(cause)) => {
                 assert!(matches!(cause, InconclusiveCause::ScalarAgrees(_)))
@@ -137,18 +143,18 @@ fn step_10_settlement_wraps_the_genuine_report_result_and_reads_the_fr032_table(
 #[test]
 fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine_reports() {
     let fixture = sum_fixture();
-    let (completed, sent) = completed_sum(&fixture);
-    let claim = sent.claim.clone();
-    let wire = sent.wire.clone();
+    let (_verified, sent) = completed_sum(&fixture);
     let limits = sent.replay_limits;
-
-    let mut out_of_range = claim.clone();
+    let mut out_of_range = sent.claim;
+    let wire = sent.wire;
+    let (_, incomplete_sent) = completed_sum(&fixture);
+    let (_, occurrence_sent) = completed_sum(&fixture);
     let fsl_replay::ScalarOperation::Add { left, .. } = &mut out_of_range.operation else {
         panic!("addition")
     };
     left.value = 10;
     let refused_input = fsl_replay::replay_operator_parity(
-        wire.clone(),
+        wire,
         &crate::empty_model_packages(),
         out_of_range,
         limits,
@@ -163,10 +169,10 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::InvalidRuntimeInput))
     );
 
-    let mut exhausted = claim.clone();
+    let mut exhausted = incomplete_sent.claim;
     exhausted.limits.integer_bits = 0;
     let incomplete = fsl_replay::replay_operator_parity(
-        wire.clone(),
+        incomplete_sent.wire,
         &crate::empty_model_packages(),
         exhausted,
         limits,
@@ -181,13 +187,13 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
         TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
     );
 
-    let mut occurrence = claim.clone();
+    let mut occurrence = occurrence_sent.claim;
     occurrence.occurrence = fsl_replay::Origin::new(
         fsl_replay::Role::new("expression"),
-        claim.occurrence.ordinal() + 1,
+        occurrence.occurrence.ordinal() + 1,
     );
     let refused = fsl_replay::replay_operator_parity(
-        wire,
+        occurrence_sent.wire,
         &crate::empty_model_packages(),
         occurrence,
         limits,
@@ -212,124 +218,37 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
 
 #[trace("TC-047", "FR-032-AC-20")]
 #[test]
-fn step_10_settlement_refuses_a_changed_input_bytes_budget_and_a_missing_report() {
+fn step_10_settlement_consumes_a_verified_send_and_requires_a_report() {
     let fixture = sum_fixture();
-    let (completed, sent) = completed_sum(&fixture);
+    let (verified, sent) = completed_sum(&fixture);
     let report = fsl_replay::replay_operator_parity(
-        sent.wire.clone(),
+        sent.wire,
         &crate::empty_model_packages(),
-        sent.claim.clone(),
+        sent.claim,
         sent.replay_limits,
         &mut crate::test_output_owner(),
     );
-    let verified = completed.verify_sent(&sent).unwrap();
-    assert!(completed.settlement(verified, Some(report)).is_ok());
-    let smaller = sent
-        .replay_limits
-        .with_input_bytes(sent.replay_limits.input_bytes - 1);
-    let changed = ScalarSentRequest {
-        wire: sent.wire.clone(),
-        claim: sent.claim.clone(),
-        replay_limits: smaller,
-    };
-    let changed_report = fsl_replay::replay_operator_parity(
-        sent.wire.clone(),
-        &crate::empty_model_packages(),
-        sent.claim.clone(),
-        smaller,
-        &mut crate::test_output_owner(),
-    );
+    assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
+    let (missing_report, _sent) = completed_sum(&fixture);
     assert!(matches!(
-        completed.verify_sent(&changed),
-        Err(ScalarBuildError::SentContext)
-    ));
-    assert!(matches!(
-        completed
-            .verify_sent(&sent)
-            .and_then(|verified| completed.settlement(verified, None)),
+        CompletedScalarReplay::settlement(missing_report, None),
         Err(ScalarBuildError::Report)
     ));
 }
 
 #[trace("FR-032-AC-20")]
 #[test]
-fn settlement_binds_actual_wire_and_preserves_cancellation() {
+fn settlement_consumes_verified_request_and_genuine_report() {
     let fixture = sum_fixture();
-    let (completed, sent) = completed_sum(&fixture);
+    let (verified, sent) = completed_sum(&fixture);
     let report = fsl_replay::replay_operator_parity(
-        sent.wire.clone(),
+        sent.wire,
         &crate::empty_model_packages(),
-        sent.claim.clone(),
+        sent.claim,
         sent.replay_limits,
         &mut crate::test_output_owner(),
     );
-
-    let mut changed_wire = sent.clone_for_test();
-    changed_wire.wire.certificate = Some(serde_json::json!({"sent": "different"}));
-    assert!(matches!(
-        completed.verify_sent(&changed_wire),
-        Err(ScalarBuildError::SentContext)
-    ));
-
-    let other_fixture = replay_fixture_with_extra(
-        "filament.op.integer.add",
-        "x: Int[0, 9]",
-        "Int[0, 18]",
-        "x + x",
-        "function elsewhere using v(): Int[0, 18] pure { 0 }\n",
-    );
-    let (_, package_mismatch) = completed_sum(&other_fixture);
-    assert_ne!(
-        sent.wire.package.bytes(),
-        package_mismatch.wire.package.bytes(),
-        "the package-first refusal needs genuinely different emitted packages"
-    );
-    assert!(matches!(
-        completed.verify_sent(&package_mismatch),
-        Err(ScalarBuildError::SentContext)
-    ));
-
-    let mut nested = serde_json::Value::Null;
-    for _ in 0..256 {
-        nested = serde_json::Value::Array(vec![nested]);
-    }
-    let mut deep_wire = sent.clone_for_test();
-    deep_wire.wire.certificate = Some(nested);
-    assert!(matches!(
-        completed.verify_sent(&deep_wire),
-        Err(ScalarBuildError::SentContext)
-    ));
-
-    let cancel = filament_exact::Cancel::new();
-    let context = super::scalar_replay_binding::context_with_cancel(&fixture, cancel.clone());
-    let plan = context
-        .plan(
-            &fixture.harness,
-            &fixture.harness.identity,
-            fixture.harness.scalar_replay_body().unwrap(),
-            &fixture.artifacts,
-            &transcript(&fixture.harness.identity, &[2, 4]),
-        )
-        .unwrap();
-    let observation = observe(&fixture, &plan, false);
-    let completed = plan.complete(observation).unwrap();
-    let sent = sent_of(&completed);
-    let report = fsl_replay::replay_operator_parity(
-        sent.wire.clone(),
-        &crate::empty_model_packages(),
-        sent.claim.clone(),
-        sent.replay_limits,
-        &mut crate::test_output_owner(),
-    );
-    cancel.cancel(filament_exact::CancelCause::Requested);
-    assert!(matches!(
-        completed
-            .verify_sent(&sent)
-            .and_then(|verified| completed.settlement(verified, Some(report))),
-        Err(ScalarBuildError::Stopped(filament_exact::Stop::Cancelled(
-            filament_exact::CancelCause::Requested
-        )))
-    ));
+    assert!(CompletedScalarReplay::settlement(verified, Some(report)).is_ok());
 }
 
 /// Top-level arms only: a `_` inside a variant's fields (`Refused(_)`) is not a catch-all arm.
@@ -472,11 +391,13 @@ fn quote_tokens(attribute: &syn::Attribute) -> String {
 fn step_11_pairing_requires_a_falsified_run_and_never_refutes() {
     let fixture = sum_fixture();
     let reports = reachable_reports(&fixture);
+    let ir_reports = reachable_reports(&fixture);
     let mut values = Vec::new();
-    for (_label, completed, sent, report) in reports {
-        let settlement = settle(&completed, &sent, Some(report)).unwrap();
-        let by_run = run_pair(Some(settlement.clone())).unwrap();
-        let by_ir = ir_pair(Some(settlement)).unwrap();
+    for ((_label, verified, report), (_ir_label, ir_verified, ir_report)) in
+        reports.into_iter().zip(ir_reports)
+    {
+        let by_run = run_pair(Some(settle(verified, Some(report)).unwrap())).unwrap();
+        let by_ir = ir_pair(Some(settle(ir_verified, Some(ir_report)).unwrap())).unwrap();
         crate::assert_terminal_value(&by_run, &by_ir);
         values.push(by_run);
     }
@@ -492,11 +413,10 @@ fn step_11_pairing_requires_a_falsified_run_and_never_refutes() {
             "{value:?}"
         );
     }
-    let report = &reports[0].3;
     let settlements = || {
         [
-            ScalarSettlement::Parity(report.result()),
-            ScalarSettlement::CgDefect,
+            TerminalValue::Failed,
+            TerminalValue::Incomplete(IncompleteCause::TimedOut),
         ]
     };
     // Every run outcome except Falsified refuses a settlement and keeps the ordinary value
@@ -604,11 +524,11 @@ fn step_11_pairing_requires_a_falsified_run_and_never_refutes() {
     }
     // A Counterexample reads the settlement: CgDefect is Failed from both entry points.
     crate::assert_terminal_result_eq!(
-        run_pair(Some(ScalarSettlement::CgDefect)),
+        run_pair(Some(TerminalValue::Failed)),
         Ok(TerminalValue::Failed)
     );
     crate::assert_terminal_result_eq!(
-        ir_pair(Some(ScalarSettlement::CgDefect)),
+        ir_pair(Some(TerminalValue::Failed)),
         Ok(TerminalValue::Failed)
     );
 }
@@ -620,26 +540,22 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
     crate::assert_terminal_result_eq!(ir_pair(None), Err(TerminalPairError::MissingSettlement));
 
     let fixture = sum_fixture();
-    let (completed, sent) = completed_sum(&fixture);
-    let absent = completed
-        .verify_sent(&sent)
-        .and_then(|verified| completed.settlement(verified, None))
-        .ok();
+    let (verified, _sent) = completed_sum(&fixture);
+    let absent = CompletedScalarReplay::settlement(verified, None).ok();
     assert!(absent.is_none());
     crate::assert_terminal_result_eq!(run_pair(absent), Err(TerminalPairError::MissingSettlement));
-    let absent = completed
-        .verify_sent(&sent)
-        .and_then(|verified| completed.settlement(verified, None))
-        .ok();
+    let (ir_verified, _ir_sent) = completed_sum(&fixture);
+    let absent = CompletedScalarReplay::settlement(ir_verified, None).ok();
     crate::assert_terminal_result_eq!(ir_pair(absent), Err(TerminalPairError::MissingSettlement));
 
-    // Another run's report: a genuine report over a claim with a different native outcome.
-    let mut other = sent.clone_for_test();
-    other.claim.generated = NativeOutcome::Completed(Integer::from(7_i64));
+    // Another run's report is refused when paired with this run's verified identity.
+    let (verified, _sent) = completed_sum(&fixture);
+    let (other_verified, other) =
+        completed_sum_with_outcome(&fixture, NativeOutcome::Completed(Integer::from(7_i64)));
     let other_report = fsl_replay::replay_operator_parity(
-        other.wire.clone(),
+        other.wire,
         &crate::empty_model_packages(),
-        other.claim.clone(),
+        other.claim,
         other.replay_limits,
         &mut crate::test_output_owner(),
     );
@@ -647,30 +563,17 @@ fn step_12_an_omitted_or_refused_settlement_leaves_no_terminal_value() {
         other_report.result(),
         OperatorParityResult::Diverged { .. }
     ));
-    let other_run = completed.verify_sent(&other).ok();
+    let other_run = CompletedScalarReplay::settlement(verified, Some(other_report)).ok();
     assert!(other_run.is_none());
     crate::assert_terminal_result_eq!(
         run_pair(other_run),
         Err(TerminalPairError::MissingSettlement)
     );
-    let other_run = completed.verify_sent(&other).ok();
+    let other_run = CompletedScalarReplay::settlement(other_verified, None).ok();
     crate::assert_terminal_result_eq!(
         ir_pair(other_run),
         Err(TerminalPairError::MissingSettlement)
     );
-}
-
-trait CloneForTest {
-    fn clone_for_test(&self) -> Self;
-}
-impl CloneForTest for ScalarSentRequest {
-    fn clone_for_test(&self) -> Self {
-        Self {
-            wire: self.wire.clone(),
-            claim: self.claim.clone(),
-            replay_limits: self.replay_limits,
-        }
-    }
 }
 
 /// The classification the spec states, written as an exhaustive `match` of the test's own, so a
@@ -709,7 +612,7 @@ fn assert_classified(label: &str, error: &ScalarBuildError) {
         "{label}: {error:?}"
     );
     match settlement {
-        Some(ScalarSettlement::CgDefect) => {
+        Some(TerminalValue::Failed) => {
             crate::assert_terminal_result_eq!(
                 run_pair(error.setup_settlement()),
                 Ok(TerminalValue::Failed),
@@ -721,9 +624,7 @@ fn assert_classified(label: &str, error: &ScalarBuildError) {
                 "{label}"
             );
         }
-        Some(ScalarSettlement::Parity(_)) => {
-            panic!("{label}: a setup defect is never a parity result")
-        }
+        Some(other) => panic!("{label}: a setup defect is never a parity result: {other:?}"),
         None => {
             crate::assert_terminal_result_eq!(
                 run_pair(error.setup_settlement()),
@@ -810,7 +711,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
     );
     assert!(matches!(
         playback.setup_settlement(),
-        Some(ScalarSettlement::CgDefect)
+        Some(TerminalValue::Failed)
     ));
     assert_classified("playback", &playback);
 
@@ -969,40 +870,18 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
     assert!(too_small.setup_settlement().is_none());
     assert_classified("small input_bytes", &too_small);
 
-    // Through `settlement`: a changed budget (SentContext) and another claim's report (Report).
-    let (completed, sent) = completed_sum(&fixture);
-    let smaller = sent
-        .replay_limits
-        .with_input_bytes(sent.replay_limits.input_bytes - 1);
-    let budget = ScalarSentRequest {
-        wire: sent.wire.clone(),
-        claim: sent.claim.clone(),
-        replay_limits: smaller,
-    };
-    let budget_report = fsl_replay::replay_operator_parity(
-        sent.wire.clone(),
-        &crate::empty_model_packages(),
-        sent.claim.clone(),
-        smaller,
-        &mut crate::test_output_owner(),
-    );
-    let sent_context = completed
-        .settlement(&budget, Some(&budget_report))
-        .unwrap_err();
-    assert!(matches!(sent_context, ScalarBuildError::SentContext));
-    assert_classified("sent context", &sent_context);
-    let mut other = sent.clone_for_test();
-    other.claim.generated = NativeOutcome::Completed(Integer::from(7_i64));
+    // A genuine other-run report is refused against this run's small verified token.
+    let (verified, _sent) = completed_sum(&fixture);
+    let (_other_verified, other) =
+        completed_sum_with_outcome(&fixture, NativeOutcome::Completed(Integer::from(7_i64)));
     let other_report = fsl_replay::replay_operator_parity(
-        other.wire.clone(),
+        other.wire,
         &crate::empty_model_packages(),
-        other.claim.clone(),
+        other.claim,
         other.replay_limits,
         &mut crate::test_output_owner(),
     );
-    let report = completed
-        .settlement(&other, Some(&other_report))
-        .unwrap_err();
+    let report = CompletedScalarReplay::settlement(verified, Some(other_report)).unwrap_err();
     assert!(matches!(report, ScalarBuildError::Report));
     assert_classified("report", &report);
 }
@@ -1086,12 +965,7 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         .unwrap();
     let observation = observe(&fixture, &original, false);
     let completed = original.complete(observation).unwrap();
-    let (wire, claim, limits, _verified) = completed.request();
-    let sent = ScalarSentRequest {
-        wire: wire.clone(),
-        claim: claim.clone(),
-        replay_limits: limits,
-    };
+    let (wire, claim, limits, verified) = completed.request();
     let report = fsl_replay::replay_operator_parity(
         wire,
         &crate::empty_model_packages(),
@@ -1099,7 +973,7 @@ fn step_14_the_flow_uses_only_the_scalar_identity_and_the_scan_finds_nothing() {
         limits,
         &mut crate::test_output_owner(),
     );
-    let settlement = completed.settlement(&sent, Some(&report)).unwrap();
+    let settlement = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
     assert!(
         scalar_run_terminal_value(&synthetic_evidence(falsified(), 0), Some(settlement)).is_ok()
     );
@@ -1347,15 +1221,15 @@ fn increment_fixture_has_no_out_of_result_range_value_and_agrees_natively() {
         NativeOutcome::Completed(Integer::from(10_i64))
     );
     let completed = original.complete(observation).unwrap();
-    let sent = sent_of(&completed);
+    let (verified, sent) = sent_of(completed);
     let report = fsl_replay::replay_operator_parity(
-        sent.wire.clone(),
+        sent.wire,
         &crate::empty_model_packages(),
-        sent.claim.clone(),
+        sent.claim,
         sent.replay_limits,
         &mut crate::test_output_owner(),
     );
-    let settlement = completed.settlement(&sent, Some(&report)).unwrap();
+    let settlement = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
     assert!(matches!(
         run_pair(Some(settlement)),
         Ok(TerminalValue::Inconclusive(

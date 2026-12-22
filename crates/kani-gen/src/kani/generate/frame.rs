@@ -27,6 +27,8 @@
 //! the prover; `execute_kani_obligation` does.
 
 use std::collections::BTreeSet;
+#[cfg(test)]
+use std::convert::Infallible;
 use std::{num::NonZeroU64, time::Duration};
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
@@ -525,13 +527,8 @@ fn require_renderable_invariants(
         operation: scope.operation.clone(),
         reason,
     };
-    let invariants = InvariantFacts::read(
-        request.package,
-        budget,
-        bounds,
-        storage,
-    )
-    .map_err(refused)?;
+    let invariants =
+        InvariantFacts::read(request.package, budget, bounds, storage).map_err(refused)?;
     if invariants.is_empty() {
         return Ok(());
     }
@@ -1463,7 +1460,11 @@ fn read_model_fields<'p>(
                 CheckedModelFieldsError::NotModelObjectType,
             )));
         }
-        Err(_) => return Ok(Err(StateFrameRefusal::MalformedClause { at: object.clone() })),
+        Err(_) => {
+            return Ok(Err(StateFrameRefusal::MalformedClause {
+                at: object.clone(),
+            }));
+        }
     }
 }
 

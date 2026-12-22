@@ -210,6 +210,11 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     let undefined = filament_codegen_core::core::fsl_replay::ClauseEvaluation::Undefined {
         reason: "division-by-zero",
     };
+    let incomplete = filament_codegen_core::core::fsl_replay::ClauseEvaluation::Incomplete(
+        filament_codegen_core::core::fsl_replay::ClauseIncomplete::Stopped {
+            code: "resource_exhausted",
+        },
+    );
     let refusal = support::owner_evaluation(&f, "Missing", 0, false, 0, request.evaluator_limits);
     assert!(matches!(
         refusal,

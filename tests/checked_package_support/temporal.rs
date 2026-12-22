@@ -4,7 +4,7 @@
 use filament_contract_model::{
     CheckedNodeId, CheckedSourceRegion, ClockConfiguration, TemporalBinding, TemporalClauseName,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Bind one clock-configured clause using its authored identity, clock argument, and lock profile.
 #[ix_trace_rs::string_edge]
@@ -103,10 +103,11 @@ pub(super) fn bind_clause(wire: &mut Value, declaration: CheckedNodeId) {
     rows.sort_by(|left, right| {
         (&left.declaration, left.occurrence).cmp(&(&right.declaration, right.occurrence))
     });
-    assert!(rows
-        .windows(2)
-        .all(|pair| (&pair[0].declaration, pair[0].occurrence)
-            != (&pair[1].declaration, pair[1].occurrence)));
+    assert!(
+        rows.windows(2)
+            .all(|pair| (&pair[0].declaration, pair[0].occurrence)
+                != (&pair[1].declaration, pair[1].occurrence))
+    );
     root.insert(
         "temporal_bindings".into(),
         serde_json::to_value(rows).expect("typed temporal bindings serialize"),

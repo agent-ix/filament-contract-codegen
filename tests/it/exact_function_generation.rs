@@ -9,13 +9,14 @@
 
 use crate::exact_scalar_generation::invokes_panicking_macro;
 use filament_contract_codegen::{
-    generate_exact_function_oracles, generate_function_schedules,
-    generate_function_schedules_with_limits, CallPointKind, ClaimDisposition, ExactFunctionItem,
-    ExactFunctionRefusal, FunctionScheduleDeclaration, FunctionScheduleDisposition,
+    CallPointKind, ClaimDisposition, ExactFunctionItem, ExactFunctionRefusal,
+    FunctionScheduleDeclaration, FunctionScheduleDisposition,
     FunctionScheduleGenerationError as ScheduleError, FunctionScheduleItem, FunctionScheduleLimits,
     FunctionScheduleOperand as ScheduleOperand, FunctionScheduleParameter,
     FunctionScheduleRefusal as ScheduleRefusal, FunctionScheduledOperation,
     GeneratedExactFunctionClaim, UpstreamBlocker,
+    generate_exact_function_oracles as generate_exact_function_oracles_impl,
+    generate_function_schedules, generate_function_schedules_with_limits,
 };
 use filament_contract_model::CheckedPackageV2;
 use ix_trace_rs::trace;
@@ -59,6 +60,32 @@ fn schedule_request_with_limits(
     generate_function_schedules_with_limits(package, declarations, items, limits, &bounds, &storage)
 }
 
+fn generate_exact_function_oracles(
+    source: &CheckedPackageV2,
+    package: &filament_contract_model::ContractPackageV1,
+    requested: &[filament_contract_codegen::ContractRequestPosition],
+    function_positions: &[usize],
+    functions: &[filament_contract_codegen::ExactFunctionDeclaration],
+    item_positions: &[usize],
+    items: &[ExactFunctionItem],
+) -> Result<
+    filament_contract_codegen::ExactFunctionOracles,
+    filament_contract_codegen::OracleGenerationError,
+> {
+    let (bounds, storage) = schedule_owners();
+    generate_exact_function_oracles_impl(
+        source,
+        package,
+        requested,
+        function_positions,
+        functions,
+        item_positions,
+        items,
+        &bounds,
+        &storage,
+    )
+}
+
 #[trace(
     "FR-021-AC-28",
     "FR-021-AC-34",
@@ -69,7 +96,7 @@ fn schedule_request_with_limits(
 )]
 #[test]
 fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::{fs, process::Command};
 
     const COUNT: u32 = 129;
@@ -451,10 +478,12 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             .find(|declaration| declaration.function_node_id == function.function_node_id)
             .expect("generated function has its caller binding");
         assert_eq!(declaration.parameters.len(), 2, "{} arity", function.name);
-        assert!(declaration
-            .parameters
-            .iter()
-            .all(|parameter| parameter.type_node_id == ids.resolve(&code_id(T_INTEGER))));
+        assert!(
+            declaration
+                .parameters
+                .iter()
+                .all(|parameter| parameter.type_node_id == ids.resolve(&code_id(T_INTEGER)))
+        );
         let parameter_instructions = function
             .schedule
             .instructions
@@ -777,7 +806,6 @@ fn tc_031_ac7_admitted_hundred_thousand_call_nodes_generate_on_a_512_kib_stack()
         edges: 300_000,
         occurrences: 500_000,
         diagnostics: 10_000,
-        work: 100_000_000,
     };
     eprintln!("IR-496 AC7 phase=admission-start");
     let (package, ids) = builder.admit_with_resolved(limits);
@@ -1298,7 +1326,7 @@ fn disposition_for(
 #[test]
 fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     use crate::common::byte_ceiling::{
-        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
+        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
     };
     use filament_contract_model::{CheckedNodeId, CheckedPackageLimit, CompleteLoweringRecordV2};
 
@@ -1334,7 +1362,10 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     // Each lowering alone, under the same ceiling: both fail for bytes, with different `consumed`.
     let package = admit_with(&builder, limits_under(ceiling));
     let consumed_alone = |requested: &[CheckedNodeId]| {
-        let lowered = package.lower(requested, &profile);
+        let (bounds, storage) = schedule_owners();
+        let lowered = package
+            .lower(requested, &profile, &bounds, &storage)
+            .expect("bounded lowering completes");
         assert_eq!(lowered.records.len(), requested.len());
         assert!(lowered.package.canonical_bytes().is_none());
         assert!(lowered.package.wire().is_none());
@@ -1351,9 +1382,9 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
                 panic!("expected a typed byte-ceiling failure, got {record:?}");
             };
             assert_eq!(node_id, expected_node);
-            assert_eq!(*limit, ceiling);
-            assert!(*consumed > ceiling);
-            consumed_seen.insert(*consumed);
+            assert_eq!(limit, ceiling);
+            assert!(consumed > ceiling);
+            consumed_seen.insert(consumed);
         }
         assert_eq!(consumed_seen.len(), 1);
         *consumed_seen.first().expect("one shared consumed count")
@@ -1366,12 +1397,18 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     // exact ceiling the producer has a package; the default FR-330 reader's
     // separate one-megabyte limit is outside this producer-ceiling control.
     let exact = admit_with(&builder, limits_under(combined_length));
-    let admitted_lowering = exact.checked.lower(&combined_nodes, &profile);
+    let (bounds, storage) = schedule_owners();
+    let admitted_lowering = exact
+        .checked
+        .lower(&combined_nodes, &profile, &bounds, &storage)
+        .expect("bounded combined lowering completes");
     assert_eq!(admitted_lowering.records.len(), combined_nodes.len());
-    assert!(admitted_lowering
-        .records
-        .iter()
-        .all(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. })));
+    assert!(
+        admitted_lowering
+            .records
+            .iter()
+            .all(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. }))
+    );
     assert_eq!(
         admitted_lowering
             .package
@@ -1387,7 +1424,7 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
 #[test]
 fn tc_031_ac23_small_shared_chain_lowers_with_complete_closures() {
     use crate::common::byte_ceiling::{
-        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
+        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
     };
     use filament_contract_model::CompleteLoweringRecordV2;
 
@@ -1430,7 +1467,10 @@ fn tc_031_ac23_small_shared_chain_lowers_with_complete_closures() {
             lowered_length > u64::try_from(wire_length).expect("wire length"),
             "{count} source-backed requests lowered to {lowered_length} bytes from a {wire_length}-byte checked wire"
         );
-        let lowering = package.lower(&requested, &profile);
+        let (bounds, storage) = schedule_owners();
+        let lowering = package
+            .lower(&requested, &profile, &bounds, &storage)
+            .expect("bounded small-chain lowering completes");
         let Some(CompleteLoweringRecordV2::Lowered { node }) = lowering.records.last() else {
             panic!("last small-chain request did not lower");
         };
@@ -2035,10 +2075,12 @@ fn tc_031_ambiguous_function_name_refuses_both_and_does_not_corrupt_indices() {
             "{claim:?}"
         );
     }
-    assert!(combined
-        .location_map
-        .iter()
-        .all(|entry| entry.function != "dup"));
+    assert!(
+        combined
+            .location_map
+            .iter()
+            .all(|entry| entry.function != "dup")
+    );
     let sibling = combined
         .claim_map
         .items
@@ -2220,10 +2262,12 @@ impl DuplicateNodeFixture {
                 !location_json.contains(&format!("{name:?}")),
                 "{name} is in location-map.json"
             );
-            assert!(oracles
-                .location_map
-                .iter()
-                .all(|entry| entry.function != *name));
+            assert!(
+                oracles
+                    .location_map
+                    .iter()
+                    .all(|entry| entry.function != *name)
+            );
         }
         for code in &self.duplicate_items {
             assert!(

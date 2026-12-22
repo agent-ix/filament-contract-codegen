@@ -1,12 +1,22 @@
 //! V2 clause population and LLVM probe observations from admitted checked packages.
 
 use filament_contract_codegen::{
-    analyze_v2_llvm_coverage, V2ClauseCoverageInput, V2_COVERAGE_FORMAT, V2_COVERAGE_SCHEMA,
+    V2_COVERAGE_FORMAT, V2_COVERAGE_SCHEMA, V2ClauseCoverageInput, analyze_v2_llvm_coverage,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
+
+fn test_owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
 
 fn fixture(
     condition: &str,
@@ -24,7 +34,10 @@ fn input_for(
     package: &filament_contract_model::CheckedPackageV2,
     node_id: filament_contract_model::CheckedNodeId,
 ) -> V2ClauseCoverageInput<'static> {
-    let oracle = filament_contract_codegen::generate_v2_clause_oracle(package, &node_id).unwrap();
+    let (bounds, storage) = test_owner_pair();
+    let oracle =
+        filament_contract_codegen::generate_v2_clause_oracle(package, &node_id, &bounds, &storage)
+            .unwrap();
     let source = Box::leak(oracle.source.into_bytes().into_boxed_slice());
     let source_map = Box::leak(
         serde_json::to_vec(&oracle.source_map)
@@ -61,8 +74,10 @@ fn report(
     package: &filament_contract_model::CheckedPackageV2,
     inputs: &[V2ClauseCoverageInput<'_>],
 ) -> Value {
+    let (bounds, storage) = test_owner_pair();
     let value: Value = serde_json::from_slice(
-        &analyze_v2_llvm_coverage(package, inputs)
+        &analyze_v2_llvm_coverage(package, inputs, &bounds, &storage)
+            .expect("bounded coverage analysis")
             .to_json_bytes()
             .unwrap(),
     )
@@ -111,7 +126,9 @@ fn set_counts(input: &mut V2ClauseCoverageInput<'_>, counts: &[u64]) {
 )]
 #[test]
 fn admitted_clause_body_sets_the_population_and_implication_count() {
-    let (package, mut inputs) = fixture("self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))");
+    let (package, mut inputs) = fixture(
+        "self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))",
+    );
     let row = report(&package, &inputs);
     assert_eq!(row["state"], "complete");
     assert_eq!(row["clauses"][0]["expected_consequents"], 2);
@@ -189,11 +206,13 @@ fn every_admitted_clause_requires_its_own_generated_source_map_and_export() {
     let row = report(&package, &inputs);
     assert_eq!(row["state"], "complete", "{row}");
     assert_eq!(row["clauses"].as_array().unwrap().len(), 4);
-    assert!(row["clauses"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|clause| clause["expected_consequents"] == 0));
+    assert!(
+        row["clauses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|clause| clause["expected_consequents"] == 0)
+    );
 
     inputs.pop();
     let row = report(&package, &inputs);
@@ -205,7 +224,9 @@ fn every_admitted_clause_requires_its_own_generated_source_map_and_export() {
 #[trace("FR-004-AC-19", "FR-004-AC-21", "FR-004-AC-22")]
 #[test]
 fn entered_clause_classifies_zero_some_and_all_consequent_probes() {
-    let (package, mut inputs) = fixture("self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))");
+    let (package, mut inputs) = fixture(
+        "self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))",
+    );
     set_counts(&mut inputs[0], &[1, 0, 0]);
     assert_eq!(
         report(&package, &inputs)["clauses"][0]["classification"],
@@ -241,10 +262,12 @@ fn changed_map_census_and_missing_probe_refuse_all_classifications() {
     assert_eq!(row["state"], "invalid_input");
     assert_eq!(row["clauses"], json!([]));
     assert_eq!(row["diagnostics"][0]["code"], "map_mismatch");
-    assert!(row["diagnostics"][0]["message"]
-        .as_str()
-        .unwrap()
-        .contains(&format!("{:?}", inputs[0].node_id)));
+    assert!(
+        row["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{:?}", inputs[0].node_id))
+    );
 
     let (package, mut inputs) = fixture("self.balance >= 0 implies self.balance <= 1000");
     let mut map: Value = serde_json::from_slice(inputs[0].source_map).unwrap();

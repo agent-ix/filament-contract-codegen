@@ -65,7 +65,7 @@ mod structural_label_tests {
     #[trace("FR-039-AC-13")]
     #[test]
     fn structural_labels_preserve_keys_and_keep_the_invalid_path_text() {
-        let bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, Cancel::new());
         let storage = StorageBudget::new(filament_exact::StorageClass::Builder, 1_000_000);
         use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};
         let id = |path| CheckedNodeId {
@@ -1853,7 +1853,7 @@ mod tests {
             other => panic!("an empty package is refused by the reader: {other:?}"),
         };
         let incomplete = CheckedPackageIncomplete {
-            limit_kind: CheckedPackageLimit::Work,
+            limit_kind: CheckedPackageLimit::Bytes,
             limit: 10,
             consumed: 11,
             path: None,
@@ -1940,7 +1940,7 @@ mod tests {
                 "not lowered: failed",
                 not_lowered(StateFrameLoweringRefusal::Failed {
                     node_id: node(1),
-                    limit_kind: CheckedPackageLimit::Work,
+                    limit_kind: CheckedPackageLimit::Bytes,
                     limit: 10,
                     consumed: 11,
                 }),
@@ -2148,7 +2148,7 @@ mod tests {
         let lowering =
             serde_json::to_value(refused(not_lowered(StateFrameLoweringRefusal::Failed {
                 node_id: node(1),
-                limit_kind: CheckedPackageLimit::Work,
+                limit_kind: CheckedPackageLimit::Bytes,
                 limit: 10,
                 consumed: 11,
             })))

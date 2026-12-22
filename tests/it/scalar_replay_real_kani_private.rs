@@ -20,9 +20,8 @@ use filament_contract_codegen::{
     Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
     GenerationContexts, KaniGenerationContext, KindOutput, LockedSource, NegotiationDescriptor,
     OriginalScalarContext, ProviderOrigin, ReplayInputs, RoutedGenerationItem,
-    SCALAR_PLAYBACK_BYTES, ScalarDriverObservation, ScalarSentRequest, ScalarSettlement,
-    WitnessDecodeLimits, generate_routed_native, routed_contract_lowering_profile,
-    scalar_run_terminal_value,
+    SCALAR_PLAYBACK_BYTES, ScalarDriverObservation, WitnessDecodeLimits, generate_routed_native,
+    routed_contract_lowering_profile, scalar_run_terminal_value,
 };
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -336,12 +335,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         .expect("the observation is of the planned staged bytes");
 
     // The genuine FSL facade and the settlement converter.
-    let (wire, claim, limits, _verified) = completed.request();
-    let sent = ScalarSentRequest {
-        wire: wire.clone(),
-        claim: claim.clone(),
-        replay_limits: limits,
-    };
+    let (wire, claim, limits, verified) = completed.request();
     let report = fsl_replay::replay_operator_parity(
         wire,
         &crate::empty_model_packages(),
@@ -354,11 +348,8 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         "the mutant diverges from exact addition: {:?}",
         report.result()
     );
-    let settlement = completed.settlement(&sent, Some(&report)).unwrap();
-    assert!(matches!(
-        &settlement,
-        ScalarSettlement::Parity(result) if matches!(result, OperatorParityResult::Diverged { .. })
-    ));
+    let settlement = CompletedScalarReplay::settlement(verified, Some(report)).unwrap();
+    assert!(matches!(&settlement, TerminalValue::Failed));
     assert!(matches!(
         scalar_run_terminal_value(&evidence, Some(settlement))
             .unwrap()

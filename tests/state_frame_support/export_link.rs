@@ -33,12 +33,20 @@ pub fn export_from_source_with_imports(
     user_crate: &Path,
     imports: Vec<fsl_semantics::check::AdmittedImport>,
 ) -> Vec<OwnedRuleFunctionLink> {
-    let parsed = fsl_cst::parse(
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        cancel.clone(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let parsed = fsl_cst::parse_with_cancel(
         &fsl_cst::ParserContext::new(),
         identity,
         name,
         source.as_bytes(),
         fsl_cst::SyntaxLimits::default(),
+        &cancel,
     )
     .expect("linked fixture parses");
     assert!(
@@ -47,11 +55,14 @@ pub fn export_from_source_with_imports(
         parsed.diagnostics()
     );
     let built = fsl_forms::build_unit(&parsed).expect("linked fixture builds");
-    let packages = fsl_model_intake::package_input([domain]).expect("linked model input");
+    let packages =
+        fsl_model_intake::package_input([domain], &bounds, &storage).expect("linked model input");
     let models = fsl_semantics::model::intake::admit_unit(
         &built.selections().models,
         &packages,
         fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
+        &bounds,
+        &storage,
     )
     .expect("linked model admits");
     let checked = fsl_semantics::check::PackageDeclarations::assemble(
@@ -60,12 +71,15 @@ pub fn export_from_source_with_imports(
         built,
         models,
         imports,
+        &bounds,
+        &storage,
     )
     .expect("linked fixture assembles")
-    .check(
+    .check_with_cancel(
         CheckMode::Linked,
         CheckingLimits::default(),
         &fsl_eval::value::S6aRewardEvaluator,
+        &cancel,
     )
     .expect("linked fixture checks");
     let checked = fsl_package::CheckedPackage::link(checked);

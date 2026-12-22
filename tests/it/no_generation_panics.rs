@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use filament_contract_codegen::{
-    negotiate_kani_obligations, CapabilityKind, Cause, ClaimDisposition, ItemSettlement,
-    KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
-    SettlementDisposition, UnsupportedObligation,
+    CapabilityKind, Cause, ClaimDisposition, ItemSettlement, KaniObligationOutcome,
+    KaniObligationRequest, ObligationDisposition, ObligationItem, SettlementDisposition,
+    UnsupportedObligation, negotiate_kani_obligations,
 };
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
@@ -604,7 +604,8 @@ fn tc_042_ac3_an_unsupported_settlement_warns_only_for_an_unsupported_projection
     ];
     for cause in invalid {
         assert_eq!(cause.code(), "invalid_capability");
-        assert_eq!(settle(cause.clone()).warning(), None, "{cause:?}");
+        let debug = format!("{cause:?}");
+        assert_eq!(settle(cause).warning(), None, "{debug}");
     }
     let projection = [
         Cause::UnsupportedRequestedCapability {
@@ -618,12 +619,13 @@ fn tc_042_ac3_an_unsupported_settlement_warns_only_for_an_unsupported_projection
     ];
     for cause in projection {
         assert_eq!(cause.code(), "unsupported_projection");
-        let warning = settle(cause.clone()).warning();
+        let debug = format!("{cause:?}");
+        let warning = settle(cause).warning();
         assert!(
             warning
                 .as_deref()
                 .is_some_and(|text| text.contains(CapabilityKind::Refinement.label())),
-            "{cause:?} still warns: {warning:?}"
+            "{debug} still warns: {warning:?}"
         );
     }
 }

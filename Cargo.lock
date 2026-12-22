@@ -977,6 +977,7 @@ dependencies = [
  "fsl-package",
  "fsl-replay",
  "fsl-replay-base",
+ "fsl-replay-engine",
  "fsl-replay-spine",
  "fsl-semantics",
  "fsl-semantics-model",

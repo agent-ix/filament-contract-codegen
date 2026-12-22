@@ -6,7 +6,7 @@
 //! Callers select each intentional draft holding node and supply its fresh row.
 //! This never reads, repairs or normalizes an admitted package's wire graph.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Encode document-index local IDs in one selected draft holding node.
 /// Foreign package IDs retain their document frame. Reusing an authored row is

@@ -7,12 +7,12 @@ use std::{fs, process::Command};
 
 use crate::scratch_crate::TemporaryDirectory;
 use filament_contract_codegen::{
-    classify_kani_run, generate_bounded_kani_corpus_case, parse_assertion_playback,
-    prepare_finite_graph_reaches, select_counterexample, BoundedCorpusCase, BoundedCorpusRequest,
+    BoundedCorpusCase, BoundedCorpusReplay, BoundedCorpusRequest, CORPUS_PROOF_GRAPH_SCHEMA,
     CorpusGenerationError, CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering,
     GraphRequest, KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind,
     ProofDependencyRequest, ProofDependencyState, ProofReadiness, ReplayVerdict,
-    WitnessDecodeLimits, CORPUS_PROOF_GRAPH_SCHEMA,
+    WitnessDecodeLimits, classify_kani_run, generate_bounded_kani_corpus_case,
+    parse_assertion_playback, prepare_finite_graph_reaches, select_counterexample,
 };
 use filament_contract_ir::kani::{
     CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,
@@ -23,13 +23,12 @@ use ix_trace_rs::trace;
 
 fn output_owner() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
+        projected_nodes: 1_000_000,
     })
 }
 use jsonschema::{Draft, JSONSchema};
 
-use filament_contract_model::{std001_code, Std001Code};
+use filament_contract_model::{Std001Code, std001_code};
 
 fn typed_playback(transcript: &str, limits: WitnessDecodeLimits) -> Playback<'_> {
     parse_assertion_playback(
@@ -761,12 +760,21 @@ fn tc_023_proof_graph_schema_rejects_retired_corpus_families() {
         ("family", "arithmetic"),
         ("construct", "bounded-collection-query"),
         ("construct", "checked-arithmetic"),
-        ("identity", "collection_0000000000000000000000000000000000000000000000000000000000000000"),
-        ("proofId", "corpus_case_arithmetic_0000000000000000000000000000000000000000000000000000000000000000"),
+        (
+            "identity",
+            "collection_0000000000000000000000000000000000000000000000000000000000000000",
+        ),
+        (
+            "proofId",
+            "corpus_case_arithmetic_0000000000000000000000000000000000000000000000000000000000000000",
+        ),
     ] {
         let mut retired_graph = graph.clone();
         retired_graph[field] = serde_json::json!(retired);
-        assert!(!validator.is_valid(&retired_graph), "{field}={retired} remained admitted");
+        assert!(
+            !validator.is_valid(&retired_graph),
+            "{field}={retired} remained admitted"
+        );
     }
 }
 
@@ -891,11 +899,13 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
     assert_eq!(corpus.expectation.expected_success_checks(), 1);
     assert_eq!(corpus.expectation.source_id(), "source:direct");
     assert_eq!(corpus.expectation.context(), "r1");
-    assert!(corpus
-        .artifacts
-        .strategy
-        .contents
-        .contains("CORPUS_CASE: bool = true"));
+    assert!(
+        corpus
+            .artifacts
+            .strategy
+            .contents
+            .contains("CORPUS_CASE: bool = true")
+    );
     assert!(corpus.artifacts.kani_harness.contents.contains(
         "kani::cover!(true, \"the harness runs to its end past the oracle assertion\");"
     ));

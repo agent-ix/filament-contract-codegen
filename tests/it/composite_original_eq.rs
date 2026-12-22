@@ -3,25 +3,26 @@
 
 //! Constructor and public facade controls, without a claim of generated backend verification.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use filament_contract_codegen::{
     CompositeBuildError, CompositePacketMember, DependencyLock, LockedSource,
     OriginalCompositeEqContext, OriginalCompositeEqRequest, ReplayInputs,
 };
 use filament_contract_model::{
-    CheckedCompositeOperandDomain, CheckedCompositeOperandError, CheckedNodeId,
-    CheckedNodePathSegment, CheckedOccurrence, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedScalarOperandChild, CheckedTerm,
-    CheckedUnsupportedCompositeOperand, ContractSourceKeyV1,
+    CheckedCompositeOperandDomain, CheckedCompositeOperandError, CheckedCompositeOperands,
+    CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence, CheckedPackageEvidence,
+    CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedScalarOperandChild, CheckedTerm, CheckedUnsupportedCompositeOperand,
+    ContractSourceKeyV1,
 };
 use filament_exact::PathSegment;
 use fsl_replay::{
-    compile_package, parity_obligation, DependencyInput, Domain, DomainKey, DomainKind,
-    EqualityOperator, FiniteBound, InconclusiveCause, Integer, NodeKey, OperandIdentity,
-    ParityBoundRefusal, ProofBound, Refinement, ReplayLimits, ReplayRefusal, ReplayRequest,
-    ReplayTarget, ScalarIdentityMismatch, ScalarLimits, SourceIdentity, StageLimits,
-    SuppliedLibrary, TerminalValue, VerifiedShadow, VerifiedShadowResult,
+    DependencyInput, Domain, DomainKey, DomainKind, EqualityOperator, FiniteBound,
+    InconclusiveCause, Integer, NodeKey, OperandIdentity, ParityBoundRefusal, ProofBound,
+    Refinement, ReplayLimits, ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch,
+    SourceIdentity, StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow,
+    VerifiedShadowResult, compile_package, parity_obligation,
 };
 use ix_trace_rs::trace;
 
@@ -72,22 +73,6 @@ const REPEATED_SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
     profile v = \"filament.value.complete/v1\";\n\
     function repeated using v(a: Sequence<Int[0, 9]>[0, 3], b: Sequence<Int[0, 9]>[0, 3]): Boolean pure { (a = b) and (a = b) }\n";
 
-fn limits() -> ScalarLimits {
-    ScalarLimits {
-        integer_bits: 1_000,
-        decimal_digits: 1_000,
-        scale_expansion: 1_000,
-        text_input_bytes: 1_000,
-        text_scalars: 1_000,
-        normalized_scalars: 1_000,
-        unit_edges: 1_000,
-        value_occurrences: 1_000,
-        work_units: 1_000,
-        result_units: 1_000,
-        projection_bytes: u64::MAX,
-    }
-}
-
 fn inputs(source: &str) -> ReplayInputs {
     ReplayInputs {
         clocks: Default::default(),
@@ -107,7 +92,14 @@ fn inputs(source: &str) -> ReplayInputs {
             bytes: source.as_bytes().to_vec(),
         },
         dependencies: Vec::new(),
-        accounting_limits: limits(),
+        bounds: Arc::new(filament_exact::Bounds::new(
+            filament_exact::ValueLimits::default(),
+            filament_exact::Cancel::new(),
+        )),
+        storage: Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        )),
         stage_limits: BTreeMap::new(),
         supplied_limits: None,
         declared_domains: Vec::new(),
@@ -209,6 +201,20 @@ fn context(package: OriginalPackage, function: &str) -> OriginalCompositeEqConte
         .unwrap()
 }
 
+fn projected_operands(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+) -> Result<CheckedCompositeOperands, CheckedCompositeOperandError> {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    package.composite_application_operands(node, occurrence, &bounds, &storage)
+}
+
 // Existing FR-033 controls use the claim producer before invoking the new packet-only request
 // boundary. FR-024-AC-44/46 swap packets explicitly in their dedicated control below.
 trait OriginalRequestFixture {
@@ -218,7 +224,6 @@ trait OriginalRequestFixture {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<OriginalCompositeEqRequest, CompositeBuildError>;
 }
 
@@ -229,17 +234,9 @@ impl OriginalRequestFixture for OriginalCompositeEqContext {
         occurrence: &CheckedOccurrence,
         operator: EqualityOperator,
         harness_bounds: &[ProofBound],
-        work_limit: u64,
     ) -> Result<OriginalCompositeEqRequest, CompositeBuildError> {
-        let packet = self.parity_packet(node, occurrence, operator, harness_bounds, work_limit)?;
-        self.request_from_packet(
-            packet,
-            node,
-            occurrence,
-            operator,
-            harness_bounds,
-            work_limit,
-        )
+        let packet = self.parity_packet(node, occurrence, operator, harness_bounds)?;
+        self.request_from_packet(packet, node, occurrence, operator, harness_bounds)
     }
 }
 
@@ -300,9 +297,7 @@ pub(super) fn parameter_bounds(
     node: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> Vec<ProofBound> {
-    let operands = package
-        .composite_application_operands(node, occurrence, 100_000)
-        .unwrap();
+    let operands = projected_operands(package, node, occurrence).unwrap();
     operands
         .operands
         .iter()
@@ -363,9 +358,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
         )
         .unwrap(),
     );
-    let original = package
-        .composite_application_operands(&node, &occurrence, 100_000)
-        .unwrap();
+    let original = projected_operands(&package, &node, &occurrence).unwrap();
     let request = context(package.clone(), "f")
         .request(
             &node,
@@ -514,9 +507,7 @@ fn original_literal_operands_retain_graph_children_and_empty_bounds() {
 fn original_ne_parameter_operands_keep_order_and_operator() {
     let package = checked(SOURCE);
     let (node, occurrence) = application_with_operator(&package, "n", "filament.op.structural.ne");
-    let original = package
-        .composite_application_operands(&node, &occurrence, 100_000)
-        .unwrap();
+    let original = projected_operands(&package, &node, &occurrence).unwrap();
     let bounds = parameter_bounds(&package, &node, &occurrence);
     let request = context(package.clone(), "n")
         .request(
@@ -820,15 +811,17 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
     let package = checked(SOURCE);
     let (node, occurrence) =
         application_with_operator(&package, "ne_same", "filament.op.structural.ne");
-    let bounds = vec![ProofBound::new(
-        DomainKey::Node {
-            node: node_key(&package, &first_child(&package, &node, &occurrence)),
-            path: vec![0],
-        },
-        Some(DomainKind::Integer),
-        FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
-    )
-    .unwrap()];
+    let bounds = vec![
+        ProofBound::new(
+            DomainKey::Node {
+                node: node_key(&package, &first_child(&package, &node, &occurrence)),
+                path: vec![0],
+            },
+            Some(DomainKind::Integer),
+            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
+        )
+        .unwrap(),
+    ];
     let mut bounds = bounds;
     bounds.push(
         ProofBound::new(
@@ -872,10 +865,12 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
             panic!("bounds")
         };
         assert_eq!(entries.entries().len(), 1);
-        assert!(entries
-            .entries()
-            .iter()
-            .all(|entry| matches!(entry.domain(), DomainKey::Node { .. })));
+        assert!(
+            entries
+                .entries()
+                .iter()
+                .all(|entry| matches!(entry.domain(), DomainKey::Node { .. }))
+        );
     }
     let report = request
         .settle_verified(
@@ -898,9 +893,7 @@ fn first_child(
     node: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> CheckedNodeId {
-    let operands = package
-        .composite_application_operands(node, occurrence, 100_000)
-        .unwrap();
+    let operands = projected_operands(package, node, occurrence).unwrap();
     let CheckedScalarOperandChild::GraphChild(child) = &operands.operands[0].child else {
         panic!("graph child")
     };
@@ -1295,7 +1288,7 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         .expect("the checked claim supplies another packet");
     wrong_target.replay_target = fsl_replay::ReplayTargetMembers::function(
         fsl_replay::QualifiedName::new(vec![
-            fsl_replay::Identifier::new("g").expect("valid function name")
+            fsl_replay::Identifier::new("g").expect("valid function name"),
         ])
         .expect("valid function selection"),
     );
@@ -1467,9 +1460,7 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
     let package = checked(SOURCE);
     let (node, occurrence) = application(&package, "f");
     let (other_node, other_occurrence) = application(&package, "g");
-    let other_operands = package
-        .composite_application_operands(&other_node, &other_occurrence, 100_000)
-        .unwrap();
+    let other_operands = projected_operands(&package, &other_node, &other_occurrence).unwrap();
     let other_parameter = other_operands
         .operands
         .iter()
@@ -1809,7 +1800,9 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
             } else {
                 expected_across_request_counts = Some(expected_in_context);
             }
-            println!("retained composite baseline K={requests} R={unrelated} G={graph_nodes}: Eq/Ne outputs, original package identities and typed refused siblings preserved");
+            println!(
+                "retained composite baseline K={requests} R={unrelated} G={graph_nodes}: Eq/Ne outputs, original package identities and typed refused siblings preserved"
+            );
         }
     }
 }

@@ -7,21 +7,21 @@
 //! sites mint, taken from the twin.
 
 use filament_contract_codegen::{
-    generate_state_frame_obligations, negotiate_kani_obligations, parse_state_clause_falsification,
     FrameReplayError, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, ObligationItem,
     ReplaySettlement, StateClauseHarnessMember, StateClauseReplayError, StateFrameHarness,
     StateFrameIdentity, StateFrameObligations, StateFrameRefusal, StateFrameRequest,
     StateFrameRole, StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
+    generate_state_frame_obligations, negotiate_kani_obligations, parse_state_clause_falsification,
 };
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{InvocationIdentityCause, ReplayLimits, ReplayRequestRefusal};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::kani_obligations_state_frame::{
-    emitted_fixture, frame_harness,
-    native_twin::{playback_text, Twin},
-    replay_of, run_of, Fixture,
+    Fixture, emitted_fixture, frame_harness,
+    native_twin::{Twin, playback_text},
+    replay_of, run_of,
 };
 use crate::common::state_frame_identities as ids;
 
@@ -52,6 +52,7 @@ fn generate(
         &request(fixture),
         StateFrameRoleIdentities::new(contract, frame).expect("distinct identities"),
     )
+    .expect("generation context completes")
     .expect("both roles generate")
 }
 
@@ -189,13 +190,14 @@ fn tc_025_a_key_nested_past_the_readable_depth_is_refused_when_written() {
             &request(&fixture),
             StateFrameRoleIdentities::new(nest(32), ids::frame()).expect("distinct"),
         ),
-        Err(StateFrameRefusal::RecordSerialization)
+        Ok(Err(StateFrameRefusal::RecordSerialization))
     );
     let refused = generate_state_frame_obligations(
         crate::generation_context::generation_context!(),
         &request(&fixture),
         StateFrameRoleIdentities::new(nest(200), ids::frame()).expect("distinct"),
-    );
+    )
+    .expect("generation context completes");
     assert_eq!(refused, Err(StateFrameRefusal::RecordSerialization));
 }
 
@@ -347,9 +349,10 @@ fn tc_025_negotiation_carries_each_items_identity_and_compares_none() {
         "equal identities change no disposition"
     );
     assert_eq!(same.len(), 2);
-    assert!(same
-        .iter()
-        .all(|harness| harness.identity.obligation == shared));
+    assert!(
+        same.iter()
+            .all(|harness| harness.identity.obligation == shared)
+    );
 
     // Classification reads no identity: the records are the same for any identity.
     let other = ids::frame();
@@ -386,8 +389,6 @@ fn tc_025_the_pair_constructor_refuses_only_an_equal_pair() {
 }
 
 /// One edit of a parsed record.
-type RecordEdit = Box<dyn Fn(&mut Value)>;
-
 fn kani_check() -> String {
     let check = "operation `deposit`: postcondition `post.balance >= pre.balance` failed";
     format!("\"{{}}\",\n{check:?}")
@@ -544,16 +545,15 @@ fn tc_035_frame_replay_cross_checks_the_minted_identity() {
         invocation["identity"],
         json!({"authority": "test", "identity": "twin-invocation"})
     );
-    fsl_replay_certificate_check::request::decoder::decode(
-        replay.wire.clone(),
-        ReplayLimits::default(),
-    )
-    .expect("FSL admits the frame request without function invocation references");
+    fsl_replay_certificate_check::request::decoder::decode(replay.wire, ReplayLimits::default())
+        .expect("FSL admits the frame request without function invocation references");
     for (source, expected_pointer) in [
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
     ] {
-        let mut wire = replay.wire.clone();
+        let mut wire = replay_of(&twin, "deposit", &run_of(&harness, [5, 0]))
+            .expect("the control remains accepted")
+            .wire;
         if source {
             wire.source_invocation = Some(crate::test_invocation_ref());
         } else {

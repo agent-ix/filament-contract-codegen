@@ -6,21 +6,51 @@
 use std::{fmt::Write as _, fs, process::Command};
 
 use filament_contract_codegen::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, ClaimDisposition, ExactScalarItem,
-    ExactScalarOperation, ExactScalarRefusal, OperationProvenance, EXACT_DEPENDENCY_SOURCE,
+    ClaimDisposition, EXACT_DEPENDENCY_SOURCE, ExactScalarItem, ExactScalarOperation,
+    ExactScalarRefusal, OperationProvenance,
+    derive_exact_scalar_items as derive_exact_scalar_items_impl,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult,
 };
-use filament_exact::{DivisionProfile, IntegerDomain, IntegerInterval};
+use filament_exact::{DivisionProfile, Integer, IntegerDomain, IntegerInterval};
 use fsl_replay::{
-    admit_integer_division, compile_package, CompileRequest, CompileUnit, DefinitionRole,
-    DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    CompileRequest, CompileUnit, DefinitionRole, DependencyInput, ReplayLimits, SourceIdentity,
+    StageLimits, admit_integer_division, compile_package,
 };
 use ix_trace_rs::trace;
 
 use crate::{exact_function_agreement::body_id, scratch_crate};
+
+fn test_owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn derive_exact_scalar_items(
+    package: &CheckedPackageV2,
+    nodes: &[CheckedNodeId],
+) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
+    let (bounds, storage) = test_owner_pair();
+    derive_exact_scalar_items_impl(package, nodes, &bounds, &storage)
+        .expect("bounded scalar derivation completes")
+}
+
+fn generate_exact_scalar_oracles(
+    package: &CheckedPackageV2,
+    items: &[ExactScalarItem],
+) -> filament_contract_codegen::ExactScalarOracles {
+    let (bounds, storage) = test_owner_pair();
+    generate_exact_scalar_oracles_impl(package, items, &bounds, &storage)
+        .expect("bounded scalar generation completes")
+}
 
 fn compiled_with_profile(
     parameters: &str,
@@ -37,6 +67,11 @@ fn compiled_with_profile(
         path: "integer-division-bounds.native",
         bytes: source.as_bytes(),
     };
+    let (bounds, storage) = test_owner_pair();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.integer_division_bounds"),
+    );
     let compiled = if let Some(profile) = profile {
         let role = match profile {
             DivisionProfile::Truncating => DefinitionRole::IntegerDivisionTruncating,
@@ -45,24 +80,30 @@ fn compiled_with_profile(
         };
         let selection = admit_integer_division(&[role.reference()], None)
             .expect("owner admits one actual division definition");
-        compile_package(CompileRequest {
-            unit,
-            packages: &crate::empty_model_packages(),
-            dependencies: &DependencyInput::default(),
-            execution_points: None,
-            temporal_selections: &[],
-            integer_division: Some(&selection),
-            limits: StageLimits::default(),
-            replay_limits: ReplayLimits::default(),
-        })
+        compile_package(
+            CompileRequest {
+                unit,
+                packages: &crate::empty_model_packages(),
+                dependencies: &DependencyInput::default(),
+                execution_points: None,
+                temporal_selections: &[],
+                integer_division: Some(&selection),
+                limits: StageLimits::default(),
+                replay_limits: ReplayLimits::default(),
+            },
+            &exec,
+        )
     } else {
-        compile_package(fsl_replay::CompileRequest::new(
-            unit,
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        compile_package(
+            fsl_replay::CompileRequest::new(
+                unit,
+                &crate::empty_model_packages(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
     }
     .expect("FSL compiles genuine integer source under the supplied owner selection");
     let mut evidence = CheckedPackageEvidence::new();
@@ -121,7 +162,14 @@ fn division_package(
 }
 
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
-    IntegerInterval::new(lower.parse().unwrap(), upper.parse().unwrap()).unwrap()
+    let (bounds, storage) = test_owner_pair();
+    IntegerInterval::construct(
+        Integer::from(lower.parse::<i64>().unwrap()),
+        Integer::from(upper.parse::<i64>().unwrap()),
+        &bounds,
+        &storage,
+    )
+    .unwrap()
 }
 
 fn domain(item: &ExactScalarItem) -> &IntegerDomain {
@@ -377,7 +425,12 @@ fn case_{index}() {{
 
 pub(crate) fn run_generated_native(native: &str, count: usize, label: &str) {
     let scratch = scratch_crate::TemporaryDirectory::new(label);
-    let manifest = scratch_crate::per_label_package(&format!("[package]\nname=\"integer-division-derived-native\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[dependencies]\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n[workspace]\n"), label);
+    let manifest = scratch_crate::per_label_package(
+        &format!(
+            "[package]\nname=\"integer-division-derived-native\"\nversion=\"0.0.0\"\nedition=\"2021\"\n[dependencies]\nfilament-exact = {{ {EXACT_DEPENDENCY_SOURCE} }}\n[workspace]\n"
+        ),
+        label,
+    );
     scratch_crate::write_manifest(&scratch.path, &manifest);
     fs::write(scratch.path.join("src/lib.rs"), native).unwrap();
     scratch_crate::resolve_seeded_lock(&scratch.path);

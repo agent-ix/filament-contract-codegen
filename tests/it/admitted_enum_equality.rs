@@ -261,10 +261,17 @@ pub(super) fn generate_items_with_libraries(
         ]
         .into(),
         require_bounds: false,
-        work_limit: 65_536,
     };
     let lowering_roots = roots.iter().chain(extra_roots).cloned().collect::<Vec<_>>();
-    let lowered = checked.lower(&lowering_roots, &profile);
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let lowered = checked
+        .lower(&lowering_roots, &profile, &bounds, &storage)
+        .expect("bounded composite equality lowering");
     let package = match ContractPackageWireV1::read(
         lowered
             .package
