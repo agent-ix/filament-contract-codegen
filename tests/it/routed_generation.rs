@@ -25,7 +25,7 @@ use filament_contract_model::{
 };
 use ix_trace_rs::trace;
 
-use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
+use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 
 use crate::common::requirements;
 use crate::kani_obligations::{package, routed_scalar_package, scalar_package};
@@ -1710,8 +1710,25 @@ function plain_add_nested using v(x: Int[0, 9], p: Integer): Integer pure { (x +
 function plain_negate_nested using v(x: Int[0, 9], p: Integer): Integer pure { -(x + p) }\n\
 function huge_nested using v(x: Int[0, 9]): Int[0, 9] pure { (x + 100000000000000000000000) + -100000000000000000000000 }\n";
 
+fn compile_with_owners(
+    request: fsl_replay::CompileRequest<'_>,
+) -> Result<fsl_replay::EmittedUnit, fsl_replay::ReplayRefusal> {
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel,
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    compile_package(request, &exec)
+}
+
 fn nested_fsl_package() -> CheckedPackageV2 {
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
+    let compiled = compile_with_owners(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-nested.native"),
             package_name: "ir306-nested".to_owned(),
@@ -1741,7 +1758,7 @@ fn deep_fsl_package() -> CheckedPackageV2 {
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction deep_nested using v(x: Int[0, 9]): Int[0, 9] pure {{ {expression} }}\nfunction sibling using v(x: Int[0, 9]): Int[0, 10] pure {{ x + 1 }}\n"
     );
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
+    let compiled = compile_with_owners(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-deep.native"),
             package_name: "ir306-deep".to_owned(),
@@ -1782,7 +1799,7 @@ fn wide_fsl_package() -> CheckedPackageV2 {
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction wide_nested using v(x: Int[1, 1]): Int[0, 0] pure {{ ({wide_product}) - ({wide_product}) }}\n"
     );
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
+    let compiled = compile_with_owners(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-wide.native"),
             package_name: "ir306-wide".to_owned(),
@@ -1828,7 +1845,7 @@ fn work_fsl_package() -> CheckedPackageV2 {
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction work_nested using v(x: Int[0, 0]): Int[0, 2098176] pure {{ {expression} }}\nfunction sibling using v(x: Int[0, 9]): Int[0, 10] pure {{ x + 1 }}\n"
     );
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
+    let compiled = compile_with_owners(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
             source: SourceIdentity::new("test", "ir306-work.native"),
             package_name: "ir306-work".to_owned(),
