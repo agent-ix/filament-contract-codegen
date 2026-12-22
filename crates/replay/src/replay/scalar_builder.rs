@@ -5,8 +5,8 @@ use filament_contract_model::{
 };
 use filament_exact::{Bounds, Integer, IntegerInterval, StorageBudget, ValueLimits};
 use fsl_replay::{
-    Domain, NativeOutcome, OperandIdentity, OperatorClaim, OperatorIdentity, OperatorParityReport,
-    ParityArgument, ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
+    Domain, NativeOutcome, OperatorClaim, OperatorIdentity, OperatorParityReport, ParityArgument,
+    ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
 };
 use fsl_replay_base::{bounds::ReplayLimits, result::ReplaySource, target::RequestTargetWire};
 use ix_trace_rs::implements;
@@ -476,14 +476,13 @@ impl CompletedScalarReplay {
     ) {
         let verified = VerifiedScalarSend {
             identity: self.sent,
-            replay_limits: self.replay_limits,
         };
         (self.wire, self.claim, self.replay_limits, verified)
     }
     /// Validate the actual facade arguments while their wire is still available.
     ///
-    /// The returned token retains only the checked identity and replay limits; it does not keep
-    /// another copy of the potentially large request wire alive while the facade runs.
+    /// The returned token retains only the checked identity; it does not keep another copy of
+    /// the potentially large request wire alive while the facade runs.
     /// # Errors
     /// Another actual-sent claim, including different native evidence or context, refuses.
     #[implements("FR-032-AC-20")]
@@ -512,7 +511,6 @@ impl CompletedScalarReplay {
         }
         Ok(VerifiedScalarSend {
             identity: actual_claim,
-            replay_limits: actual_sent.replay_limits,
         })
     }
 
@@ -534,7 +532,6 @@ impl CompletedScalarReplay {
 /// Small proof that the actual wire and claim passed `CompletedScalarReplay::verify_sent`.
 pub struct VerifiedScalarSend {
     identity: OperatorIdentity,
-    replay_limits: ReplayLimits,
 }
 
 impl ScalarBuildError {

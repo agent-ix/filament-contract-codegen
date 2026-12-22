@@ -1128,6 +1128,7 @@ fn copy_node_key(
     Ok(built.pop().expect("the root node was built"))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn copy_replay_request(
     wire: &ReplayRequestWire,
     bounds: &filament_exact::Bounds,

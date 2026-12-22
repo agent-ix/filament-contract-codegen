@@ -21,7 +21,6 @@ use filament_contract_model::{
     CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
     CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, CheckedProtocolRefusalDetail, ContractPackageV1,
-    PackageReadStage,
 };
 use serde::Serialize;
 
@@ -1043,29 +1042,6 @@ pub enum EnvelopeRefusal {
         #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
         stop: Stop,
     },
-}
-
-fn package_read_stage_name(stage: PackageReadStage) -> &'static str {
-    match stage {
-        PackageReadStage::Envelope => "envelope",
-        PackageReadStage::Canonical => "canonical",
-        PackageReadStage::WireDecode => "wire_decode",
-        PackageReadStage::WireChecks => "wire_checks",
-        PackageReadStage::NodeIndex => "node_index",
-        PackageReadStage::Lock => "lock",
-        PackageReadStage::ModelDocument => "model_document",
-        PackageReadStage::Graph => "graph",
-        PackageReadStage::SourceMap => "source_map",
-        PackageReadStage::Equivalence => "equivalence",
-        PackageReadStage::Extension => "extension",
-        PackageReadStage::Capabilities => "capabilities",
-        PackageReadStage::Diagnostics => "diagnostics",
-        PackageReadStage::OperationEffects => "operation_effects",
-        PackageReadStage::OperationBodies => "operation_bodies",
-        PackageReadStage::CheckedTermData => "checked_term_data",
-        PackageReadStage::TypeInvariantForms => "type_invariant_forms",
-        PackageReadStage::Retained => "retained",
-    }
 }
 
 /// Serializable CG view of the public fields of a Contract IR read refusal.

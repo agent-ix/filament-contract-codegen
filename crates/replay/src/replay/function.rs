@@ -16,6 +16,7 @@ use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
+#[cfg(any(test, feature = "test-support"))]
 use fsl_eval::context::{EvalContext, StorageSettings};
 #[cfg(any(test, feature = "test-support"))]
 use fsl_foundation::budget::OutputAdmission;
