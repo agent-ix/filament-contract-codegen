@@ -7,7 +7,7 @@
 //! The installed E7-E9 control awaits a genuine V2 generated harness under IR-1047.
 
 use ix_trace_rs::trace;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use filament_contract_codegen::replay::function::{
     replay_counterexample, replay_counterexample_through,
