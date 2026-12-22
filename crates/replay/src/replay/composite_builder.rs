@@ -705,6 +705,11 @@ impl OriginalCompositeEqRequest {
         &self.wire
     }
 
+    /// Consume this request into the exact wire and claim arguments for FSL's public facade.
+    pub fn into_request(self) -> (ReplayRequestWire, CompositeParityClaim) {
+        (self.wire, self.claim)
+    }
+
     /// The retained original operands and their package-authored domains, in positional order.
     pub fn operands(&self) -> &CheckedCompositeOperands {
         &self.operands

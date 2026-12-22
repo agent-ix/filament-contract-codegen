@@ -528,18 +528,7 @@ fn falsified_entry(
     driver: &DriverFalsification<'_>,
 ) -> Result<CompositeShadowSettlement, CompositeShadowError> {
     let artifact = driver.artifact;
-    let request_identity = CompositeIdentity::new(
-        request.wire().obligation_identity.clone(),
-        request.claim(),
-        CompositeEvidence::Verified(VerifiedShadow {
-            success_checks: 0,
-            refinement: Refinement::NotExhausted,
-        }),
-        request.value_bounds(),
-        request.storage_budget(),
-    )
-    .map_err(|stop| CompositeShadowError::Build(Box::new(CompositeBuildError::Stopped(stop))))?;
-    if artifact.operands() != &operands {
+    if artifact.operands() != &operands || !artifact.matches_request(&request)? {
         return Err(CompositeShadowError::ArtifactMismatch);
     }
     artifact.check_sent_context(request.wire(), request.replay_limits())?;
@@ -549,21 +538,6 @@ fn falsified_entry(
         .ok_or(CompositeShadowError::MissingNativeObservation)?;
     if !consistent(artifact.native_outcome(), &native) {
         return Err(CompositeShadowError::NativeContradictsArtifact);
-    }
-    let (artifact_wire, artifact_claim, _) = artifact.request();
-    let artifact_identity = CompositeIdentity::new(
-        artifact_wire.obligation_identity.clone(),
-        &artifact_claim,
-        CompositeEvidence::Verified(VerifiedShadow {
-            success_checks: 0,
-            refinement: Refinement::NotExhausted,
-        }),
-        request.value_bounds(),
-        request.storage_budget(),
-    )
-    .map_err(|stop| CompositeShadowError::Build(Box::new(CompositeBuildError::Stopped(stop))))?;
-    if artifact_identity != request_identity {
-        return Err(CompositeShadowError::ArtifactMismatch);
     }
     let report = request.settle_falsified(FalsifiedParity {
         operands,

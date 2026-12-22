@@ -11,7 +11,10 @@ use crate::core::{
     },
 };
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageV2};
-use fsl_replay::{CompositeParityClaim, ParityPreimage, ReplayRequestWire};
+use fsl_replay::{
+    CompositeEvidence, CompositeIdentity, CompositeParityClaim, ParityPreimage, ReplayRequestWire,
+    VerifiedShadow,
+};
 use fsl_replay_base::{bounds::ReplayLimits, witness::WitnessValue};
 use std::sync::Arc;
 
@@ -196,12 +199,46 @@ impl AuthenticatedCompositeArtifact {
     }
     /// Original request for a driver's independent genuine facade call.
     pub fn request(self) -> (ReplayRequestWire, CompositeParityClaim, ReplayLimits) {
-        let Self {
-            request,
-            replay_limits,
-            ..
-        } = self;
-        (request.wire, request.claim, replay_limits)
+        let (wire, claim) = self.request.into_request();
+        (wire, claim, self.replay_limits)
+    }
+
+    pub(crate) fn matches_request(
+        &self,
+        request: &OriginalCompositeEqRequest,
+    ) -> Result<bool, CompositeBuildError> {
+        if self.replay_limits != request.replay_limits()
+            || !super::scalar_builder::same_wire(
+                self.request.wire(),
+                request.wire(),
+                &self.bounds,
+                &self.storage,
+            )
+            .map_err(CompositeBuildError::Stopped)?
+        {
+            return Ok(false);
+        }
+        let evidence = CompositeEvidence::Verified(VerifiedShadow {
+            success_checks: 0,
+            refinement: fsl_replay::Refinement::NotExhausted,
+        });
+        let actual = CompositeIdentity::new(
+            self.request.wire().obligation_identity.clone(),
+            self.request.claim(),
+            evidence,
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(CompositeBuildError::Stopped)?;
+        let expected = CompositeIdentity::new(
+            request.wire().obligation_identity.clone(),
+            request.claim(),
+            evidence,
+            request.value_bounds(),
+            request.storage_budget(),
+        )
+        .map_err(CompositeBuildError::Stopped)?;
+        Ok(actual == expected)
     }
     /// Independently check the actual facade dispatch context. This authenticates no backend
     /// proof and creates no settlement; IR-806 owns the complete falsified conversion pipeline.
