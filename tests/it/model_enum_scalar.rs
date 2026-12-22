@@ -5,8 +5,8 @@
 mod fixture;
 
 use filament_contract_codegen::{
-    derive_exact_scalar_items, generate_exact_scalar_oracles, ClaimDisposition,
-    ExactScalarOperation, EXACT_SCALAR_CRATE_NAME,
+    ClaimDisposition, EXACT_SCALAR_CRATE_NAME, ExactScalarOperation, derive_exact_scalar_items,
+    generate_exact_scalar_oracles,
 };
 use filament_exact::ComparisonOperator;
 use filament_specification::{ACME_COLORS_COMPARISON_SOURCE, ACME_COLORS_DOMAIN_PACKAGE};
@@ -16,8 +16,8 @@ use ix_trace_rs::trace;
 #[test]
 fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
     use filament_contract_codegen::{
-        generate_enum_scalar_harness, EnumCapability, EnumScalarOutcome, EnumScalarRefusal,
-        EnumScalarRequest,
+        EnumCapability, EnumScalarOutcome, EnumScalarRefusal, EnumScalarRequest,
+        generate_enum_scalar_harness,
     };
 
     let source = "language \"ix:native\" edition \"1-draft\";\n\
@@ -27,9 +27,17 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
         function localSame using v(a: LocalColor, b: LocalColor): Boolean pure { a = b }\n\
         function localDifferent using v(a: LocalColor, b: LocalColor): Boolean pure { a != b }\n";
     let (compiled, package) = fixture::compile(source, ACME_COLORS_DOMAIN_PACKAGE);
-    assert!(package
-        .type_invariant_form_rows()
-        .is_some_and(<[_]>::is_empty));
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    assert!(
+        package
+            .type_invariant_form_rows()
+            .is_some_and(<[_]>::is_empty)
+    );
     let changed_source = source.replace("localSame", "renamedLocalSame");
     let (other, _) = fixture::compile(&changed_source, ACME_COLORS_DOMAIN_PACKAGE);
     assert_eq!(
@@ -43,6 +51,8 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
     for function in ["localSame", "localDifferent"] {
         let node = fixture::equality_application(&package, function);
         let request = |context| EnumScalarRequest {
+            bounds: &bounds,
+            storage: &storage,
             source: &package,
             context: Some(context),
             node_id: &node,
@@ -73,6 +83,12 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
 fn original_model_enum_eq_ne_generate_and_execute_all_four_truth_arms() {
     let (compiled, package) =
         fixture::compile(ACME_COLORS_COMPARISON_SOURCE, ACME_COLORS_DOMAIN_PACKAGE);
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     assert_eq!(fixture::colors(&compiled, &package).len(), 2);
     let functions = [
         "redEqualsRed",
@@ -81,7 +97,8 @@ fn original_model_enum_eq_ne_generate_and_execute_all_four_truth_arms() {
         "redDiffersFromGreen",
     ];
     let nodes = functions.map(|function| fixture::equality_application(&package, function));
-    let items = derive_exact_scalar_items(&package, &nodes)
+    let items = derive_exact_scalar_items(&package, &nodes, &bounds, &storage)
+        .expect("the admitted package graph derives the requested exact scalar items")
         .into_iter()
         .zip([
             ComparisonOperator::Equal,
@@ -98,7 +115,7 @@ fn original_model_enum_eq_ne_generate_and_execute_all_four_truth_arms() {
             item
         })
         .collect::<Vec<_>>();
-    let oracles = generate_exact_scalar_oracles(&package, &items)
+    let oracles = generate_exact_scalar_oracles(&package, &items, &bounds, &storage)
         .expect("original model variant comparisons generate");
     let aliases = nodes
         .iter()
