@@ -17,15 +17,11 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
         policy: V2NumericPolicy,
         fsl_wire: &[u8],
         limits: LiveBoundCoverageLimits,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<filament_contract_codegen::LiveV2NumericCoverageRun, LiveBoundCoverageError> {
-        let bounds = filament_exact::Bounds::new(
-            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
-            filament_exact::Cancel::new(),
-        );
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
         run_live_v2_numeric_coverage_bounded(
-            package, key, population, policy, fsl_wire, limits, &bounds, &storage,
+            package, key, population, policy, fsl_wire, limits, bounds, storage,
         )
     }
     use fsl_package::wire_id::WireGraph;
@@ -33,6 +29,23 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
     use fsl_replay::SettlementBasis;
     use fsl_replay::{OccurrenceKey, Origin, Role};
     use fsl_replay_clause::spine::clause::ClauseRunReport;
+
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536);
+    let origin = |role: &str, ordinal| {
+        Origin::construct(
+            Role::construct(role.to_owned(), &bounds, &storage)
+                .expect("test role fits its request owners"),
+            ordinal,
+            &bounds,
+            &storage,
+        )
+        .expect("test origin fits its request owners")
+    };
 
     let make_wire = |package_id, claim| {
         write_clause_run_result(&ClauseRunReport {
@@ -67,19 +80,18 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        &bounds,
+        &storage,
     )
     .expect("the admitted checked graph resolves its own identities");
     let node = graph
-        .key(&clause)
+        .key(&clause, &bounds, &storage)
         .expect("selected clause has an FSL structural node key");
     let package_source = filament_contract_model::ContractSourceV1 {
         name: package.name().to_owned().into(),
         lock: package.lock().clone(),
     };
-    let claim = OccurrenceKey::new(
-        node.clone(),
-        Origin::new(Role::new("claim"), occurrence.ordinal),
-    );
+    let claim = OccurrenceKey::new(node.clone(), origin("claim", occurrence.ordinal));
     let wire = make_wire(package_source.clone(), claim.clone());
 
     let run = run_live_v2_numeric_coverage(
@@ -100,6 +112,8 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             max_encoded_input_bytes: 16 * 1024,
             max_decoded_working_bytes: 256 * 1024,
         },
+        &bounds,
+        &storage,
     )
     .expect("the driven /2 claim matches the admitted V2 campaign selection");
 
@@ -116,10 +130,12 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        &bounds,
+        &storage,
     )
     .expect("foreign admitted graph resolves its own identities");
     let foreign_node = foreign_graph
-        .key(&foreign_clause)
+        .key(&foreign_clause, &bounds, &storage)
         .expect("foreign selected clause has an FSL structural node key");
     let selection = V2SelectedClaimKey {
         clause: &clause,
@@ -152,15 +168,14 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             policy,
             foreign_package_wire.as_slice(),
             limits,
+            &bounds,
+            &storage,
         ),
         Err(LiveBoundCoverageError::V2IdentityMismatch(_))
     ));
 
     // Change the structural claim only; the admitted package remains exact.
-    let foreign_claim = OccurrenceKey::new(
-        foreign_node,
-        Origin::new(Role::new("claim"), occurrence.ordinal),
-    );
+    let foreign_claim = OccurrenceKey::new(foreign_node, origin("claim", occurrence.ordinal));
     let foreign_claim_wire = make_wire(package_source.clone(), foreign_claim);
     assert!(matches!(
         run_live_v2_numeric_coverage(
@@ -170,6 +185,8 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             policy,
             foreign_claim_wire.as_slice(),
             limits,
+            &bounds,
+            &storage,
         ),
         Err(LiveBoundCoverageError::V2IdentityMismatch(_))
     ));
@@ -178,8 +195,8 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
     // only the occurrence ordinal differs in this valid /2 identity.
     let wrong_ordinal = OccurrenceKey::new(
         node.clone(),
-        Origin::new(
-            Role::new("claim"),
+        origin(
+            "claim",
             occurrence
                 .ordinal
                 .checked_add(1)
@@ -195,15 +212,14 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             policy,
             wrong_ordinal_wire.as_slice(),
             limits,
+            &bounds,
+            &storage,
         ),
         Err(LiveBoundCoverageError::V2IdentityMismatch(_))
     ));
 
     // Change the occurrence role only; package and structural claim remain exact.
-    let wrong_role = OccurrenceKey::new(
-        node,
-        Origin::new(Role::new("expression"), occurrence.ordinal),
-    );
+    let wrong_role = OccurrenceKey::new(node, origin("expression", occurrence.ordinal));
     let wrong_role_wire = make_wire(package_source, wrong_role);
     assert!(matches!(
         run_live_v2_numeric_coverage(
@@ -213,6 +229,8 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             policy,
             wrong_role_wire.as_slice(),
             limits,
+            &bounds,
+            &storage,
         ),
         Err(LiveBoundCoverageError::FslWire(_))
     ));
