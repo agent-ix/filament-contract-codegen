@@ -18,8 +18,9 @@ use crate::kani::{
 };
 use filament_contract_codegen::{
     Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
-    GenerationContexts, KaniGenerationContext, KindOutput, LockedSource, NegotiationDescriptor,
-    OriginalScalarContext, ProviderOrigin, ReplayInputs, RoutedGenerationItem,
+    CompletedScalarReplay, GenerationContexts, KaniGenerationContext, KindOutput, LockedSource,
+    NegotiationDescriptor, OriginalScalarContext, ProviderOrigin, ReplayInputs,
+    RoutedGenerationItem,
     SCALAR_PLAYBACK_BYTES, ScalarDriverObservation, WitnessDecodeLimits, generate_routed_native,
     routed_contract_lowering_profile, scalar_run_terminal_value,
 };
@@ -37,12 +38,6 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v(x: Int[0, 9]): Int[0, 10] pure { x + 1 }\n";
 
-fn scalar_output_admission() -> fsl_foundation::budget::OutputAdmission {
-    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        projected_nodes: 1_000_000,
-    })
-}
-
 fn application(body: &CheckedTerm, operation: &str) -> bool {
     matches!(body, CheckedTerm::Application { operation: found, .. } if found.identity() == Some(operation))
 }
@@ -56,18 +51,32 @@ struct Fixture {
 
 /// The FSL-emitted `x + 1` over `Int[0, 9]` through the native routed generation.
 fn native_fixture() -> Fixture {
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", "scalar-playback.native"),
-            package_name: "scalar-playback".to_owned(),
-            path: "scalar-playback.native",
-            bytes: SOURCE.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "storage.builder_bytes"),
+    );
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "scalar-playback.native"),
+                package_name: "scalar-playback".to_owned(),
+                path: "scalar-playback.native",
+                bytes: SOURCE.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -123,7 +132,10 @@ fn native_fixture() -> Fixture {
     let lowered = checked.lower(
         &[node_id.clone(), conversion.clone()],
         &routed_contract_lowering_profile(),
-    );
+        &bounds,
+        &storage,
+    )
+    .expect("IR lowers the routed package within fixture owners");
     let ContractPackageReadResult::Admitted(admitted) = ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),
@@ -308,12 +320,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
     .expect("the staged mutant runs natively");
     let outcome = match native {
         filament_exact::Outcome::Completed(value) => NativeOutcome::Completed(value),
-        filament_exact::Outcome::Refused(filament_exact::Refusal::IntegerOutOfDomain {
-            ..
-        }) => NativeOutcome::RefusedOutOfRange,
-        filament_exact::Outcome::Undefined(_) => NativeOutcome::Undefined,
         filament_exact::Outcome::Stopped(_) => NativeOutcome::Incomplete,
-        other => panic!("unexpected native outcome {other:?}"),
     };
     // x - 1 differs from the exact x + 1 at every admitted vector.
     assert_ne!(
@@ -341,7 +348,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut scalar_output_admission(),
+        &cancel,
     );
     assert!(
         matches!(report.result(), OperatorParityResult::Diverged { .. }),
