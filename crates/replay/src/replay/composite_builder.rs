@@ -349,10 +349,10 @@ impl OriginalCompositeEqContext {
                     &self.context.inputs.storage,
                 )
                 .map_err(|error| match error {
-                    fsl_replay::ParityIdentityError::Stopped(stop) => {
+                    fsl_replay_engine::execute::ParityIdentityError::Stopped(stop) => {
                         CompositeBuildError::Stopped(stop)
                     }
-                    fsl_replay::ParityIdentityError::Encode(_) => {
+                    fsl_replay_engine::execute::ParityIdentityError::Encode(_) => {
                         CompositeBuildError::OperandShape
                     }
                 })?),
