@@ -17,7 +17,7 @@ use filament_contract_codegen::{
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
-use filament_exact::{Cancel, Integer};
+use filament_exact::{Bounds, Cancel, Integer, StorageBudget, StorageClass};
 use fsl_replay::{
     Code, IdentityEncodeError, IncompleteCause, InconclusiveCause, NativeOutcome,
     OperatorParityReport, OperatorParityResult, ReplayLimits, Std001Code, TerminalValue,
@@ -200,10 +200,15 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
     );
 
     let (occurrence_wire, mut occurrence, _) = fsl_parts(occurrence_sent);
-    occurrence.occurrence = fsl_replay::Origin::new(
-        fsl_replay::Role::new("expression"),
-        occurrence.occurrence.ordinal() + 1,
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        Cancel::new(),
     );
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+    let role = fsl_replay::Role::construct("expression".to_owned(), &bounds, &storage).unwrap();
+    occurrence.occurrence =
+        fsl_replay::Origin::construct(role, occurrence.occurrence.ordinal() + 1, &bounds, &storage)
+            .unwrap();
     let refused = fsl_replay::replay_operator_parity(
         occurrence_wire,
         &crate::empty_model_packages(),
