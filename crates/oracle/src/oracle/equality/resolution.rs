@@ -42,12 +42,12 @@ enum Frame {
 }
 
 impl TypeClosure {
-    fn charge(&mut self) -> Result<(), CompositeEqualityRefusal> {
-        self.work_consumed = self.work_consumed.saturating_add(1);
-        if self.work_consumed > self.work_limit {
-            return Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: self.work_limit,
-                consumed: self.work_consumed,
+    fn visit_type_node(&mut self) -> Result<(), CompositeEqualityRefusal> {
+        self.searched_type_nodes = self.searched_type_nodes.saturating_add(1);
+        if self.searched_type_nodes > self.max_type_nodes {
+            return Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: self.max_type_nodes,
+                consumed: self.searched_type_nodes,
             });
         }
         Ok(())
@@ -98,11 +98,11 @@ fn collection_parts<Body: GraphBody>(
                     expected_form: "collection_bounds",
                 });
             }
-            closure.charge()?;
+            closure.visit_type_node()?;
             (element, bound)
         }
         ([element, bound], None) if &*node.semantic_form != "sequence" => {
-            closure.charge()?; // charge the followed bound before reading or descending
+            closure.visit_type_node()?;
             let target = read_reference(bound).ok_or_else(malformed)?;
             (element, lookup(graph, &target)?)
         }
@@ -159,7 +159,7 @@ pub(super) fn resolve_type<Body: GraphBody>(
                 external_bound,
                 direct_root,
             } => {
-                closure.charge()?;
+                closure.visit_type_node()?;
                 let node = lookup(graph, &id)?;
                 match CheckedNodeTag::from_wire(&node.node_tag) {
                     Some(CheckedNodeTag::ScalarType) => {
@@ -193,7 +193,7 @@ pub(super) fn resolve_type<Body: GraphBody>(
                                 direct_root: false,
                             });
                         } else {
-                            closure.charge()?; // the bounded-domain semantic_type edge
+                            closure.visit_type_node()?;
                             if CheckedNodeTag::from_wire(&base.node_tag)
                                 != Some(CheckedNodeTag::ScalarType)
                             {

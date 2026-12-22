@@ -169,11 +169,13 @@ thread_local! { static DENY_AT_BOUNDARY: Cell<Option<usize>> = const { Cell::new
 pub(super) fn arm_at_type_boundary() {
     if let Some(count) = DENY_AT_BOUNDARY.with(Cell::take) { fsv_failing_allocator::arm(count); }
 }
-const LIMITS: exact::ScalarLimits = exact::ScalarLimits {
-    integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
-    text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
-};
+fn owners() -> (exact::Bounds, exact::StorageBudget) {
+    (exact::Bounds::new(exact::ValueLimits {
+        integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
+        text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
+        unit_edges: 4096, value_occurrences: 4096,
+    }, exact::Cancel::new()), exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX))
+}
 #[test]
 fn preparation_preserves_owner_errors_and_semantics() {
     let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(fsl_replay_spine::spine::compile::CompileRequest::new(fsl_replay_spine::spine::compile::CompileUnit {
@@ -202,14 +204,11 @@ fn preparation_preserves_owner_errors_and_semantics() {
     let prepared = environment_component(Some(context)).unwrap();
     let left = exact::Value::Boolean(true);
     let right = exact::Value::Boolean(false);
-    let mut meter = exact::Meter::new(LIMITS);
-    let actual = oracle_component(&prepared, &left, &right, &mut meter);
-    let checked = direct_environment.check_equality(sv::EqualityOperator::Equal, sv::EqualityOperand::typed(exact::ValueType::Boolean), sv::EqualityOperand::typed(exact::ValueType::Boolean), &filament_semantic_value::enumeration::EnumMemberIndex::default()).unwrap();
-    let mut direct_meter = exact::Meter::new(LIMITS);
-    assert_eq!(actual, checked.evaluate(&direct_environment, &left, &right, &mut direct_meter));
+    let (bounds, storage) = owners();
+    let actual = oracle_component(&prepared, &left, &right, &bounds, &storage);
+    let checked = direct_environment.check_equality(sv::EqualityOperator::Equal, sv::EqualityOperand::typed(exact::ValueType::Boolean), sv::EqualityOperand::typed(exact::ValueType::Boolean), &filament_semantic_value::enumeration::EnumMemberIndex::default(), &bounds, &storage).unwrap();
+    assert_eq!(actual, checked.evaluate(&direct_environment, &left, &right, &bounds, &storage));
     assert_eq!(actual, exact::Outcome::Completed(false));
-    assert_eq!(meter.admitted_charges(), direct_meter.admitted_charges());
-    for kind in exact::LimitKind::ALL { assert_eq!(meter.consumed(kind), direct_meter.consumed(kind)); }
     let point = context.composites().find(|declaration| declaration.qualified_name().last().unwrap().as_str() == "Point").unwrap().key().clone();
     let other = context.composites().find(|declaration| declaration.qualified_name().last().unwrap().as_str() == "OtherPoint").unwrap().key().clone();
     let missing = exact::ValueType::Composite(point);
@@ -227,16 +226,14 @@ fn preparation_preserves_owner_errors_and_semantics() {
         assert_eq!(denied, None, "left semantic refusal prevents the right native failure");
         private_fault.type_refusal = retained.unwrap();
         assert_eq!(private_fault.type_refusal, Some(expected));
-        let mut meter = exact::Meter::new(LIMITS);
+        let (bounds, storage) = owners();
         fsv_failing_allocator::arm(0);
-        let refused = oracle_component(&private_fault, &left, &right, &mut meter);
+        let refused = oracle_component(&private_fault, &left, &right, &bounds, &storage);
         let repeated_walk = fsv_failing_allocator::disarm();
         assert_eq!(repeated_walk, None, "oracle consumes the retained cause without repeating type traversal");
-        assert_eq!(refused, exact::Outcome::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedTypeCheckRejected { cause: expected.cause } }));
-        assert!(meter.admitted_charges().is_empty());
+        assert_eq!(refused, exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedTypeCheckRejected { cause: expected.cause } }))));
         private_fault.binding = "different";
-        assert_eq!(oracle_component(&private_fault, &left, &right, &mut meter), exact::Outcome::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }));
-        assert!(meter.admitted_charges().is_empty());
+        assert_eq!(oracle_component(&private_fault, &left, &right, &bounds, &storage), exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }))));
         let right_refusal = comparison_type_refusal(&private_fault.environment, &exact::ValueType::Boolean, &private_fault.left_source).unwrap();
         assert_eq!(right_refusal, Some(expected));
     }

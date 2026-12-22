@@ -112,7 +112,7 @@ pub enum OracleGenerationError {
         setting: &'static str,
     },
     /// A caller-selected type-resolution limit cannot represent its first denied count.
-    InvalidTypeResolutionWorkLimit,
+    InvalidTypeSearchBound,
     /// One generated artifact exceeds its publication byte ceiling.
     ArtifactTooLarge {
         /// Artifact byte count.

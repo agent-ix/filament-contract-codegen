@@ -122,14 +122,14 @@ mod units;
 /// Work budget for lowering one requested equality expression node.
 pub const COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT: u64 = 65_536;
 
-/// Type-node entries permitted while resolving one equality item.
-pub const COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT: u64 = 65_536;
+/// Maximum type-graph entries searched for one equality item.
+pub const COMPOSITE_EQUALITY_MAX_TYPE_NODES: u64 = 65_536;
 
 /// Caller limits for one composite equality generation request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompositeEqualityLimits {
-    /// Maximum charged type-node entries for each requested item.
-    pub type_resolution_work_units: u64,
+    /// Maximum type-graph entries searched for each requested item.
+    pub max_type_nodes: u64,
     /// Maximum bytes of generated Rust source across the request.
     pub source_bytes: usize,
 }
@@ -137,7 +137,7 @@ pub struct CompositeEqualityLimits {
 impl Default for CompositeEqualityLimits {
     fn default() -> Self {
         Self {
-            type_resolution_work_units: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
+            max_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         }
     }
@@ -503,11 +503,11 @@ pub enum CompositeEqualityRefusal {
         /// The repeated type node.
         repeated_type_node_id: CheckedNodeId,
     },
-    /// Resolving one item's type nodes exceeded its work ceiling.
-    TypeResolutionWorkExhausted {
+    /// Resolving one item's type graph exceeded its search bound.
+    TypeSearchLimitExceeded {
         /// The ceiling.
         limit: u64,
-        /// Counter at the failed charge.
+        /// Type-graph entries visited at refusal.
         consumed: u64,
     },
     /// A reachable node's family has no finite exact encoding this
@@ -632,7 +632,7 @@ fn map_refusal_nodes(
         | LoweringWorkExhausted { .. }
         | LoweringByteLimitExceeded { .. }
         | LoweringLimitUnrecognised { .. }
-        | TypeResolutionWorkExhausted { .. }
+        | TypeSearchLimitExceeded { .. }
         | Declaration { .. }
         | IllTyped { .. } => {}
     }
@@ -812,8 +812,8 @@ pub fn generate_composite_equality_oracles(
     items: &[CompositeEqualityItem],
     limits: CompositeEqualityLimits,
 ) -> Result<CompositeEqualityOracles, OracleGenerationError> {
-    if limits.type_resolution_work_units == u64::MAX {
-        return Err(OracleGenerationError::InvalidTypeResolutionWorkLimit);
+    if limits.max_type_nodes == u64::MAX {
+        return Err(OracleGenerationError::InvalidTypeSearchBound);
     }
     let expected_package = &package.wire().package.source.name;
     let original_bytes = match original {
@@ -1023,7 +1023,7 @@ pub fn generate_composite_equality_oracles(
                         &bounds_by_type,
                         closure.root,
                         &selected,
-                        limits.type_resolution_work_units,
+                        limits.max_type_nodes,
                     )
                 })() {
                     Ok(mut generated) => {
@@ -1338,7 +1338,7 @@ fn check_item<Body: GraphBody>(
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
     node: &CheckedSemanticNodeV2<Body>,
     item: &CompositeEqualityItem,
-    type_resolution_work_units: u64,
+    max_type_nodes: u64,
 ) -> Result<CheckedItem, ItemCheckError> {
     if let Some(node_tag) = direct_unsupported_form(node, graph.term(&node.node_id)) {
         return Err(CompositeEqualityRefusal::Unsupported {
@@ -1378,7 +1378,7 @@ fn check_item<Body: GraphBody>(
 
     let mut closure = TypeClosure {
         node_keys: graph.node_keys(),
-        work_limit: type_resolution_work_units,
+        max_type_nodes: max_type_nodes,
         ..TypeClosure::default()
     };
     let left_source = resolve_type(
@@ -1643,8 +1643,8 @@ fn check_operand_types<Body: GraphBody>(
 struct TypeClosure {
     composites: BTreeMap<NodeKey, CompositeDeclaration>,
     in_progress: BTreeSet<NodeKey>,
-    work_consumed: u64,
-    work_limit: u64,
+    searched_type_nodes: u64,
+    max_type_nodes: u64,
     enum_members: filament_semantic_value::enumeration::EnumMemberIndex,
     enums: Vec<admitted::EnumBinding>,
     composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding>,
@@ -1658,8 +1658,8 @@ impl Default for TypeClosure {
         Self {
             composites: BTreeMap::new(),
             in_progress: BTreeSet::new(),
-            work_consumed: 0,
-            work_limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
+            searched_type_nodes: 0,
+            max_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
             node_ids: Vec::new(),
             enum_members: Default::default(),
             enums: Vec::new(),
@@ -3640,7 +3640,7 @@ mod tests {
                     &bounds,
                     graph.node(&item.node_id).expect("synthetic node"),
                     item,
-                    limits.type_resolution_work_units,
+                    limits.max_type_nodes,
                 ) {
                     Ok(checked) => {
                         let rendered = render_item(&checked).expect("healthy item renders");
@@ -3759,15 +3759,15 @@ mod tests {
         let mut closure = TypeClosure::default();
         resolve_nominal_component(&graph, &bounds, &mut closure, &recursive_node_id('a'))
             .expect("List closes");
-        assert_eq!(closure.work_consumed, 3); // record, option, repeated record
+        assert_eq!(closure.searched_type_nodes, 3); // record, option, repeated record
         resolve_nominal_component(&graph, &bounds, &mut closure, &recursive_node_id('c'))
             .expect("Tree closes");
-        assert_eq!(closure.work_consumed, 7); // record, bound, sequence, repeated record
+        assert_eq!(closure.searched_type_nodes, 7); // record, bound, sequence, repeated record
         resolve_nominal_component(&graph, &bounds, &mut closure, &recursive_node_id('a'))
             .expect("cached List");
-        assert_eq!(closure.work_consumed, 8); // the cached root still charges
+        assert_eq!(closure.searched_type_nodes, 8); // cached roots remain in the search bound
 
-        let count = usize::try_from(COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT).unwrap();
+        let count = usize::try_from(COMPOSITE_EQUALITY_MAX_TYPE_NODES).unwrap();
         let (_, original, context, mut ids, leaf) = admitted_record_chain(count, false);
         ids.push(leaf);
         let chain = fixture_nodes(&original);
@@ -3781,21 +3781,21 @@ mod tests {
                     ItemCheckError::Generation(error) => panic!("{error:?}"),
                 })
                 .err(),
-            Some(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+            Some(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
             })
         );
         let mut at_limit = TypeClosure::default();
         assert!(resolve_type(Some(&context), &graph, &empty, &mut at_limit, &ids[2]).is_ok());
         assert_eq!(
-            at_limit.work_consumed,
-            COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT - 1
+            at_limit.searched_type_nodes,
+            COMPOSITE_EQUALITY_MAX_TYPE_NODES - 1
         );
         assert!(resolve_type(Some(&context), &graph, &empty, &mut at_limit, &ids[2]).is_ok());
         assert_eq!(
-            at_limit.work_consumed,
-            COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT
+            at_limit.searched_type_nodes,
+            COMPOSITE_EQUALITY_MAX_TYPE_NODES
         );
         let mut sibling = TypeClosure::default();
         assert_eq!(
@@ -3843,9 +3843,9 @@ mod tests {
         let emitted = test_source(emitted);
         assert_eq!(
             outcomes[0],
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
             })
         );
         assert!(outcomes[1].is_ok());
@@ -3914,8 +3914,8 @@ mod tests {
                 let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
                 let mut closure = TypeClosure::default();
                 let value_type = resolve_component(&graph, &BTreeMap::new(), &mut closure, &ids[0])
-                    .expect("deep Option resolves within the work budget");
-                assert_eq!(closure.work_consumed, DEPTH as u64 + 1);
+                    .expect("deep Option resolves within the type-node search bound");
+                assert_eq!(closure.searched_type_nodes, DEPTH as u64 + 1);
                 assert!(matches!(value_type, ValueType::Option(_)));
                 let copy = value_type.clone();
                 assert_eq!(copy, value_type);
@@ -3934,12 +3934,12 @@ mod tests {
 
     #[trace("FR-018-AC-29", "TC-029")]
     #[test]
-    fn cycle_refusal_follows_its_charged_entry_and_work_refusal_wins_at_the_boundary() {
+    fn cycle_refusal_follows_type_node_visits_and_search_bound_refuses_at_the_boundary() {
         let mut nodes = recursive_shape_nodes();
         *fixture_reference_mut(&mut fixture_members_mut(&mut nodes[1])[0]) = recursive_node_id('b');
         let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
         let mut cycle = TypeClosure {
-            work_limit: 3,
+            max_type_nodes: 3,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -3953,9 +3953,9 @@ mod tests {
                 repeated_type_node_id: recursive_node_id('b')
             })
         );
-        assert_eq!(cycle.work_consumed, 2);
+        assert_eq!(cycle.searched_type_nodes, 2);
         let mut denied = TypeClosure {
-            work_limit: 1,
+            max_type_nodes: 1,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -3965,7 +3965,7 @@ mod tests {
                 &mut denied,
                 &recursive_node_id('b')
             ),
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                 limit: 1,
                 consumed: 2
             })
@@ -3988,7 +3988,7 @@ mod tests {
             nodes.clone(),
             &requests,
             CompositeEqualityLimits {
-                type_resolution_work_units: 3,
+                max_type_nodes: 3,
                 ..CompositeEqualityLimits::default()
             },
         );
@@ -4017,14 +4017,14 @@ mod tests {
             denied_nodes,
             &requests,
             CompositeEqualityLimits {
-                type_resolution_work_units: 2,
+                max_type_nodes: 2,
                 ..CompositeEqualityLimits::default()
             },
         );
         assert_eq!(
             denied_items,
             vec![
-                Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+                Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                     limit: 2,
                     consumed: 3,
                 }),
@@ -4038,10 +4038,10 @@ mod tests {
 
     #[trace("FR-018-AC-31", "TC-029")]
     #[test]
-    fn maximum_work_setting_refuses_and_last_denied_count_is_representable() {
+    fn maximum_type_node_search_setting_refuses_at_its_boundary() {
         let mut closure = TypeClosure {
-            work_limit: u64::MAX - 1,
-            work_consumed: u64::MAX - 1,
+            max_type_nodes: u64::MAX - 1,
+            searched_type_nodes: u64::MAX - 1,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -4051,7 +4051,7 @@ mod tests {
                 &mut closure,
                 &node_id('a')
             ),
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                 limit: u64::MAX - 1,
                 consumed: u64::MAX,
             })
@@ -4145,14 +4145,14 @@ mod tests {
                         ItemCheckError::Refusal(cause) => cause,
                         ItemCheckError::Generation(error) => panic!("{error:?}"),
                     }),
-                    Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                        limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                        consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+                    Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                        limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                        consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
                     })
                 );
                 let entry_count = 2 * RECORDS as u64 + 1;
                 let mut one_below = TypeClosure {
-                    work_limit: entry_count - 1,
+                    max_type_nodes: entry_count - 1,
                     ..TypeClosure::default()
                 };
                 assert_eq!(
@@ -4167,7 +4167,7 @@ mod tests {
                         ItemCheckError::Refusal(cause) => cause,
                         ItemCheckError::Generation(error) => panic!("{error:?}"),
                     }),
-                    Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+                    Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                         limit: entry_count - 1,
                         consumed: entry_count,
                     })
@@ -4176,7 +4176,7 @@ mod tests {
                 let healthy = EqualityOperandDescriptor::typed(leaf.clone());
                 let requests = [(deep.clone(), deep), (healthy.clone(), healthy)];
                 for limit in [
-                    COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
+                    COMPOSITE_EQUALITY_MAX_TYPE_NODES,
                     entry_count - 1,
                 ] {
                     let (outcomes, source) = check_component_items_with_context(
@@ -4184,14 +4184,14 @@ mod tests {
                         nodes.clone(),
                         &requests,
                         CompositeEqualityLimits {
-                            type_resolution_work_units: limit,
+                            max_type_nodes: limit,
                             source_bytes: usize::MAX,
                         },
                     );
                     assert_eq!(
                         outcomes,
                         vec![
-                            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+                            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                                 limit,
                                 consumed: limit + 1,
                             }),
@@ -4212,7 +4212,7 @@ mod tests {
                     nodes,
                     &[(operand.clone(), operand)],
                     CompositeEqualityLimits {
-                        type_resolution_work_units: entry_count + 1,
+                        max_type_nodes: entry_count + 1,
                         source_bytes: usize::MAX,
                     },
                 );
@@ -4357,20 +4357,22 @@ fn deep_matches_shallow() {
             )]),
         )], core::iter::empty::<sv::ObjectTypeDeclaration>()).expect("shallow environment");
         let shallow_value = shallow.record(shallow_key.clone(), vec![]).expect("absent optional field");
-        let limits = exact::ScalarLimits {
+        let bounds = exact::Bounds::new(exact::ValueLimits {
             integer_bits: u64::MAX, decimal_digits: u64::MAX,
             scale_expansion: u64::MAX, text_input_bytes: u64::MAX,
             text_scalars: u64::MAX, normalized_scalars: u64::MAX,
             unit_edges: u64::MAX, value_occurrences: u64::MAX,
-            work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX,
-        };
-        let actual = oracle_test0(&deep, &deep_value, &deep_value, &mut exact::Meter::new(limits));
+        }, exact::Cancel::new());
+        let storage = exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX);
+        let actual = oracle_test0(&deep, &deep_value, &deep_value, &bounds, &storage);
         let expected = shallow.check_equality(
             sv::EqualityOperator::Equal,
             sv::EqualityOperand::typed(exact::ValueType::Composite(shallow_key.clone())),
             sv::EqualityOperand::typed(exact::ValueType::Composite(shallow_key)),
             &filament_semantic_value::enumeration::EnumMemberIndex::default(),
-        ).expect("shallow equality").evaluate(&shallow, &shallow_value, &shallow_value, &mut exact::Meter::new(limits));
+            &bounds,
+            &storage,
+        ).expect("shallow equality").evaluate(&shallow, &shallow_value, &shallow_value, &bounds, &storage);
         assert_eq!(actual, expected);
         assert_eq!(actual, exact::Outcome::Completed(true));
     }).expect("runtime worker starts").join().expect("runtime fits 512 KiB");
@@ -4417,7 +4419,7 @@ fn deep_matches_shallow() {
 
     #[trace("FR-018-AC-25", "TC-029")]
     #[test]
-    fn tc_029_inline_collection_bound_is_charged_before_lookup() {
+    fn tc_029_inline_collection_bound_is_searched_before_lookup() {
         let mut nodes = recursive_shape_nodes();
         // Inline bounds remain meaningful for set/bag forms. A sequence's bound is a separate
         // typed node, so giving it a second body reference would now be malformed first.
@@ -4435,7 +4437,7 @@ fn deep_matches_shallow() {
         });
         let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
         let mut at_limit = TypeClosure {
-            work_consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT - 2,
+            searched_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES - 2,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -4450,11 +4452,11 @@ fn deep_matches_shallow() {
             })
         );
         assert_eq!(
-            at_limit.work_consumed,
-            COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT
+            at_limit.searched_type_nodes,
+            COMPOSITE_EQUALITY_MAX_TYPE_NODES
         );
         let mut over_limit = TypeClosure {
-            work_consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT - 1,
+            searched_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES - 1,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -4464,9 +4466,9 @@ fn deep_matches_shallow() {
                 &mut over_limit,
                 &recursive_node_id('d')
             ),
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
             })
         );
     }

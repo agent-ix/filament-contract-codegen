@@ -3,7 +3,7 @@ use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use filament_eval::{Body, ChildRequest, FamilyOutcome, Resume, Transition};
-use filament_exact::{Integer, LimitKind, NodeKey, Outcome, ScalarLimits};
+use filament_exact::{Bounds, Cancel, Integer, NodeKey, Outcome, Stop, ValueLimits};
 use filament_semantic_value::catalog::InternalFault;
 use filament_semantic_value::location::ExpressionLocation as Location;
 use ix_trace_rs::trace;
@@ -329,25 +329,27 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
         )
     }
 
-    fn meter_with_work(work_units: u64) -> Meter {
-        let large = u64::from(u32::MAX);
-        Meter::new(ScalarLimits {
-            integer_bits: large,
-            decimal_digits: large,
-            scale_expansion: large,
-            text_input_bytes: large,
-            text_scalars: large,
-            normalized_scalars: large,
-            unit_edges: large,
-            value_occurrences: large,
-            work_units,
-            result_units: large,
-            projection_bytes: u64::MAX,
-        })
+    fn test_bounds(cancel: Cancel) -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            cancel,
+        )
     }
 
-    fn meter() -> Meter {
-        meter_with_work(u64::from(u32::MAX))
+    fn test_origins() -> filament_eval::origins::CheckedOriginMaps<'static> {
+        filament_eval::origins::CheckedOriginMaps {
+            units: &[],
+            expression: None,
+        }
     }
 
     struct EchoFactory;
@@ -362,7 +364,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &mut self,
             input: Resume,
             _context: &mut filament_eval::LiveContext,
-            _meter: &mut Meter,
+            _exec: &mut filament_eval::Exec<'_>,
         ) -> Result<Transition, filament_eval::BodyFailure> {
             match input {
                 Resume::Start(mut arguments) if arguments.len() == 1 => {
@@ -397,7 +399,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &mut self,
             input: Resume,
             _context: &mut filament_eval::LiveContext,
-            _meter: &mut Meter,
+            _exec: &mut filament_eval::Exec<'_>,
         ) -> Result<Transition, filament_eval::BodyFailure> {
             match input {
                 Resume::Start(arguments) => Ok(Transition::Call(ChildRequest {
@@ -418,7 +420,10 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     fn checked_owner_path_applies_a_genuine_source_callable() {
         let (package, f, _) = admitted();
         let dependencies = DependencyInput::default();
-        let mut meter = meter();
+        let bounds = test_bounds(Cancel::new());
+        let origins = test_origins();
+        let mut exec =
+            filament_eval::Exec::new(&bounds, &origins, filament_eval::StorageLimits::default());
         let value = Value::Integer(Integer::from(4_u64));
         let result = apply_checked_function(
             CheckedFunctionSource {
@@ -436,7 +441,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &f,
             vec![value],
             ObjectClosure::default(),
-            &mut meter,
+            &mut exec,
             #[expect(
                 clippy::result_large_err,
                 reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
@@ -452,9 +457,14 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
         ));
     }
 
-    #[trace("TC-031", "FR-021-AC-35", "FR-021-AC-36")]
+    #[trace(
+        "TC-031",
+        "FR-021-AC-35",
+        "FR-021-AC-36",
+        "bounded-execution-cancellation"
+    )]
     #[test]
-    fn checked_owner_path_applies_a_locked_imported_callable() {
+    fn checked_owner_path_applies_nested_callable_and_propagates_cancel() {
         let (unit, library, function, dependencies, source_bytes) = imported();
         assert_ne!(unit.name(), library.name());
         assert!(unit
@@ -462,7 +472,10 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             .dependency_selections
             .iter()
             .any(|selection| selection.identity.as_ref() == library.name()));
-        let mut meter = meter();
+        let bounds = test_bounds(Cancel::new());
+        let origins = test_origins();
+        let mut exec =
+            filament_eval::Exec::new(&bounds, &origins, filament_eval::StorageLimits::default());
         let result = apply_checked_function(
             CheckedFunctionSource {
                 source: identity(),
@@ -479,7 +492,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &function,
             vec![Value::Integer(Integer::from(6_u64))],
             ObjectClosure::default(),
-            &mut meter,
+            &mut exec,
             #[expect(
                 clippy::result_large_err,
                 reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
@@ -678,27 +691,13 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             };
             let argument = || vec![Value::Integer(Integer::from(6_u64))];
 
-            let mut baseline_meter = meter();
-            apply_checked_function(
-                source(),
-                &unit,
-                caller_package,
-                &caller,
-                argument(),
-                ObjectClosure::default(),
-                &mut baseline_meter,
-                #[expect(
-                    clippy::result_large_err,
-                    reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
-                )]
-                |_, _, _| Ok(EchoFactory),
-            )
-            .expect("root selection and registration")
-            .expect("root completes without a child");
-            let root_work = baseline_meter.consumed(LimitKind::WorkUnits);
-            assert!(root_work > 0, "the root call must charge before its body");
-
-            let mut full_meter = meter();
+            let bounds = test_bounds(Cancel::new());
+            let origins = test_origins();
+            let mut exec = filament_eval::Exec::new(
+                &bounds,
+                &origins,
+                filament_eval::StorageLimits::default(),
+            );
             let completed = apply_checked_function(
                 source(),
                 &unit,
@@ -706,7 +705,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                 &caller,
                 argument(),
                 ObjectClosure::default(),
-                &mut full_meter,
+                &mut exec,
                 #[expect(
                     clippy::result_large_err,
                     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
@@ -729,22 +728,23 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                 FamilyOutcome::Evaluated(Outcome::Completed(Value::Integer(ref number)))
                     if *number == Integer::from(6_u64)
             ));
-            assert!(full_meter.admission_count() >= 2, "root and child charges");
-            assert!(
-                full_meter.consumed(LimitKind::WorkUnits) > root_work,
-                "the nested call follows the admitted root charge"
+            let cancel = Cancel::new();
+            cancel.cancel(filament_exact::CancelCause::Requested);
+            let cancelled_bounds = test_bounds(cancel);
+            let origins = test_origins();
+            let mut cancelled_exec = filament_eval::Exec::new(
+                &cancelled_bounds,
+                &origins,
+                filament_eval::StorageLimits::default(),
             );
-
-            let mut limited_meter = meter_with_work(root_work);
-            let mut issued_site = None;
-            let denied = apply_checked_function(
+            let stopped = apply_checked_function(
                 source(),
                 &unit,
                 caller_package,
                 &caller,
                 argument(),
                 ObjectClosure::default(),
-                &mut limited_meter,
+                &mut cancelled_exec,
                 #[expect(
                     clippy::result_large_err,
                     reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
@@ -752,23 +752,26 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                 |handle, caller_selection, _| {
                     let callee_selection =
                         select_checked_callable(&unit, &library, &callee, handle)?;
-                    let site =
-                        selected_nested_call_site(caller_package, &call, handle, caller_selection)?;
-                    issued_site = Some(site.location().clone());
+                    let site = selected_nested_call_site(
+                        caller_package,
+                        &call,
+                        handle,
+                        caller_selection,
+                    )?;
                     Ok(SitedCallFactory {
                         callee: callee_selection.key().clone(),
                         site: site.location().clone(),
                     })
                 },
             )
-            .expect("the same checked child site is issued before Begin")
-            .expect("denied child charge is a located evaluation");
+            .expect("the same checked child site is admitted before execution")
+            .expect("cancellation is an evaluation stop");
             assert!(matches!(
-                denied.outcome,
-                FamilyOutcome::Evaluated(Outcome::Incomplete(_))
+                stopped.outcome,
+                FamilyOutcome::Evaluated(Outcome::Stopped(Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }))
             ));
-            assert_eq!(denied.location, issued_site);
-            assert_eq!(limited_meter.consumed(LimitKind::WorkUnits), root_work);
         }
     }
 
@@ -777,7 +780,10 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     fn malformed_source_stops_at_acquisition() {
         let (package, f, _) = admitted();
         let dependencies = DependencyInput::default();
-        let mut meter = meter();
+        let bounds = test_bounds(Cancel::new());
+        let origins = test_origins();
+        let mut exec =
+            filament_eval::Exec::new(&bounds, &origins, filament_eval::StorageLimits::default());
         let refusal = apply_checked_function(
             CheckedFunctionSource {
                 source: identity(),
@@ -794,7 +800,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &f,
             vec![Value::Integer(Integer::from(4_u64))],
             ObjectClosure::default(),
-            &mut meter,
+            &mut exec,
             #[expect(
                 clippy::result_large_err,
                 reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"
@@ -816,7 +822,10 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             package_bytes(&other).unwrap()
         );
         let dependencies = DependencyInput::default();
-        let mut meter = meter();
+        let bounds = test_bounds(Cancel::new());
+        let origins = test_origins();
+        let mut exec =
+            filament_eval::Exec::new(&bounds, &origins, filament_eval::StorageLimits::default());
         let refusal = apply_checked_function(
             CheckedFunctionSource {
                 source: identity(),
@@ -833,7 +842,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &f,
             vec![Value::Integer(Integer::from(4_u64))],
             ObjectClosure::default(),
-            &mut meter,
+            &mut exec,
             #[expect(
                 clippy::result_large_err,
                 reason = "preserve inline ModelRefusal declaration-key detail under caller funding; boxing adds an unfunded allocation"

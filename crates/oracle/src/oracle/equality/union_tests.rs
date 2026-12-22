@@ -78,20 +78,23 @@ fn environment(closure: &TypeClosure) -> TypeEnvironment {
     }
 }
 
-fn meter() -> exact::Meter {
-    exact::Meter::new(exact::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn owners() -> (exact::Bounds, exact::StorageBudget) {
+    (
+        exact::Bounds::new(
+            exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            exact::Cancel::new(),
+        ),
+        exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX),
+    )
 }
 
 #[trace("TC-029", "FR-018-AC-44")]
@@ -99,6 +102,7 @@ fn meter() -> exact::Meter {
 fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     let (package, context) = compilation();
     let closure = closure(&package, &context);
+    let (bounds, storage) = owners();
     assert_eq!(
         closure.composites.len(),
         4,
@@ -113,6 +117,8 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
                 "flag",
                 exact::FieldValue::Present(exact::Value::Boolean(true)),
             )],
+            &bounds,
+            &storage,
         )
         .expect("record payload");
     let mut nested = Vec::new();
@@ -156,11 +162,22 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
             vec![record.clone()],
         ]) {
             let value = environment
-                .union(actual.key().clone(), member.variant(), values.clone())
+                .union(
+                    actual.key().clone(),
+                    member.variant(),
+                    values.clone(),
+                    &bounds,
+                    &storage,
+                )
                 .expect("every member constructs");
             let independent = exact::UnionValue::from_admitted(member.member().clone(), values);
             assert!(environment
-                .admits(&ValueType::Composite(actual.key().clone()), &independent)
+                .admits(
+                    &ValueType::Composite(actual.key().clone()),
+                    &independent,
+                    &bounds,
+                    &storage
+                )
                 .expect("owner binding admitted"));
             let operand = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
             let checked = environment
@@ -169,16 +186,13 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
                     operand.clone(),
                     operand,
                     &closure.enum_members,
+                    &bounds,
+                    &storage,
                 )
                 .expect("Union equality");
-            let mut meter = meter();
             assert_eq!(
-                checked.evaluate(&environment, &value, &independent, &mut meter),
+                checked.evaluate(&environment, &value, &independent, &bounds, &storage),
                 exact::Outcome::Completed(true)
-            );
-            assert!(
-                meter.consumed(exact::LimitKind::WorkUnits) > 0,
-                "real equality evaluation"
             );
             nested.push(value);
         }
