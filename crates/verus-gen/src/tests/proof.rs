@@ -100,12 +100,8 @@ fn annotated(body: &str, directory: &Path, rules: &impl Rules) -> VerusArtifact 
     fs::write(&root, implementation(body)).unwrap();
     let occurrence = occurrence(fixture(), "VersionAdvances");
     let bound = bindings(fixture(), &occurrence);
-    generate(
-        post_request(fixture(), &occurrence, &bound, &root),
-        &mut Allowance::new(None),
-        rules,
-    )
-    .expect("generate an attributable Verus artifact")
+    super::generate_rules_test(post_request(fixture(), &occurrence, &bound, &root), rules)
+        .expect("generate an attributable Verus artifact")
 }
 
 fn annotated_with_precondition(condition: &str, body: &str, directory: &Path) -> VerusArtifact {
@@ -116,17 +112,14 @@ fn annotated_with_precondition(condition: &str, body: &str, directory: &Path) ->
     let post_bindings = bindings(&package, &post);
     let requires = occurrence(&package, "AttemptPre");
     let requires_bindings = bindings(&package, &requires);
-    generate_verus_operation_contract(
-        post_request_with_pre(
-            &package,
-            &post,
-            &post_bindings,
-            &requires,
-            &requires_bindings,
-            &root,
-        ),
-        &mut Allowance::new(None),
-    )
+    super::generate_test(post_request_with_pre(
+        &package,
+        &post,
+        &post_bindings,
+        &requires,
+        &requires_bindings,
+        &root,
+    ))
     .expect("generate exact selected precondition")
 }
 
@@ -144,9 +137,8 @@ fn annotated_withdrawal(
     let pre = occurrence(&package, "CanAfford");
     let post_bindings = bindings(&package, &post);
     let pre_bindings = bindings(&package, &pre);
-    generate(
+    super::generate_rules_test(
         post_request_with_pre(&package, &post, &post_bindings, &pre, &pre_bindings, &root),
-        &mut Allowance::new(None),
         rules,
     )
     .expect("generate checked Unit withdrawal contract")

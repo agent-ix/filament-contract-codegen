@@ -41,8 +41,7 @@ use crate::{
             option_payload, option_payload_in, option_shape, read_clause, union_members,
             union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
             ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, TuplePosition, TupleShape,
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, OPTION_PRESENT, OPTION_VALUE,
         },
     },
     kani::{
@@ -2567,12 +2566,10 @@ fn unsupported_condition_operator<'a>(
         functions: Vec::new(),
     }];
     let mut visited = BTreeSet::new();
-    let mut visits = 0;
     while let Some(current) = terms.pop() {
-        if visits >= MAX_CONDITION_TERMS {
-            return None;
+        if let Err(stop) = bounds.poll() {
+            return Some(ClauseRefusal::Stopped(stop));
         }
-        visits += 1;
         let mut push_term = |term: &'a CheckedTerm,
                              node: Option<CheckedNodeId>,
                              package: &'a CheckedPackageV2,
@@ -3667,16 +3664,14 @@ impl LoweredV2Clause {
         }
         let oracle =
             generate_v2_clause_native_oracle_with_view(&self.node_id, view, bounds, storage)
-                .map_err(|error| {
-                    match error {
-                        crate::oracle::clause::V2ClauseError::Stopped(stop) => {
-                            ClauseLoweringError::Stopped(stop)
-                        }
-                        crate::oracle::clause::V2ClauseError::Refused(refusal) => {
-                            ClauseLoweringError::Refused(
-                                UnsupportedObligation::NativeV2ClauseCapability { refusal },
-                            )
-                        }
+                .map_err(|error| match error {
+                    crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                        ClauseLoweringError::Stopped(stop)
+                    }
+                    crate::oracle::clause::V2ClauseError::Refused(refusal) => {
+                        ClauseLoweringError::Refused(
+                            UnsupportedObligation::NativeV2ClauseCapability { refusal },
+                        )
                     }
                 })?;
         let selection = oracle
@@ -4071,7 +4066,10 @@ pub(in crate::kani::generate) fn render_clause(
     if !lowered.native_integer && !direct_boolean {
         body.extend(forget_fat_values(false));
     }
-    let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_label));
+    let label = format!(
+        "V2 {label} {}",
+        message_safe_node_label(&lowered.node_label)
+    );
     let covers = vec![cover];
     let spec = if lowered.native_integer {
         let unwind = lowered

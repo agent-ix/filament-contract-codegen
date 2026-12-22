@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Funded invariant selection and native lowering over the linked Rust slots.
 
-use std::{cell::RefCell, mem::size_of};
+use std::{cell::RefCell, collections::BTreeSet, mem::size_of};
 
 use filament_canonical::{
     encode_with_reservation, Error as CanonicalError, Limits, Node, NodeRef, Reservation,
@@ -17,7 +17,7 @@ use filament_contract_model::{
 use filament_exact::Stop;
 use ix_trace_rs::implements;
 
-use super::{application, escape_message_label, reference, MAX_CONDITION_TERMS};
+use super::{application, escape_message_label, reference};
 use crate::kani::generate::outcome::{
     TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot,
 };
@@ -224,12 +224,12 @@ impl<'a> InvariantFacts<'a> {
                     receiver: &form.row.self_parameter,
                     owner: &form.row.owner,
                     fields,
-                    visits: 0,
+                    visiting: BTreeSet::new(),
                     budget,
                     locus,
                     output: String::new(),
                 };
-                (read.term(form.body, 0)? == Some(PredicateType::Boolean)).then_some(read.output)
+                (read.term(form.body)? == Some(PredicateType::Boolean)).then_some(read.output)
             } else {
                 None
             };
@@ -259,7 +259,7 @@ struct ExpressionReader<'a, 'field, 'borrow, 'budget> {
     receiver: &'a CheckedNodeId,
     owner: &'a CheckedNodeId,
     fields: &'field [InvariantField<'field>],
-    visits: usize,
+    visiting: BTreeSet<CheckedNodeId>,
     budget: &'borrow mut Budget<'budget>,
     locus: NativeJoinLocus,
     output: String,
@@ -272,22 +272,19 @@ enum PredicateType {
 }
 
 impl ExpressionReader<'_, '_, '_, '_> {
-    fn term(
-        &mut self,
-        term: &CheckedTerm,
-        depth: usize,
-    ) -> Result<Option<PredicateType>, TypeInvariantRefusal> {
+    fn term(&mut self, term: &CheckedTerm) -> Result<Option<PredicateType>, TypeInvariantRefusal> {
         poll_cancellation(self.budget)?;
-        self.visits += 1;
-        if depth == 128 || self.visits > MAX_CONDITION_TERMS {
-            return Ok(None);
-        }
         if let Some(id) = reference(term) {
+            if !self.visiting.insert(id.clone()) {
+                return Ok(None);
+            }
             poll_cancellation(self.budget)?;
-            return match self.package.term(id) {
-                Some(target) => self.term(target, depth + 1),
+            let result = match self.package.term(id) {
+                Some(target) => self.term(target),
                 None => Ok(None),
             };
+            self.visiting.remove(id);
+            return result;
         }
         if let CheckedTerm::Literal {
             value_kind, value, ..
@@ -334,7 +331,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
         use PredicateType::{Boolean, Integer};
         if let ("filament.op.boolean.not", [argument]) = (identity, arguments.as_slice()) {
             self.push("(!")?;
-            let accepted = self.term(argument, depth + 1)? == Some(Boolean);
+            let accepted = self.term(argument)? == Some(Boolean);
             self.push(")")?;
             return Ok(accepted.then_some(Boolean));
         }
@@ -354,11 +351,11 @@ impl ExpressionReader<'_, '_, '_, '_> {
             return Ok(None);
         };
         self.push(prefix)?;
-        if self.term(left, depth + 1)? != Some(operand) {
+        if self.term(left)? != Some(operand) {
             return Ok(None);
         }
         self.push(operator)?;
-        if self.term(right, depth + 1)? != Some(operand) {
+        if self.term(right)? != Some(operand) {
             return Ok(None);
         }
         self.push(")")?;

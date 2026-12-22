@@ -1175,21 +1175,20 @@ mod tests {
 
     static RESULT_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
+    fn node_key(package: &str) -> filament_exact::NodeKey {
+        serde_json::from_value(serde_json::json!({
+            "package": package,
+            "path": ["object"],
+            "ordinal": 0,
+        }))
+        .expect("fixture node key")
+    }
+
     fn function() -> ResolvedFunction {
         ResolvedFunction {
             model_operation: "mutate".to_owned(),
-            declaring_object: filament_exact::NodeKey::new(
-                "test",
-                vec![filament_exact::PathSegment::Text("object".to_owned())],
-                0,
-            )
-            .expect("fixture node"),
-            receiver_object: filament_exact::NodeKey::new(
-                "test",
-                vec![filament_exact::PathSegment::Text("object".to_owned())],
-                0,
-            )
-            .expect("fixture node"),
+            declaring_object: node_key("test"),
+            receiver_object: node_key("test"),
             function: vec!["sample".to_owned(), "Counter".to_owned(), "step".to_owned()],
             receiver: vec!["sample".to_owned(), "Counter".to_owned()],
             fields: vec![ResolvedField {

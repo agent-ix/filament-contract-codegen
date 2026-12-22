@@ -1,13 +1,24 @@
 use super::*;
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
+    CheckedPackageV2ReadResult,
 };
 use filament_eval::{Body, ChildRequest, FamilyOutcome, Resume, Transition};
-use filament_exact::{Bounds, Cancel, Integer, NodeKey, Outcome, Stop, ValueLimits};
+use filament_exact::{Bounds, Cancel, Integer, NodeKey, Outcome, Stop, Value, ValueLimits};
 use filament_semantic_value::catalog::InternalFault;
 use filament_semantic_value::location::ExpressionLocation as Location;
+use filament_semantic_value::object_closure::ObjectClosure;
+use filament_codegen_core::core::fsl_replay::{
+    DependencyInput, ReplayLimits, StageLimits, acquire_checked_closure,
+};
+use fsl_foundation::{SourceIdentity, exec::{Exec, StorageOwner}};
+use fsl_replay_spine::spine::compile::CompileUnit;
 use ix_trace_rs::trace;
 use std::sync::Arc;
+
+fn fsl_exec(bounds: &Bounds, storage: &filament_exact::StorageBudget) -> Exec<'_> {
+    Exec::route_root(bounds, StorageOwner::new(storage.clone(), "test.oracle_owner"))
+}
 
 #[trace("FR-018-AC-33", "FR-021-AC-36")]
 #[test]
@@ -43,6 +54,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                  {model_selection}\
                  function keep using v(x: Integer): Integer pure {{ x }}\n"
         );
+        let bounds = Bounds::new(ValueLimits { integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096, text_input_bytes: 1 << 20, text_scalars: 1 << 20, normalized_scalars: 1 << 20, unit_edges: 1 << 20, value_occurrences: 1 << 20 }, Cancel::new());
+        let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+        let exec = fsl_exec(&bounds, &storage);
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
             fsl_replay_spine::spine::compile::CompileRequest::new(
                 fsl_replay_spine::spine::compile::CompileUnit {
@@ -56,6 +70,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
                 StageLimits::default(),
                 ReplayLimits::default(),
             ),
+            &exec,
         )
         .unwrap_or_else(|error| panic!("the {slot} original source must compile: {error:?}"));
         let mut evidence = CheckedPackageEvidence::new();
@@ -110,6 +125,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     /// too (QSL-2940: it once dropped them, so every such package was refused OwnerIdentityMismatch).
     #[test]
     fn package_bytes_carry_requirement_items_and_equal_the_fsl_closure_bytes() {
+        let bounds = Bounds::new(ValueLimits { integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096, text_input_bytes: 1 << 20, text_scalars: 1 << 20, normalized_scalars: 1 << 20, unit_edges: 1 << 20, value_occurrences: 1 << 20 }, Cancel::new());
+        let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+        let exec = fsl_exec(&bounds, &storage);
         let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
             fsl_replay_spine::spine::compile::CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
@@ -123,6 +141,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             fsl_replay_base::limits::spine_limits::StageLimits::default(),
             fsl_replay_base::bounds::ReplayLimits::default(),
             )
+            , &exec
         )
         .expect("the one-operation package compiles");
         let mut evidence = CheckedPackageEvidence::new();
@@ -170,6 +189,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     }
 
     fn admitted() -> (CheckedPackageV2, CheckedNodeId, CheckedNodeId) {
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
+        let exec = fsl_exec(&bounds, &storage);
         let compiled = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -181,6 +203,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("genuine checked source");
         let mut evidence = CheckedPackageEvidence::new();
@@ -213,6 +236,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     }
 
     fn separately_admitted_unit() -> CheckedPackageV2 {
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
+        let exec = fsl_exec(&bounds, &storage);
         let compiled = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -224,6 +250,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("second genuine checked source");
         let mut evidence = CheckedPackageEvidence::new();
@@ -246,6 +273,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
         String,
     ) {
         let library_source = SourceIdentity::new("agent-ix", "function-library");
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
+        let exec = fsl_exec(&bounds, &storage);
         let library_compiled = acquire_checked_closure(
             CompileUnit {
                 source: library_source.clone(),
@@ -257,6 +287,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("genuine library source");
         let mut library_evidence = CheckedPackageEvidence::new();
@@ -295,6 +326,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             bytes: LIBRARY_SOURCE.as_bytes().to_vec(),
         }])
         .expect("one authentic supplied library");
+        let unit_bounds = test_bounds(Cancel::new());
+        let unit_storage = test_storage();
+        let unit_exec = fsl_exec(&unit_bounds, &unit_storage);
         let unit_compiled = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -306,6 +340,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
+            &unit_exec,
         )
         .expect("unit imports the supplied library");
         let mut unit_evidence = CheckedPackageEvidence::new();
@@ -536,6 +571,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     #[test]
     fn nested_call_site_comes_from_the_selected_checked_body() {
         let (unit, library, imported_function, dependencies, source_bytes) = imported();
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
+        let exec = fsl_exec(&bounds, &storage);
         let acquired = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -547,6 +585,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &dependencies,
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("FSL retains the imported closure");
         let handle = &acquired;
@@ -920,6 +959,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             package_bytes(&unit).unwrap(),
             package_bytes(&unrelated).unwrap()
         );
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
+        let exec = fsl_exec(&bounds, &storage);
         let acquisition = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -931,6 +973,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("genuine checked source");
         let bounds = test_bounds(Cancel::new());
@@ -945,6 +988,9 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
     #[test]
     fn post_lookup_guard_refuses_a_genuine_second_selection() {
         let (package, f, g) = admitted();
+        let bounds = test_bounds(Cancel::new());
+        let storage = test_storage();
+        let exec = fsl_exec(&bounds, &storage);
         let acquisition = acquire_checked_closure(
             CompileUnit {
                 source: identity(),
@@ -956,6 +1002,7 @@ fn original_encoders_preserve_absent_empty_and_populated_invariant_forms() {
             &DependencyInput::default(),
             StageLimits::default(),
             ReplayLimits::default(),
+            &exec,
         )
         .expect("same source");
         let bounds = test_bounds(Cancel::new());

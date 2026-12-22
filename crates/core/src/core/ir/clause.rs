@@ -19,8 +19,6 @@ use filament_contract_model::{
 use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 
-pub const MAX_CONDITION_TERMS: usize = 256;
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ClauseInputSide {
     Current,
@@ -380,7 +378,7 @@ fn payload_leaves(
     path: &str,
     out: &mut Vec<OptionLeaf>,
     unbounded: &mut Option<CheckedNodeId>,
-    depth: usize,
+    visiting: &mut BTreeSet<CheckedNodeId>,
 ) -> Result<(), OptionShape> {
     let owner = nodes
         .package_for_node(package, type_node)
@@ -659,7 +657,14 @@ impl<'a> ClauseGraphView<'a> {
         else {
             return Ok(());
         };
-        prepare_tuple_projection_shapes(self, self.package, condition, 0, budget, locus)?;
+        prepare_tuple_projection_shapes(
+            self,
+            self.package,
+            condition,
+            &mut BTreeSet::new(),
+            budget,
+            locus,
+        )?;
         for term in members {
             super::traversal::poll(&budget)?;
             let Some(parameter_id) = reference(term) else {
@@ -681,7 +686,7 @@ impl<'a> ClauseGraphView<'a> {
                         self.package,
                         condition,
                         parameter_id,
-                        0,
+                        &mut BTreeSet::new(),
                         &mut copies,
                         budget,
                         locus,
@@ -713,7 +718,7 @@ impl<'a> ClauseGraphView<'a> {
                     self.package,
                     condition,
                     parameter_id,
-                    0,
+                    &mut BTreeSet::new(),
                     &mut copies,
                     budget,
                     locus,
@@ -1067,27 +1072,21 @@ fn count_tuple_option_projection_copies<B: CheckedTraversalBudget + ?Sized>(
     package: &CheckedPackageV2,
     term: &CheckedTerm,
     parameter: &CheckedNodeId,
-    depth: usize,
+    visiting: &mut BTreeSet<CheckedNodeId>,
     copies: &mut TupleProjectionCopies,
     budget: &mut B,
     locus: NativeJoinLocus,
 ) -> Result<(), B::Error> {
-    if depth > MAX_CONDITION_TERMS {
-        return Ok(());
-    }
     super::traversal::poll(&budget)?;
     match term {
         CheckedTerm::Reference { target } => {
-            if let Some(body) = package.term(target) {
-                count_tuple_option_projection_copies(
-                    package,
-                    body,
-                    parameter,
-                    depth + 1,
-                    copies,
-                    budget,
-                    locus,
-                )?;
+            if visiting.insert(target.clone()) {
+                if let Some(body) = package.term(target) {
+                    count_tuple_option_projection_copies(
+                        package, body, parameter, visiting, copies, budget, locus,
+                    )?;
+                }
+                visiting.remove(target);
             }
         }
         CheckedTerm::Application {
@@ -1107,38 +1106,20 @@ fn count_tuple_option_projection_copies<B: CheckedTraversalBudget + ?Sized>(
             }
             for argument in arguments {
                 count_tuple_option_projection_copies(
-                    package,
-                    argument,
-                    parameter,
-                    depth + 1,
-                    copies,
-                    budget,
-                    locus,
+                    package, argument, parameter, visiting, copies, budget, locus,
                 )?;
             }
         }
         CheckedTerm::Aggregate { members, .. } => {
             for member in members {
                 count_tuple_option_projection_copies(
-                    package,
-                    member,
-                    parameter,
-                    depth + 1,
-                    copies,
-                    budget,
-                    locus,
+                    package, member, parameter, visiting, copies, budget, locus,
                 )?;
             }
         }
         CheckedTerm::Binding { value, .. } => {
             count_tuple_option_projection_copies(
-                package,
-                value,
-                parameter,
-                depth + 1,
-                copies,
-                budget,
-                locus,
+                package, value, parameter, visiting, copies, budget, locus,
             )?;
         }
         _ => {}
@@ -1150,18 +1131,18 @@ fn prepare_tuple_projection_shapes<B: CheckedTraversalBudget + ?Sized>(
     view: &ClauseGraphView<'_>,
     package: &CheckedPackageV2,
     term: &CheckedTerm,
-    depth: usize,
+    visiting: &mut BTreeSet<CheckedNodeId>,
     budget: &mut B,
     locus: NativeJoinLocus,
 ) -> Result<(), B::Error> {
-    if depth > MAX_CONDITION_TERMS {
-        return Ok(());
-    }
     super::traversal::poll(&budget)?;
     match term {
         CheckedTerm::Reference { target } => {
-            if let Some(body) = package.term(target) {
-                prepare_tuple_projection_shapes(view, package, body, depth + 1, budget, locus)?;
+            if visiting.insert(target.clone()) {
+                if let Some(body) = package.term(target) {
+                    prepare_tuple_projection_shapes(view, package, body, visiting, budget, locus)?;
+                }
+                visiting.remove(target);
             }
         }
         CheckedTerm::Application {
@@ -1179,16 +1160,16 @@ fn prepare_tuple_projection_shapes<B: CheckedTraversalBudget + ?Sized>(
                 }
             }
             for argument in arguments {
-                prepare_tuple_projection_shapes(view, package, argument, depth + 1, budget, locus)?;
+                prepare_tuple_projection_shapes(view, package, argument, visiting, budget, locus)?;
             }
         }
         CheckedTerm::Aggregate { members, .. } => {
             for member in members {
-                prepare_tuple_projection_shapes(view, package, member, depth + 1, budget, locus)?;
+                prepare_tuple_projection_shapes(view, package, member, visiting, budget, locus)?;
             }
         }
         CheckedTerm::Binding { value, .. } => {
-            prepare_tuple_projection_shapes(view, package, value, depth + 1, budget, locus)?
+            prepare_tuple_projection_shapes(view, package, value, visiting, budget, locus)?
         }
         _ => {}
     }
@@ -1289,7 +1270,6 @@ struct Reader<'a, 'view> {
     allowed_parameters: BTreeSet<CheckedNodeId>,
     inputs: BTreeSet<ClauseInput>,
     visiting: BTreeSet<(String, CheckedNodeId)>,
-    visits: usize,
     /// The `let` binders in force, innermost last: the declared name and the binder's number.
     scopes: Vec<(String, Option<CheckedNodeId>, usize)>,
     next_binder: usize,
@@ -1313,8 +1293,8 @@ impl Reader<'_, '_> {
     }
 
     fn term(&mut self, value: &CheckedTerm, side: ClauseInputSide) -> Option<ClauseTerm> {
-        self.visits = self.visits.checked_add(1)?;
-        if self.visits > MAX_CONDITION_TERMS {
+        if let Err(stop) = self.bounds.poll() {
+            self.stopped = Some(stop);
             return None;
         }
         match value {
@@ -2503,7 +2483,6 @@ fn read_condition(
         allowed_parameters,
         inputs: BTreeSet::new(),
         visiting: BTreeSet::new(),
-        visits: 0,
         scopes: Vec::new(),
         next_binder: 0,
         current_node_id: None,

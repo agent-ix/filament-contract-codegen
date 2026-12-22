@@ -1085,7 +1085,8 @@ mod tests {
     };
     use fsl_foundation::SourceIdentity;
     use fsl_package::{export_bindings, CheckedPackage};
-    use fsl_semantics::check::{PackageDeclarations, SourceUseBudget, SourceUseLocus};
+    use fsl_semantics::check::PackageDeclarations;
+    use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
     use std::{
         fs,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1105,19 +1106,23 @@ abstraction A using v {
 "#;
     const CLAUSE: &str = "(result implies convert<Integer>(self.versionNumber) = pre(self.versionNumber) + 1) and (not result implies self.versionNumber = pre(self.versionNumber))";
 
-    struct Unlimited;
-
-    impl SourceUseBudget for Unlimited {
-        type Error = ();
-
-        fn charge(
-            &mut self,
-            _kind: filament_contract_model::NativeJoinChargeKind,
-            _amount: u128,
-            _locus: SourceUseLocus,
-        ) -> Result<(), Self::Error> {
-            Ok(())
-        }
+    fn request_owners() -> (Bounds, StorageBudget) {
+        (
+            Bounds::new(
+                ValueLimits {
+                    integer_bits: 4096,
+                    decimal_digits: 4096,
+                    scale_expansion: 4096,
+                    text_input_bytes: 1 << 20,
+                    text_scalars: 1 << 20,
+                    normalized_scalars: 1 << 20,
+                    unit_edges: 1 << 20,
+                    value_occurrences: 1 << 20,
+                },
+                Cancel::default(),
+            ),
+            StorageBudget::new(StorageClass::Workspace, 1 << 24),
+        )
     }
 
     #[test]
@@ -2545,7 +2550,14 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
         fs::write(library, source).unwrap();
         let package = checked_package();
         let occurrence = occurrence(package, "VersionAdvances");
-        let bindings = export_bindings(package, std::slice::from_ref(&occurrence))
+        let (bounds, storage) = request_owners();
+        let bindings = export_bindings(
+            package,
+            std::slice::from_ref(&occurrence),
+            &bounds,
+            &storage,
+        )
+            .expect("owner-bounded binding export")
             .pop()
             .unwrap()
             .expect("complete owner binding export");
@@ -2559,7 +2571,8 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
                 requires: None,
                 library_root: library,
             },
-            &mut Unlimited,
+            &bounds,
+            &storage,
         )
         .expect("normal checked Verus artifact generation")
     }

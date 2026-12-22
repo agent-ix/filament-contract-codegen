@@ -3541,6 +3541,23 @@ abstraction Bindings using link {
         clause: &filament_contract_model::CheckedNodeId,
     ) -> V2ClauseObligationClaim {
         use crate::kani::identity::V2ClauseObligationRecord;
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::default(),
+        );
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 20,
+        );
         let occurrence = package
             .source_map()
             .iter()
@@ -3568,7 +3585,9 @@ abstraction Bindings using link {
             _ => ObligationKind::Precondition,
         };
         let mut claim = V2ClauseObligationClaim {
-            obligation: crate::kani::test_support::clause_obligation(package, clause),
+            obligation: crate::kani::test_support::clause_obligation(
+                package, clause, &bounds, &storage,
+            ),
             record: V2ClauseObligationRecord {
                 occurrence,
                 kind,

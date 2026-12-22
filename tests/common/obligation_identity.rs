@@ -4,21 +4,23 @@
 pub fn clause_obligation(
     package: &filament_contract_model::CheckedPackageV2,
     clause: &filament_contract_model::CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> fsl_package::ObligationIdentity {
     let node = package
         .structural_key(clause)
-        .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
+        .and_then(|id| fsl_package::wire_id::structural_key(id, bounds, storage).ok())
         .expect("admitted clause node has a structural key");
     fsl_package::ObligationIdentity::new(node, None, 0)
 }
 
 /// A producer identity for fixtures that do not exercise the binding itself.
 pub fn fixture_obligation() -> fsl_package::ObligationIdentity {
-    let node = filament_exact::NodeKey::new(
-        "fixture",
-        vec![filament_exact::PathSegment::Text("clause".to_owned())],
-        0,
-    )
+    let node: filament_exact::NodeKey = serde_json::from_value(serde_json::json!({
+        "package": "fixture",
+        "path": ["clause"],
+        "ordinal": 0,
+    }))
     .expect("fixture node");
     fsl_package::ObligationIdentity::new(node, None, 0)
 }
