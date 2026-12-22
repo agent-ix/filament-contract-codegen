@@ -186,7 +186,7 @@ fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::Repl
         .request(&identity, packet)
         .expect("the selected function admits its backend packet");
     // Input-arm cases below exercise FSL's generic request behavior after CG's packet boundary.
-    request.source = source;
+    request.source = Arc::new(source);
     request
 }
 
