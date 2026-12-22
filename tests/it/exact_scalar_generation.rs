@@ -1066,18 +1066,12 @@ fn tc_024_refused_items_are_typed_emit_no_code_and_leave_siblings_unchanged() {
         if items.iter().any(|item| item.node_id == resolve(DUPLICATED)) {
             // Refusing the duplicate does not depend on descriptor order; a
             // single copy of the same admitted node still generates.
-            let single = generate(
-                &package,
-                &[ExactScalarItem {
-                    node_id: resolve(DUPLICATED),
-                    operation: items
-                        .iter()
-                        .find(|item| item.node_id == resolve(DUPLICATED))
-                        .expect("duplicated item")
-                        .operation
-                        .clone(),
-                }],
-            );
+            let single_item = derive_exact_scalar_items(&package, &[resolve(DUPLICATED)])
+                .into_iter()
+                .next()
+                .expect("one duplicated node")
+                .expect("one duplicated item derives");
+            let single = generate(&package, &[single_item]);
             assert!(matches!(
                 single.claim_map.items[0].result,
                 ClaimDisposition::Generated(_)
@@ -2097,11 +2091,6 @@ fn tc_024_generated_source_over_the_ceiling_is_refused_whole() {
     // once in the wire but its endpoints appear in each emitted operation identity and body.
     let lower = format!("-{}", "9".repeat(2_500));
     let upper = "9".repeat(2_500);
-    let interval = IntegerInterval::new(
-        lower.parse::<Integer>().expect("canonical lower"),
-        upper.parse::<Integer>().expect("canonical upper"),
-    )
-    .expect("nonempty interval");
     let bound = Bound::Raw {
         form: "integer_range",
         bounded: "integer",
@@ -2166,17 +2155,18 @@ fn tc_024_generated_source_over_the_ceiling_is_refused_whole() {
         wire_bytes <= filament_contract_model::CheckedPackageReadLimits::bounded().bytes as usize,
         "fixture wire {wire_bytes} exceeds bounded reader limit"
     );
-    let items = codes
-        .map(|code| ExactScalarItem {
-            node_id: ids.resolve(&code_id(code)),
-            operation: ExactScalarOperation::IntegerArithmetic {
-                operator: IntegerOperator::Add,
-                domain: IntegerDomain::Bounded(interval.clone()),
-            },
-        })
+    let nodes = codes
+        .clone()
+        .map(|code| ids.resolve(&code_id(code)))
+        .collect::<Vec<_>>();
+    let (bounds, storage) = scalar_test_owners();
+    let items = derive_exact_scalar_items_owned(&package, &nodes, &bounds, &storage)
+        .expect("bounded source derives all integer applications")
+        .into_iter()
+        .map(|item| item.expect("integer addition has a source-derived descriptor"))
         .collect::<Vec<_>>();
     assert!(matches!(
-        generate_exact_scalar_oracles(&package, &items),
+        generate_exact_scalar_oracles_owned(&package, &items, &bounds, &storage),
         Err(OracleGenerationError::SourceTooLarge { bytes, .. })
             if bytes > filament_contract_codegen::MAX_GENERATED_SOURCE_BYTES
     ));
@@ -2626,6 +2616,8 @@ fn tc_031_ac33_direct_control_case_is_unsupported() {
             function: "missing".into(),
             argument_node_ids: vec![],
         }],
+        &bounds,
+        &storage,
     )
     .unwrap();
     assert!(
@@ -4073,6 +4065,7 @@ fn tc_024_function_generator_refuses_a_function_whose_body_is_a_quantity_convers
     let conversion = ids.resolve(&code_id(QUANTITY_CONVERSIONS[0]));
     let call = ids.resolve(&code_id(CALL_CONVERTING_FUNCTION));
     let unit = ids.resolve(&id(&unit_type()));
+    let (bounds, storage) = scalar_test_owners();
     let (contract, positions) = contract_request(&package, &[conversion.clone(), call.clone()]);
     for body in [
         ExactFunctionBody::Scalar {
@@ -4101,6 +4094,8 @@ fn tc_024_function_generator_refuses_a_function_whose_body_is_a_quantity_convers
                 function: CONVERTING_NAME.to_owned(),
                 argument_node_ids: Vec::new(),
             }],
+            &bounds,
+            &storage,
         )
         .expect("generates");
         assert_eq!(output.claim_map.items.len(), 1, "{body:?}");
@@ -4137,6 +4132,7 @@ fn tc_024_equality_generator_refuses_a_quantity_conversion_node_before_any_artif
         .expect("requested conversion")
         .semantic_type
         .clone();
+    let (bounds, storage) = scalar_test_owners();
     let (contract, positions) = contract_request(&package, std::slice::from_ref(&node));
     let output = generate_composite_equality_oracles(
         &contract,
@@ -4151,6 +4147,8 @@ fn tc_024_equality_generator_refuses_a_quantity_conversion_node_before_any_artif
             right: EqualityOperandDescriptor::typed(integer),
         }],
         Default::default(),
+        &bounds,
+        &storage,
     )
     .expect("generates");
     assert_eq!(output.claim_map.items.len(), 1);
@@ -4242,6 +4240,7 @@ fn tc_024_function_generator_refuses_a_call_passing_a_quantity_conversion_as_an_
     let conversion = ids.resolve(&code_id(QUANTITY_CONVERSIONS[0]));
     let integer_value = ids.resolve(&code_id(V_INTEGER));
     let integer = ids.resolve(&code_id(T_INTEGER));
+    let (bounds, storage) = scalar_test_owners();
     let (contract, positions) = contract_request(&package, &[adder_body.clone(), call.clone()]);
     let expected = |_node_id| ClaimDisposition::Refused {
         refusal: ExactFunctionRefusal::UnsupportedOperandType {
@@ -4278,6 +4277,8 @@ fn tc_024_function_generator_refuses_a_call_passing_a_quantity_conversion_as_an_
             function: ADDER_NAME.to_owned(),
             argument_node_ids: vec![conversion.clone(), integer_value],
         }],
+        &bounds,
+        &storage,
     )
     .expect("generates");
     assert_eq!(output.claim_map.items.len(), 1);
@@ -4358,6 +4359,7 @@ fn tc_024_equality_over_a_conversion_operand_is_refused_as_an_unsupported_quanti
     let (package, ids) = conversion_operand_package().admit_resolved();
     let node = ids.resolve(&code_id(EQUALITY_OVER_CONVERSION));
     let unit = ids.resolve(&id(&unit_type()));
+    let (bounds, storage) = scalar_test_owners();
     let (contract, positions) = contract_request(&package, std::slice::from_ref(&node));
     let output = generate_composite_equality_oracles(
         &contract,
@@ -4372,6 +4374,8 @@ fn tc_024_equality_over_a_conversion_operand_is_refused_as_an_unsupported_quanti
             right: EqualityOperandDescriptor::typed(unit),
         }],
         Default::default(),
+        &bounds,
+        &storage,
     )
     .expect("generates");
     assert_eq!(output.claim_map.items.len(), 1);
