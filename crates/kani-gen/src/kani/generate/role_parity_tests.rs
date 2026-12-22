@@ -12,12 +12,12 @@ pub(super) mod bound_link;
 pub(super) mod native_twin;
 
 use crate::kani::generate::collection::{
-    CollectionDomainRefusal, CollectionGraph, CollectionOperationLoweringError,
-    lower_collection_claim, take_collection_graph_builds,
+    lower_collection_claim, take_collection_graph_builds, CollectionDomainRefusal, CollectionGraph,
+    CollectionOperationLoweringError,
 };
 use crate::kani::generate::frame::{
-    StateFrameRequest, StateFrameRoleIdentities, generate_state_frame_obligations,
-    generate_state_frame_role, generate_state_frame_role_with_context,
+    generate_state_frame_obligations, generate_state_frame_role,
+    generate_state_frame_role_with_context, StateFrameRequest, StateFrameRoleIdentities,
 };
 use crate::kani::generate::negotiate::negotiate_kani_obligations;
 use crate::kani::generate::outcome::{
@@ -31,8 +31,8 @@ use std::cell::Cell;
 
 use crate::core::ir::clause::{ClauseGraphView, ClauseNodeIndex};
 use crate::oracle::clause::{
-    V2ClauseRefusal, derive_v2_clause_descriptor, derive_v2_clause_descriptor_with_view,
-    generate_v2_clause_oracle, generate_v2_clause_oracle_with_view,
+    derive_v2_clause_descriptor, derive_v2_clause_descriptor_with_view, generate_v2_clause_oracle,
+    generate_v2_clause_oracle_with_view, V2ClauseRefusal,
 };
 
 fn frame_link(
@@ -68,11 +68,18 @@ abstraction Bindings using link {
 
 /// Two hand-written role identities that differ in node, model and ordinal.
 fn role_identities() -> StateFrameRoleIdentities {
+    let bounds = filament_exact::Bounds::new(
+        crate::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     let node = |name: &str| {
-        filament_exact::NodeKey::new(
+        filament_exact::NodeKey::construct(
             "fixture",
             vec![filament_exact::PathSegment::Text(name.to_owned())],
             0,
+            &bounds,
+            &storage,
         )
         .expect("a node key")
     };
@@ -91,7 +98,7 @@ fn role_identities() -> StateFrameRoleIdentities {
 #[test]
 fn cancelled_generation_stops_without_a_verdict() {
     use crate::kani::generate::{
-        context::{GenerationContext, test_context},
+        context::{test_context, GenerationContext},
         outcome::KaniObligationError,
     };
     use filament_exact::{Cancel, CancelCause, Stop};
@@ -116,6 +123,7 @@ fn cancelled_generation_stops_without_a_verdict() {
             role,
             obligation,
         )
+        .unwrap()
         .unwrap();
         let actual = generate_state_frame_role_with_context(
             &request,
@@ -193,7 +201,7 @@ fn collection_lower_calls_reuse_the_admitted_graph_constructor() {
     let (package, function_id) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let missing_quantifier = clause_test_id(255);
     let bounds = filament_exact::Bounds::new(
-        filament_exact::ValueLimits::default(),
+        crate::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
     let storage =
@@ -361,7 +369,9 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
             &direct,
             role,
             role_identity(&identities, role),
-        ) {
+        )
+        .expect("role generation completes")
+        {
             Ok(expected) => {
                 let actual = emitted.next().expect("supported role has a harness");
                 assert_eq!(
@@ -410,7 +420,8 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
                 crate::generation_context::generation_context!(),
                 &direct,
                 identities.clone()
-            ),
+            )
+            .expect("obligation generation completes"),
             Err(refusal)
         );
     } else {
@@ -419,6 +430,7 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
             &direct,
             identities.clone(),
         )
+        .expect("obligation generation completes")
         .expect("both roles generate");
         let expected: [&StateFrameHarness; 2] = [&pair.frame, &pair.postcondition];
         assert_eq!(state_frame_harnesses.iter().collect::<Vec<_>>(), expected);
@@ -489,6 +501,7 @@ fn state_frame_one_role_refused_matches_direct_generation() {
             role,
             role_identity(&identities, role),
         )
+        .expect("role generation completes")
         .unwrap_err()
     });
     assert_eq!(refusals[0], refusals[1]);
