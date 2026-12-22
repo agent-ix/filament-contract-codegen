@@ -1019,6 +1019,7 @@ fn tc_024_refused_items_are_typed_emit_no_code_and_leave_siblings_unchanged() {
         }
 
         // Each generated function is byte-identical with or without the refused items.
+        let has_duplicate = items.iter().any(|item| item.node_id == resolve(DUPLICATED));
         let generated_only = items
             .into_iter()
             .filter(|item| generated_ids.contains(&item.node_id))
@@ -1063,7 +1064,7 @@ fn tc_024_refused_items_are_typed_emit_no_code_and_leave_siblings_unchanged() {
             assert_eq!(left.oracle_source, right.oracle_source);
         }
 
-        if items.iter().any(|item| item.node_id == resolve(DUPLICATED)) {
+        if has_duplicate {
             // Refusing the duplicate does not depend on descriptor order; a
             // single copy of the same admitted node still generates.
             let single_item = derive_exact_scalar_items(&package, &[resolve(DUPLICATED)])
