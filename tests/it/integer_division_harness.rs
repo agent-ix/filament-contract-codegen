@@ -84,6 +84,16 @@ pub(crate) fn source(functions: &[(&str, &str, &str, &str)]) -> String {
 }
 
 pub(crate) fn compile(text: &str, profile: DivisionProfile) -> CheckedPackageV2 {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
     let unit = CompileUnit {
         source: SourceIdentity::new("test", "integer-division-harness"),
         package_name: "integer-division-harness".to_owned(),
@@ -92,16 +102,19 @@ pub(crate) fn compile(text: &str, profile: DivisionProfile) -> CheckedPackageV2 
     };
     let selection = admit_integer_division(&[role(profile).reference()], None)
         .expect("owner admits one actual division definition");
-    let compiled = compile_package(CompileRequest {
-        unit,
-        packages: &crate::empty_model_packages(),
-        dependencies: &DependencyInput::default(),
-        execution_points: None,
-        temporal_selections: &[],
-        integer_division: Some(&selection),
-        limits: StageLimits::default(),
-        replay_limits: ReplayLimits::default(),
-    })
+    let compiled = compile_package(
+        CompileRequest {
+            unit,
+            packages: &crate::empty_model_packages(),
+            dependencies: &DependencyInput::default(),
+            execution_points: None,
+            temporal_selections: &[],
+            integer_division: Some(&selection),
+            limits: StageLimits::default(),
+            replay_limits: ReplayLimits::default(),
+        },
+        &exec,
+    )
     .expect("FSL compiles the division source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
