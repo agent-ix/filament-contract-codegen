@@ -504,9 +504,9 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     assert!(outcome.checked_rule_harness(0).is_none());
 
     use filament_exact::{
-        from_admitted, member_equal, planned_equality, CardinalityBound, CollectionKind,
-        CollectionType, FloatType, IeeeValue, IeeeWidth, Meter, Outcome, RoundingMode,
-        ScalarLimits, Value, ValueType,
+        from_admitted, member_equal, planned_equality, Bounds, Cancel, CardinalityBound,
+        CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, Outcome, RoundingMode,
+        StorageBudget, StorageClass, Value, ValueLimits, ValueType,
     };
     let ty = CollectionType::new(
         CollectionKind::Sequence,
@@ -522,7 +522,7 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
         panic!("the admitted source is a collection")
     };
     let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
-    let limits = ScalarLimits {
+    let limits = ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -531,16 +531,17 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     };
+    let bounds = Bounds::new(limits, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     assert!(matches!(
-        member_equal(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        member_equal(&probe, &source.elements()[0], &bounds, &storage),
         Outcome::Completed(false)
     ));
+    let bounds = Bounds::new(limits, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     assert!(matches!(
-        planned_equality(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        planned_equality(&probe, &source.elements()[0], &bounds, &storage),
         Outcome::Completed(true)
     ));
 }
