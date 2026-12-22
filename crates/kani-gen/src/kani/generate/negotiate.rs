@@ -3958,9 +3958,33 @@ abstraction Bindings using link {
          model Bank = \"test/bank\";\n\
          predicate inspect using v (input: Bank::Account): Boolean {{ {body} }}\n"
         );
-        let selection =
-            QualifiedName::new(vec![filament_exact::Identifier::new("inspect").unwrap()]).unwrap();
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(
+                storage.clone(),
+                "test.negotiate.collection_request",
+            ),
+        );
+        let selection = QualifiedName::new(vec![filament_exact::Identifier::construct(
+            "inspect".to_owned(),
+            &bounds,
+            &storage,
+        )
+        .expect("predicate identifier fits test owner")])
+        .unwrap();
         let package_name = format!("ir276-collection-request-{quantifiers}");
+        let packages = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+            .expect("the authored domain package is valid");
+        let dependencies = fsl_replay_spine::spine::DependencyInput::default();
+        let clocks = filament_codegen_replay::replay::function::ReplayClocks::default()
+            .request(("agent-ix".to_owned(), package_name.clone()))
+            .expect("empty clock rows are well formed");
         let located = call_site::<fsl_package::UseEmissionBudget, _>(
             &fsl_cst::ParserContext::new(),
             fsl_foundation::SourceIdentity::new("agent-ix", package_name.as_str()),
@@ -3969,13 +3993,13 @@ abstraction Bindings using link {
                 package_name.as_str(),
                 source.as_bytes(),
             ),
-            &fsl_model_intake::package_input([domain.as_slice()])
-                .expect("the authored domain package is valid"),
-            &fsl_replay_spine::spine::DependencyInput::default(),
-            &filament_codegen_replay::replay::function::ReplayClocks::default()
-                .request(("agent-ix".to_owned(), package_name.clone()))
-                .expect("empty clock rows are well formed"),
+            fsl_replay_spine::spine::call_site::CallSiteInputs {
+                packages: &packages,
+                dependencies: &dependencies,
+                clocks: &clocks,
+            },
             &selection,
+            &exec,
         )
         .expect("public FSL admission of authored finite collection predicate");
         let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
@@ -4000,7 +4024,7 @@ abstraction Bindings using link {
             .nodes
             .iter()
             .find(|node| {
-                fsl_package::wire_id::structural_key(&node.node_id)
+                fsl_package::wire_id::structural_key(&node.node_id, &bounds, &storage)
                     .ok()
                     .as_ref()
                     == Some(&located.site.function)
