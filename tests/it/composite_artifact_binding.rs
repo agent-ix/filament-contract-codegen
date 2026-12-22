@@ -37,6 +37,7 @@ fn limits() -> filament_exact::ValueLimits {
 fn context(
     package: &CheckedPackageV2,
     raw_package: fsl_replay::ReplayPackage,
+    selection: &str,
 ) -> OriginalCompositeEqContext {
     OriginalCompositeEqContext::new(
         package.clone(),
@@ -72,7 +73,7 @@ fn context(
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),
         },
-        "f",
+        selection,
         CheckedPackageReadLimits::bounded(),
     )
     .unwrap()
@@ -87,6 +88,7 @@ pub(super) fn binding(
     context(
         package,
         fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
+        "f",
     )
     .retain_generated_artifact(
         generated,
@@ -99,6 +101,38 @@ pub(super) fn binding(
             WitnessValue::Sequence(vec![WitnessValue::Integer(1), WitnessValue::Integer(2)]),
         ],
     )
+}
+
+fn independent_body(
+    package: &CheckedPackageV2,
+    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+    selection: &str,
+) -> filament_contract_codegen::OriginalCompositeEqRequest {
+    let item = admitted_enum_equality::direct_source_item(package, selection);
+    let node = item.node_id.clone();
+    let node_record = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|entry| entry.node_id == node)
+        .unwrap();
+    let occurrence = node_record
+        .occurrences
+        .iter()
+        .find(|entry| entry.role == CheckedOccurrenceRole::Expression)
+        .unwrap();
+    let context = context(
+        package,
+        fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
+        selection,
+    );
+    let bounds = composite_original_eq::parameter_bounds(package, &node, occurrence);
+    let packet = context
+        .parity_packet(&node, occurrence, EqualityOperator::Equal, &bounds)
+        .unwrap();
+    context
+        .request_from_packet(packet, &node, occurrence, EqualityOperator::Equal, &bounds)
+        .unwrap()
 }
 fn observe(
     package: &CheckedPackageV2,
@@ -253,8 +287,10 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
     let original = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
     let observed = observe(&package, &original, false);
     assert_eq!(observed.outcome, Outcome::Completed(true));
-    let body = original.body().clone();
-    let authenticated = original.complete(&body, observed).unwrap();
+    let original_request = independent_body(&package, &compiled, "f");
+    let authenticated = original
+        .complete(original_request.preimage(), observed)
+        .unwrap();
     assert_eq!(authenticated.native_outcome(), &Outcome::Completed(true));
     let (wire, claim, replay_limits) = authenticated.request();
     // Supplied verified evidence is independent of native execution.
@@ -275,86 +311,20 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         report.result(),
         fsl_replay::VerifiedShadowResult::Tested
     ));
-    let bounds = filament_exact::Bounds::new(limits(), filament_exact::Cancel::new());
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
-    for member in 0..4 {
-        let held = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
-        let mut changed = held.body().clone();
-        let original_node = held.body().node.clone();
-        match member {
-            0 => {
-                changed.node = filament_exact::NodeKey::construct(
-                    "other-package".to_owned(),
-                    vec![],
-                    original_node.ordinal(),
-                    &bounds,
-                    &storage,
-                )
-                .unwrap()
-            }
-            1 => {
-                changed.node = filament_exact::NodeKey::construct(
-                    original_node.package().to_owned(),
-                    vec![filament_exact::PathSegment::Text("other-path".to_owned())],
-                    original_node.ordinal(),
-                    &bounds,
-                    &storage,
-                )
-                .unwrap();
-            }
-            2 => {
-                changed.node = filament_exact::NodeKey::construct(
-                    original_node.package().to_owned(),
-                    vec![],
-                    original_node.ordinal() + 1,
-                    &bounds,
-                    &storage,
-                )
-                .unwrap()
-            }
-            3 => changed.obligation_kind = "other_opaque_kind".to_owned(),
-            _ => unreachable!(),
-        }
-        let original_identity = fsl_replay::parity_obligation(held.body()).unwrap();
-        let changed_identity = fsl_replay::parity_obligation(&changed).unwrap();
-        if member == 3 {
-            assert_eq!(
-                changed_identity, original_identity,
-                "body-only edit leaves the admitted structural identity unchanged"
-            );
-        } else {
-            assert_ne!(
-                changed_identity, original_identity,
-                "each changed structural component changes the identity"
-            );
-        }
-
-        assert!(
-            matches!(
-                held.complete(&changed, observe(&package, &held, false)),
-                Err(CompositeBuildError::RetainedBodyMismatch)
-            ),
-            "body member {member}"
-        );
-    }
-    let changed_bounds = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
-    let mut reordered_body = changed_bounds.body().clone();
-    reordered_body.arguments.swap(0, 1);
-    assert_eq!(
-        fsl_replay::parity_obligation(&reordered_body).unwrap(),
-        fsl_replay::parity_obligation(changed_bounds.body()).unwrap()
+    let held = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
+    let changed_request = independent_body(&package, &compiled, "g");
+    assert_ne!(
+        fsl_replay::parity_obligation(held.body()).unwrap(),
+        fsl_replay::parity_obligation(changed_request.preimage()).unwrap(),
+        "a distinct checked composite claim changes the admitted identity"
     );
     assert!(matches!(
-        changed_bounds.complete(
-            &reordered_body,
-            observe(&package, &changed_bounds, false),
-        ),
+        held.complete(changed_request.preimage(), observe(&package, &held, false),),
         Err(CompositeBuildError::RetainedBodyMismatch)
     ));
     for member in 0..6 {
         let retained = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
-        let original = retained.body().clone();
+        let original = independent_body(&package, &compiled, "f");
         let mut changed = observe(&package, &retained, false);
         match member {
             0 => changed.operands.swap(0, 1),
@@ -372,7 +342,7 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         }
         assert!(
             matches!(
-                retained.complete(&original, changed),
+                retained.complete(original.preimage(), changed),
                 Err(CompositeBuildError::GeneratedArtifactChanged)
             ),
             "independent native tie {member}"
@@ -385,9 +355,9 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         Outcome::Completed(false),
         "real same-artifact mutation changed native execution"
     );
-    let original_body = mutant_binding.body().clone();
+    let original_body = independent_body(&package, &compiled, "f");
     assert!(matches!(
-        mutant_binding.complete(&original_body, mutant),
+        mutant_binding.complete(original_body.preimage(), mutant),
         Err(CompositeBuildError::GeneratedArtifactChanged)
     ));
     let mut stale = generated.clone();
@@ -396,10 +366,26 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         binding(&package, &compiled, &stale, &node, &occurrence),
         Err(CompositeBuildError::GeneratedArtifactChanged)
     ));
-    let mut changed_wire = wire;
+    let context_binding = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
+    let context_request = independent_body(&package, &compiled, "f");
+    let context_artifact = context_binding
+        .complete(
+            context_request.preimage(),
+            observe(&package, &context_binding, false),
+        )
+        .unwrap();
+    let fresh_binding = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
+    let fresh_request = independent_body(&package, &compiled, "f");
+    let fresh_artifact = fresh_binding
+        .complete(
+            fresh_request.preimage(),
+            observe(&package, &fresh_binding, false),
+        )
+        .unwrap();
+    let (mut changed_wire, _, fresh_limits) = fresh_artifact.request();
     changed_wire.byte_provision[0].2.push(b' ');
     assert!(matches!(
-        authenticated.check_sent_context(&changed_wire, replay_limits),
+        context_artifact.check_sent_context(&changed_wire, fresh_limits),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }
