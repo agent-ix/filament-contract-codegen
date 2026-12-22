@@ -24,7 +24,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2, ContractOccurrenceKeyV1, ContractPackageV1, ContractResultContextV1,
     ContractResultViewV1, ContractSourceKeyV1,
 };
-use filament_exact::{Bounds, StorageBudget};
+use filament_exact::StorageBudget;
 use filament_exact::{
     ComparisonOperator, IeeeComparison, IeeeWidth, IntegerDomain, IntegerInterval,
     OrderingOperator, RoundingMode,
@@ -1030,7 +1030,7 @@ pub(super) fn check_parameters_from_view<Body: GraphBody, NodeBody>(
     node: BoundView<'_, NodeBody>,
     operation: &ExactScalarOperation,
 ) -> Result<Vec<CheckedNodeId>, ItemCheckError> {
-    let bounds = Bounds { graph, node };
+    let bounds = BoundsForNode { graph, node };
     let checked = match operation {
         ExactScalarOperation::CarriedQuantityConversion { .. } => {
             let target = conversion_target(graph, bounds.node.root)
@@ -1172,12 +1172,12 @@ pub(super) enum DivisionBounds {
     Modulo,
 }
 
-pub(super) struct Bounds<'g, 'n, Body: GraphBody = CheckedJson, NodeBody = CheckedTerm> {
+pub(super) struct BoundsForNode<'g, 'n, Body: GraphBody = CheckedJson, NodeBody = CheckedTerm> {
     pub(super) graph: &'g Graph<'g, Body>,
     pub(super) node: BoundView<'n, NodeBody>,
 }
 
-impl<Body: GraphBody, NodeBody> Bounds<'_, '_, Body, NodeBody> {
+impl<Body: GraphBody, NodeBody> BoundsForNode<'_, '_, Body, NodeBody> {
     /// Keep an explicit result bound authoritative. For a mathematical Integer
     /// result, derive a sound bound from both finite operands without inventing
     /// a result-bound node in the provenance.
@@ -2723,12 +2723,21 @@ pub(super) fn plan_contract_scalar_oracles(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     positions: &[usize],
-    bounds: &Bounds,
+    bounds: &filament_exact::Bounds,
     storage: &StorageBudget,
 ) -> Result<ContractScalarPlan, super::ContractScalarError> {
     let items = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(super::ContractScalarError::Request)?;
-    let graph = Graph::new(package);
+    let graph = Graph::new(package, bounds, storage).map_err(|error| {
+        super::ContractScalarError::Oracle(match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                OracleGenerationError::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                OracleGenerationError::InvalidPlanState
+            }
+        })
+    })?;
     let source_id =
         |node: &CheckedNodeId| {
             items.original_represented_node(node).cloned().ok_or(
@@ -2946,7 +2955,14 @@ pub(super) fn plan_exact_scalar_oracles(
     let lowering = package
         .lower(&requested, &scalar_profile(), bounds, storage)
         .map_err(OracleGenerationError::Stopped)?;
-    let graph = Graph::from_checked(package);
+    let graph = Graph::from_checked(package, bounds, storage).map_err(|error| match error {
+        crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+            OracleGenerationError::Stopped(stop)
+        }
+        crate::oracle::checked_graph::CheckedGraphError::Refused => {
+            OracleGenerationError::InvalidPlanState
+        }
+    })?;
 
     let mut claims = Vec::with_capacity(requests.len());
     let mut pending: Vec<PendingOraclePlan> = Vec::new();

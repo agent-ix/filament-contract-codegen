@@ -151,6 +151,8 @@ pub struct ResolvedFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResolveCode {
+    /// Caller-owned execution bounds stopped checked model-key construction.
+    Stopped,
     /// The user crate source could not be read.
     SourceRead,
     /// The user crate source exceeded the bounded reader limit.
@@ -203,6 +205,9 @@ pub struct ResolveError {
     pub code: ResolveCode,
     /// Element name that failed resolution.
     pub element: String,
+    /// The owner-issued stop, when bounded checked-key construction stopped.
+    #[serde(skip)]
+    pub stop: Option<filament_exact::Stop>,
 }
 
 /// Resolve the checked rule's Rust link and attach model ranges from checked lowering.
@@ -214,6 +219,8 @@ pub fn resolve(
     bound: &BoundItem,
     user_crate: &Path,
     ranges: &RangeFacts,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedFunction, ResolveError> {
     resolve_source(
         bound,
@@ -221,6 +228,8 @@ pub fn resolve(
         ranges,
         true,
         false,
+        bounds,
+        storage,
     )
     .map(|selection| selection.function)
 }
@@ -230,6 +239,8 @@ pub fn resolve_in_crate(
     bound: &BoundItem,
     user_crate: &Path,
     ranges: &RangeFacts,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedFunction, ResolveError> {
     resolve_source(
         bound,
@@ -237,6 +248,8 @@ pub fn resolve_in_crate(
         ranges,
         false,
         false,
+        bounds,
+        storage,
     )
     .map(|selection| selection.function)
 }
@@ -255,6 +268,8 @@ pub fn resolve_in_crate_for_preservation(
     bound: &BoundItem,
     user_crate: &Path,
     ranges: &RangeFacts,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedPreservationFunction, ResolveError> {
     resolve_source(
         bound,
@@ -262,6 +277,8 @@ pub fn resolve_in_crate_for_preservation(
         ranges,
         false,
         true,
+        bounds,
+        storage,
     )
 }
 
@@ -271,6 +288,8 @@ fn resolve_source(
     ranges: &RangeFacts,
     verus_profile: bool,
     allow_fallible: bool,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedPreservationFunction, ResolveError> {
     let fail = |code, element: &str| source::error(code, element);
     let frames: Vec<_> = bound
@@ -294,13 +313,13 @@ fn resolve_source(
     let [(operation, frame)] = frames.as_slice() else {
         return Err(fail(
             ResolveCode::MissingBinding,
-            &format!("operation frame for {}", bound.item),
+            &format!("operation frame for {:?}", bound.item),
         ));
     };
     let [(object_key, object)] = objects.as_slice() else {
         return Err(fail(
             ResolveCode::MissingBinding,
-            &format!("object type for {}", bound.item),
+            &format!("object type for {:?}", bound.item),
         ));
     };
     if frame.receiver != RustReceiver::SelfValue {
@@ -499,15 +518,24 @@ fn resolve_source(
     }
     let function = ResolvedFunction {
         model_operation: operation.operation.as_str().to_owned(),
-        declaring_object: fsl_semantics::model::key::object_type_node_key(&operation.declaring)
-            .map_err(|_| {
-                fail(
-                    ResolveCode::WrongSelection,
-                    operation.declaring.node.as_str(),
-                )
-            })?,
-        receiver_object: fsl_semantics::model::key::object_type_node_key(object_key)
-            .map_err(|_| fail(ResolveCode::WrongSelection, object_key.node.as_str()))?,
+        declaring_object: fsl_semantics::model::key::object_type_node_key(
+            &operation.declaring,
+            bounds,
+            storage,
+        )
+        .map_err(|stop| ResolveError {
+            code: ResolveCode::Stopped,
+            element: operation.declaring.node.as_str().to_owned(),
+            stop: Some(stop),
+        })?,
+        receiver_object: fsl_semantics::model::key::object_type_node_key(
+            object_key, bounds, storage,
+        )
+        .map_err(|stop| ResolveError {
+            code: ResolveCode::Stopped,
+            element: object_key.node.as_str().to_owned(),
+            stop: Some(stop),
+        })?,
         function,
         receiver: receiver_path,
         fields,

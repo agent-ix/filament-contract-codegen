@@ -413,7 +413,9 @@ pub(super) fn resolve_type<'ctx, Body: GraphBody>(
                         .ok_or_else(|| CompositeEqualityRefusal::MalformedComposite {
                             composite: id.clone(),
                         })?;
-                values.push(ValueType::option(payload, &bounds, &storage).map_err(exceeded)?);
+                values.push(
+                    ValueType::option(payload, owner_bounds, storage).map_err(exceeded)?,
+                );
                 active.remove(&id);
             }
             Frame::FinishCollection {
@@ -430,8 +432,8 @@ pub(super) fn resolve_type<'ctx, Body: GraphBody>(
                 values.push(
                     ValueType::collection(
                         CollectionType::new(kind, element, Some(cardinality)),
-                        &bounds,
-                        &storage,
+                        owner_bounds,
+                        storage,
                     )
                     .map_err(exceeded)?,
                 );
@@ -456,7 +458,7 @@ pub(super) fn resolve_type<'ctx, Body: GraphBody>(
                         (
                             payload
                                 .payload()
-                                .checked_copy(&bounds, &storage)
+                                .checked_copy(owner_bounds, storage)
                                 .map_err(exceeded)?,
                             Presence::Optional,
                         )
@@ -501,8 +503,8 @@ pub(super) fn resolve_type<'ctx, Body: GraphBody>(
                         filament_semantic_value::declaration::UnionMemberDeclaration::resolved(
                             filament_exact::Identifier::construct(
                                 member.identifier().to_owned(),
-                                &bounds,
-                                &storage,
+                                owner_bounds,
+                                storage,
                             )
                             .map_err(|_| mismatch())?,
                             payload,
