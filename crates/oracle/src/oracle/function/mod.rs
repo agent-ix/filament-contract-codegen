@@ -7,7 +7,7 @@
 //! graph, and emits a Rust body factory. Each generated oracle reacquires the
 //! checked closure through `fsl-replay`, selects the function by its owner and
 //! wire node identity, registers the generated body, and applies it through
-//! `filament-eval`. The FSL application session owns the call charge and
+//! `filament-eval`. The FSL application session owns call admission and
 //! refusal ordering; this module does not implement a second evaluator.
 //!
 //! ## Scope of the function-body vocabulary (V1)
@@ -229,11 +229,11 @@ pub struct FunctionScheduleGeneration {
     pub source_bytes: usize,
 }
 
-/// Caller-selected work and source ceilings for function schedule generation.
+/// Caller-selected graph-visit and source ceilings for function schedule generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FunctionScheduleLimits {
-    /// Maximum charged work per function body.
-    pub generation_work_units: u64,
+    /// Maximum graph-node and edge visits per function body.
+    pub max_body_visits: u64,
     /// Maximum total generated Rust source bytes across the crate and modules.
     pub source_bytes: usize,
 }
@@ -241,7 +241,7 @@ pub struct FunctionScheduleLimits {
 impl Default for FunctionScheduleLimits {
     fn default() -> Self {
         Self {
-            generation_work_units: schedule::DEFAULT_GENERATION_WORK_LIMIT,
+            max_body_visits: schedule::DEFAULT_GENERATION_VISIT_LIMIT,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         }
     }
@@ -250,27 +250,27 @@ impl Default for FunctionScheduleLimits {
 /// Builds target-neutral flat body schedules from one admitted V2 graph.
 ///
 /// Every declaration and item is resolved against the package's retained node identities. The
-/// work ceiling applies independently to each function body.
+/// visit ceiling applies independently to each function body.
 pub fn generate_function_schedules(
     package: &CheckedPackageV2,
     declarations: &[FunctionScheduleDeclaration],
     items: &[FunctionScheduleItem],
-    work_limit: u64,
+    visit_limit: u64,
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
     generate_function_schedules_with_limits(
         package,
         declarations,
         items,
         FunctionScheduleLimits {
-            generation_work_units: work_limit,
+            max_body_visits: visit_limit,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         },
     )
 }
 
-/// Builds target-neutral schedules with caller-selected work and source-byte limits.
+/// Builds target-neutral schedules with caller-selected visit and source-byte limits.
 ///
-/// The work ceiling applies independently to each function body. The default source ceiling is
+/// The visit ceiling applies independently to each function body. The default source ceiling is
 /// 1,048,576 bytes; larger callers may raise it, while each emitted source artifact remains
 /// bounded by the publication artifact limit and is split into deterministic ordinal modules.
 pub fn generate_function_schedules_with_limits(
@@ -280,7 +280,7 @@ pub fn generate_function_schedules_with_limits(
     limits: FunctionScheduleLimits,
 ) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
     // Reject the unrepresentable setting before package indexing or graph projection begins.
-    let _ = schedule::WorkCounter::new(limits.generation_work_units)?;
+    let _ = schedule::VisitCounter::new(limits.max_body_visits)?;
     let source_nodes = Graph::from_checked(package);
     let mut type_kinds = BTreeMap::new();
     for node in &package.resolved_graph().nodes {
@@ -445,7 +445,7 @@ pub fn generate_function_schedules_with_limits(
                     .map_err(|_| schedule::ScheduleRefusal::CounterOverflow)
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let mut work = schedule::WorkCounter::new(limits.generation_work_units)?;
+        let mut visits = schedule::VisitCounter::new(limits.max_body_visits)?;
         let result = if let Some(refusal) = lowering_failures.get(&declaration.body_node_id) {
             Err(refusal.clone())
         } else {
@@ -453,16 +453,16 @@ pub fn generate_function_schedules_with_limits(
                 &source_nodes,
                 &type_kinds,
                 &declaration.body_node_id,
-                &mut work,
+                &mut visits,
             )
             .and_then(|projected| {
-                let schedule = schedule::build_schedule_with_work(
+                let schedule = schedule::build_schedule_with_visits(
                     &declaration.body_node_id,
                     &projected,
                     &parameters,
                     binding,
                     &bindings,
-                    &mut work,
+                    &mut visits,
                 )?;
                 let root = schedule
                     .instructions
@@ -625,7 +625,6 @@ struct ScheduleSourcePart<'a> {
     instruction_end: usize,
     instructions: &'a [schedule::Instruction],
     locations: &'a [schedule::LocationRecord],
-    control_flow: &'a [schedule::ControlBlock],
 }
 
 fn render_schedule_source(
@@ -678,7 +677,6 @@ fn render_schedule_source(
             (
                 &function.function_node_id,
                 &function.name,
-                function.schedule.entry,
                 function.schedule.instructions.len(),
             )
         })
@@ -706,15 +704,6 @@ fn render_schedule_source(
             let end = start
                 .saturating_add(SCHEDULE_INSTRUCTIONS_PER_MODULE)
                 .min(instruction_count);
-            let block_start = start
-                .checked_mul(2)
-                .ok_or(schedule::ScheduleRefusal::CounterOverflow)?;
-            let mut block_end = end
-                .checked_mul(2)
-                .ok_or(schedule::ScheduleRefusal::CounterOverflow)?;
-            if end == instruction_count {
-                block_end = function.schedule.control_flow.len();
-            }
             let part = ScheduleSourcePart {
                 function_node_id: &function.function_node_id,
                 function_name: &function.name,
@@ -722,13 +711,6 @@ fn render_schedule_source(
                 instruction_end: end,
                 instructions: &function.schedule.instructions[start..end],
                 locations: &function.schedule.locations[start..end],
-                control_flow: function
-                    .schedule
-                    .control_flow
-                    .get(block_start..block_end)
-                    .ok_or_else(|| {
-                        schedule::ScheduleRefusal::MalformedTerm(function.function_node_id.clone())
-                    })?,
             };
             let part_json = serde_json::to_string(&part)
                 .map_err(|_| schedule::ScheduleRefusal::SerializationFailure)?;
@@ -814,7 +796,7 @@ fn project_body_graph(
     source_nodes: &CheckedGraph<'_, CheckedTerm>,
     type_kinds: &BTreeMap<CheckedNodeId, schedule::ValueKind>,
     root: &CheckedNodeId,
-    work: &mut schedule::WorkCounter,
+    visits: &mut schedule::VisitCounter,
 ) -> Result<BTreeMap<CheckedNodeId, schedule::GraphNode>, schedule::ScheduleRefusal> {
     enum ProjectionEvent {
         Enter(CheckedNodeId),
@@ -829,7 +811,7 @@ fn project_body_graph(
     while let Some(event) = stack.pop() {
         match event {
             ProjectionEvent::Enter(node_id) => {
-                work.charge()?;
+                visits.visit()?;
                 if projected.contains_key(&node_id) {
                     continue;
                 }
@@ -838,8 +820,8 @@ fn project_body_graph(
                     .ok_or_else(|| schedule::ScheduleRefusal::MissingNode(node_id.clone()))?;
                 if source_nodes.operator(&source.node_id) == Some(ApplicationOperator::Call) {
                     // The call's argument-zero declaration binding is a child edge and is
-                    // charged before its identity is decoded or any value argument is visited.
-                    work.charge()?;
+                    // visited before its identity is decoded or any value argument is visited.
+                    visits.visit()?;
                 }
                 let (value_kind, kind, children) =
                     project_function_node(source, source_nodes.term(&source.node_id), type_kinds)?
@@ -856,7 +838,7 @@ fn project_body_graph(
             }
             ProjectionEvent::Continue { children, next } => {
                 if let Some(child) = children.get(next).cloned() {
-                    work.charge()?;
+                    visits.visit()?;
                     stack.push(ProjectionEvent::Continue {
                         children,
                         next: next + 1,
@@ -1416,7 +1398,7 @@ pub enum ExactFunctionRefusal {
         /// The original typed refusal rendered for diagnostics.
         detail: String,
     },
-    /// Begin refused before any generated body or application charge.
+    /// Begin refused before any generated body or application item was admitted.
     ApplicationBeginRefused {
         /// Stable CG cause code, mapped exhaustively from FSL's typed refusal.
         cause_code: &'static str,
@@ -1545,7 +1527,7 @@ pub struct ExactFunctionOracles {
 
 type Graph<'a> = CheckedGraph<'a>;
 
-/// Ordered key whose comparisons expose actual indexed lookup work to tests.
+/// Ordered key whose comparisons expose the actual indexed lookup count to tests.
 #[derive(Eq, PartialEq)]
 struct IndexedNodeId(CheckedNodeId);
 
@@ -1618,8 +1600,9 @@ impl<'a> FunctionPreflightGraph<'a> {
         let before = FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(std::cell::Cell::get);
         let found = self.nodes.get(&IndexedNodeId(node_id.clone())).copied();
         #[cfg(any(test, feature = "test-support"))]
-        FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK.with(|work| {
-            work.borrow_mut()
+        FUNCTION_PREFLIGHT_GRAPH_LOOKUP_COMPARISONS.with(|comparisons| {
+            comparisons
+                .borrow_mut()
                 .push(FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(std::cell::Cell::get) - before);
         });
         found
@@ -2174,7 +2157,7 @@ thread_local! {
     static FUNCTION_PREFLIGHT_INDICES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     static FUNCTION_PREFLIGHT_GRAPH_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FUNCTION_PREFLIGHT_KEY_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FUNCTION_PREFLIGHT_GRAPH_LOOKUP_COMPARISONS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2193,8 +2176,9 @@ pub fn take_function_preflight_graph_visits() -> usize {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn take_function_preflight_graph_lookup_work() -> Vec<usize> {
-    FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK.with(|work| std::mem::take(&mut *work.borrow_mut()))
+pub fn take_function_preflight_graph_lookup_comparisons() -> Vec<usize> {
+    FUNCTION_PREFLIGHT_GRAPH_LOOKUP_COMPARISONS
+        .with(|comparisons| std::mem::take(&mut *comparisons.borrow_mut()))
 }
 
 /// Non-admitted result of the internal function-package reader.
@@ -3992,7 +3976,7 @@ mod tests {
         nodes[0].node_tag = "function".into();
         nodes[0].semantic_form = "pure_function".into();
         let _ = take_function_preflight_graph_visits();
-        let _ = take_function_preflight_graph_lookup_work();
+        let _ = take_function_preflight_graph_lookup_comparisons();
         let graph = FunctionPreflightGraph::from_nodes(&nodes);
         for ordinal in [0, 15, 31, 0, 31] {
             assert_eq!(
@@ -4032,14 +4016,14 @@ mod tests {
             &[nodes[31].node_id.clone(), nodes[15].node_id.clone()]
         ));
         assert_eq!(take_function_preflight_graph_visits(), nodes.len());
-        let lookup_work = take_function_preflight_graph_lookup_work();
-        assert_eq!(lookup_work.len(), 12);
+        let lookup_comparisons = take_function_preflight_graph_lookup_comparisons();
+        assert_eq!(lookup_comparisons.len(), 12);
         // Twelve indexed lookups stay below a full 32-node walk each.
         assert!(
-            lookup_work
+            lookup_comparisons
                 .iter()
                 .all(|&comparisons| (1..=10).contains(&comparisons)),
-            "{lookup_work:?}"
+            "{lookup_comparisons:?}"
         );
     }
 

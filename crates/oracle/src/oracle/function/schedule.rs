@@ -8,8 +8,8 @@ use filament_contract_model::CheckedNodeId;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Default generation work limit applied independently to each function body.
-pub const DEFAULT_GENERATION_WORK_LIMIT: u64 = 65_536;
+/// Default maximum number of graph visits applied independently to each function body.
+pub const DEFAULT_GENERATION_VISIT_LIMIT: u64 = 65_536;
 
 /// Stable SSA slot assigned in left-to-right postorder.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -17,10 +17,6 @@ pub struct SsaSlot(
     /// Zero-based instruction ordinal.
     pub u32,
 );
-
-/// Stable control-flow block identifier in the target-neutral execution plan.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub struct BlockId(pub u32);
 
 /// Stable occurrence assigned when a body node is entered.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -186,10 +182,6 @@ pub struct Schedule {
     pub instructions: Vec<Instruction>,
     /// Constant-size parent-linked source locations.
     pub locations: Vec<LocationRecord>,
-    /// Ordered charge gates and explicit refusal branches for eventual execution.
-    pub control_flow: Vec<ControlBlock>,
-    /// First block entered by an executor.
-    pub entry: BlockId,
     /// Direct occurrence-to-record index, kept out of the serialized schedule tables.
     #[serde(skip)]
     pub location_index_by_occurrence: Vec<usize>,
@@ -198,19 +190,10 @@ pub struct Schedule {
 /// Why a caller-selected parent-linked location query could not complete.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum LocationQueryRefusal {
-    /// The requested work limit cannot represent its first denied count.
-    InvalidWorkLimit,
     /// The requested occurrence is absent from this schedule.
     MissingOccurrence(Occurrence),
     /// A record does not retain the required child ordinal or parent record.
     MalformedLocation(Occurrence),
-    /// The first parent link over budget, before its ordinal enters the result.
-    WorkExhausted {
-        /// Caller-selected link ceiling.
-        limit: u64,
-        /// First denied link count.
-        consumed: u64,
-    },
     /// The first path ordinal over the caller's byte ceiling.
     OutputBytesExceeded {
         /// Caller-selected path-byte ceiling.
@@ -218,26 +201,21 @@ pub enum LocationQueryRefusal {
         /// First denied cumulative output byte count.
         consumed: usize,
     },
-    /// A work or byte counter cannot represent its next value.
+    /// A byte counter cannot represent its next value.
     CounterOverflow,
 }
 
 impl Schedule {
     /// Reconstructs the root-to-occurrence child path from compact parent links.
     ///
-    /// Each link costs one work unit and four output bytes, the fixed-width `u32` encoding of
-    /// one child ordinal. No partial path is returned when either caller-selected limit refuses.
+    /// Each parent link contributes four output bytes, the fixed-width `u32` encoding of one
+    /// child ordinal. The output-byte bound also bounds the number of links visited.
     pub fn location_path(
         &self,
         occurrence: Occurrence,
-        work_limit: u64,
         output_byte_limit: usize,
     ) -> Result<Vec<u32>, LocationQueryRefusal> {
-        if work_limit == u64::MAX {
-            return Err(LocationQueryRefusal::InvalidWorkLimit);
-        }
         let mut path = Vec::new();
-        let mut work = 0u64;
         let mut output_bytes = 0usize;
         let mut current = occurrence;
         loop {
@@ -254,15 +232,6 @@ impl Schedule {
             let Some(parent) = record.parent else {
                 break;
             };
-            let consumed_work = work
-                .checked_add(1)
-                .ok_or(LocationQueryRefusal::CounterOverflow)?;
-            if consumed_work > work_limit {
-                return Err(LocationQueryRefusal::WorkExhausted {
-                    limit: work_limit,
-                    consumed: consumed_work,
-                });
-            }
             let ordinal = record
                 .child_ordinal
                 .ok_or(LocationQueryRefusal::MalformedLocation(current))?;
@@ -276,7 +245,6 @@ impl Schedule {
                 });
             }
             path.push(ordinal);
-            work = consumed_work;
             output_bytes = consumed_bytes;
             current = parent;
         }
@@ -285,59 +253,11 @@ impl Schedule {
     }
 }
 
-/// One block in the target-neutral charge and execution graph.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ControlBlock {
-    /// Stable block identifier.
-    pub id: BlockId,
-    /// Action performed when this block is entered.
-    pub action: ControlAction,
-    /// Explicit outgoing branch edges.
-    pub edges: Vec<ControlEdge>,
-}
-
-/// Action represented by one control-flow block.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub enum ControlAction {
-    /// Charge before executing the named instruction.
-    Charge {
-        /// Instruction whose operation is being charged.
-        instruction: SsaSlot,
-    },
-    /// Execute the named instruction after its charge was admitted.
-    Execute {
-        /// Instruction to execute.
-        instruction: SsaSlot,
-    },
-    /// Stop after a denied charge.
-    Stop,
-}
-
-/// Condition controlling an edge leaving a charge or execution block.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub enum EdgeCondition {
-    /// The preceding charge was admitted.
-    ChargeAdmitted,
-    /// The preceding charge was denied.
-    ChargeDenied,
-    /// Unconditional continuation after execution.
-    Always,
-}
-
-/// Explicit target of a control-flow branch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct ControlEdge {
-    /// Branch condition.
-    pub condition: EdgeCondition,
-    /// Destination block.
-    pub target: BlockId,
-}
-
 /// Typed refusal before any schedule is published.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum ScheduleRefusal {
-    /// The caller selected `u64::MAX`, whose first denied count cannot be represented.
-    InvalidWorkLimit,
+    /// The caller selected `u64::MAX`, whose first denied visit cannot be represented.
+    InvalidVisitLimit,
     /// Contract IR refused one Scalar/Equality body under a lowering ceiling.
     LoweringWorkExhausted {
         /// Contract IR work ceiling.
@@ -361,12 +281,12 @@ pub enum ScheduleRefusal {
         /// Contract IR consumed count.
         consumed: u64,
     },
-    /// A generation action exceeded the selected work ceiling.
-    WorkExhausted {
-        /// Caller-selected work ceiling.
+    /// Graph traversal exceeded the caller-selected visit ceiling.
+    VisitLimitExceeded {
+        /// Caller-selected visit ceiling.
         limit: u64,
-        /// First denied work count.
-        consumed: u64,
+        /// First visit count above the ceiling.
+        visited: u64,
     },
     /// A requested V2 node identity is absent from the admitted package.
     MissingNode(CheckedNodeId),
@@ -494,32 +414,32 @@ enum Event {
     },
 }
 
-pub struct WorkCounter {
+pub struct VisitCounter {
     limit: u64,
-    consumed: u64,
+    visited: u64,
 }
 
-impl WorkCounter {
+impl VisitCounter {
     pub fn new(limit: u64) -> Result<Self, ScheduleRefusal> {
         if limit == u64::MAX {
-            return Err(ScheduleRefusal::InvalidWorkLimit);
+            return Err(ScheduleRefusal::InvalidVisitLimit);
         }
-        Ok(Self { limit, consumed: 0 })
+        Ok(Self { limit, visited: 0 })
     }
 
-    /// Charges before the caller performs the action.
-    pub fn charge(&mut self) -> Result<(), ScheduleRefusal> {
-        let consumed = self
-            .consumed
+    /// Records one discrete graph visit before the caller performs the action.
+    pub fn visit(&mut self) -> Result<(), ScheduleRefusal> {
+        let visited = self
+            .visited
             .checked_add(1)
             .ok_or(ScheduleRefusal::CounterOverflow)?;
-        if consumed > self.limit {
-            return Err(ScheduleRefusal::WorkExhausted {
+        if visited > self.limit {
+            return Err(ScheduleRefusal::VisitLimitExceeded {
                 limit: self.limit,
-                consumed,
+                visited,
             });
         }
-        self.consumed = consumed;
+        self.visited = visited;
         Ok(())
     }
 }
@@ -532,25 +452,25 @@ pub fn build_schedule(
     parameters: &BTreeMap<CheckedNodeId, u32>,
     current_function: &FunctionBinding,
     functions: &BTreeMap<CheckedNodeId, FunctionBinding>,
-    work_limit: u64,
+    visit_limit: u64,
 ) -> Result<Schedule, ScheduleRefusal> {
-    let mut work = WorkCounter::new(work_limit)?;
-    charge_graph_actions(root, nodes, &mut work)?;
-    build_schedule_with_work(
+    let mut visits = VisitCounter::new(visit_limit)?;
+    visit_graph_nodes(root, nodes, &mut visits)?;
+    build_schedule_with_visits(
         root,
         nodes,
         parameters,
         current_function,
         functions,
-        &mut work,
+        &mut visits,
     )
 }
 
 #[cfg(test)]
-fn charge_graph_actions(
+fn visit_graph_nodes(
     root: &CheckedNodeId,
     nodes: &BTreeMap<CheckedNodeId, GraphNode>,
-    work: &mut WorkCounter,
+    visits: &mut VisitCounter,
 ) -> Result<(), ScheduleRefusal> {
     enum GraphEvent {
         Enter(CheckedNodeId),
@@ -565,7 +485,7 @@ fn charge_graph_actions(
     while let Some(event) = stack.pop() {
         match event {
             GraphEvent::Enter(node) => {
-                work.charge()?;
+                visits.visit()?;
                 if !seen.insert(node.clone()) {
                     continue;
                 }
@@ -579,7 +499,7 @@ fn charge_graph_actions(
                         callee: _,
                         arguments,
                     } => {
-                        work.charge()?;
+                        visits.visit()?;
                         arguments.clone()
                     }
                 };
@@ -587,7 +507,7 @@ fn charge_graph_actions(
             }
             GraphEvent::Continue { edges, next } => {
                 if let Some(edge) = edges.get(next).cloned() {
-                    work.charge()?;
+                    visits.visit()?;
                     stack.push(GraphEvent::Continue {
                         edges,
                         next: next + 1,
@@ -602,14 +522,14 @@ fn charge_graph_actions(
     Ok(())
 }
 
-/// Builds one schedule using the work counter already charged by graph projection.
-pub fn build_schedule_with_work(
+/// Builds one schedule using the visit counter already advanced by graph projection.
+pub fn build_schedule_with_visits(
     root: &CheckedNodeId,
     nodes: &BTreeMap<CheckedNodeId, GraphNode>,
     parameters: &BTreeMap<CheckedNodeId, u32>,
     current_function: &FunctionBinding,
     functions: &BTreeMap<CheckedNodeId, FunctionBinding>,
-    work: &mut WorkCounter,
+    visits: &mut VisitCounter,
 ) -> Result<Schedule, ScheduleRefusal> {
     let mut bound_slots = BTreeSet::new();
     for index in parameters.values() {
@@ -807,7 +727,7 @@ pub fn build_schedule_with_work(
                         )
                     }
                 };
-                work.charge()?;
+                visits.visit()?;
                 let output = SsaSlot(
                     u32::try_from(instructions.len())
                         .map_err(|_| ScheduleRefusal::CounterOverflow)?,
@@ -819,7 +739,7 @@ pub fn build_schedule_with_work(
                     node: node.clone(),
                     occurrence,
                 });
-                work.charge()?;
+                visits.visit()?;
                 let location_index = usize::try_from(occurrence.0)
                     .ok()
                     .ok_or(ScheduleRefusal::CounterOverflow)?;
@@ -844,95 +764,11 @@ pub fn build_schedule_with_work(
         }
     }
 
-    let (entry, control_flow) = build_control_flow(&instructions)?;
     Ok(Schedule {
         instructions,
         locations,
-        control_flow,
-        entry,
         location_index_by_occurrence,
     })
-}
-
-fn build_control_flow(
-    instructions: &[Instruction],
-) -> Result<(BlockId, Vec<ControlBlock>), ScheduleRefusal> {
-    let stop = BlockId(
-        u32::try_from(
-            instructions
-                .len()
-                .checked_mul(2)
-                .ok_or(ScheduleRefusal::CounterOverflow)?,
-        )
-        .map_err(|_| ScheduleRefusal::CounterOverflow)?,
-    );
-    let mut blocks = Vec::with_capacity(instructions.len().saturating_mul(2).saturating_add(1));
-    for (index, instruction) in instructions.iter().enumerate() {
-        let charge = BlockId(
-            u32::try_from(
-                index
-                    .checked_mul(2)
-                    .ok_or(ScheduleRefusal::CounterOverflow)?,
-            )
-            .map_err(|_| ScheduleRefusal::CounterOverflow)?,
-        );
-        let execute = BlockId(
-            charge
-                .0
-                .checked_add(1)
-                .ok_or(ScheduleRefusal::CounterOverflow)?,
-        );
-        let next = if index + 1 < instructions.len() {
-            Some(BlockId(
-                execute
-                    .0
-                    .checked_add(1)
-                    .ok_or(ScheduleRefusal::CounterOverflow)?,
-            ))
-        } else {
-            None
-        };
-        blocks.push(ControlBlock {
-            id: charge,
-            action: ControlAction::Charge {
-                instruction: instruction.output,
-            },
-            edges: vec![
-                ControlEdge {
-                    condition: EdgeCondition::ChargeAdmitted,
-                    target: execute,
-                },
-                ControlEdge {
-                    condition: EdgeCondition::ChargeDenied,
-                    target: stop,
-                },
-            ],
-        });
-        blocks.push(ControlBlock {
-            id: execute,
-            action: ControlAction::Execute {
-                instruction: instruction.output,
-            },
-            edges: next
-                .map(|target| ControlEdge {
-                    condition: EdgeCondition::Always,
-                    target,
-                })
-                .into_iter()
-                .collect(),
-        });
-    }
-    blocks.push(ControlBlock {
-        id: stop,
-        action: ControlAction::Stop,
-        edges: Vec::new(),
-    });
-    let entry = if instructions.is_empty() {
-        stop
-    } else {
-        BlockId(0)
-    };
-    Ok((entry, blocks))
 }
 
 fn slot_for(
@@ -1064,7 +900,7 @@ mod tests {
     fn ac7_hundred_thousand_call_nodes_schedule_on_a_512_kib_stack() {
         const CALLS: u32 = 100_000;
         const CALL_COUNT: usize = 100_000;
-        const REQUIRED_WORK: u64 = 500_003;
+        const REQUIRED_VISITS: u64 = 500_003;
 
         let parameter = deep_id(1);
         let declaration = deep_id(0);
@@ -1144,24 +980,24 @@ mod tests {
                 let source_node_map: super::super::CheckedGraph<'_, CheckedTerm> = source_nodes
                     .iter().map(|node| (&node.node_id, node)).collect();
                 let type_kinds = BTreeMap::from([(integer_type, ValueKind::Integer)]);
-                let mut work =
-                    WorkCounter::new(REQUIRED_WORK).expect("the exact work limit is representable");
+                let mut visits = VisitCounter::new(REQUIRED_VISITS)
+                    .expect("the exact visit limit is representable");
                 let projected = super::super::project_body_graph(
                     &source_node_map,
                     &type_kinds,
                     &root,
-                    &mut work,
+                    &mut visits,
                 )
                 .expect("the V2 reference tree projects iteratively");
-                let complete = build_schedule_with_work(
+                let complete = build_schedule_with_visits(
                     &root,
                     &projected,
                     &parameters,
                     &current,
                     &functions,
-                    &mut work,
+                    &mut visits,
                 )
-                .expect("the exact work limit admits the complete deep schedule");
+                .expect("the exact visit limit admits the complete deep schedule");
                 assert_eq!(complete.instructions.len(), CALL_COUNT + 1);
                 assert_eq!(complete.locations.len(), CALL_COUNT + 1);
                 assert_eq!(
@@ -1200,19 +1036,12 @@ mod tests {
                     .iter()
                     .all(|location| location.function == declaration));
                 let path = complete
-                    .location_path(Occurrence(100_000), 100_000, 400_000)
-                    .expect("the exact query budgets admit the deepest parent chain");
+                    .location_path(Occurrence(100_000), 400_000)
+                    .expect("the exact output-byte bound admits the deepest parent chain");
                 assert_eq!(path.len(), 100_000);
                 assert!(path.iter().all(|ordinal| *ordinal == 1));
                 assert_eq!(
-                    complete.location_path(Occurrence(100_000), 99_999, 400_000),
-                    Err(LocationQueryRefusal::WorkExhausted {
-                        limit: 99_999,
-                        consumed: 100_000,
-                    })
-                );
-                assert_eq!(
-                    complete.location_path(Occurrence(100_000), 100_000, 399_999),
+                    complete.location_path(Occurrence(100_000), 399_999),
                     Err(LocationQueryRefusal::OutputBytesExceeded {
                         limit: 399_999,
                         consumed: 400_000,
@@ -1220,27 +1049,27 @@ mod tests {
                 );
 
                 drop(projected);
-                let mut one_less_work = WorkCounter::new(REQUIRED_WORK - 1)
-                    .expect("the one-less work limit is representable");
+                let mut one_less_visits = VisitCounter::new(REQUIRED_VISITS - 1)
+                    .expect("the one-less visit limit is representable");
                 let one_less_projected = super::super::project_body_graph(
                     &source_node_map,
                     &type_kinds,
                     &root,
-                    &mut one_less_work,
+                    &mut one_less_visits,
                 )
-                .expect("projection fits, leaving the last schedule action to deny");
+                .expect("projection fits, leaving the last schedule visit to refuse");
                 assert!(matches!(
-                    build_schedule_with_work(
+                    build_schedule_with_visits(
                         &root,
                         &one_less_projected,
                         &parameters,
                         &current,
                         &functions,
-                        &mut one_less_work,
+                        &mut one_less_visits,
                     ),
-                    Err(ScheduleRefusal::WorkExhausted {
+                    Err(ScheduleRefusal::VisitLimitExceeded {
                         limit: 500_002,
-                        consumed: REQUIRED_WORK,
+                        visited: REQUIRED_VISITS,
                     })
                 ));
 
@@ -1314,9 +1143,15 @@ mod tests {
         schedule.join().expect("deep schedule stays within 512 KiB");
     }
 
-    #[trace("FR-021-AC-25", "FR-021-AC-26", "FR-021-AC-27", "TC-031")]
+    #[trace(
+        "FR-021-AC-25",
+        "FR-021-AC-26",
+        "FR-021-AC-27",
+        "TC-031",
+        "bounded-execution-discrete-visits"
+    )]
     #[test]
-    fn ac25_nested_add_schedule_is_postorder_and_budget_refusal_publishes_nothing() {
+    fn ac25_nested_add_schedule_is_postorder_and_visit_limit_refusal_publishes_nothing() {
         let root = id(3);
         let left = id(2);
         let mut nodes = BTreeMap::new();
@@ -1353,7 +1188,7 @@ mod tests {
             ValueKind::Integer,
         );
         let exact = build_schedule(&root, &nodes, &parameters, &current, &BTreeMap::new(), 19)
-            .expect("the exact charge budget admits the complete schedule");
+            .expect("the exact visit limit admits the complete schedule");
         assert_eq!(exact.instructions.len(), 5);
         assert_eq!(
             exact.instructions[2].operation,
@@ -1376,73 +1211,11 @@ mod tests {
             })
         }));
         assert_eq!(exact.locations.len(), 5);
-        let stop = exact
-            .control_flow
-            .iter()
-            .find(|block| block.action == ControlAction::Stop)
-            .expect("denied charges terminate in an explicit stop block")
-            .id;
-        for (index, instruction) in exact.instructions.iter().enumerate() {
-            let charge = &exact.control_flow[index * 2];
-            let execute = &exact.control_flow[index * 2 + 1];
-            assert_eq!(
-                charge.action,
-                ControlAction::Charge {
-                    instruction: instruction.output
-                }
-            );
-            assert_eq!(charge.edges[1].condition, EdgeCondition::ChargeDenied);
-            assert_eq!(charge.edges[1].target, stop);
-            assert_eq!(charge.edges[0].condition, EdgeCondition::ChargeAdmitted);
-            assert_eq!(charge.edges[0].target, execute.id);
-            assert_eq!(
-                execute.action,
-                ControlAction::Execute {
-                    instruction: instruction.output
-                }
-            );
-            if let Some(next) = exact.instructions.get(index + 1) {
-                assert_eq!(
-                    execute.edges[0].target,
-                    exact.control_flow[(index + 1) * 2].id
-                );
-                assert_eq!(
-                    exact.control_flow[(index + 1) * 2].action,
-                    ControlAction::Charge {
-                        instruction: next.output
-                    }
-                );
-            }
-        }
-        assert_eq!(
-            exact.control_flow[5].edges[0].target,
-            exact.control_flow[6].id
-        );
-        assert_eq!(
-            exact.control_flow[5].action,
-            ControlAction::Execute {
-                instruction: exact.instructions[2].output
-            }
-        );
-        assert_eq!(
-            exact.control_flow[6].action,
-            ControlAction::Charge {
-                instruction: exact.instructions[3].output
-            },
-            "right operand charge follows left completion"
-        );
-        assert_eq!(
-            exact.control_flow[8].action,
-            ControlAction::Charge {
-                instruction: exact.instructions[4].output
-            },
-            "parent charge follows right completion"
-        );
         assert!(matches!(
             build_schedule(&root, &nodes, &parameters, &current, &BTreeMap::new(), 18),
-            Err(ScheduleRefusal::WorkExhausted {
+            Err(ScheduleRefusal::VisitLimitExceeded {
                 limit: 18,
-                consumed: 19
+                visited: 19
             })
         ));
     }
@@ -1648,9 +1421,9 @@ mod tests {
         ));
     }
 
-    #[trace("FR-021-AC-25", "TC-031")]
+    #[trace("FR-021-AC-25", "TC-031", "bounded-execution-discrete-visits")]
     #[test]
-    fn ac25_max_limit_is_rejected_before_any_graph_action() {
+    fn ac25_max_visit_limit_is_rejected_before_any_graph_action() {
         let root = id(1);
         let nodes = BTreeMap::from([(
             root.clone(),
@@ -1665,7 +1438,7 @@ mod tests {
                 &BTreeMap::new(),
                 u64::MAX
             ),
-            Err(ScheduleRefusal::InvalidWorkLimit)
+            Err(ScheduleRefusal::InvalidVisitLimit)
         );
     }
 

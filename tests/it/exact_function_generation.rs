@@ -25,6 +25,7 @@ use std::ops::Deref;
     "FR-021-AC-34",
     "TC-031",
     "TC-001",
+    "bounded-execution-discrete-visits",
     "NFR-002-AC-1",
     "NFR-002-AC-2"
 )]
@@ -353,13 +354,13 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             function: format!("chain_{terminal}"),
         },
     ];
-    // One source traversal charges 3 node entries + 2 child edges + 3 instructions + 3 locations;
-    // a call also charges its declaration binding once.
-    let required_call_work = 3 + 2 + 3 + 3 + 1;
-    let required_scalar_work = 3 + 2 + 3 + 3;
-    let work_limit = required_call_work.max(required_scalar_work);
-    let generated = generate_function_schedules(&checked, &declarations, &items, work_limit)
-        .expect("caller-raised work limit admits the complete flat schedule");
+    // One source traversal visits 3 node entries + 2 child edges + 3 instructions + 3 locations;
+    // a call also visits its declaration binding once.
+    let required_call_visits = 3 + 2 + 3 + 3 + 1;
+    let required_scalar_visits = 3 + 2 + 3 + 3;
+    let visit_limit = required_call_visits.max(required_scalar_visits);
+    let generated = generate_function_schedules(&checked, &declarations, &items, visit_limit)
+        .expect("caller-raised visit limit admits the complete flat schedule");
     let mut subjects = generated
         .functions
         .iter()
@@ -388,7 +389,7 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
         &declarations,
         &items,
         FunctionScheduleLimits {
-            generation_work_units: work_limit,
+            max_body_visits: visit_limit,
             source_bytes: generated.source_bytes,
         },
     )
@@ -400,7 +401,7 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             &declarations,
             &items,
             FunctionScheduleLimits {
-                generation_work_units: work_limit,
+                max_body_visits: visit_limit,
                 source_bytes: generated.source_bytes - 1,
             },
         ),
@@ -531,8 +532,8 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     );
     assert!(generated.source.len() < 1_048_576);
 
-    let one_less = generate_function_schedules(&checked, &declarations, &items, work_limit - 1)
-        .expect("one-less work limit returns per-function refusals");
+    let one_less = generate_function_schedules(&checked, &declarations, &items, visit_limit - 1)
+        .expect("one-less visit limit returns per-function refusals");
     assert_eq!(
         one_less.functions.len(),
         1,
@@ -542,23 +543,23 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     assert!(one_less.refused_functions.iter().all(|function| {
         matches!(
             function.refusal,
-            filament_contract_codegen::FunctionScheduleRefusal::WorkExhausted {
+            filament_contract_codegen::FunctionScheduleRefusal::VisitLimitExceeded {
                 limit: 11,
-                consumed: 12
+                visited: 12
             }
         )
     }));
 
     let projection_denied = generate_function_schedules(&checked, &declarations, &items, 4)
-        .expect("projection work exhaustion is reported per function");
+        .expect("projection visit-limit refusal is reported per function");
     assert!(projection_denied.functions.is_empty());
     assert_eq!(projection_denied.refused_functions.len(), COUNT as usize);
     assert!(projection_denied.refused_functions.iter().all(|function| {
         matches!(
             function.refusal,
-            filament_contract_codegen::FunctionScheduleRefusal::WorkExhausted {
+            filament_contract_codegen::FunctionScheduleRefusal::VisitLimitExceeded {
                 limit: 4,
-                consumed: 5
+                visited: 5
             }
         )
     }));
@@ -566,11 +567,11 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     let scalar_declaration = declarations[terminal as usize].clone();
     let scalar_exact =
         generate_function_schedules(&checked, std::slice::from_ref(&scalar_declaration), &[], 11)
-            .expect("the exact nested-scalar work budget admits its schedule");
+            .expect("the exact nested-scalar visit limit admits its schedule");
     assert_eq!(scalar_exact.functions.len(), 1);
     let scalar_one_less =
         generate_function_schedules(&checked, std::slice::from_ref(&scalar_declaration), &[], 10)
-            .expect("one-less scalar budget produces a typed refusal");
+            .expect("one-less scalar visit limit produces a typed refusal");
     assert!(scalar_one_less.functions.is_empty());
     assert!(matches!(
         scalar_one_less
@@ -578,15 +579,15 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             .first()
             .map(|function| &function.refusal),
         Some(
-            filament_contract_codegen::FunctionScheduleRefusal::WorkExhausted {
+            filament_contract_codegen::FunctionScheduleRefusal::VisitLimitExceeded {
                 limit: 10,
-                consumed: 11
+                visited: 11
             }
         )
     ));
 
     let reversed = items.iter().cloned().rev().collect::<Vec<_>>();
-    let permuted = generate_function_schedules(&checked, &declarations, &reversed, work_limit)
+    let permuted = generate_function_schedules(&checked, &declarations, &reversed, visit_limit)
         .expect("permuted request retains the same schedule");
     assert_eq!(generated.source, permuted.source);
     assert_eq!(generated.claims, permuted.claims);
@@ -647,7 +648,7 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
                 function: "zz_unknown".to_owned(),
             },
         ],
-        work_limit,
+        visit_limit,
     )
     .expect("claim ordering and duplicate handling are independent of request order");
     assert_eq!(
@@ -834,14 +835,14 @@ fn tc_031_ac7_admitted_hundred_thousand_call_nodes_generate_on_a_512_kib_stack()
         .name("ir496-ac7-public-small-stack".to_owned())
         .stack_size(512 * 1024)
         .spawn(move || {
-            const REQUIRED_WORK: u64 = 500_003;
+            const REQUIRED_VISITS: u64 = 500_003;
             eprintln!("IR-496 AC7 phase=public-default-start");
             let default_result = generate_function_schedules_with_limits(
                 &package,
                 &declarations,
                 &requested,
                 FunctionScheduleLimits {
-                    generation_work_units: REQUIRED_WORK,
+                    max_body_visits: REQUIRED_VISITS,
                     source_bytes: 1_048_576,
                 },
             );
@@ -859,7 +860,7 @@ fn tc_031_ac7_admitted_hundred_thousand_call_nodes_generate_on_a_512_kib_stack()
                         &declarations,
                         &requested,
                         FunctionScheduleLimits {
-                            generation_work_units: REQUIRED_WORK,
+                            max_body_visits: REQUIRED_VISITS,
                             source_bytes: bytes,
                         },
                     )

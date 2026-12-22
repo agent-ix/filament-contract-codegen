@@ -133,7 +133,7 @@ pub enum CheckedFunctionError {
     /// The leaf did not accept the generated body registration.
     #[error("generated body registration refused: {0:?}")]
     RegistrationNotAccepted(Admission),
-    /// Begin refused before body invocation or application charge.
+    /// Begin refused before body invocation or application item admission.
     #[error(transparent)]
     ApplicationBeginRefused(ApplicationBeginRefusal),
 }
