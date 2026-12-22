@@ -42,6 +42,8 @@ pub enum ReplaySettlement<'a> {
     Reproduced,
     /// The replay settled `Inconclusive`, with FSL's typed cause.
     Disagreement(&'a DisagreementCause),
+    /// The owned replay result settled `Inconclusive`, with its original typed cause.
+    OwnedDisagreement(DisagreementCause),
     /// FSL's `replay`, `replay_frame` or `replay_state_clause` entry returned a refusal. A
     /// fault is `Failed`; any other refusal is `Inconclusive` carrying its catalog code.
     Refused(&'a ReplayRefusal),
@@ -103,6 +105,43 @@ impl<'a> From<&'a FrameReplayResult> for ReplaySettlement<'a> {
     }
 }
 
+impl<'a> From<StateClauseReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-16")]
+    fn from(result: StateClauseReplayResult) -> Self {
+        Self::from(result.into_result())
+    }
+}
+
+impl<'a> From<FrameReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-16")]
+    fn from(result: FrameReplayResult) -> Self {
+        Self::from(result.into_result())
+    }
+}
+
+impl<'a> From<ReplayResult> for ReplaySettlement<'a> {
+    #[implements("FR-029-AC-8", "FR-029-AC-16")]
+    fn from(result: ReplayResult) -> Self {
+        match result {
+            ReplayResult::Witness(arm) => match (arm.settlement(), arm.category()) {
+                (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation) => {
+                    Self::Reproduced
+                }
+                (WitnessSettlement::Inconclusive, _) => arm
+                    .into_disagreement()
+                    .map(Self::OwnedDisagreement)
+                    .unwrap_or(Self::CgDefect),
+                (WitnessSettlement::ReproducedWithEvaluatedWitness, _) => Self::CgDefect,
+            },
+            ReplayResult::Input(_)
+            | ReplayResult::ObservedTemporal(_)
+            | ReplayResult::ModelGraph(_)
+            | ReplayResult::ProtocolAnalysis(_)
+            | ReplayResult::Hybrid(_) => Self::CgDefect,
+        }
+    }
+}
+
 impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-8", "FR-029-AC-16")]
     fn from(result: &'a ReplayResult) -> Self {
@@ -112,9 +151,7 @@ impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
                     (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation, _) => {
                         Self::Reproduced
                     }
-                    (WitnessSettlement::Inconclusive, _, Some(cause)) => {
-                        Self::Disagreement(cause)
-                    }
+                    (WitnessSettlement::Inconclusive, _, Some(cause)) => Self::Disagreement(cause),
                     (WitnessSettlement::Inconclusive, _, None)
                     | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
                 }
@@ -440,6 +477,9 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
     match settlement {
         ReplaySettlement::Reproduced => TerminalValue::Refuted,
         ReplaySettlement::Disagreement(cause) => {
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
+        }
+        ReplaySettlement::OwnedDisagreement(cause) => {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
         }
         ReplaySettlement::Refused(refusal) => match refusal {
