@@ -72,6 +72,25 @@ const ALL: [Case; 4] = [
     },
 ];
 
+fn scalar_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
 fn only_node<'a>(
     package: &'a CheckedPackageV2,
     identity: &str,
@@ -97,9 +116,16 @@ fn genuine_sqrt_and_fma_calls_derive_as_ir_confirmed_and_round_trip() {
         let package = compiled(&case.source());
         let identity = case.identity();
         let node = only_node(&package, &identity);
-        let [item] = derive_exact_scalar_items(&package, std::slice::from_ref(&node.node_id))
-            .try_into()
-            .unwrap();
+        let (bounds, storage) = scalar_owners();
+        let [item] = derive_exact_scalar_items(
+            &package,
+            std::slice::from_ref(&node.node_id),
+            &bounds,
+            &storage,
+        )
+        .expect("checked source derives its scalar item")
+        .try_into()
+        .unwrap();
         let item = item.unwrap_or_else(|refusal| panic!("{identity} derives: {refusal:?}"));
         let operator = if case.callee == "sqrt" {
             IeeeArithmeticOperator::SquareRoot
@@ -121,7 +147,8 @@ fn genuine_sqrt_and_fma_calls_derive_as_ir_confirmed_and_round_trip() {
             "{identity}: descriptor"
         );
         // Generation maps the descriptor back to the same identity and confirms it from the node.
-        let (oracles, _) = generated(&package, &identity);
+        let oracles = generate_exact_scalar_oracles(&package, &[item], &bounds, &storage)
+            .expect("derived IEEE item generates");
         let [claim] = oracles.claim_map.items.as_slice() else {
             panic!("one claim");
         };
@@ -201,12 +228,15 @@ fn refusal_of(
     node: &filament_contract_model::CheckedNodeId,
     operation: ExactScalarOperation,
 ) -> ExactScalarRefusal {
+    let (bounds, storage) = scalar_owners();
     let output = generate_exact_scalar_oracles(
         package,
         &[ExactScalarItem {
             node_id: node.clone(),
             operation,
         }],
+        &bounds,
+        &storage,
     )
     .expect("a shape defect is a typed per-item refusal");
     let [claim] = output.claim_map.items.as_slice() else {
@@ -272,12 +302,14 @@ fn defensive_seam_refuses_other_shapes_for_sqrt_and_fma() {
         );
     }
     // The descriptor's own shape is accepted over its own node.
-    let item = derive_exact_scalar_items(&package, std::slice::from_ref(&sqrt))
+    let (bounds, storage) = scalar_owners();
+    let item = derive_exact_scalar_items(&package, std::slice::from_ref(&sqrt), &bounds, &storage)
+        .expect("checked source derives its scalar item")
         .pop()
         .unwrap()
         .unwrap();
     assert!(matches!(
-        generate_exact_scalar_oracles(&package, &[item])
+        generate_exact_scalar_oracles(&package, &[item], &bounds, &storage)
             .unwrap()
             .claim_map
             .items[0]
@@ -299,12 +331,15 @@ fn from_exact_to_rational_and_negate_stay_not_derivable() {
     let sibling = only_node(&package, "filament.op.ieee.float32.sqrt")
         .node_id
         .clone();
+    let (bounds, storage) = scalar_owners();
     for identity in [
         "filament.op.ieee.float32.negate",
         "filament.op.ieee.float64.negate",
     ] {
         let node = only_node(&package, identity).node_id.clone();
-        let derived = derive_exact_scalar_items(&package, &[node, sibling.clone()]);
+        let derived =
+            derive_exact_scalar_items(&package, &[node, sibling.clone()], &bounds, &storage)
+                .expect("checked source derives its requested scalar items");
         assert_eq!(
             derived[0].as_ref().err(),
             Some(&ExactScalarRefusal::NoDerivableClaim {
