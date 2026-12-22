@@ -275,34 +275,41 @@ fn original_composite_body_and_actual_emitted_bytes_have_independent_authority()
         report.result(),
         fsl_replay::VerifiedShadowResult::Tested
     ));
+    let bounds = filament_exact::Bounds::new(limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     for member in 0..4 {
         let held = binding(&package, &compiled, &generated, &node, &occurrence).unwrap();
         let mut changed = held.body().clone();
         let original_node = held.body().node.clone();
         match member {
             0 => {
-                changed.node = filament_exact::NodeKey::new(
-                    "other-package",
-                    original_node.path(),
+                changed.node = filament_exact::NodeKey::construct(
+                    "other-package".to_owned(),
+                    vec![],
                     original_node.ordinal(),
+                    &bounds,
+                    &storage,
                 )
                 .unwrap()
             }
             1 => {
-                let mut path = original_node.path();
-                path.push(filament_exact::PathSegment::Text("other-path".to_owned()));
-                changed.node = filament_exact::NodeKey::new(
-                    original_node.package(),
-                    path,
+                changed.node = filament_exact::NodeKey::construct(
+                    original_node.package().to_owned(),
+                    vec![filament_exact::PathSegment::Text("other-path".to_owned())],
                     original_node.ordinal(),
+                    &bounds,
+                    &storage,
                 )
                 .unwrap();
             }
             2 => {
-                changed.node = filament_exact::NodeKey::new(
-                    original_node.package(),
-                    original_node.path(),
+                changed.node = filament_exact::NodeKey::construct(
+                    original_node.package().to_owned(),
+                    vec![],
                     original_node.ordinal() + 1,
+                    &bounds,
+                    &storage,
                 )
                 .unwrap()
             }
