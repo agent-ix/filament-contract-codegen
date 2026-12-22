@@ -47,8 +47,8 @@ fn sent_of(completed: CompletedScalarReplay) -> (VerifiedScalarSend, ScalarSentR
     (
         verified,
         ScalarSentRequest {
-            wire,
-            claim,
+            wire: std::sync::Arc::new(wire),
+            claim: std::sync::Arc::new(claim),
             replay_limits,
         },
     )
