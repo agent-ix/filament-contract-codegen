@@ -31,12 +31,11 @@ fn fsl_exec<'a>(bounds: &'a Bounds, storage: &filament_exact::StorageBudget) -> 
 }
 
 fn checked_function_resources() -> super::super::application_support::CheckedFunctionResources {
+    let cancel = Cancel::new();
     super::super::application_support::CheckedFunctionResources {
         environment_limits: filament_semantic_value::declaration::TypeEnvironmentLimits::default(),
-        bounds: Bounds::new(
-            fsl_foundation::setting::default_value_limits(),
-            Cancel::new(),
-        ),
+        bounds: Bounds::new(fsl_foundation::setting::default_value_limits(), cancel.clone()),
+        cancel,
         storage: filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 24,

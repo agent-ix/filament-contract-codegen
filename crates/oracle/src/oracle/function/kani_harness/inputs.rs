@@ -343,7 +343,8 @@ impl KaniBodyResources {
             environment_limits: TypeEnvironmentLimits {
                 ancestor_steps: self.ancestor_steps,
             },
-            bounds: Bounds::new(BODY_VALUE_LIMITS, cancel),
+            bounds: Bounds::new(BODY_VALUE_LIMITS, cancel.clone()),
+            cancel,
             storage: StorageBudget::new(StorageClass::Workspace, BODY_STORAGE_BYTES),
         }
     }

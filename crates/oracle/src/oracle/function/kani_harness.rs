@@ -429,9 +429,11 @@ pub fn generate_kani_function_harness(
         r#"
 #[cfg(any(kani, test))]
 fn descriptor_resources() -> CheckedFunctionResources {{
+    let cancel = {cancel};
     CheckedFunctionResources {{
         environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps} }},
-        bounds: exact::Bounds::new(exact::ValueLimits {{ {limits} }}, {cancel}),
+        bounds: exact::Bounds::new(exact::ValueLimits {{ {limits} }}, cancel.clone()),
+        cancel,
         storage: exact::StorageBudget::new(exact::StorageClass::Workspace, {storage_bytes}),
     }}
 }}
@@ -445,6 +447,7 @@ fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction
         {result},
         sv::location::ExpressionLocation::root({origin}),
         resources.environment_limits,
+        &resources.cancel,
         bounds,
         storage,
     )

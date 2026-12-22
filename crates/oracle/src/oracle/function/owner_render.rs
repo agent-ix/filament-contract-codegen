@@ -240,8 +240,8 @@ impl PreparedFunction {
             &resources.bounds,
             &resources.storage,
         )?;
-        let environment = TypeEnvironment::bounded(
-                declarations, [], resources.environment_limits, &resources.bounds, &resources.storage)
+        let environment = TypeEnvironment::bounded_with_cancel(
+                declarations, [], resources.environment_limits, &resources.cancel)
         .and_then(|mut environment| {
             for view in &owner {
                 if view.form() == Form::Union {
@@ -268,6 +268,7 @@ impl PreparedFunction {
         result: exact::ValueType,
         location: sv::location::ExpressionLocation,
         limits: sv::declaration::TypeEnvironmentLimits,
+        cancel: &exact::Cancel,
         bounds: &exact::Bounds,
         storage: &exact::StorageBudget,
     ) -> Self {
@@ -284,7 +285,7 @@ impl PreparedFunction {
             };
             CompositeDeclaration::new(declaration.key.clone(), declaration.name, shape)
         }).collect::<Vec<_>>();
-        let environment = sv::declaration::TypeEnvironment::bounded(composites, [], limits, bounds, storage)
+        let environment = sv::declaration::TypeEnvironment::bounded_with_cancel(composites, [], limits, cancel)
         .and_then(|mut environment| {
             for declaration in &declarations {
                 if let ShapeDescriptor::Union(members) = &declaration.shape {

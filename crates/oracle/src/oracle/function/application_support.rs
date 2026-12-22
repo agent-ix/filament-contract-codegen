@@ -35,6 +35,8 @@ pub struct CheckedFunctionResources {
     pub environment_limits: filament_semantic_value::declaration::TypeEnvironmentLimits,
     /// The caller's value bounds and cancellation handle.
     pub bounds: filament_exact::Bounds,
+    /// The cancellation handle shared with `bounds` and nominal environment admission.
+    pub cancel: filament_exact::Cancel,
     /// The caller's owner of live allocated bytes.
     pub storage: filament_exact::StorageBudget,
 }
