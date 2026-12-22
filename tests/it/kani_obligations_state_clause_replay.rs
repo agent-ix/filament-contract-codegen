@@ -13,25 +13,25 @@
 use std::cell::RefCell;
 
 use filament_contract_codegen::{
-    DocumentLabel, KaniRunOutcome, OperationDeclaration, ReplayE9Result, ReplaySettlement,
+    parse_state_clause_falsification, replay_settlement, run_terminal_value, DocumentLabel,
+    KaniRunOutcome, OperationDeclaration, ReplayE9Result, ReplaySettlement,
     StateClauseHarnessMember, StateClauseModelFieldsCause, StateClausePlaybackError,
     StateClauseReplay, StateClauseReplayError, StateClauseReplayInputs, StateComparison,
-    StateFrameIdentity, StateFrameProperty, StateObjectAddress, parse_state_clause_falsification,
-    replay_settlement, run_terminal_value,
+    StateFrameIdentity, StateFrameProperty, StateObjectAddress,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
-    CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause, DomainKey, DomainKind,
-    EvaluatedValue, FiniteBound, Identifier, Integer, ReplayRequestWire, ReplayResult,
-    ReplayResultVerdict as Verdict, ReplayTargetMembers, StateClauseReplayResult, TerminalValue,
-    WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement, replay_state_clause,
+    replay_state_clause, CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause,
+    DomainKey, DomainKind, EvaluatedValue, FiniteBound, Identifier, Integer, ReplayRequestWire,
+    ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers, StateClauseReplayResult,
+    TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::{
-    Declares, Fixture, emitted_fixture, falsified, model,
-    native_twin::{Twin, playback_text},
-    prove, subject,
+    emitted_fixture, falsified, model,
+    native_twin::{playback_text, Twin},
+    prove, subject, Declares, Fixture,
 };
 use ix_trace_rs::trace;
 
@@ -1019,7 +1019,7 @@ fn tc_035_the_documents_hold_the_playback_and_post_state() {
     let varied = StateClauseReplay::new(varied)
         .expect("the replay is built")
         .wire()
-        .clone();
+        .fixture_copy();
     assert_documents(
         &documents(&varied),
         &other_address,
@@ -1569,11 +1569,21 @@ fn tc_035_real_kani_state_clause_counterexample_replays_through_qsl() {
 
     let mut respecting = subject::Account { balance, audit };
     subject::deposit(&mut respecting);
-    inputs.post_state = vec![
+    let mut respecting_inputs =
+        twin.state_clause_inputs(&package, &clause, BALANCE, (0, 0), (0, 0));
+    respecting_inputs.playback.clear();
+    respecting_inputs
+        .decode_falsification_from_run(
+            &generated.postcondition.identity,
+            &outcome,
+            crate::unbounded_decode_limits(),
+        )
+        .unwrap_or_else(|error| panic!("real playback decodes: {error:?}\n{counterexample}"));
+    respecting_inputs.post_state = vec![
         ("balance".to_owned(), respecting.balance),
         ("audit".to_owned(), respecting.audit),
     ];
-    let respecting = StateClauseReplay::new(inputs).expect("respecting replay builds");
+    let respecting = StateClauseReplay::new(respecting_inputs).expect("respecting replay builds");
     let result = respecting.replay().expect("respecting replay settles");
     let arm = witness_arm(&result);
     assert_eq!(arm.settlement(), WitnessSettlement::Inconclusive);
