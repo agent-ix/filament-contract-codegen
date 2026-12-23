@@ -6,9 +6,10 @@ use super::{
     subject,
 };
 use filament_contract_codegen::{
-    FrameReplay, FrameReplayError, PlaybackRefusal, ProofCeilings, StateFrameHarness,
-    StateFrameIdentity, StateFrameRefusal, StateFrameRequest, WitnessDecodeLimits,
-    generate_state_frame_obligations, parse_assertion_playback,
+    FrameReplay, FrameReplayError, KaniObligationError, PlaybackRefusal, ProofCeilings,
+    StateFrameHarness, StateFrameIdentity, StateFrameObligations, StateFrameRefusal,
+    StateFrameRequest, WitnessDecodeLimits, generate_state_frame_obligations,
+    parse_assertion_playback,
 };
 use ix_trace_rs::implements;
 
@@ -45,37 +46,72 @@ impl std::error::Error for NativeFrameCaptureError {
 /// The unchanged producer pair followed by its actual native pre-state and post-state.
 pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
 
+/// The generation workspace the forbidden fixture requires: the most live bytes its generation
+/// asks the storage owner for. One byte less stops generation.
+pub(crate) const FORBIDDEN_FRAME_WORKSPACE_BYTES: u64 = 4923;
+
+/// The forbidden fixture's checked inputs, generated under a caller's workspace bound.
+pub(crate) struct ForbiddenFrame {
+    twin: Twin,
+    package: filament_contract_model::CheckedPackageV2,
+    clause: filament_contract_model::CheckedNodeId,
+    link: filament_contract_codegen::OwnedRuleFunctionLink,
+}
+
+impl ForbiddenFrame {
+    pub(crate) fn new() -> Self {
+        let twin = Twin::new();
+        let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+        let link = frame_link(
+            &twin,
+            "BalanceNeverDrops",
+            "deposit",
+            "deposit_touching_audit",
+        );
+        Self {
+            twin,
+            package,
+            clause,
+            link,
+        }
+    }
+
+    pub(crate) fn obligations(
+        &self,
+        ceilings: ProofCeilings,
+        workspace_bytes: u64,
+    ) -> Result<Result<StateFrameObligations, StateFrameRefusal>, KaniObligationError> {
+        generate_state_frame_obligations(
+            &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
+                filament_exact::Bounds::new(
+                    filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+                    filament_exact::Cancel::new(),
+                ),
+                filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    workspace_bytes,
+                ),
+            ),
+            &StateFrameRequest {
+                ceilings,
+                package: &self.package,
+                clause: &self.clause,
+                link: self.link.as_link(),
+                unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
+            },
+            self.twin.minted_role_identities("BalanceNeverDrops"),
+        )
+    }
+}
+
 /// Generate the original forbidden frame harness, retaining caller ceilings and unwind four.
 #[implements("FR-017-AC-70")]
 pub fn forbidden_harness(ceilings: ProofCeilings) -> Result<StateFrameHarness, StateFrameRefusal> {
-    let twin = Twin::new();
-    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
-    let link = frame_link(
-        &twin,
-        "BalanceNeverDrops",
-        "deposit",
-        "deposit_touching_audit",
-    );
-    Ok(generate_state_frame_obligations(
-        &mut filament_contract_codegen::kani::generate::context::GenerationContext::new(
-            filament_exact::Bounds::new(
-                filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-                filament_exact::Cancel::new(),
-            ),
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
-        ),
-        &StateFrameRequest {
-            ceilings,
-            package: &package,
-            clause: &clause,
-            link: link.as_link(),
-            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
-        },
-        twin.minted_role_identities("BalanceNeverDrops"),
-    )
-    .expect("state-frame generation completes")
-    .expect("the native fixture produces both roles")
-    .frame)
+    Ok(ForbiddenFrame::new()
+        .obligations(ceilings, FORBIDDEN_FRAME_WORKSPACE_BYTES)
+        .expect("state-frame generation completes")
+        .expect("the native fixture produces both roles")
+        .frame)
 }
 
 /// Check the requested frame fixture's link against the same Rust module used by Kani.

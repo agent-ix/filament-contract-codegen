@@ -8095,6 +8095,37 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
     );
 }
 
+/// The forbidden fixture's workspace bound is its generation's requirement, not a margin. The
+/// requirement is found by raising the bound to what each stop asks for, whether generation
+/// itself stops or the frame is refused because resolving its link stopped.
+#[trace("FR-017-AC-70", "TC-035")]
+#[test]
+fn tc_035_forbidden_frame_workspace_bound_is_the_generation_requirement() {
+    use filament_exact::{Needed, PhysicalStop, Stop};
+    let fixture = capture_recipe::ForbiddenFrame::new();
+    let mut required = 0;
+    loop {
+        let stop = match fixture.obligations(SMALL_FRAME_CEILINGS, required) {
+            Ok(Ok(_)) => break,
+            Ok(Err(filament_contract_codegen::StateFrameRefusal::RuleFunction { source })) => {
+                source.stop
+            }
+            Err(KaniObligationError::Stopped(stop)) => Some(stop),
+            other => panic!("generation under {required} bytes: {:?}", other.err()),
+        };
+        let Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            requested: Needed::Exact(requested),
+            ..
+        })) = stop
+        else {
+            panic!("generation under {required} bytes: {stop:?}");
+        };
+        assert!(requested > required);
+        required = requested;
+    }
+    assert_eq!(required, capture_recipe::FORBIDDEN_FRAME_WORKSPACE_BYTES);
+}
+
 /// Component recipe controls use a labelled hand-built playback; no backend evidence is claimed.
 #[trace("FR-017-AC-70")]
 #[test]
