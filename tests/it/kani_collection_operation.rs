@@ -232,6 +232,11 @@ fn linked_collection_fixture(
     } else {
         "step"
     };
+    let result_view = if result {
+        " result means Int[0, 3]"
+    } else {
+        ""
+    };
     let source = format!(
         r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
@@ -239,7 +244,7 @@ model M = "{MODEL}";
 post CollectionReady using v on M::Node::step {{ self.m_count >= 0 }}
 abstraction Bindings using v {{
     type M::Node to "CollectionSubject" {{ z_items to "z_items" means OrderedSet<Int[0, 3]>[0, 3]; a_unread to "a_unread" means Boolean; m_count to "m_count" means Int[0, 3]; }};
-    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit" means Int[0, 3], enabled to "enabled" means Boolean);
+    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit" means Int[0, 3], enabled to "enabled" means Boolean){result_view};
 }}
 "#
     );
@@ -373,7 +378,7 @@ const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
     ),
     (
         "reduce",
-        "let source: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in source: acc + i)",
+        "let items: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in items: acc + i)",
     ),
 ];
 
@@ -519,7 +524,7 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             assert!(harness
                 .rust
                 .contents
-                .contains("!removed && membership_equal(probe, value)"));
+                .contains("if !removed && membership_equal(execution, probe, value)?"));
         }
         if name == "seq" {
             let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
@@ -531,10 +536,17 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             };
             assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
             assert!(!expression.contains("range_value"), "{expression}");
-            assert!(harness
-                .rust
-                .contents
-                .contains("let field_0_occurrences = match field_0_len"));
+            // Bounded integer collections use the compact admitted-small-int constructor instead
+            // of the general ValueBuffer path; the guard below still checks the ordered-set
+            // invariant for the third slot.
+            assert!(
+                harness
+                    .rust
+                    .contents
+                    .contains("from_admitted_small_ints(type_field_0("),
+                "the bounded integer sequence uses its admitted small-int lowering: {}",
+                harness.rust.contents
+            );
             assert!(harness
                 .rust
                 .contents

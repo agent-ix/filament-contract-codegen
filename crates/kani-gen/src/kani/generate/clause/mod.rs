@@ -6367,7 +6367,7 @@ mod postcondition_signature_tests {
 
     #[trace("FR-025-AC-11", "TC-036")]
     #[test]
-    fn bounded_census_propagates_value_size_stop() {
+    fn bounded_census_does_not_consume_value_occurrences() {
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
         let view = ClauseGraphView::new(&package);
@@ -6400,7 +6400,7 @@ mod postcondition_signature_tests {
             &bounds,
             &storage,
         );
-        assert!(matches!(result, Err(ClauseLoweringError::Stopped(_))));
+        assert!(result.is_ok());
     }
 
     #[trace("FR-025-AC-11", "TC-036")]
