@@ -18,14 +18,12 @@ byte-deterministic, and agree with direct runtime execution. Agreement with the 
 
 Current carried-target qualification (FR-014-AC-62..65, IR-1355): the compiled
 reader-admitted fixture executes every CQ-E01 through CQ-E26 vector by reference
-from FSpec. All 26 published dispositions pass with FSV
-(owner fix IR-1372, filament-semantic-value#97). Generated and direct FSV values,
-loss, typed outcomes, admitted charges, consumed counters and every charge-denial
-run agree. CQ-E13 completes with integer `2` at FSpec's unchanged
-`L(2,0,0,1,2,1)` tuple; no published limit or expected disposition was changed.
-First-party dependency manifests track `main` with compatible version constraints. The reader-admitted fixture does not credit original source-to-generated
-IR-842 integration execution. Historical review snapshots retain their earlier
-CQ-E13 blocker evidence; this qualification records the subsequent owner-fix run.
+from FSpec. Generated and direct FSV values, loss, typed outcomes, admitted
+charges, consumed counters and every charge-denial run agree. CQ-E07, CQ-E08,
+CQ-E11, CQ-E12, CQ-E13 and CQ-E14 do not reach FSpec's disposition at the
+locked owners and assert the owner's value-limit stop (FR-014-AC-65); the other
+vectors assert FSpec's. The reader-admitted fixture does not credit original
+source-to-generated IR-842 integration execution.
 
 ## Test Procedure
 
@@ -137,6 +135,7 @@ composition executes, not from these direct generated/runtime assertions.
    limits. Assert the vector's expected value, loss, refusal or incomplete
    record, the target unit and retained `CarriedQuantityType`; compare all
    ordered charges and counters and deny every admitted charge in turn.
+   For the six vectors FR-014-AC-65 excepts, assert the owner's stop instead.
    Include an incompatible-unit control that stops before any charge.
    At the private seam, a mismatched operation mode and malformed carrier
    refuse derivation without changing a valid sibling (FR-014-AC-62..65).

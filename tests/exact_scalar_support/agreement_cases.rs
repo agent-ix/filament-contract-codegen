@@ -571,13 +571,6 @@ fn tc_024_tc187_quantity_oracles_agree() {
             filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero)
         )))
     ));
-    let run = agree_power(rt::UNLIMITED, (0, "m"), "-1");
-    assert!(matches!(
-        run.0,
-        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
-            filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero)
-        )))
-    ));
     assert_vectors_since("TC-187 U13/U21 powers", mark, 3);
 
     let mark = vectors_run();

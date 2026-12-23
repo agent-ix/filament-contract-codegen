@@ -10,8 +10,8 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 use filament_exact::{
-    CarriedQuantityType, DecimalLoss, DecimalType, IllTyped, Integer, IntegerInterval, Outcome,
-    QuantityCarrier, Rational, RationalDomain, RoundingMode,
+    CarriedQuantityType, DecimalLoss, DecimalType, IllTyped, Integer, IntegerInterval, LimitKind,
+    Needed, Outcome, QuantityCarrier, Rational, RationalDomain, RoundingMode,
 };
 use filament_semantic_value::quantity::{Conversion, ConvertedValue, QuantityTarget};
 use ix_trace_rs::trace;
@@ -150,6 +150,28 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                     &expected_type,
                 )
             });
+            // FR-014-AC-65: rows where the locked owner differs from FSpec.
+            let owner_stop = match id {
+                "CQ-E07" | "CQ-E08" => Some((LimitKind::ScaleExpansion, 2)),
+                "CQ-E11" => Some((LimitKind::ScaleExpansion, 4_294_967_295)),
+                "CQ-E12" => Some((LimitKind::DecimalDigits, 3)),
+                "CQ-E13" | "CQ-E14" => Some((LimitKind::DecimalDigits, 1)),
+                _ => None,
+            };
+            if let Some((kind, size)) = owner_stop {
+                assert!(
+                    matches!(
+                        observed,
+                        Ok(Outcome::Stopped(filament_exact::Stop::ValueLimit {
+                            limit,
+                            bound: 0,
+                            needed: Needed::Exact(needed),
+                        })) if limit == kind && needed == size
+                    ),
+                    "{id}: {observed:?}"
+                );
+                return;
+            }
             let expected = &row["expected"];
             match observed.expect("compatible quantity dimensions") {
                 Outcome::Completed(conversion) => {

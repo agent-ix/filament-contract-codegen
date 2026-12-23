@@ -71,7 +71,8 @@ macro_rules! shared_helpers {
 
         /// TC-187 integer, decimal, scale, unit-edge and value-occurrence bounds.
         pub fn unit_tuple(v: [u64; 5]) -> ValueLimits {
-            limits([v[0], v[1], v[2], 0, 0, 0, v[3], v[4]])
+            // An unnamed limit takes its published default, which is unlimited.
+            limits([v[0], v[1], v[2], u64::MAX, u64::MAX, u64::MAX, v[3], v[4]])
         }
 
         /// TC-193 integer-size and value-count bounds.
