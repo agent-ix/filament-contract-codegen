@@ -668,9 +668,24 @@ impl OracleOutput {
         match self {
             Self::Value(value) => format!("rt::Outcome<{value}>"),
             Self::QuantityWithUnit => {
-                "(rt::Outcome<rt::Quantity>, quantity_owner::IdentifiedUnit)".to_owned()
+                "rt::Outcome<(rt::Quantity, quantity_owner::IdentifiedUnit)>".to_owned()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OracleOutput;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-031-AC-26")]
+    #[test]
+    fn quantity_arithmetic_keeps_the_unit_inside_its_outcome() {
+        assert_eq!(
+            OracleOutput::QuantityWithUnit.render(),
+            "rt::Outcome<(rt::Quantity, quantity_owner::IdentifiedUnit)>"
+        );
     }
 }
 
