@@ -31,7 +31,7 @@ fn boolean_connectives_agree_under_shared_bounds_and_storage() {
         agree2! {
             limits: support::rt_side::UNLIMITED,
             setup: {},
-            direct: |bounds, storage| evaluate_boolean(BooleanConnective::Not(left), bounds, storage),
+            direct: |bounds, storage| evaluate_boolean(BooleanConnective::Not(left), bounds),
             generated: |bounds, storage| done(boolean_not(left, bounds, storage)),
         };
         for right in [false, true] {
@@ -39,9 +39,9 @@ fn boolean_connectives_agree_under_shared_bounds_and_storage() {
                 limits: support::rt_side::UNLIMITED,
                 setup: {},
                 direct: |bounds, storage| (
-                    evaluate_boolean(BooleanConnective::And(left, right), bounds, storage),
-                    evaluate_boolean(BooleanConnective::Or(left, right), bounds, storage),
-                    evaluate_boolean(BooleanConnective::Implies(left, right), bounds, storage),
+                    evaluate_boolean(BooleanConnective::And(left, right), bounds),
+                    evaluate_boolean(BooleanConnective::Or(left, right), bounds),
+                    evaluate_boolean(BooleanConnective::Implies(left, right), bounds),
                 ),
                 generated: |bounds, storage| (
                     done(boolean_and(left, right, bounds, storage)),
@@ -69,9 +69,9 @@ fn boolean_connectives_agree_under_shared_bounds_and_storage() {
                     evaluate_boolean_short_circuit(ShortCircuitConnective::Or, left, || right.clone(), bounds, storage),
                 ),
                 generated: |bounds, storage| (
-                    done(boolean_short_circuit(left, |_| right.clone(), bounds, storage)),
-                    done(boolean_lazy_and(left, |_| right.clone(), bounds, storage)),
-                    done(boolean_lazy_or(left, |_| right.clone(), bounds, storage)),
+                    done(boolean_short_circuit(left, |_, _| right.clone(), bounds, storage)),
+                    done(boolean_lazy_and(left, |_, _| right.clone(), bounds, storage)),
+                    done(boolean_lazy_or(left, |_, _| right.clone(), bounds, storage)),
                 ),
             };
         }
@@ -83,38 +83,50 @@ fn boolean_connectives_agree_under_shared_bounds_and_storage() {
 fn typed_scalar_equalities_agree_under_shared_bounds_and_storage() {
     let environment = TypeEnvironment::default();
     let enum_members = EnumMemberIndex::default();
-    let boolean_equal = environment
-        .check_equality(
+    let boolean_equal = support::rt_side::unlimited(|bounds, storage| {
+        environment.check_equality(
             EqualityOperator::Equal,
             EqualityOperand::typed(ValueType::Boolean),
             EqualityOperand::typed(ValueType::Boolean),
             &enum_members,
+            bounds,
+            storage,
         )
-        .expect("Boolean equality");
-    let boolean_not_equal = environment
-        .check_equality(
+    })
+    .expect("Boolean equality");
+    let boolean_not_equal = support::rt_side::unlimited(|bounds, storage| {
+        environment.check_equality(
             EqualityOperator::NotEqual,
             EqualityOperand::typed(ValueType::Boolean),
             EqualityOperand::typed(ValueType::Boolean),
             &enum_members,
+            bounds,
+            storage,
         )
-        .expect("Boolean inequality");
-    let integer_equal = environment
-        .check_equality(
+    })
+    .expect("Boolean inequality");
+    let integer_equal = support::rt_side::unlimited(|bounds, storage| {
+        environment.check_equality(
             EqualityOperator::Equal,
             EqualityOperand::typed(ValueType::Integer),
             EqualityOperand::typed(ValueType::Integer),
             &enum_members,
+            bounds,
+            storage,
         )
-        .expect("Integer equality");
-    let integer_not_equal = environment
-        .check_equality(
+    })
+    .expect("Integer equality");
+    let integer_not_equal = support::rt_side::unlimited(|bounds, storage| {
+        environment.check_equality(
             EqualityOperator::NotEqual,
             EqualityOperand::typed(ValueType::Integer),
             EqualityOperand::typed(ValueType::Integer),
             &enum_members,
+            bounds,
+            storage,
         )
-        .expect("Integer inequality");
+    })
+    .expect("Integer inequality");
     for left in [false, true] {
         for right in [false, true] {
             agree2! {
@@ -137,7 +149,7 @@ fn typed_scalar_equalities_agree_under_shared_bounds_and_storage() {
                 limits: support::rt_side::UNLIMITED,
                 setup: {
                     let (l, r) = (Integer::from(left), Integer::from(right));
-                    let (lv, rv) = (Value::Integer(l.clone()), Value::Integer(r.clone()));
+                    let (lv, rv) = (Value::Integer(Integer::from(left)), Value::Integer(Integer::from(right)));
                 },
                 direct: |bounds, storage| (
                     integer_equal.evaluate(&environment, &lv, &rv, bounds, storage),
@@ -165,7 +177,9 @@ fn typed_scalar_equalities_agree_under_shared_bounds_and_storage() {
 #[test]
 fn lazy_connectives_preserve_short_circuit_and_cancel_stop() {
     use std::cell::Cell;
-    use support::rt_side::{Cancel, CancelCause, ShortCircuitConnective, Stop};
+    use support::rt_side::{
+        evaluate_boolean_short_circuit, Cancel, CancelCause, ShortCircuitConnective, Stop,
+    };
 
     for (connective, left, expected, should_call) in [
         (ShortCircuitConnective::And, false, false, false),

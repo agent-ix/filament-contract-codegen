@@ -2709,7 +2709,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         candidates.clone(),
     );
     contract.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
-        crate::kani_obligations_state_frame::ir295_selector_fixture(true, false),
+        crate::kani_obligations_state_frame::ir295_negated_fixture(),
         KaniObligationRole::Postcondition,
     )));
     assert!(matches!(
@@ -2732,7 +2732,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         candidates,
     );
     frame.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
-        crate::kani_obligations_state_frame::ir295_selector_fixture(false, true),
+        crate::kani_obligations_state_frame::ir295_grants_all_fixture(),
         KaniObligationRole::Frame,
     )));
     assert!(matches!(
@@ -2823,12 +2823,12 @@ fn kani_state_frame_refusal_identity_keeps_operation_and_contract_frame_role() {
     let candidates = Candidates::Set(vec![candidate(&backend)]);
     for (fixture, obligation_role, expected_frame_role) in [
         (
-            crate::kani_obligations_state_frame::ir295_selector_fixture(true, false),
+            crate::kani_obligations_state_frame::ir295_negated_fixture(),
             KaniObligationRole::Postcondition,
             KaniStateFrameRole::Contract,
         ),
         (
-            crate::kani_obligations_state_frame::ir295_selector_fixture(false, true),
+            crate::kani_obligations_state_frame::ir295_grants_all_fixture(),
             KaniObligationRole::Frame,
             KaniStateFrameRole::Frame,
         ),

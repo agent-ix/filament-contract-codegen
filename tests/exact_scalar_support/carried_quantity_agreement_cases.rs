@@ -13,47 +13,61 @@ use filament_exact::{
     CarriedQuantityType, DecimalLoss, DecimalType, IllTyped, Integer, IntegerInterval, Outcome,
     QuantityCarrier, Rational, RationalDomain, RoundingMode,
 };
-use filament_semantic_value::quantity::{Conversion, ConvertedValue};
+use filament_semantic_value::quantity::{Conversion, ConvertedValue, QuantityTarget};
 use ix_trace_rs::trace;
 use serde_json::Value;
+use support::rt_side::{big, unlimited};
 
 fn carrier(vectors: &Value) -> QuantityCarrier {
     let target = &vectors["nodes"][generated::TARGET];
     let node = &vectors["nodes"][target["carrier"].as_str().unwrap()];
-    let integer = |name: &str| node[name].to_string().parse::<Integer>().unwrap();
-    let interval = |lo: &str, hi: &str| IntegerInterval::new(integer(lo), integer(hi)).unwrap();
+    let integer = |name: &str| big(&node[name].to_string());
+    let interval = |lo: &str, hi: &str| {
+        unlimited(|b, s| IntegerInterval::construct(integer(lo), integer(hi), b, s).unwrap())
+    };
     let rounding = RoundingMode::from_code(target["rounding"].as_str().unwrap()).unwrap();
     match node["form"].as_str().unwrap() {
         "integer_range" => QuantityCarrier::Integer {
             domain: interval("min", "max"),
             rounding,
         },
-        "decimal_range" => QuantityCarrier::Decimal(
-            DecimalType::new(
+        "decimal_range" => QuantityCarrier::Decimal(unlimited(|b, s| {
+            DecimalType::from_bounds(
                 integer("coefficient_min"),
                 integer("coefficient_max"),
                 node["scale_min"].as_u64().unwrap(),
                 node["scale_max"].as_u64().unwrap(),
                 rounding,
+                b,
+                s,
             )
-            .unwrap(),
-        ),
-        "rational_range" => QuantityCarrier::Rational(
-            RationalDomain::new(
+            .unwrap()
+            .unwrap()
+        })),
+        "rational_range" => QuantityCarrier::Rational(unlimited(|b, s| {
+            RationalDomain::construct(
                 interval("numerator_min", "numerator_max"),
                 interval("denominator_min", "denominator_max"),
+                b,
+                s,
             )
-            .unwrap(),
-        ),
+            .unwrap()
+        })),
         other => panic!("unknown published carrier {other}"),
     }
 }
+/// The canonical decimal spelling of `value`.
+fn spelling_of(value: &Integer) -> String {
+    unlimited(|b, s| value.to_decimal_text(b, s).unwrap().as_str().to_owned())
+}
 fn loss_json(loss: Option<&DecimalLoss>) -> Value {
+    let number = |value: &Integer| spelling_of(value).parse::<i64>().unwrap();
     loss.map_or(Value::Null, |loss| {
+        let denominator = unlimited(|b, s| loss.exact_denominator(b, s).unwrap());
         serde_json::json!({
-            "exact_numerator":loss.exact_numerator().to_string().parse::<i64>().unwrap(),
-            "exact_denominator":loss.exact_denominator().to_string().parse::<i64>().unwrap(),
-            "rounded_coefficient":loss.rounded_coefficient().to_string().parse::<i64>().unwrap(),
+            "exact_numerator":number(loss.exact_numerator()),
+            "exact_denominator":number(&denominator),
+            "rounded_coefficient":number(loss.rounded_coefficient()),
             "rounded_scale":loss.rounded_scale(),"mode":loss.mode().as_str()
         })
     })
@@ -100,8 +114,8 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
     );
     let fixture = support::rt_side::named_fixture(&support::GraphSpec::conversions());
     let target = fixture.unit("m");
-    let carrier = carrier(&vectors);
-    let expected_type = CarriedQuantityType::new(target.id(), carrier.clone());
+    let carried_target = QuantityTarget::Carried(carrier(&vectors));
+    let expected_type = CarriedQuantityType::new(target.id(), carrier(&vectors));
     let mut executed = 0;
     let mut failed = Vec::new();
     for row in rows.iter().filter(|row| row["target"] == generated::TARGET) {
@@ -112,11 +126,11 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
         }
         executed += 1;
         let id = row["id"].as_str().unwrap();
-        let result = std::panic::catch_unwind(|| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let spelling = row["source"]["magnitude"].as_str().unwrap();
             let (n, d) = spelling.split_once('/').unwrap_or((spelling, "1"));
             let source = fixture.q(
-                Rational::new(n.parse().unwrap(), d.parse().unwrap()).unwrap(),
+                unlimited(|b, s| Rational::from_parts(&big(n), &big(d), b, s).unwrap()),
                 row["source"]["unit"].as_str().unwrap(),
             );
             let source = fixture.resolve(&source);
@@ -127,7 +141,7 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                     row["limits"][i].as_u64().unwrap()
                 }))
             };
-            agree2! { limits: bounds, setup: {}, direct: |bounds, storage| convert_quantity(source,target.unit(),&QuantityTarget::Carried(carrier.clone()),bounds,storage), generated: |bounds, storage| project(generated::convert(source,&target,bounds,storage),&expected_type), };
+            agree2! { limits: bounds, setup: {}, direct: |bounds, storage| convert_quantity(source,target.unit(),&carried_target,bounds,storage), generated: |bounds, storage| project(generated::convert(source,&target,bounds,storage),&expected_type), };
             let observed = support::rt_side::with_owners(bounds, |bounds, storage| {
                 project(
                     generated::convert(source, &target, bounds, storage),
@@ -142,19 +156,19 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                     match conversion.value() {
                         ConvertedValue::Exact(value) => {
                             assert_eq!(
-                                value.numerator().to_string(),
+                                spelling_of(value.numerator()),
                                 expected["numerator"].as_str().unwrap(),
                                 "{id}"
                             );
                             assert_eq!(
-                                value.denominator().to_string(),
+                                spelling_of(value.denominator()),
                                 expected["denominator"].as_str().unwrap(),
                                 "{id}"
                             );
                         }
                         ConvertedValue::Decimal(result) => {
                             assert_eq!(
-                                result.value().representation().coefficient().to_string(),
+                                spelling_of(result.value().representation().coefficient()),
                                 expected["coefficient"].to_string(),
                                 "{id}"
                             );
@@ -165,17 +179,15 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                             );
                             assert_eq!(loss_json(result.loss()), expected["loss"], "{id}");
                         }
-                        ConvertedValue::Integer { value, loss } => {
-                            assert_eq!(
-                                value.value().to_string(),
-                                expected["integer"].to_string(),
-                                "{id}"
-                            );
-                            assert_eq!(loss_json(loss.as_ref()), expected["loss"], "{id}");
+                        ConvertedValue::Integer { value, placed } => {
+                            assert_eq!(spelling_of(value), expected["integer"].to_string(), "{id}");
+                            assert_eq!(loss_json(placed.loss()), expected["loss"], "{id}");
                         }
                     }
                 }
-                Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => {
+                Outcome::Stopped(filament_exact::Stop::Semantic(
+                    filament_exact::SemanticStop::Refused(reason),
+                )) => {
                     assert_eq!(expected["disposition"], "refused", "{id}");
                     assert_eq!(reason.code(), expected["code"].as_str(), "{id}");
                     assert_eq!(reason.cause(), expected["cause"].as_str(), "{id}");
@@ -191,18 +203,18 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                         expected["limit_kind"].as_str().unwrap(),
                         "{id}"
                     );
-                    assert_eq!(*bound, expected["limit"].as_u64().unwrap(), "{id}");
+                    assert_eq!(bound, expected["limit"].as_u64().unwrap(), "{id}");
                 }
                 other => panic!("{id}: unexpected outcome {other:?}"),
             }
-        });
+        }));
         if result.is_err() {
             failed.push(id);
         }
     }
     let incompatible = fixture.qi(1, "s");
     let incompatible = fixture.resolve(&incompatible);
-    agree2! { limits: support::rt_side::UNLIMITED, setup: {}, direct: |bounds, storage|convert_quantity(incompatible,target.unit(),&QuantityTarget::Carried(carrier.clone()),bounds,storage), generated: |bounds, storage|project(generated::convert(incompatible,&target,bounds,storage),&expected_type), };
+    agree2! { limits: support::rt_side::UNLIMITED, setup: {}, direct: |bounds, storage|convert_quantity(incompatible,target.unit(),&carried_target,bounds,storage), generated: |bounds, storage|project(generated::convert(incompatible,&target,bounds,storage),&expected_type), };
     let rejected = support::rt_side::with_owners(support::rt_side::UNLIMITED, |bounds, storage| {
         project(
             generated::convert(incompatible, &target, bounds, storage),

@@ -21,34 +21,25 @@ fn original_conv_dec_dec_vectors() {
         agree2! {
             limits: UNLIMITED,
             setup: {
-                let target = DecimalType::new(
-                    Integer::from(-1000_i64), Integer::from(1000_i64), 0, 2,
-                    RoundingMode::NearestEven,
-                ).unwrap();
                 let environment = environment_option();
-                let left = Value::Decimal(Decimal::new(Integer::from(l), 0));
-                let right = Value::Decimal(Decimal::new(Integer::from(r), 0));
+                let left = decimal_value(l);
+                let right = decimal_value(r);
             },
             direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(
-                    ValueType::Decimal(
-                        DecimalType::new(
-                            Integer::from(-100_i64), Integer::from(100_i64), 0, 0,
-                            RoundingMode::NearestEven,
-                        ).unwrap(),
-                    ),
-                    ValueType::Decimal(target.clone()),
+                    decimal_type(-100, 100, 0, 0),
+                    decimal_type(-1000, 1000, 0, 2),
                 ),
-                operand_typed(ValueType::Decimal(target.clone())),
+                operand_typed(decimal_type(-1000, 1000, 0, 2)),
                 &left,
                 &right,
                 bounds,
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_conv_dec_dec_equal( // E_CONV_DEC_DEC Equal
-                &generated::environment_e_conv_dec_dec_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_conv_dec_dec_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

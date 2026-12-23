@@ -23,7 +23,7 @@ use super::kani_obligations_v2_clause_controls::{
     append_inside_module, assert_two_phase_structure, host_source, remove_appended, run_installed,
     ScratchCrate, RESULT_CHECK,
 };
-use super::kani_obligations_v2_control::negotiate_twin;
+use super::kani_obligations_v2_control::{negotiate_package_with_link, negotiate_twin};
 use filament_contract_codegen::core::ir::clause::{option_payload, ClauseGraphView};
 use filament_contract_model::CheckedNodeId;
 
@@ -1540,7 +1540,18 @@ fn tc_068_a_nested_option_leaf_in_an_admitted_record_keeps_its_typed_refusal() {
     let twin = Twin::with_bounded_amount_implication_condition(PRESENT)
         .with_record_option_amount_of(&[("nested", "ix://test/bank/other_option".to_owned())])
         .with_additional_option_parameter();
-    let (reason, detail) = option_refusal(&twin);
+    // Every operation parameter has a Rust binding, so the second one is linked too.
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = rule_link(
+        &twin,
+        "deposit_by_amount_result",
+        "amount to \"amount\", other to \"other\"",
+    );
+    let Err(UnsupportedObligation::OptionNotLowered { reason, detail, .. }) =
+        negotiate_package_with_link(&package, &clause, link.as_link())
+    else {
+        panic!("expected an option refusal");
+    };
     assert_eq!(reason, OptionNotLoweredReason::NestedOption);
     assert_eq!(detail, "option");
 }

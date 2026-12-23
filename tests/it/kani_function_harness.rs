@@ -337,8 +337,11 @@ fn kani_probe() {
     assert!(prepared.ready().expect("ready").is_none());
     println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
     let mut live = eval::LiveContext::new(u64::from(u32::MAX));
+    let bounds = exact::Bounds::new(fsl_foundation::setting::default_value_limits(), exact::Cancel::new());
+    let origins = eval::origins::CheckedOriginMaps { units: &[], expression: None };
+    let mut exec = eval::Exec::new(&bounds, &origins, eval::StorageLimits::default());
     let transition = factory.begin()
-        .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut live)
+        .resume(Resume::Start(vec![Value::Integer(Integer::from(0_i64)), Value::Integer(Integer::from(0_i64))]), &mut live, &mut exec)
         .expect("the rebuilt body runs");
     let Transition::Done(evaluation) = transition else { panic!("one step") };
     assert!(matches!(evaluation.outcome, FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(true)))));

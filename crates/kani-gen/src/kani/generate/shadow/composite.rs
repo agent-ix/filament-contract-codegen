@@ -600,10 +600,10 @@ fn value_type_expression(model: &Model<'_>, ty: &Ty) -> String {
     match ty {
         Ty::Bool => "exact::ValueType::Boolean".to_owned(),
         Ty::Int(lower, upper) => format!(
-            "exact::ValueType::Int(exact::IntegerInterval::new(exact::Integer::from({lower}_i64), exact::Integer::from({upper}_i64)).map_err(|error| format!(\"{{error:?}}\"))?)"
+            "exact::ValueType::Int(exact::IntegerInterval::construct(exact::Integer::from({lower}_i64), exact::Integer::from({upper}_i64), &bounds, &storage).map_err(|error| format!(\"{{error:?}}\"))?)"
         ),
         Ty::Option(payload) => format!(
-            "exact::ValueType::option({})",
+            "exact::ValueType::option({}, &bounds, &storage).map_err(|error| format!(\"{{error:?}}\"))?",
             value_type_expression(model, payload)
         ),
         Ty::Decl(index) => format!(
@@ -621,7 +621,7 @@ fn lift_expression(model: &Model<'_>, ty: &Ty, name: &str) -> String {
             let payload_type = value_type_expression(model, payload);
             let inner = lift_expression(model, payload, &format!("{name}_value"));
             format!(
-                "if {name}_some {{ exact::OptionValue::present({payload_type}, {inner}).map_err(|error| format!(\"{{error:?}}\"))? }} else {{ exact::OptionValue::none({payload_type}) }}"
+                "match exact::OptionValue::construct({payload_type}, if {name}_some {{ Some({inner}) }} else {{ None }}, &bounds, &storage) {{ exact::Outcome::Completed(value) => value, exact::Outcome::Stopped(stop) => return Err(format!(\"{{stop:?}}\")) }}"
             )
         }
         Ty::Decl(index) => {
@@ -657,12 +657,12 @@ fn lift_expression(model: &Model<'_>, ty: &Ty, name: &str) -> String {
                     })
                     .collect();
                 format!(
-                    "subject::type_environment(environment).tuple({key}, vec![{}]).map_err(|error| format!(\"{{error:?}}\"))?",
+                    "subject::type_environment(environment).tuple({key}, vec![{}], &bounds, &storage).map_err(|error| format!(\"{{error:?}}\"))?",
                     positions.join(", ")
                 )
             } else {
                 format!(
-                    "subject::type_environment(environment).record({key}, vec![{}]).map_err(|error| format!(\"{{error:?}}\"))?",
+                    "subject::type_environment(environment).record({key}, vec![{}], &bounds, &storage).map_err(|error| format!(\"{{error:?}}\"))?",
                     fields.join(", ")
                 )
             }
@@ -770,6 +770,18 @@ fn render_abstraction(
         environment: &subject::Environment,
         {parameters},
     ) -> Result<(exact::Value, exact::Value), String> {{
+        let limits = exact::ValueLimits {{
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        }};
+        let bounds = exact::Bounds::new(limits, exact::Cancel::new());
+        let storage = exact::StorageBudget::new(exact::StorageClass::Workspace, u64::MAX);
         let left = {left_value};
         let right = {right_value};
         Ok((left, right))
@@ -798,19 +810,18 @@ fn main() {
             .map(|value| value.parse().expect(\"case value\"))
             .collect();
 @BINDINGS@
-        let (verdict, pairs) = @SHADOW_MODULE@::shadow(@ARGUMENTS@);
-        let shadow_result = format!(\"Completed(verdict={verdict},pairs={pairs})\");
+        let (verdict, _) = @SHADOW_MODULE@::shadow(@ARGUMENTS@);
+        let shadow_result = format!(\"Completed({verdict})\");
         let disagreement = match abstraction::lift(&environment, @ARGUMENTS@) {
             Ok((left, right)) => match subject::compare(&environment, &left, &right) {
-                subject::Outcome::Completed { verdict: v, pairs: p } => {
-                    if (v, p) == (verdict, pairs) {
+                subject::Outcome::Completed(v) => {
+                    if v == verdict {
                         None
                     } else {
-                        Some(format!(\"Completed(verdict={v},pairs={p})\"))
+                        Some(format!(\"Completed({v})\"))
                     }
                 }
-                subject::Outcome::Refused(message) => Some(format!(\"Refused({message})\")),
-                subject::Outcome::Incomplete(message) => Some(format!(\"Incomplete({message})\")),
+                subject::Outcome::Stopped(message) => Some(format!(\"Stopped({message})\")),
             },
             Err(message) => Some(format!(\"ConstructionRefused({message})\")),
         };
@@ -1192,7 +1203,7 @@ pub fn generate_composite_with(
         },
         AbstractionRecord {
             name: "unrolled_walk".to_owned(),
-            evidence: AbstractionEvidence::RefinementComparison("pair_count".to_owned()),
+            evidence: AbstractionEvidence::RefinementComparison("verdict".to_owned()),
         },
     ];
     let coverage: Vec<UnexercisedCoverage> = UNEXERCISED_COVERAGE
@@ -1277,7 +1288,7 @@ pub fn generate_composite_with(
         shadow: format!("{COMPOSITE_SHADOW_MODULE}::shadow"),
         domain,
         abstraction: format!("{ABSTRACTION_MODULE}::lift"),
-        observables: vec!["verdict".to_owned(), "pair_count".to_owned()],
+        observables: vec!["verdict".to_owned()],
         source,
         abstraction_source,
     };

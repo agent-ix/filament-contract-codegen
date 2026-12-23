@@ -2295,7 +2295,7 @@ impl SourceBuilder {
         {
             if composites.is_empty() {
                 self.append_function(format!(
-                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    Ok(Vec::new())\n}}\n"
+                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, _bounds: &exact::Bounds, _storage: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    Ok(Vec::new())\n}}\n"
                 ))?;
             } else {
                 self.inline_composite_subjects
@@ -2304,8 +2304,9 @@ impl SourceBuilder {
                     .iter()
                     .map(|(_, value)| format!("    declarations.push({value});\n"))
                     .collect::<String>();
+                let (bounds, storage) = owner_parameters(&declarations);
                 self.append_function(format!(
-                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::with_capacity({});\n{declarations}    Ok(declarations)\n}}\n",
+                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {bounds}: &exact::Bounds, {storage}: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::with_capacity({});\n{declarations}    Ok(declarations)\n}}\n",
                     composites.len()
                 ))?;
             }
@@ -2355,11 +2356,15 @@ impl SourceBuilder {
             ))?;
         }
 
+        let (ls_bounds, ls_storage) = owner_parameters(&left_source);
+        let (lt_bounds, lt_storage) = owner_parameters(&left_target);
+        let (rs_bounds, rs_storage) = owner_parameters(&right_source);
+        let (rt_bounds, rt_storage) = owner_parameters(&right_target);
         self.append_function(format!(
-            "\nfn left_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({left_source})\n}}\n\
-             fn left_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({left_target})\n}}\n\
-             fn right_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({right_source})\n}}\n\
-             fn right_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({right_target})\n}}\n"
+            "\nfn left_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {ls_bounds}: &exact::Bounds, {ls_storage}: &exact::StorageBudget) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({left_source})\n}}\n\
+             fn left_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {lt_bounds}: &exact::Bounds, {lt_storage}: &exact::StorageBudget) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({left_target})\n}}\n\
+             fn right_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {rs_bounds}: &exact::Bounds, {rs_storage}: &exact::StorageBudget) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({right_source})\n}}\n\
+             fn right_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {rt_bounds}: &exact::Bounds, {rt_storage}: &exact::StorageBudget) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({right_target})\n}}\n"
         ))?;
 
         let package = self
@@ -2385,9 +2390,10 @@ impl SourceBuilder {
     ) -> Result<(), OracleGenerationError> {
         let name = format!("composites_{symbol}_{index}");
         let module_declaration = format!("mod {name};\n");
+        let (bounds, storage) = owner_parameters(declarations);
         let module_source = crate::core::provenance::with_rust_header(
             format!(
-                "use super::*;\npub(super) fn declarations(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::new();\n{declarations}    Ok(declarations)\n}}\n"
+                "use super::*;\npub(super) fn declarations(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {bounds}: &exact::Bounds, {storage}: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::new();\n{declarations}    Ok(declarations)\n}}\n"
             ),
             std::iter::once(subject).chain(composite_subjects.iter().map(String::as_str)),
         );
@@ -2683,6 +2689,24 @@ fn render_value_type(
     rendered.push_str(&root);
     rendered.push_str("\n}");
     Ok(rendered)
+}
+
+/// The parameter names of an emitted descriptor function's two request owners: an owner the
+/// rendered `body` never names takes the unused-binding prefix, so the generated crate compiles
+/// under `-D warnings`.
+fn owner_parameters(body: &str) -> (&'static str, &'static str) {
+    let names = |name: &str| {
+        body.split(|character: char| !character.is_alphanumeric() && character != '_')
+            .any(|token| token == name)
+    };
+    (
+        if names("bounds") { "bounds" } else { "_bounds" },
+        if names("storage") {
+            "storage"
+        } else {
+            "_storage"
+        },
+    )
 }
 
 fn render_interval(interval: &IntegerInterval) -> String {

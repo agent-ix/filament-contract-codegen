@@ -2154,7 +2154,7 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
         LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
             Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })
         }
-        LaunchOutcome::MemoryObservationFailed { detail } => {
+        LaunchOutcome::MemoryObservationFailed { detail, .. } => {
             Err(KaniExecutionRefusal::MemoryEnforcementFailed { detail })
         }
         LaunchOutcome::Cancelled { source } => Ok(Concluded::Cancelled {
@@ -2203,11 +2203,13 @@ fn memory_stop_outcome(memory_stop: &Option<MemoryStop>) -> Option<LaunchOutcome
         Some(MemoryStop::ExceededTeardownUnconfirmed { detail, .. }) => {
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
+                terminating_signal: None,
             })
         }
         Some(MemoryStop::ObservationFailed { detail }) => {
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
+                terminating_signal: None,
             })
         }
         None => None,

@@ -1780,21 +1780,6 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
     }
     let support_module = "pub mod application_support;";
     assert_eq!(source.matches(support_module).count(), 1);
-    // The cases build against fsl-eval's route context.
-    let manifest = &mut artifacts
-        .iter_mut()
-        .find(|(path, _)| path == "Cargo.toml")
-        .expect("generated manifest")
-        .1;
-    assert_eq!(manifest.matches("[dependencies]\n").count(), 1);
-    *manifest = manifest.replacen(
-        "[dependencies]\n",
-        &format!(
-            "[dependencies]\nfsl-eval = {{ {} }}\n",
-            filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE
-        ),
-        1,
-    );
     let complete = "Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value))";
     assert!(
         source.contains(complete),

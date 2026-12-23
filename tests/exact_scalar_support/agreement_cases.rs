@@ -175,13 +175,13 @@ fn tc_024_tc192_division_and_modulus_oracles_agree() {
             };
             agree2! {
                 limits: UNLIMITED,
-                setup: { let (a, b) = (int(a), int(b)); let bounded = IntegerDomain::Bounded(IntegerInterval::new(int(-5), int(5)).unwrap()); },
+                setup: { let (a, b) = (int(a), int(b)); let bounded = bounded_domain(-5, 5); },
                 direct: |bounds, storage| divide(DivisionProfile::Truncating, DivisionMember::Quotient, &a, &b, &bounded, bounds, storage),
                 generated: |bounds, storage| done(divide_bounded(&a, &b, bounds, storage)),
             };
             agree2! {
                 limits: UNLIMITED,
-                setup: { let (a, b) = (int(a), int(b)); let bounded = IntegerDomain::Bounded(IntegerInterval::new(int(-5), int(5)).unwrap()); },
+                setup: { let (a, b) = (int(a), int(b)); let bounded = bounded_domain(-5, 5); },
                 direct: |bounds, storage| modulo(&a, &b, &bounded, bounds, storage),
                 generated: |bounds, storage| done(modulo_bounded(&a, &b, bounds, storage)),
             };
@@ -211,7 +211,7 @@ fn tc_024_tc192_division_and_modulus_oracles_agree() {
     for (a, b, limit_tuple) in [(-7, 3, DIV_10), (7, 0, DIV_10), (-9, 1, with(DIV_10, 7, 2))] {
         agree2! {
             limits: limits(limit_tuple),
-            setup: { let (a, b) = (int(a), int(b)); let bounded = IntegerDomain::Bounded(IntegerInterval::new(int(-5), int(5)).unwrap()); },
+            setup: { let (a, b) = (int(a), int(b)); let bounded = bounded_domain(-5, 5); },
             direct: |bounds, storage| modulo(&a, &b, &bounded, bounds, storage),
             generated: |bounds, storage| done(modulo_bounded(&a, &b, bounds, storage)),
         };
@@ -548,12 +548,16 @@ fn tc_024_tc187_quantity_oracles_agree() {
     let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 0]), (0, "m"), "-1");
     assert!(matches!(
         run.0,
-        Ok((Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero))), _))
+        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero)
+        )))
     ));
     let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 0]), (0, "m"), "-1");
     assert!(matches!(
         run.0,
-        Ok((Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero))), _))
+        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero)
+        )))
     ));
     assert_vectors_since("TC-187 U13/U21 powers", mark, 3);
 
@@ -645,11 +649,11 @@ fn assert_vectors_since(row: &str, mark: usize, expected: usize) {
 }
 
 type QuantityRun<T> = (Result<Outcome<T>, IllTyped>,);
-type QuantityArithmetic = Result<(Outcome<Quantity>, IdentifiedUnit), QuantityRefusal>;
+type QuantityArithmetic = Result<Outcome<(Quantity, IdentifiedUnit)>, QuantityRefusal>;
 type QuantityArithmeticRun = (QuantityArithmetic,);
 
 fn quantity_typed(
-    result: Result<(Outcome<Quantity>, IdentifiedUnit), OracleStop>,
+    result: Result<Outcome<(Quantity, IdentifiedUnit)>, OracleStop>,
 ) -> QuantityArithmetic {
     result.map_err(|stop| match stop {
         OracleStop::Quantity(cause) => cause,
@@ -659,17 +663,19 @@ fn quantity_typed(
 
 /// Project the outcome only for the original table's expected-disposition assertion.
 /// Direct/generated agreement above compares the complete paired unit too.
-fn arithmetic_outcome(run: &QuantityArithmeticRun) -> Result<Outcome<Quantity>, QuantityRefusal> {
-    run.0.clone().map(|(outcome, unit)| {
-        if let Outcome::Completed(value) = &outcome {
+fn arithmetic_outcome(run: &QuantityArithmeticRun) -> Result<Outcome<&Quantity>, QuantityRefusal> {
+    match &run.0 {
+        Ok(Outcome::Completed((value, unit))) => {
             assert_eq!(
                 value.unit(),
                 &unit.id(),
                 "result carries its paired owner unit"
             );
+            Ok(Outcome::Completed(value))
         }
-        outcome
-    })
+        Ok(Outcome::Stopped(stop)) => Ok(Outcome::Stopped(stop.clone())),
+        Err(cause) => Err(*cause),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -773,7 +779,7 @@ fn compound_terms(unit: &IdentifiedUnit) -> Vec<(rt::NodeKey, Integer)> {
     match unit.unit() {
         rt::QuantityUnit::Compound(unit) => unit
             .terms()
-            .map(|(key, exponent)| (key, exponent.clone()))
+            .map(|(key, exponent)| (key, rt::copy_int(exponent)))
             .collect(),
         other => panic!("expected a compound unit, got {other:?}"),
     }
@@ -790,7 +796,10 @@ fn expected_terms(f: &rt::Fixture, terms: &[(&str, i64)]) -> Vec<(rt::NodeKey, I
 
 fn completed(run: &QuantityArithmeticRun, row: &str) -> (Quantity, IdentifiedUnit) {
     match &run.0 {
-        Ok((Outcome::Completed(quantity), unit)) => (quantity.clone(), unit.clone()),
+        Ok(Outcome::Completed((quantity, unit))) => (
+            rt::unlimited(|b, s| quantity.checked_copy(b, s).unwrap()),
+            rt::copy_unit(unit),
+        ),
         other => panic!("{row}: expected a completed quantity, got {other:?}"),
     }
 }
@@ -841,16 +850,16 @@ fn tc_024_tc187_u02_dimension_normalization_agrees() {
     let f = rt::fixture();
     let (l, t) = (f.unit("m"), f.unit("s"));
     let (l, t) = (l.unit().dimension(), t.unit().dimension());
-    let normalized = l.multiply(t).divide(t);
+    let normalized = rt::unlimited(|b, s| l.multiply(t, b, s).unwrap().divide(t, b, s).unwrap());
     assert_eq!(&normalized, l);
     assert_eq!(
         normalized
             .exponents()
-            .map(|(k, e)| (k, e.clone()))
+            .map(|(k, e)| (k, rt::copy_int(e)))
             .collect::<Vec<_>>(),
         vec![(f.key("L"), Integer::from(1_i64))]
     );
-    let zeroth = l.power(&rt::int(0));
+    let zeroth = rt::unlimited(|b, s| l.power(&rt::int(0), b, s).unwrap());
     assert!(zeroth.is_dimensionless());
     assert_eq!(zeroth.exponents().count(), 0);
 
@@ -863,9 +872,9 @@ fn tc_024_tc187_u02_dimension_normalization_agrees() {
         direct: |bounds, storage| {
             let product = evaluate_quantity_unit(QuantityOperation::Multiply(f.resolve(&a), f.resolve(&b)), bounds, storage);
             let quotient = match &product {
-                Ok((Outcome::Completed(p), unit)) => {
+                Ok(Outcome::Completed((p, unit))) => {
                     let mut scope = UnitScope::new(&f.units);
-                    scope.form(unit.clone());
+                    rt::form(&mut scope, unit);
                     Some(evaluate_quantity_unit(QuantityOperation::Divide(scope.resolve(p).unwrap(), scope.resolve(&b).unwrap()), bounds, storage))
                 }
                 _ => None,
@@ -875,9 +884,9 @@ fn tc_024_tc187_u02_dimension_normalization_agrees() {
         generated: |bounds, storage| {
             let product = quantity_typed(quantity_multiply(f.resolve(&a), f.resolve(&b), bounds, storage));
             let quotient = match &product {
-                Ok((Outcome::Completed(p), unit)) => {
+                Ok(Outcome::Completed((p, unit))) => {
                     let mut scope = UnitScope::new(&f.units);
-                    scope.form(unit.clone());
+                    rt::form(&mut scope, unit);
                     Some(quantity_typed(quantity_divide(scope.resolve(p).unwrap(), scope.resolve(&b).unwrap(), bounds, storage)))
                 }
                 _ => None,
@@ -893,9 +902,9 @@ fn tc_024_tc187_u02_dimension_normalization_agrees() {
             storage,
         );
         let quotient = match &product {
-            Ok((Outcome::Completed(p), unit)) => {
+            Ok(Outcome::Completed((p, unit))) => {
                 let mut scope = rt::UnitScope::new(&f.units);
-                scope.form(unit.clone());
+                rt::form(&mut scope, unit);
                 Some(rt::evaluate_quantity_unit(
                     rt::QuantityOperation::Divide(
                         scope.resolve(p).unwrap(),
@@ -909,8 +918,8 @@ fn tc_024_tc187_u02_dimension_normalization_agrees() {
         };
         (product, quotient)
     });
-    assert!(matches!(product, Ok((Outcome::Completed(_), _))));
-    let Some(Ok((Outcome::Completed(quantity), unit))) = quotient else {
+    assert!(matches!(product, Ok(Outcome::Completed(_))));
+    let Some(Ok(Outcome::Completed((quantity, unit)))) = quotient else {
         panic!("(1 m * 1 s) / 1 s must complete");
     };
     assert_eq!(quantity.unit(), &unit.id());
@@ -963,7 +972,7 @@ fn tc_024_tc187_u09_a_foreign_dimension_key_is_ill_typed() {
     assert_eq!(IllTyped::CODE, "ill_typed");
     // The control: the same shape under the one `L` key is accepted.
     let control = agree_arithmetic(rt::UNLIMITED, Arithmetic::Add, (1, "m"), (1, "m"));
-    assert!(matches!(control.0, Ok((Outcome::Completed(_), _))));
+    assert!(matches!(control.0, Ok(Outcome::Completed(_))));
     assert_vectors_since("TC-187 U09 foreign dimension key", mark, 2);
 }
 
@@ -1025,7 +1034,9 @@ fn tc_024_tc187_u27_division_by_zero_precedes_every_edge() {
     );
     assert!(matches!(
         undefined.0,
-        Ok((Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero))), _))
+        Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero)
+        )))
     ));
     assert_vectors_since("TC-187 U27 division by zero", mark, 1);
 }
@@ -1044,12 +1055,7 @@ fn admission_refusal(
 }
 
 fn node(n: u8) -> rt::NodeKey {
-    rt::NodeKey::new(
-        "agreement-control",
-        vec![rt::PathSegment::Text(n.to_string())],
-        0,
-    )
-    .unwrap()
+    rt::node_key("agreement-control", &n.to_string())
 }
 
 fn declaration(
@@ -1109,7 +1115,7 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
     };
     let one = || rt::ratio(1, 1);
 
-    let cause = admission_refusal(rt::UnitGraph::from_checked_nodes(
+    let cause = admission_refusal(rt::graph_from_nodes(
         &dimensions(),
         &std::collections::BTreeMap::from([
             (
@@ -1124,7 +1130,7 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
     ));
     assert_eq!(cause, rt::SemanticGraphCause::MissingRoot);
 
-    let cause = admission_refusal(rt::UnitGraph::from_checked_nodes(
+    let cause = admission_refusal(rt::graph_from_nodes(
         &dimensions(),
         &std::collections::BTreeMap::from([
             (root.clone(), declaration(length.clone(), None, one())),
@@ -1136,7 +1142,7 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
     ));
     assert_eq!(cause, rt::SemanticGraphCause::UnknownTarget);
 
-    let cause = admission_refusal(rt::UnitGraph::from_checked_nodes(
+    let cause = admission_refusal(rt::graph_from_nodes(
         &dimensions(),
         &std::collections::BTreeMap::from([
             (root.clone(), declaration(time.clone(), None, one())),
@@ -1149,7 +1155,7 @@ fn tc_024_tc187_u06_u11_unit_graph_admission_refuses_each_malformed_graph() {
     ));
     assert_eq!(cause, rt::SemanticGraphCause::CrossDimensionTarget);
 
-    let cause = admission_refusal(rt::UnitGraph::from_checked_nodes(
+    let cause = admission_refusal(rt::graph_from_nodes(
         &dimensions(),
         &std::collections::BTreeMap::from([
             (root.clone(), declaration(length.clone(), None, one())),
@@ -1308,7 +1314,7 @@ fn tc_024_no_vector_here_has_an_authority_leg_and_all_agree_with_direct_runtime(
     for a in -20_i128..=20 {
         agree2! {
             limits: UNLIMITED,
-            setup: { let a = int(a); let domain = IntegerDomain::Bounded(IntegerInterval::new(int(-8), int(7)).unwrap()); },
+            setup: { let a = int(a); let domain = bounded_domain(-8, 7); },
             direct: |bounds, storage| evaluate_integer_arithmetic(IntegerArithmetic::Negate(&a), as_bound(&domain), bounds, storage),
             generated: |bounds, storage| done(integer_negate(&a, bounds, storage)),
         };
@@ -1322,7 +1328,7 @@ fn tc_024_no_vector_here_has_an_authority_leg_and_all_agree_with_direct_runtime(
                     evaluate_integer_arithmetic(IntegerArithmetic::Subtract(&a, &b), as_bound(&wide()), bounds, storage),
                     evaluate_integer_arithmetic(IntegerArithmetic::Multiply(&a, &b), as_bound(&wide()), bounds, storage),
                     {
-                        let (da, db) = (Rational::from_integer(a.clone()), Rational::from_integer(b.clone()));
+                        let (da, db) = (whole(&a), whole(&b));
                         evaluate_rational_arithmetic(RationalArithmetic::Divide(&da, &db), Some(&wide_rational()), bounds, storage)
                     },
                 ),
@@ -1366,7 +1372,7 @@ fn tc_024_no_vector_here_has_an_authority_leg_and_all_agree_with_direct_runtime(
                 limits: UNLIMITED,
                 setup: {
                     let (a, b) = (ratio(*ln, *ld), ratio(*rn, *rd));
-                    let domain = RationalDomain::new(IntegerInterval::new(int(-10), int(10)).unwrap(), IntegerInterval::new(int(1), int(4)).unwrap()).unwrap();
+                    let domain = rational_domain((-10, 10), (1, 4));
                 },
                 direct: |bounds, storage| (
                     evaluate_rational_arithmetic(RationalArithmetic::Add(&a, &b), Some(&wide_rational()), bounds, storage),
@@ -1410,7 +1416,7 @@ fn direct_conversion(
             let rt::ConvertedValue::Exact(value) = converted.value() else {
                 panic!("exact target")
             };
-            Outcome::Completed(Quantity::new(value.clone(), unit.id()))
+            Outcome::Completed(Quantity::new(rt::copy_rational(value), unit.id()))
         }
         Outcome::Stopped(reason) => Outcome::Stopped(reason),
     })
@@ -1420,13 +1426,20 @@ fn conversion_fixture() -> rt::Fixture {
     static FIXTURE: std::sync::OnceLock<rt::Fixture> = std::sync::OnceLock::new();
     FIXTURE
         .get_or_init(|| rt::named_fixture(&support::GraphSpec::conversions()))
-        .clone()
+        .copied()
 }
 
 fn compound_source(f: &mut rt::Fixture, magnitude: i64, terms: &[(&str, i64)]) -> Quantity {
     use filament_semantic_value::quantity::{result_unit, UnitOperation};
+    fn combine(
+        operation: UnitOperation,
+        left: &rt::QuantityUnit,
+        right: &rt::QuantityUnit,
+    ) -> rt::QuantityUnit {
+        rt::unlimited(|b, s| result_unit(operation, left, right, b, s).unwrap().unwrap())
+    }
     let root = f.unit("m");
-    let mut unit = result_unit(UnitOperation::Divide, root.unit(), root.unit()).unwrap();
+    let mut unit = combine(UnitOperation::Divide, root.unit(), root.unit());
     for (name, exponent) in terms {
         let operand = f.unit(name);
         let operation = if *exponent < 0 {
@@ -1435,12 +1448,10 @@ fn compound_source(f: &mut rt::Fixture, magnitude: i64, terms: &[(&str, i64)]) -
             UnitOperation::Multiply
         };
         for _ in 0..exponent.unsigned_abs() {
-            unit = result_unit(operation, &unit, operand.unit()).unwrap();
+            unit = combine(operation, &unit, operand.unit());
         }
     }
-    let id = f
-        .units
-        .insert(unit)
+    let id = rt::unlimited(|b, s| f.units.insert(unit, b, s).unwrap())
         .expect("record owner-identified compound unit");
     Quantity::new(rt::ratio(magnitude, 1), id)
 }
@@ -1620,7 +1631,7 @@ fn exact_quantity_conversion_vectors_agree() {
             let addition = match &conversion {
                 Ok(Outcome::Completed(converted)) => {
                     let mut scope = rt::UnitScope::new(&f.units);
-                    scope.form(unit.clone());
+                    rt::form(&mut scope, &unit);
                     Some(rt::evaluate_quantity_unit(rt::QuantityOperation::Add(scope.resolve(converted).unwrap(), scope.resolve(&one).unwrap()), bounds, storage))
                 }
                 _ => None,
@@ -1632,7 +1643,7 @@ fn exact_quantity_conversion_vectors_agree() {
             let addition = match &conversion {
                 Ok(Outcome::Completed(converted)) => {
                     let mut scope = rt::UnitScope::new(&f.units);
-                    scope.form(unit.clone());
+                    rt::form(&mut scope, &unit);
                     Some(quantity_typed(quantity_add(scope.resolve(converted).unwrap(), scope.resolve(&one).unwrap(), bounds, storage)))
                 }
                 _ => None,
@@ -1646,17 +1657,18 @@ fn exact_quantity_conversion_vectors_agree() {
             .completed()
             .unwrap();
         let mut scope = rt::UnitScope::new(&f.units);
-        scope.form(unit.clone());
-        let (sum, result_unit) = quantity_add(
+        rt::form(&mut scope, &unit);
+        quantity_add(
             scope.resolve(&converted).unwrap(),
             scope.resolve(&one).unwrap(),
             bounds,
             storage,
         )
-        .unwrap();
-        (sum, result_unit)
+        .unwrap()
+        .completed()
+        .unwrap()
     });
-    assert_eq!(sum, Outcome::Completed(f.q(rt::ratio(7, 2), "m")));
+    assert_eq!(sum, f.q(rt::ratio(7, 2), "m"));
     assert_eq!(result_unit, unit);
     assert_ne!(
         f.unit("m_alias"),
@@ -1734,10 +1746,10 @@ fn quantity_paired_unit_metadata_survives_stops_and_feeds_following_operations()
     .unwrap();
     assert_eq!(
         stopped, reference,
-        "bounded results retain their paired unit"
+        "the bounded stop is the owner's own stop"
     );
     assert!(matches!(
-        stopped.0,
+        stopped,
         Outcome::Stopped(rt::Stop::ValueLimit { .. })
     ));
 
@@ -1750,36 +1762,39 @@ fn quantity_paired_unit_metadata_survives_stops_and_feeds_following_operations()
         &bounds,
         &storage,
     ))
-    .unwrap();
-    let product = product.completed().expect("genuine product completes");
+    .unwrap()
+    .completed()
+    .expect("genuine product completes");
     assert_eq!(product.unit(), &product_unit.id());
     assert!(
         scope.resolve(&product).is_none(),
         "the compound result needs its returned metadata"
     );
-    scope.form(product_unit);
+    rt::form(&mut scope, &product_unit);
     let (quotient, quotient_unit) = quantity_typed(quantity_divide(
         scope.resolve(&product).unwrap(),
         scope.resolve(&b).unwrap(),
         &bounds,
         &storage,
     ))
+    .unwrap()
+    .completed()
     .unwrap();
-    let quotient = quotient.completed().unwrap();
     assert_eq!(*quotient.magnitude(), rt::ratio(2, 1));
     assert_eq!(quotient.unit(), &quotient_unit.id());
-    scope.form(quotient_unit);
+    rt::form(&mut scope, &quotient_unit);
     let (square, square_unit) = quantity_typed(quantity_power(
         scope.resolve(&quotient).unwrap(),
         &rt::int(2),
         &bounds,
         &storage,
     ))
+    .unwrap()
+    .completed()
     .unwrap();
-    let square = square.completed().unwrap();
     assert_eq!(*square.magnitude(), rt::ratio(4, 1));
     assert_eq!(square.unit(), &square_unit.id());
-    scope.form(square_unit);
+    rt::form(&mut scope, &square_unit);
     assert!(scope.resolve(&square).is_some());
 
     let cause = quantity_typed(quantity_add(

@@ -2453,7 +2453,7 @@ fn native_v2_chained_probe_uses_selected_intermediate_interval() {
         "the native clause was emitted"
     );
     assert!(
-        source.contains("* 2_i128"),
+        source.contains("+ 1_i128) as i128) * (2_i128 as i128)"),
         "the chained Multiply is emitted:\n{source}"
     );
     assert!(
@@ -3510,30 +3510,22 @@ fn fixture(shape: &Shape) -> Fixture {
     fixture_with_resolver(shape).0
 }
 
-/// Source-backed fixtures for IR-295's exact planned state-frame refusal selectors.
-pub(crate) fn ir295_selector_fixture(negated: bool, grants_every_field: bool) -> Fixture {
-    let modifies: &'static [&'static str] = if grants_every_field {
-        &["audit", "balance"]
-    } else {
-        &model::GRANTED
-    };
-    let shape = Shape {
-        variant: if negated {
-            10
-        } else if grants_every_field {
-            1902
-        } else {
-            0
-        },
-        modifies,
-        condition: if negated {
-            Condition::Negated
-        } else {
-            Condition::PostGePre
-        },
+/// A condition outside the encoding, for IR-295's planned contract-role refusal selector.
+pub(crate) fn ir295_negated_fixture() -> Fixture {
+    fixture(&Shape {
+        variant: 10,
+        condition: Condition::Negated,
         ..Shape::HEALTHY
-    };
-    fixture(&shape)
+    })
+}
+
+/// A frame granting every model field, for IR-295's planned frame-role refusal selector. The
+/// model accessor admits only an FSL-emitted declaration, so this one is emitted.
+pub(crate) fn ir295_grants_all_fixture() -> Fixture {
+    emitted_fixture(
+        &Twin::build(&["audit", "balance"], &[CLAUSES[0]], 0),
+        "BalanceNeverDrops",
+    )
 }
 
 pub(crate) fn ir295_healthy_fixture() -> Fixture {
@@ -4439,7 +4431,7 @@ fn tc_025_two_clauses_of_one_operation_never_share_a_frame_record_path() {
 #[trace("FR-015-AC-29", "TC-025")]
 #[test]
 fn tc_025_malformed_requests_and_non_clause_nodes_are_refused() {
-    let fixture = fixture(&Shape::HEALTHY);
+    let fixture = ir295_healthy_fixture();
     let refused = |request: StateFrameRequest<'_>| {
         generate_state_frame_obligations(
             crate::generation_context::generation_context!(),
@@ -4561,7 +4553,7 @@ fn tc_025_an_unselected_model_body_never_supplies_a_range() {
         )
         .expect_err("the model accessor refuses the body"),
         StateFrameRefusal::BoundNotResolved {
-            field: "balance".to_owned(),
+            field: "<bound-state>".to_owned(),
             cause: BoundNotResolvedCause::ModelFieldsUnavailable {
                 object: fixture.object,
                 error: filament_contract_model::CheckedModelFieldsError::NotModelObjectType,
@@ -4917,9 +4909,10 @@ fn tc_025_every_state_frame_item_has_a_record_whatever_an_earlier_item_refused()
     assert!(outcome.records().iter().all(|record| !is_supported(record)));
 
     // A later invalid item is a record too, and the request is rejected with every record.
+    let absent = package::id(&key(9999));
     let bad_path = Spec {
         package: &package,
-        clause: &also,
+        clause: &absent,
         role: Contract,
         link: crate::kani_obligations_state_frame::capture_recipe::synthetic_frame_link(
             &package, &also, "deposit",
@@ -5207,9 +5200,6 @@ fn tc_025_a_state_frame_item_the_arm_does_not_render_carries_the_engines_refusal
                 )
             },
         ),
-        ("frame grants every field", GRANTS_ALL, Frame, |refusal| {
-            matches!(refusal, StateFrameRefusal::NothingForbidden { .. })
-        }),
         // Grounds of the clause itself refuse both roles.
         ("a precondition, contract", PRE, Contract, |refusal| {
             matches!(refusal, StateFrameRefusal::NotAPostcondition { .. })
@@ -5262,6 +5252,28 @@ fn tc_025_a_state_frame_item_the_arm_does_not_render_carries_the_engines_refusal
         }
     }
     assert!(checked_creates, "the frame-creates row was checked");
+    // The model accessor admits only an FSL-emitted declaration, so the row whose ground is
+    // the model's field set runs over an emitted package.
+    let all = emitted_fixture(
+        &Twin::build(&["audit", "balance"], &[CLAUSES[0]], 0),
+        "BalanceNeverDrops",
+    );
+    let (records, harnesses) = emitted_state_frame(negotiate(&[selected_spec(
+        &all.package,
+        &all.clause,
+        Frame,
+        &STATE_FIELDS,
+    )
+    .item()]));
+    assert!(harnesses.is_empty(), "no refused item has a harness");
+    assert!(
+        matches!(
+            refusal_of(&records[0]),
+            StateFrameRefusal::NothingForbidden { .. }
+        ),
+        "frame grants every field: got {:?}",
+        records[0].disposition
+    );
 }
 
 /// An invalid item is a record of its own with its own code, the request is `Rejected` with every
@@ -8590,6 +8602,11 @@ fn v2_unsupported_clause_operator_names_exact_identity_without_suppressing_sibli
         ids(&modulo).resolved(&resolver).clause,
         ids(&text_equality).resolved(&resolver).clause,
     ];
+    let operator_nodes = [
+        resolver.resolve(&code_id(division.code(205))),
+        resolver.resolve(&code_id(modulo.code(205))),
+        resolver.resolve(&code_id(text_equality.code(210))),
+    ];
     let (supported_package, supported_clause) =
         Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");
     let outcome = negotiate(&[
@@ -8625,25 +8642,32 @@ fn v2_unsupported_clause_operator_names_exact_identity_without_suppressing_sibli
     let [division_record, modulo_record, text_record, admitted] = outcome.records() else {
         panic!("every selected clause has a record");
     };
-    for (record, node_id, operation_identity) in [
+    for (record, node_id, operator_node, operation_identity) in [
         (
             division_record,
             &refused_clauses[0],
+            &operator_nodes[0],
             "filament.op.integer.div",
         ),
         (
             modulo_record,
             &refused_clauses[1],
+            &operator_nodes[1],
             "filament.op.integer.mod",
         ),
-        (text_record, &refused_clauses[2], "filament.op.text.eq"),
+        (
+            text_record,
+            &refused_clauses[2],
+            &operator_nodes[2],
+            "filament.op.text.eq",
+        ),
     ] {
         assert_eq!(
             record.disposition,
             ObligationDisposition::Unsupported {
                 reason: UnsupportedObligation::V2ClauseOperatorNotSupported {
                     node_id: node_id.clone(),
-                    operator_node_id: None,
+                    operator_node_id: Some(operator_node.clone()),
                     operation_identity: operation_identity.to_owned(),
                 }
             }

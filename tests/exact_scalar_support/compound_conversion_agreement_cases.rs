@@ -9,12 +9,13 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
-use filament_exact::{Bounds, IllTyped, Integer, Outcome, Quantity, Rational, StorageBudget};
+use filament_exact::{Bounds, IllTyped, Integer, Outcome, Quantity, StorageBudget};
 use filament_semantic_value::quantity::{IdentifiedUnit, UnitQuantity};
 use generated::{
     compound_chain, compound_source, compound_target, quantity_product, quantity_square, OracleStop,
 };
 use ix_trace_rs::trace;
+use support::rt_side::{form, unlimited, IDENTITY_LIMITS};
 
 fn typed(result: Result<Outcome<Quantity>, OracleStop>) -> Result<Outcome<Quantity>, IllTyped> {
     result.map_err(|stop| match stop {
@@ -43,18 +44,28 @@ fn direct(
             let ConvertedValue::Exact(value) = converted.value() else {
                 panic!("exact conversion returned a rounded value")
             };
-            Outcome::Completed(Quantity::new(value.clone(), target.id()))
+            Outcome::Completed(Quantity::new(
+                support::rt_side::copy_rational(value),
+                target.id(),
+            ))
         }
         Outcome::Stopped(reason) => Outcome::Stopped(reason),
     })
 }
 
 fn compound_unit(fixture: &support::rt_side::Fixture, terms: &[(&str, i64)]) -> IdentifiedUnit {
-    use filament_semantic_value::quantity::{result_unit, UnitOperation};
+    use filament_semantic_value::quantity::{result_unit, QuantityUnit, UnitOperation};
+
+    fn combine(
+        operation: UnitOperation,
+        left: &QuantityUnit,
+        right: &QuantityUnit,
+    ) -> QuantityUnit {
+        unlimited(|b, s| result_unit(operation, left, right, b, s).unwrap()).expect("compound term")
+    }
 
     let metre = fixture.unit("m");
-    let mut unit =
-        result_unit(UnitOperation::Divide, metre.unit(), metre.unit()).expect("dimensionless base");
+    let mut unit = combine(UnitOperation::Divide, metre.unit(), metre.unit());
     for (name, exponent) in terms {
         let operand = fixture.unit(name);
         let operation = if *exponent < 0 {
@@ -63,10 +74,11 @@ fn compound_unit(fixture: &support::rt_side::Fixture, terms: &[(&str, i64)]) -> 
             UnitOperation::Multiply
         };
         for _ in 0..exponent.unsigned_abs() {
-            unit = result_unit(operation, &unit, operand.unit()).expect("compound term");
+            unit = combine(operation, &unit, operand.unit());
         }
     }
-    IdentifiedUnit::new(unit).expect("compound identity")
+    unlimited(|b, s| IdentifiedUnit::new(unit, IDENTITY_LIMITS, b, s).unwrap())
+        .expect("compound identity")
 }
 
 fn record_compound_source(
@@ -76,17 +88,15 @@ fn record_compound_source(
 ) -> (Quantity, IdentifiedUnit) {
     let identified = compound_unit(fixture, terms);
     assert_eq!(
-        fixture
-            .units
-            .insert(identified.unit().clone())
-            .expect("retain compound"),
+        unlimited(|b, s| {
+            let unit = identified.unit().checked_copy(b, s).unwrap();
+            fixture.units.insert(unit, b, s).unwrap()
+        })
+        .expect("retain compound"),
         identified.id()
     );
     (
-        Quantity::new(
-            Rational::from_integer(Integer::from(magnitude)),
-            identified.id(),
-        ),
+        Quantity::new(support::rt_side::ratio(magnitude, 1), identified.id()),
         identified,
     )
 }
@@ -96,13 +106,13 @@ fn record_compound_source(
 fn compound_source_u22_agrees_under_value_bounds_and_storage() {
     let mut fixture = support::rt_side::named_fixture(&support::GraphSpec::conversions());
     for (target_name, bounds, expected) in [
-        ("m2", support::rt_side::unit_tuple([3, 1, 3, 1]), Some(4)),
+        ("m2", support::rt_side::unit_tuple([3, 0, 0, 1, 1]), Some(4)),
         (
             "cm2",
-            support::rt_side::unit_tuple([17, 1, 6, 1]),
+            support::rt_side::unit_tuple([17, 0, 1, 1, 1]),
             Some(40000),
         ),
-        ("cm2", support::rt_side::unit_tuple([16, 1, 6, 1]), None),
+        ("cm2", support::rt_side::unit_tuple([16, 0, 1, 1, 1]), None),
     ] {
         let (source, _) = record_compound_source(&mut fixture, 4, &[("m", 2)]);
         let target = fixture.unit(target_name);
@@ -144,7 +154,7 @@ fn compound_target_u25_first_step_agrees_under_value_bounds_and_storage() {
     let target = compound_unit(&fixture, &[("kg", 1), ("m", 2), ("s", -2)]);
     let source = fixture.qi(1, "N_m");
     let source = fixture.resolve(&source);
-    let bounds = support::rt_side::unit_tuple([1, 0, 3, 1]);
+    let bounds = support::rt_side::unit_tuple([1, 0, 0, 1, 1]);
     agree2! {
         limits: bounds,
         setup: {},
@@ -170,7 +180,7 @@ fn compound_target_u25_first_step_agrees_under_value_bounds_and_storage() {
         scope.resolve(&first).is_none(),
         "compound metadata is not in the source table"
     );
-    scope.form(target);
+    form(&mut scope, &target);
     let joule = fixture.unit("J");
     let input = scope
         .resolve(&first)
@@ -219,7 +229,7 @@ fn inline_integer_exponent_u12_square_agrees_under_value_bounds_and_storage() {
     };
     let actual = support::rt_side::with_owners(bounds, generated);
     let (value, unit) = match actual {
-        Ok((Outcome::Completed(value), unit)) => (value, unit),
+        Ok(Outcome::Completed((value, unit))) => (value, unit),
         other => panic!("U12 square did not complete: {other:?}"),
     };
     assert_eq!(value, expected);
@@ -252,7 +262,7 @@ fn generated_compound_product_chains_into_another_multiply() {
         typed_quantity(quantity_product(left, right, bounds, storage))
     });
     let (product, product_unit) = match first {
-        Ok((Outcome::Completed(product), unit)) => (product, unit),
+        Ok(Outcome::Completed((product, unit))) => (product, unit),
         other => panic!("first generated product did not complete: {other:?}"),
     };
     assert_eq!(*product.magnitude(), support::rt_side::ratio(6, 1));
@@ -261,7 +271,7 @@ fn generated_compound_product_chains_into_another_multiply() {
         scope.resolve(&product).is_none(),
         "compound result needs its paired unit"
     );
-    scope.form(product_unit);
+    form(&mut scope, &product_unit);
     let product = scope.resolve(&product).expect("retained compound result");
     let following = scope.resolve(&following).expect("retained source unit");
     agree2! {
@@ -274,7 +284,7 @@ fn generated_compound_product_chains_into_another_multiply() {
         typed_quantity(compound_chain(product, following, bounds, storage))
     });
     let (value, unit) = match second {
-        Ok((Outcome::Completed(value), unit)) => (value, unit),
+        Ok(Outcome::Completed((value, unit))) => (value, unit),
         other => panic!("chained generated product did not complete: {other:?}"),
     };
     assert_eq!(*value.magnitude(), support::rt_side::ratio(12, 1));

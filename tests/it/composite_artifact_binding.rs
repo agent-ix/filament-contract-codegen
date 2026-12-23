@@ -175,7 +175,7 @@ fn main() {{
  let bounds=exact::Bounds::new(limits, exact::Cancel::new());
  let storage=exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 28);
  let environment=generated::{}(Some(compiled.context()), &bounds, &storage).expect("original generated environment");
- let ty=CollectionType::new(CollectionKind::Sequence,ValueType::Int(IntegerInterval::new(Integer::from(0_i64),Integer::from(9_i64)).unwrap()),Some(CardinalityBound::new(0,3).unwrap()));
+ let ty=CollectionType::new(CollectionKind::Sequence,ValueType::Int(IntegerInterval::construct(Integer::from(0_i64),Integer::from(9_i64),&bounds,&storage).unwrap()),Some(CardinalityBound::new(0,3).unwrap()));
  let value=exact::form_collection(&ty,vec![Value::Integer(Integer::from(1_i64)),Value::Integer(Integer::from(2_i64))],&bounds,&storage).completed().unwrap();
  let outcome=generated::{}(&environment,&value,&value,&bounds,&storage);
  match outcome {{ Outcome::Completed(value)=>println!("native:{{value}}"), other=>panic!("native stopped: {{other:?}}") }}

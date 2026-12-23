@@ -50,8 +50,12 @@ const SUBJECT_ADAPTER: &str = r#"
 
         pub fn environment() -> Environment {
             Environment {
-                prepared: environment_subject(Some(crate::support::context()))
-                    .expect("the original admitted context prepares the environment"),
+                prepared: environment_subject(
+                    Some(crate::support::context()),
+                    &exact::Bounds::new(crate::support::rt_side::UNLIMITED, exact::Cancel::new()),
+                    &exact::StorageBudget::new(exact::StorageClass::Workspace, u64::MAX),
+                )
+                .expect("the original admitted context prepares the environment"),
             }
         }
 
@@ -67,8 +71,18 @@ const SUBJECT_ADAPTER: &str = r#"
                 .prepared
                 .environment
                 .composites()
-                .find(|declaration| declaration.key().to_string() == key)
-                .map(|declaration| declaration.key().clone())
+                .map(|declaration| declaration.key())
+                .find(|declared| {
+                    let bounds = exact::Bounds::new(
+                        crate::support::rt_side::UNLIMITED,
+                        exact::Cancel::new(),
+                    );
+                    let storage =
+                        exact::StorageBudget::new(exact::StorageClass::Workspace, u64::MAX);
+                    declared
+                        .to_identity_text(&bounds, &storage)
+                        .is_ok_and(|text| text.as_str() == key)
+                })
                 .ok_or_else(|| format!("the environment declares no {key}"))
         }
 

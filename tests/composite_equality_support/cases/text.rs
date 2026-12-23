@@ -37,7 +37,7 @@ fn original_shape_vectors_text_7() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_text_equal( // E_TEXT Equal
-                &generated::environment_e_text_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_text_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

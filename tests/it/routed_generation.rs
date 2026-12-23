@@ -3488,36 +3488,38 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         Err(filament_contract_codegen::RoutedGenerationReadError::DepthExceeded)
     );
 
-    let mut over_item_limit: serde_json::Value =
-        serde_json::from_str(&record).expect("the persisted record is JSON");
-    let first_item = over_item_limit["items"][0].clone();
-    over_item_limit["items"] = serde_json::Value::Array(vec![
-        first_item;
-        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
-            + 1
-    ]);
+    // The reader compares bytes with the owner's record, so a changed record is only a
+    // mismatch. The item and artifact limits belong to the owner serialization.
+    let mut over_item_limit = regenerate();
+    let request_index = over_item_limit.items[0].request_index;
+    let backend = over_item_limit.items[0].backend.clone();
+    let admitted = over_item_limit.items[0].admitted.clone();
+    over_item_limit.items = (0..=filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS)
+        .map(|_| filament_contract_codegen::RoutedItemOutput {
+            request_index,
+            backend: backend.clone(),
+            admitted: admitted.clone(),
+            output: KindOutput::Process,
+        })
+        .collect();
     assert_eq!(
-        RoutedGeneration::from_persisted_json(
-            &over_item_limit.to_string(),
-            Some(regenerate()),
-            &input.package
-        ),
+        over_item_limit.to_persisted_json(),
         Err(filament_contract_codegen::RoutedGenerationReadError::TooManyItems)
     );
-    let mut over_output_limit: serde_json::Value =
-        serde_json::from_str(&record).expect("the persisted record is JSON");
-    let artifact = over_output_limit["oracleArtifacts"][0].clone();
-    over_output_limit["oracleArtifacts"] = serde_json::Value::Array(vec![
+    let mut over_output_limit = regenerate();
+    let artifact = over_output_limit
+        .oracle_artifacts
+        .as_ref()
+        .and_then(|artifacts| artifacts.first())
+        .expect("a Kani group generated oracle artifacts")
+        .clone();
+    over_output_limit.oracle_artifacts = Some(vec![
         artifact;
         filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
             + 1
     ]);
     assert_eq!(
-        RoutedGeneration::from_persisted_json(
-            &over_output_limit.to_string(),
-            Some(regenerate()),
-            &input.package
-        ),
+        over_output_limit.to_persisted_json(),
         Err(filament_contract_codegen::RoutedGenerationReadError::OutputTooLarge)
     );
 

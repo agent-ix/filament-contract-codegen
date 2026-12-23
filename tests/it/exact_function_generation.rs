@@ -2898,7 +2898,9 @@ fn tc_031_ac14_manifest_and_source_shape() {
             .strip_prefix("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
     );
     assert!(lib.contains("exact::evaluate_integer_arithmetic("));
-    assert!(lib.contains("checked.evaluate(environment, left, right, meter)"));
+    assert!(
+        lib.contains("checked.evaluate(environment, left, right, exec.bounds(), exec.builder())")
+    );
     assert!(lib.contains("apply_checked_function("));
     assert!(!lib.contains("Outcome::Completed(Value::Integer(Integer::from("));
 }

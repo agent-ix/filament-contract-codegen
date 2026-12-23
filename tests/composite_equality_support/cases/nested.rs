@@ -40,7 +40,7 @@ fn original_shape_vectors_nested_5() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_pair_of_points_equal( // E_PAIR_OF_POINTS Equal
-                &generated::environment_e_pair_of_points_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_pair_of_points_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

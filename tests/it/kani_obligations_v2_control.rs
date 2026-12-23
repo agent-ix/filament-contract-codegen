@@ -88,7 +88,7 @@ pub(crate) fn negotiate_package(
         .map(|harness| harness.expect("a single item emits its harness"))
 }
 
-fn negotiate_package_with_link(
+pub(crate) fn negotiate_package_with_link(
     package: &CheckedPackageV2,
     clause: &CheckedNodeId,
     link: filament_contract_codegen::RuleFunctionLink<'_>,
@@ -782,7 +782,7 @@ fn tc_036_payload_case_reads_one_actual_return_and_refuses_wrong_component_famil
     "TC-036"
 )]
 #[test]
-#[ignore = "installed Kani proof and concrete playback"]
+#[ignore = "kani lane: installed Kani proof and concrete playback"]
 fn tc_036_installed_payload_union_healthy_and_mutant() {
     use filament_contract_codegen::{parse_assertion_playback, WitnessDecodeLimits};
     use fsl_replay_base::witness::WitnessValue;
@@ -2130,7 +2130,7 @@ fn tc_1456_imported_library_can_call_its_own_selected_dependency() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
-#[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
+#[ignore = "kani lane: Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
     let (scratch, harness) = imported_predicate_kani_harness("ir1456-import-healthy", "amount < 1");
     let run = run_installed(&scratch, &harness);
@@ -2144,7 +2144,7 @@ fn tc_1456_imported_predicate_correct_case_verifies_through_kani() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
-#[ignore = "Titan lane: run serially after the IR-1456 compile and review"]
+#[ignore = "kani lane: Titan lane: run serially after the IR-1456 compile and review"]
 fn tc_1456_imported_predicate_wrong_case_is_falsified_through_kani() {
     let (scratch, harness) = imported_predicate_kani_harness("ir1456-import-mutant", "amount <= 1");
     let run = run_installed(&scratch, &harness);
@@ -2244,7 +2244,7 @@ fn tc_1456_bounded_recursive_function_derives_unwind_and_emits_descent_check() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
-#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+#[ignore = "kani lane: Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_bounded_recursive_function_verifies_through_kani() {
     let harness = recursive_function_harness();
     let scratch = ScratchCrate::new_native("ir1456-recursive-healthy", &harness.rust.contents);
@@ -2259,7 +2259,7 @@ fn tc_1456_bounded_recursive_function_verifies_through_kani() {
 
 #[test]
 #[trace("FR-015-AC-190", "TC-025")]
-#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+#[ignore = "kani lane: Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
     let under_unwound = recursive_function_harness_with_unwind(2);
     let scratch = ScratchCrate::new_native(
@@ -2278,7 +2278,7 @@ fn tc_1456_too_small_recursive_unwind_fails_the_unwinding_assertion() {
 }
 
 #[test]
-#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+#[ignore = "kani lane: Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_function_call_correct_subject_verifies() {
     let (scratch, harness) = function_call_crate(
         "ir1456-fc-correct",
@@ -2296,7 +2296,7 @@ fn tc_1456_function_call_correct_subject_verifies() {
 }
 
 #[test]
-#[ignore = "Titan lane: run serially with the IR-1456 proof envelope"]
+#[ignore = "kani lane: Titan lane: run serially with the IR-1456 proof envelope"]
 fn tc_1456_predicate_call_wrong_subject_is_falsified_at_one() {
     let (scratch, harness) = function_call_crate(
         "ir1456-fc-wrong",

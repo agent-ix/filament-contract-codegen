@@ -736,11 +736,18 @@ fn render_condition(
     } else {
         STOP_TYPE
     });
-    source.push_str(if policy.is_native() {
-        THIN_STOP_OUTCOME_HELPER
-    } else {
-        STOP_OUTCOME_HELPER
-    });
+    // Only an operation step calls `propagate_stop`, and an unused helper fails the generated
+    // crate under `-D warnings`.
+    if !operations.is_empty() {
+        source.push_str(if policy.is_native() {
+            THIN_STOP_OUTCOME_HELPER
+        } else {
+            STOP_OUTCOME_HELPER
+        });
+    }
+    if policy.is_native() {
+        source.push_str(THIN_STOP_CLASSIFIER);
+    }
     let integer_type = if policy.is_native() {
         "nx::NativeInteger"
     } else {
@@ -1693,7 +1700,9 @@ fn propagate_stop<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
         rt::Outcome::Stopped(stop) => Err(classify_stop(stop)),
     }
 }
+"#;
 
+const THIN_STOP_CLASSIFIER: &str = r#"
 fn classify_stop(stop: rt::Stop) -> ClauseStop {
     let kind = match &stop {
         rt::Stop::Semantic(rt::SemanticStop::Undefined(_)) => ClauseStop::Undefined,

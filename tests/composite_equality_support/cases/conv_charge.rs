@@ -20,28 +20,25 @@ fn original_charged_conversion_vectors() {
         agree2! {
             limits: UNLIMITED,
             setup: {
-                let target = DecimalType::new(
-                    Integer::from(-100_i64), Integer::from(100_i64), 0, 0, RoundingMode::NearestEven,
-                ).unwrap();
                 let environment = environment_option();
                 let left = Value::Integer(Integer::from(l));
-                let right = Value::Decimal(Decimal::new(Integer::from(r), 0));
+                let right = decimal_value(r);
             },
             direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(
-                    ValueType::Int(IntegerInterval::new(Integer::from(-100_i64), Integer::from(100_i64)).unwrap()),
-                    ValueType::Decimal(target.clone()),
+                    corpus_integer_type(),
+                    decimal_type(-100, 100, 0, 0),
                 ),
-                operand_typed(ValueType::Decimal(target.clone())),
+                operand_typed(decimal_type(-100, 100, 0, 0)),
                 &left,
                 &right,
                 bounds,
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_conv_charge_equal( // E_CONV_CHARGE Equal
-                &generated::environment_e_conv_charge_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_conv_charge_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

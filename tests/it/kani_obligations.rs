@@ -497,7 +497,7 @@ fn tc_025_boolean_implication_harness_keeps_subject_oracle_and_native_independen
     );
     assert!(source.contains("let left: bool = kani::any();"));
     assert!(source.contains("let right: bool = kani::any();"));
-    assert!(source.contains("let native = (!left || right);"));
+    assert!(source.contains("let native = !left || right;"));
     assert!(source.contains(
         "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);"
     ));
@@ -514,7 +514,7 @@ fn tc_025_boolean_implication_with_lazy_right_calls_its_oracle_with_an_outcome()
         package::fixture_ids_for(&package).resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
     let (harness, _, _) = boolean_implies_scalar_from(package, node);
     assert!(harness.rust.contents.contains(&format!(
-        "{}(left, |_| rt::Outcome::Completed(right), &execution_owner.0, &execution_owner.1)",
+        "{}(left, |_, _| rt::Outcome::Completed(right), &execution_owner.0, &execution_owner.1)",
         harness.identity.oracle_symbol
     )));
 }
@@ -595,7 +595,7 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
 
 #[trace("FR-833-AC-29")]
 #[test]
-#[ignore = "real Kani: run one selected harness at a time through ix-build"]
+#[ignore = "kani lane: real Kani: run one selected harness at a time through ix-build"]
 fn default_unwind_verifies_loop_free_rule() {
     use filament_contract_codegen::kani::abi::KaniUnwind;
 
@@ -614,7 +614,7 @@ fn default_unwind_verifies_loop_free_rule() {
 
 #[trace("FR-833-AC-29")]
 #[test]
-#[ignore = "real Kani: short wall-clock control, run serially through ix-build"]
+#[ignore = "kani lane: real Kani: short wall-clock control, run serially through ix-build"]
 fn default_unwind_user_loop_times_out_inconclusive() {
     use filament_contract_codegen::kani::abi::KaniUnwind;
 

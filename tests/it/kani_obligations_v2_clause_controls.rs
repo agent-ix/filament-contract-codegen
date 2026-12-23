@@ -466,9 +466,12 @@ impl ScratchCrate {
         resolve_seeded_lock(&directory.path);
         if let Some(mutation) = owner {
             let resolved = locked_resolution(&directory.path, mutation.package);
+            // Cargo reports the manifest path with symbolic links resolved, so both sides are
+            // compared that way: the worktree may be reached through a link.
+            let isolated = directory.path.join("owner-mutant/Cargo.toml");
             assert_eq!(
-                resolved,
-                directory.path.join("owner-mutant/Cargo.toml"),
+                fs::canonicalize(&resolved).expect("resolved manifest"),
+                fs::canonicalize(&isolated).expect("isolated manifest"),
                 "{} must resolve to the isolated checkout",
                 mutation.package
             );
@@ -1251,7 +1254,7 @@ fn the_playback_entry_launches_only_for_the_sealed_artifact_with_one_appended_te
     }
 
     // Each of these refuses before any launch.
-    let altered_oracle = with_test.replacen("fn oracle", "fn  oracle", 1);
+    let altered_proof = with_test.replacen("fn prove_clause", "fn  prove_clause", 1);
     let altered_header = with_test.replacen(
         "SPDX-License-Identifier: MIT",
         "SPDX-License-Identifier: XIT",
@@ -1262,8 +1265,8 @@ fn the_playback_entry_launches_only_for_the_sealed_artifact_with_one_appended_te
         "the sealed header carries the SPDX line"
     );
     assert_ne!(
-        altered_oracle, with_test,
-        "the sealed text carries the oracle function"
+        altered_proof, with_test,
+        "the sealed text carries the proof function"
     );
     let duplicated = format!(
         "{}{appended}{}",
@@ -1272,7 +1275,7 @@ fn the_playback_entry_launches_only_for_the_sealed_artifact_with_one_appended_te
     );
     for (case, lib) in [
         ("test absent", sealed.to_string()),
-        ("oracle altered", altered_oracle),
+        ("proof altered", altered_proof),
         ("header altered", altered_header),
         ("test duplicated", duplicated),
         ("second sealed copy", format!("{with_test}\n{sealed}")),

@@ -7,6 +7,7 @@
 use std::{fs, io, num::NonZeroUsize, path::Path, time::Instant};
 
 use filament_exact::Cancel;
+use ix_trace_rs::implements;
 
 use serde::Serialize;
 
@@ -21,7 +22,7 @@ use crate::kani::{
         ProofCeilings,
     },
     run::{
-        launch::run_bounded_launcher_with_memory_limit,
+        launch::{run_bounded_launcher_with_memory_limit, LaunchOutcome},
         memory::MemoryObservation,
         tool::{KaniInstallation, KaniTool, KaniToolError},
     },
@@ -127,6 +128,7 @@ pub enum KaniRefinementRefusal {
 ///
 /// A refusal where the run produced no complete result: no plan, an unwritable cases file, a
 /// launcher failure, a program that failed on its own, or output that is not a complete result.
+#[implements("FR-028-AC-24")]
 pub fn execute_kani_refinement(
     request: &KaniRefinementRequest<'_>,
 ) -> Result<RefinementEvidence, KaniRefinementRefusal> {
@@ -172,21 +174,31 @@ pub fn execute_kani_refinement(
         }))
     })?;
     let memory = launch.memory;
-    let (outcome, cases_run) = match settle(launch.outcome)
-        .map_err(KaniRefinementRefusal::Execution)?
-    {
-        Concluded::TimedOut => (RefinementOutcome::ReachedWallClockCeiling, 0),
-        Concluded::MemoryExhausted => (RefinementOutcome::ReachedMemoryCeiling, 0),
-        Concluded::Cancelled { source } => return Err(KaniRefinementRefusal::Cancelled { source }),
-        Concluded::Completed {
+    // An external signal ends the run incomplete. Under the memory ceiling the launcher reports
+    // it as a failed observation, which `settle` refuses, so it is read before settling.
+    let concluded = match launch.outcome {
+        LaunchOutcome::MemoryObservationFailed {
+            terminating_signal: Some(_),
+            ..
+        } => None,
+        launched => Some(settle(launched).map_err(KaniRefinementRefusal::Execution)?),
+    };
+    let (outcome, cases_run) = match concluded {
+        Some(Concluded::TimedOut) => (RefinementOutcome::ReachedWallClockCeiling, 0),
+        Some(Concluded::MemoryExhausted) => (RefinementOutcome::ReachedMemoryCeiling, 0),
+        Some(Concluded::Cancelled { source }) => {
+            return Err(KaniRefinementRefusal::Cancelled { source })
+        }
+        None
+        | Some(Concluded::Completed {
             exit_code: None, ..
-        } => (RefinementOutcome::EndedBySignal, 0),
-        Concluded::Completed {
+        }) => (RefinementOutcome::EndedBySignal, 0),
+        Some(Concluded::Completed {
             exited_successfully: false,
             exit_code,
             ..
-        } => return Err(KaniRefinementRefusal::ProcessFailed { exit_code }),
-        Concluded::Completed { streams, .. } => {
+        }) => return Err(KaniRefinementRefusal::ProcessFailed { exit_code }),
+        Some(Concluded::Completed { streams, .. }) => {
             let report = parse_report(&String::from_utf8_lossy(&streams.stdout))?;
             if report.run != planned {
                 return Err(KaniRefinementRefusal::CasesRunMismatch {

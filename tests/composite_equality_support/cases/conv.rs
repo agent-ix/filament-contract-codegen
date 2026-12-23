@@ -28,7 +28,7 @@ fn original_free_conversion_vectors() {
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(
-                    ValueType::Int(IntegerInterval::new(Integer::from(-100_i64), Integer::from(100_i64)).unwrap()),
+                    corpus_integer_type(),
                     ValueType::Integer,
                 ),
                 operand_typed(ValueType::Integer),
@@ -38,7 +38,7 @@ fn original_free_conversion_vectors() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_conv_equal( // E_CONV Equal
-                &generated::environment_e_conv_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_conv_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

@@ -731,8 +731,8 @@ the default, which the corpus package alone nearly fills.
     the evidence, and the refinement class `exhaustive` with its case count (the case's domain fits
     the cap) and agreement; run a second case whose domain exceeds the cap and read `sampled`
     (FR-015-AC-74).
-35. With the installed backend, run each of the six shadow mutants, and natively each of the five
-    production mutants (opposite operator, `absent` equal to `null`, one pair too many, an optional
+35. With the installed backend, run each of the six shadow mutants, and natively each of the four
+    production mutants (opposite operator, `absent` equal to `null`, an optional
     field declared required, a legal pair `Refused`) and the unmutated case: read `Falsified` with
     a playback for each shadow mutant, `refinement_failed` naming the first disagreeing case for
     each production mutant, and `Verified` with an agreeing refinement for the unmutated case. Run

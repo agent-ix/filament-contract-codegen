@@ -366,7 +366,7 @@ fn authored_zero_divisor_branch_completes_with_the_rules_result() {
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
 #[test]
-#[ignore = "installed Kani control on titan"]
+#[ignore = "kani lane: installed Kani control on titan"]
 fn installed_kani_proves_and_replays_value_clause_controls() {
     let healthy = fixture(TRUE).harness();
     let scratch = ScratchCrate::new_native("ir1674-growth", &healthy.rust.contents);

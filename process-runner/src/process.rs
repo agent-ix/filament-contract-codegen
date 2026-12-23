@@ -322,7 +322,7 @@ fn run_bounded_process_with_owners_and_env_removed(
                 ProcessOutcome::MemoryEnforcementUnavailable { detail },
                 None,
             ),
-            (LaunchOutcome::MemoryObservationFailed { detail }, _) => {
+            (LaunchOutcome::MemoryObservationFailed { detail, .. }, _) => {
                 (ProcessOutcome::MemoryObservationFailed { detail }, None)
             }
         },

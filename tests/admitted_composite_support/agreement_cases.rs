@@ -7,18 +7,21 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 
     fn wire(key: &exact::NodeKey) -> filament_contract_model::CheckedNodeId {
+        wire_view(key.view())
+    }
+
+    fn wire_view(key: exact::NodeKeyView<'_>) -> filament_contract_model::CheckedNodeId {
         filament_contract_model::CheckedNodeId {
             package: key.package().into(),
             path: key
                 .path()
-                .into_iter()
                 .map(|segment| match segment {
-                    exact::PathSegment::Text(name) => {
+                    exact::PathSegmentView::Text(name) => {
                         filament_contract_model::CheckedNodePathSegment::Name(name.into())
                     }
-                    exact::PathSegment::Node(child) => {
+                    exact::PathSegmentView::Node(child) => {
                         filament_contract_model::CheckedNodePathSegment::Node(std::sync::Arc::new(
-                            wire(&child),
+                            wire_view(child),
                         ))
                     }
                 })

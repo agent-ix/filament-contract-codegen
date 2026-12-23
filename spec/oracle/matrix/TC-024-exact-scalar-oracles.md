@@ -75,7 +75,7 @@ composition executes, not from these direct generated/runtime assertions.
    actual FSV `UnitTable::resolve` or `UnitScope::resolve`. Compare generated
    comparison calls with FSV `compare_quantity` and arithmetic calls with
    FSV `evaluate_quantity_unit`, asserting the paired `IdentifiedUnit` on
-   both completed and stopped outcomes. Record the result unit with
+   completed outcomes (a stopped outcome carries no unit). Record the result unit with
    `UnitScope::form` and resolve completed products, quotients and powers for
    a subsequent operation; assert the exact id and metadata. Exercise the
    owner's reachable result-unit identity-limit refusal and ill-typed

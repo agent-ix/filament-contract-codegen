@@ -16,7 +16,12 @@ mod generated {
     pub(super) fn declarations(
         prepared: &PreparedEqualityEnvironment<'_>,
     ) -> Vec<sv::CompositeDeclaration> {
-        prepared.environment.composites().cloned().collect()
+        let (bounds, storage) = super::support::rt_side::owners();
+        prepared
+            .environment
+            .composites()
+            .map(|declaration| declaration.checked_copy(&bounds, &storage).unwrap())
+            .collect()
     }
     pub(super) fn environment<'a>(
         prepared: &'a PreparedEqualityEnvironment<'_>,
@@ -26,7 +31,17 @@ mod generated {
     pub(super) fn operand_types(
         prepared: &PreparedEqualityEnvironment<'_>,
     ) -> (exact::ValueType, exact::ValueType) {
-        (prepared.left_source.clone(), prepared.right_source.clone())
+        let (bounds, storage) = super::support::rt_side::owners();
+        (
+            prepared
+                .left_source
+                .checked_copy(&bounds, &storage)
+                .unwrap(),
+            prepared
+                .right_source
+                .checked_copy(&bounds, &storage)
+                .unwrap(),
+        )
     }
 }
 use ix_trace_rs::trace;
@@ -95,12 +110,33 @@ fn render_json_type(value: &Json) -> String {
     }
 }
 
+fn key_text(key: &NodeKey) -> String {
+    let (bounds, storage) = owners();
+    key.to_identity_text(&bounds, &storage)
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
+fn integer_text(value: &Integer) -> String {
+    let (bounds, storage) = owners();
+    value
+        .to_decimal_text(&bounds, &storage)
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
 fn render_type(value: &ValueType) -> String {
     match value {
         ValueType::Boolean => "bool".to_owned(),
-        ValueType::Int(interval) => format!("int[{},{}]", interval.lower(), interval.upper()),
+        ValueType::Int(interval) => format!(
+            "int[{},{}]",
+            integer_text(interval.lower()),
+            integer_text(interval.upper())
+        ),
         ValueType::Option(payload) => format!("opt<{}>", render_type(payload)),
-        ValueType::Composite(key) => format!("comp:{key}"),
+        ValueType::Composite(key) => format!("comp:{}", key_text(key)),
         other => panic!("not a Boolean or bounded-integer shape: {other:?}"),
     }
 }
@@ -151,7 +187,7 @@ fn environment_closure(
                         .collect(),
                 ),
             };
-            (declaration.key().to_string(), (form.to_owned(), members))
+            (key_text(&declaration.key()), (form.to_owned(), members))
         })
         .collect()
 }
@@ -313,13 +349,18 @@ fn tc_029_ac21_closure_equals_the_constructed_environment_declarations() {
 
 fn environment_for(alias: &str) -> generated::PreparedEqualityEnvironment<'static> {
     let context = support::context();
+    let (bounds, storage) = owners();
     match alias {
-        "flags_equal" => generated::environment_flags_equal(Some(context)),
-        "flags_not_equal" => generated::environment_flags_not_equal(Some(context)),
-        "duo_equal" => generated::environment_duo_equal(Some(context)),
-        "option_equal" => generated::environment_option_equal(Some(context)),
-        "nested_option_equal" => generated::environment_nested_option_equal(Some(context)),
-        "shape_equal" => generated::environment_shape_equal(Some(context)),
+        "flags_equal" => generated::environment_flags_equal(Some(context), &bounds, &storage),
+        "flags_not_equal" => {
+            generated::environment_flags_not_equal(Some(context), &bounds, &storage)
+        }
+        "duo_equal" => generated::environment_duo_equal(Some(context), &bounds, &storage),
+        "option_equal" => generated::environment_option_equal(Some(context), &bounds, &storage),
+        "nested_option_equal" => {
+            generated::environment_nested_option_equal(Some(context), &bounds, &storage)
+        }
+        "shape_equal" => generated::environment_shape_equal(Some(context), &bounds, &storage),
         other => panic!("unknown alias {other}"),
     }
     .expect("same original admitted context")
@@ -377,10 +418,8 @@ enum Shape {
 fn value_type(shape: &Shape) -> ValueType {
     match shape {
         Shape::Bool => ValueType::Boolean,
-        Shape::Int(lo, hi) => {
-            ValueType::Int(IntegerInterval::new(Integer::from(*lo), Integer::from(*hi)).unwrap())
-        }
-        Shape::Opt(payload) => ValueType::option(value_type(payload)),
+        Shape::Int(lo, hi) => integer_range(*lo, *hi),
+        Shape::Opt(payload) => option_type(value_type(payload)),
     }
 }
 
@@ -394,21 +433,7 @@ fn build(
     let leaf = |shape: &Shape, model: &M| build_leaf(shape, model);
     match model {
         M::Rec(slots) => {
-            let fields = |slots: &[Slot]| -> Vec<(String, FieldValue)> {
-                slots
-                    .iter()
-                    .zip(names)
-                    .zip(shape)
-                    .map(|((slot, name), shape)| {
-                        let value = match slot {
-                            Slot::Absent => FieldValue::Absent,
-                            Slot::Null => FieldValue::Null,
-                            Slot::Present(m) => FieldValue::Present(leaf(shape, m)),
-                        };
-                        ((*name).to_owned(), value)
-                    })
-                    .collect()
-            };
+            let (bounds, storage) = owners();
             if names
                 .iter()
                 .all(|name| name.chars().all(|c| c.is_ascii_digit()))
@@ -421,14 +446,25 @@ fn build(
                         _ => panic!("tuple positions are always present"),
                     })
                     .collect();
-                environment.tuple(key.clone(), positions).unwrap()
-            } else {
-                let owned = fields(slots);
                 environment
-                    .record(
-                        key.clone(),
-                        owned.iter().map(|(n, v)| (n.as_str(), v.clone())).collect(),
-                    )
+                    .tuple(key.clone(), positions, &bounds, &storage)
+                    .unwrap()
+            } else {
+                let fields = slots
+                    .iter()
+                    .zip(names)
+                    .zip(shape)
+                    .map(|((slot, name), shape)| {
+                        let value = match slot {
+                            Slot::Absent => FieldValue::Absent,
+                            Slot::Null => FieldValue::Null,
+                            Slot::Present(m) => FieldValue::Present(leaf(shape, m)),
+                        };
+                        (*name, value)
+                    })
+                    .collect();
+                environment
+                    .record(key.clone(), fields, &bounds, &storage)
                     .unwrap()
             }
         }
@@ -440,9 +476,9 @@ fn build_leaf(shape: &Shape, model: &M) -> Value {
     match (shape, model) {
         (Shape::Bool, M::B(b)) => Value::Boolean(*b),
         (Shape::Int(..), M::I(n)) => Value::Integer(Integer::from(*n)),
-        (Shape::Opt(payload), M::Opt(None)) => OptionValue::none(value_type(payload)),
+        (Shape::Opt(payload), M::Opt(None)) => option_value(value_type(payload), None),
         (Shape::Opt(payload), M::Opt(Some(inner))) => {
-            OptionValue::present(value_type(payload), build_leaf(payload, inner)).unwrap()
+            option_value(value_type(payload), Some(build_leaf(payload, inner)))
         }
         other => panic!("model does not fit its shape: {other:?}"),
     }

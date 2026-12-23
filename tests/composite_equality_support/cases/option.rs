@@ -33,15 +33,15 @@ fn original_shape_vectors_option_2() {
             direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
-                operand_typed(ValueType::option(corpus_integer_type())),
-                operand_typed(ValueType::option(corpus_integer_type())),
+                operand_typed(option_type(corpus_integer_type())),
+                operand_typed(option_type(corpus_integer_type())),
                 &left,
                 &right,
                 bounds,
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_option_equal( // E_OPTION Equal
-                &generated::environment_e_option_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_option_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
