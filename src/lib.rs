@@ -11,6 +11,7 @@ extern crate self as filament_contract_codegen;
 
 #[cfg(any(test, feature = "test-support"))]
 /// Shared native frame capture recipe; enables no backend or production generation route.
+#[path = "../tests/common/state_frame_capture_support.rs"]
 pub mod state_frame_capture_support;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -55,9 +56,9 @@ mod kani_terminal_private;
 // `core` here is this crate's own layout module (the AD names the directory `core/`). In this
 // file it shadows the extern `core` crate, so `crate::core::` is the explicit spelling.
 pub use filament_codegen_core::core;
-pub use filament_codegen_core::publication;
 /// Roadmap tool choices and source-derived proof status for the FSL catalog.
-pub mod proof_coverage;
+pub use filament_codegen_core::proof_coverage;
+pub use filament_codegen_core::publication;
 /// Kani harness generation, execution, and output reading.
 pub mod kani {
     pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};
@@ -270,7 +271,7 @@ pub use oracle::scalar::{
     ExactScalarOperation, ExactScalarOracles, ExactScalarPlan, ExactScalarRefusal,
     GeneratedScalarClaim, IeeeArithmeticOperator, OperandRangeLimitKind, OperationClaim,
     OperationProvenance, OrderingOperandKind, QuantityOperator, RationalOperator, ScalarForm,
-    EXACT_SCALAR_CRATE_NAME, SCALAR_LOWERING_SUPPORTED_TAGS, SCALAR_LOWERING_WORK_LIMIT,
+    EXACT_SCALAR_CRATE_NAME, SCALAR_LOWERING_SUPPORTED_TAGS,
 };
 
 pub use oracle::equality::{
@@ -279,7 +280,7 @@ pub use oracle::equality::{
     CompositeOperationClaim, CompositeOperationProvenance, DeclarationRefusalCause,
     EqualityOperandDescriptor, EqualityOperatorKind, GeneratedCompositeEqualityClaim,
     IllTypedCauseKind, RecordedDescriptor, RecordedSchedule, RecursionEdgesKind,
-    COMPOSITE_EQUALITY_CRATE_NAME, COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT,
+    COMPOSITE_EQUALITY_CRATE_NAME,
 };
 
 pub use oracle::equality::closure::{
@@ -304,19 +305,17 @@ pub use oracle::function::{
     FunctionScheduleDisposition, FunctionScheduleGeneration, FunctionScheduleItem,
     FunctionScheduleLimits, FunctionScheduleParameter, GeneratedExactFunctionClaim,
     LocationMapEntry, RecordedLocation, RecordedOrigin, RefusedFunctionBody, ScheduledFunctionBody,
-    EXACT_FUNCTION_CRATE_NAME, EXACT_FUNCTION_LOWERING_WORK_LIMIT,
+    EXACT_FUNCTION_CRATE_NAME,
 };
 
 pub use oracle::function::schedule::{
-    BlockId as FunctionScheduleBlockId, ControlAction as FunctionScheduleControlAction,
-    ControlBlock as FunctionScheduleControlBlock, ControlEdge as FunctionScheduleControlEdge,
-    EdgeCondition as FunctionScheduleEdgeCondition, Instruction as FunctionScheduleInstruction,
+    Instruction as FunctionScheduleInstruction,
     LocationQueryRefusal as FunctionScheduleLocationQueryRefusal,
     LocationRecord as FunctionScheduleLocation, Occurrence as FunctionScheduleOccurrence,
     Operand as FunctionScheduleOperand, Operation as FunctionScheduleOperation,
-    Schedule as FunctionBodySchedule, ScheduleRefusal as FunctionScheduleRefusal,
-    ScheduledOperation as FunctionScheduledOperation, SsaSlot as FunctionScheduleSlot,
-    ValueKind as FunctionScheduleValueKind, DEFAULT_GENERATION_WORK_LIMIT,
+    Schedule as FunctionBodySchedule, ScheduleGenerationError as FunctionScheduleGenerationError,
+    ScheduleRefusal as FunctionScheduleRefusal, ScheduledOperation as FunctionScheduledOperation,
+    SsaSlot as FunctionScheduleSlot, ValueKind as FunctionScheduleValueKind,
 };
 
 pub use evidence::common::BoundAnalysisState;
@@ -473,7 +472,7 @@ pub use core::requirement::{
     RequirementGuard, RequirementOccurrence, RequirementRecordInput, RequirementRecordMismatch,
     RequirementRecords, RoutedRequirement,
 };
-pub use filament_exact::ScalarLimits;
+pub use filament_exact::ValueLimits;
 pub use kani::abi::{KaniBindingRole, KaniIntegerBounds, KaniPrimitiveType, KaniSolver};
 pub use kani::census::{
     ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
@@ -537,8 +536,8 @@ pub use kani::run::harness::KaniExecutableHarness;
 pub use kani::run::launch::CaptureStream;
 pub use kani::run::scalar::{
     execute_kani_scalar_native, KaniScalarNativeError, KaniScalarNativeErrorClass,
-    KaniScalarNativeReceipt, KaniScalarNativeRequest, NativeMeterObservation, ScalarOracleStopKind,
-    SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE, SCALAR_NATIVE_CODE_DEPENDENCY_LOCK,
+    KaniScalarNativeReceipt, KaniScalarNativeRequest, NativeBoundsObservation,
+    ScalarOracleStopKind, SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE, SCALAR_NATIVE_CODE_DEPENDENCY_LOCK,
     SCALAR_NATIVE_CODE_INVALID_REQUEST, SCALAR_NATIVE_CODE_KANI_EXECUTION,
     SCALAR_NATIVE_CODE_NATIVE_LAUNCH, SCALAR_NATIVE_CODE_NATIVE_RESULT,
     SCALAR_NATIVE_CODE_ORACLE_STOP, SCALAR_NATIVE_CODE_PROOF_NOT_VERIFIED,
@@ -552,7 +551,7 @@ pub use kani::terminal::tractable::{
 };
 pub use kani::terminal::{
     ir_outcome_terminal_value, run_terminal_value, scalar_ir_outcome_terminal_value,
-    scalar_run_terminal_value, ReplaySettlement, ScalarSettlement, TerminalPairError,
+    scalar_run_terminal_value, ReplaySettlement, TerminalPairError,
 };
 pub use routed::capability::{
     negotiate_backend_provider, negotiate_backend_provider_with_context,
@@ -632,11 +631,10 @@ pub use kani::identity::{
     ObligationBinding, ObligationKind, ScalarGuardDomain, ScalarGuardInput,
     ScalarIntegerRepresentation, ScalarObligationArgument, ScalarObligationIdentity,
     ScalarOriginalLimitsError, StateComparison, StateFieldDomain, StateFrameHarness,
-    StateFrameIdentity, StateFrameProperty, StateFrameRecordError, StateFrameScope,
-    StateUnrangedField, StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField,
-    V2ClauseElementDomain, V2ClauseObligationClaim, V2ClauseObligationIdentity,
-    V2ClauseObligationRecord, V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead,
-    V2ClauseSelection, V2ClauseStateField,
+    StateFrameIdentity, StateFrameProperty, StateFrameScope, StateUnrangedField,
+    StateUnrangedReason, V2ClauseArgumentGroup, V2ClauseClaimField, V2ClauseElementDomain,
+    V2ClauseObligationClaim, V2ClauseObligationIdentity, V2ClauseObligationRecord,
+    V2ClauseOptionLeaf, V2ClauseParameter, V2ClauseRead, V2ClauseSelection, V2ClauseStateField,
 };
 pub use kani::output::playback::{
     parse_assertion_playback, select_counterexample, CounterexamplePlayback, Playback,
@@ -650,13 +648,12 @@ pub use kani::tractability::{
 };
 pub use publication::publish::{write_bundle_atomic, PublishedBundleIdentity};
 pub use replay::composite::{
-    composite_parity_terminal_value, verified_shadow_terminal_value, CompositeParitySettlement,
-    CompositeReportError, VerifiedShadowSettlement,
+    composite_parity_terminal_value, verified_shadow_terminal_value, CompositeReportError,
+    VerifiedShadowSettlement,
 };
 pub use replay::composite_builder::{
-    CompositeBuildError, CompositePacketMember, ContextComparisonRefusal,
-    OriginalCompositeEqContext, OriginalCompositeEqReport, OriginalCompositeEqRequest,
-    OriginalCompositeFalsifiedReport,
+    CompositeBuildError, CompositePacketMember, OriginalCompositeEqContext,
+    OriginalCompositeEqReport, OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
 };
 pub use replay::composite_leaves::{
     decode_composite_falsification, rebuild_composite_operands, reconstruct_composite_operands,
@@ -737,7 +734,7 @@ pub use kani::terminal::constrained::{
 /// Checked operator-level scalar replay construction; execution remains driver-owned.
 pub use replay::scalar_builder::{
     CompletedScalarReplay, OriginalScalarContext, ScalarBuildError, ScalarDriverObservation,
-    ScalarReplayPlan, ScalarSentRequest,
+    ScalarReplayPlan, ScalarSentRequest, VerifiedScalarSend,
 };
 
 /// Independent native-only original composite artifact authentication.

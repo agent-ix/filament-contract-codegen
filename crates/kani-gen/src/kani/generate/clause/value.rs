@@ -39,11 +39,12 @@ use crate::{
         generate_native_value_clause_oracle, interval_bits, V2ClauseOracle, V2ClauseRefusal,
     },
 };
+use filament_contract_model::CheckedCallableBoundedError;
 use filament_contract_model::{
     BoundedDomainForm, CheckedBindingNameKind, CheckedBodyLocationOrigin, CheckedCallable,
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
-    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, CheckedTraversalBudgetError,
-    CheckedTraversalFootprint, ContractSourceV1, ScalarTypeForm,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractSourceV1, ScalarTypeForm,
+    Stop,
 };
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
@@ -56,7 +57,6 @@ const HARNESS: &str = "prove_value_clause";
 pub(in crate::kani::generate) struct ValueClausePlan {
     declaration: CheckedNodeId,
     oracle: V2ClauseOracle,
-    metered: bool,
     machine_expression: Option<String>,
     arithmetic: Vec<ArithmeticProbe>,
     union_members: BTreeMap<String, Vec<String>>,
@@ -199,9 +199,9 @@ pub(in crate::kani::generate) struct PackageLookup<'a> {
 impl<'a> PackageLookup<'a> {
     pub(in crate::kani::generate) fn new(
         package: &'a CheckedPackageV2,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
-    ) -> Result<Self, CheckedTraversalBudgetError> {
+    ) -> Result<Self, Stop> {
         let view = ClauseGraphView::try_new(package, || {
             index_entry::<(&CheckedNodeId, &CheckedSemanticNodeV2, CheckedNodeKind)>(context, index)
         })?;
@@ -232,7 +232,7 @@ impl<'a> PackageLookup<'a> {
                 continue;
             };
             for member in members {
-                context.charge(index, INDEX)?;
+                context.poll_cancellation(index, INDEX)?;
                 let CheckedTerm::Binding { name, value, .. } = member else {
                     continue;
                 };
@@ -270,11 +270,10 @@ impl<'a> PackageLookup<'a> {
         &self,
         root: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
-    ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, CheckedTraversalBudgetError>
-    {
-        context.charge(index, WORK)?;
+    ) -> Result<Result<&'a CheckedSourceMapEntry, InvalidObligationItem>, Stop> {
+        context.poll_cancellation(index, WORK)?;
         if let Err(refusal) = check_form(&self.view, root, &occurrence.role) {
             return Ok(Err(refusal));
         }
@@ -292,36 +291,32 @@ impl<'a> PackageLookup<'a> {
     fn callable(
         &self,
         source: &CheckedSourceMapEntry,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         index: usize,
-    ) -> Result<Option<CheckedCallable>, CheckedTraversalBudgetError> {
+    ) -> Result<Option<CheckedCallable>, Stop> {
         let root = &source.node_id;
-        context.charge(index, WORK)?;
+        context.poll_cancellation(index, WORK)?;
         let mut found = None;
         for declaration in self.declarations.get(root).into_iter().flatten() {
-            context.charge(index, WORK)?;
+            context.poll_cancellation(index, WORK)?;
             if contains_regions(declaration, source, context, index)?
                 && !agree_on_owner(&mut found, &declaration.node_id)
             {
                 return Ok(None);
             }
         }
-        context.charge(index, WORK)?;
+        context.poll_cancellation(index, WORK)?;
         let Some(entries) = self.sources.get(root) else {
             return Ok(None);
         };
         for ((role, ordinal), entry) in entries {
-            context.charge(index, WORK)?;
+            context.poll_cancellation(index, WORK)?;
             let is_selected = **role == source.role && *ordinal == source.ordinal;
             if !is_selected {
                 if **role != CheckedOccurrenceRole::Expression {
                     continue;
                 }
-                context.work(
-                    index,
-                    WORK,
-                    entry.regions.len().min(source.regions.len()) as u128,
-                )?;
+                context.poll_cancellation(index, WORK)?;
                 if entry.regions != source.regions {
                     continue;
                 }
@@ -332,7 +327,7 @@ impl<'a> PackageLookup<'a> {
                 .into_iter()
                 .flatten()
             {
-                context.charge(index, WORK)?;
+                context.poll_cancellation(index, WORK)?;
                 if !agree_on_owner(&mut found, owner) {
                     return Ok(None);
                 }
@@ -341,47 +336,35 @@ impl<'a> PackageLookup<'a> {
         let Some(found) = found else {
             return Ok(None);
         };
-        let work_limit = context.budget.work_limit() - context.budget.consumed().work;
-        match self.view.package().source_callable(found, work_limit) {
-            Ok(read) => {
-                context.work(index, WORK, read.work().into())?;
-                Ok(read
-                    .callable()
-                    .filter(|callable| callable.body == *root)
-                    .cloned())
-            }
-            Err(refusal) => {
-                context.work(index, WORK, refusal.work.into())?;
-                Ok(None)
-            }
+        match self.view.package().source_callable_bounded(
+            found,
+            context.bounds(),
+            context.storage(),
+        ) {
+            Ok(read) => Ok(read
+                .callable()
+                .filter(|callable| callable.body == *root)
+                .cloned()),
+            Err(CheckedCallableBoundedError::Refused(_)) => Ok(None),
+            Err(CheckedCallableBoundedError::Stopped(stop)) => Err(stop),
         }
     }
 }
 
-fn index_entry<T>(
-    context: &mut GenerationContext<'_>,
-    index: usize,
-) -> Result<(), CheckedTraversalBudgetError> {
-    context.index_entry(
-        index,
-        INDEX,
-        CheckedTraversalFootprint {
-            logical_units: 2,
-            owned_bytes: std::mem::size_of::<T>() as u128,
-        },
-    )
+fn index_entry<T>(context: &mut GenerationContext, index: usize) -> Result<(), Stop> {
+    context.index_entry(index, INDEX, std::mem::size_of::<T>() as u128)
 }
 
 fn contains_regions(
     declaration: &CheckedSourceMapEntry,
     source: &CheckedSourceMapEntry,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
-) -> Result<bool, CheckedTraversalBudgetError> {
+) -> Result<bool, Stop> {
     for body in &source.regions {
         let mut contains = false;
         for region in &declaration.regions {
-            context.charge(index, WORK)?;
+            context.poll_cancellation(index, WORK)?;
             if body.source == region.source && region.start <= body.start && body.end <= region.end
             {
                 contains = true;
@@ -470,78 +453,98 @@ fn check_machine_population(
     Ok(())
 }
 
-fn operator_refusal(root: &CheckedNodeId, refusal: ClauseRefusal) -> UnsupportedObligation {
+fn operator_refusal(
+    root: &CheckedNodeId,
+    refusal: ClauseRefusal,
+) -> Result<UnsupportedObligation, ValueClauseReadError> {
     match refusal {
-        ClauseRefusal::RequiresBound(_) => not_rendered(root),
+        ClauseRefusal::RequiresBound(_) => Ok(not_rendered(root)),
+        ClauseRefusal::Stopped(stop) => Err(ValueClauseReadError::Stopped(stop)),
         ClauseRefusal::Operator {
             operation_identity,
             node: operator_node_id,
-        } => {
-            UnsupportedObligation::V2ClauseOperatorNotSupported {
-                node_id: root.clone(),
-                operator_node_id,
-                operation_identity,
-            }
-        }
+        } => Ok(UnsupportedObligation::V2ClauseOperatorNotSupported {
+            node_id: root.clone(),
+            operator_node_id,
+            operation_identity,
+        }),
         ClauseRefusal::Control {
             reason,
             operation_identity,
             node,
-        } => UnsupportedObligation::V2ClauseControlNotSupported {
+        } => Ok(UnsupportedObligation::V2ClauseControlNotSupported {
             node_id: root.clone(),
             control_node_id: node.unwrap_or_else(|| root.clone()),
             operation_identity,
             reason,
-        },
+        }),
         ClauseRefusal::Option {
             reason,
             detail,
             node,
-        } => UnsupportedObligation::OptionNotLowered {
+        } => Ok(UnsupportedObligation::OptionNotLowered {
             node_id: root.clone(),
             option_node_id: node.unwrap_or_else(|| root.clone()),
             reason,
             detail,
-        },
+        }),
         ClauseRefusal::Function {
             function_name,
             reason,
-        } => UnsupportedObligation::V2ClauseFunctionNotSupported {
+        } => Ok(UnsupportedObligation::V2ClauseFunctionNotSupported {
             node_id: root.clone(),
             function_name,
             reason,
-        },
+        }),
     }
 }
 
 #[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+enum ValueClauseReadError {
+    Stopped(filament_exact::Stop),
+    Unsupported(UnsupportedObligation),
+}
+
+impl From<UnsupportedObligation> for ValueClauseReadError {
+    fn from(value: UnsupportedObligation) -> Self {
+        Self::Unsupported(value)
+    }
+}
+
 fn plan(
     view: &ClauseGraphView<'_>,
     declaration: &CheckedNodeId,
     root: &CheckedNodeId,
     parameters: &[CheckedNodeId],
-) -> Result<ValueClausePlan, UnsupportedObligation> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ValueClausePlan, ValueClauseReadError> {
     let term = view
         .package()
         .term(root)
         .ok_or_else(|| not_rendered(root))?;
-    if let Some(refusal) = unsupported_condition_operator(view, term, Some(root), parameters, true)
+    if let Some(refusal) =
+        unsupported_condition_operator(view, term, Some(root), parameters, true, bounds, storage)
     {
-        return Err(operator_refusal(root, refusal));
+        return match operator_refusal(root, refusal) {
+            Ok(refusal) => Err(ValueClauseReadError::Unsupported(refusal)),
+            Err(error) => Err(error.into()),
+        };
     }
     let mut union_members = BTreeMap::new();
     let inputs = parameters
         .iter()
         .map(|parameter| parameter_input(view, root, parameter, &mut union_members))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut condition =
-        read_value_clause(root, view, parameters).ok_or_else(|| not_rendered(root))?;
+    let mut condition = read_value_clause(root, view, parameters, bounds, storage)
+        .map_err(ValueClauseReadError::Stopped)?
+        .ok_or_else(|| not_rendered(root))?;
     if condition.inputs.iter().any(|read| !inputs.contains(read)) {
-        return Err(not_rendered(root));
+        return Err(ValueClauseReadError::from(not_rendered(root)));
     }
     condition.inputs = inputs;
     let expression_term = condition.term.clone();
-    let (oracle, metered) =
+    let oracle =
         generate_native_value_clause_oracle(root, condition).map_err(|refusal| match refusal {
             V2ClauseRefusal::NativeCapability { .. } => {
                 UnsupportedObligation::NativeV2ClauseCapability { refusal }
@@ -571,7 +574,6 @@ fn plan(
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
         oracle,
-        metered,
         machine_expression,
         arithmetic,
         union_members,
@@ -582,9 +584,9 @@ fn plan(
 pub(in crate::kani::generate) fn preflight(
     lookup: &PackageLookup<'_>,
     source: &CheckedSourceMapEntry,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
-) -> Result<Result<(), UnsupportedObligation>, CheckedTraversalBudgetError> {
+) -> Result<Result<(), UnsupportedObligation>, Stop> {
     let root = &source.node_id;
     let Some(callable) = lookup.callable(source, context, index)? else {
         return Ok(Err(not_rendered(root)));
@@ -593,7 +595,18 @@ pub(in crate::kani::generate) fn preflight(
     else {
         return Ok(Err(not_rendered(root)));
     };
-    Ok(plan(&lookup.view, &declaration, root, &callable.parameters).map(|_| ()))
+    match plan(
+        &lookup.view,
+        &declaration,
+        root,
+        &callable.parameters,
+        context.bounds(),
+        context.storage(),
+    ) {
+        Ok(_) => Ok(Ok(())),
+        Err(ValueClauseReadError::Stopped(stop)) => Err(stop),
+        Err(ValueClauseReadError::Unsupported(refusal)) => Ok(Err(refusal)),
+    }
 }
 
 pub(in crate::kani::generate) fn lower(
@@ -601,7 +614,7 @@ pub(in crate::kani::generate) fn lower(
     source: &CheckedSourceMapEntry,
     selected_declaration: &CheckedNodeId,
     decider: &dyn TractabilityDecider,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<ValueClausePlan, ValueClauseRefusal>, KaniObligationError> {
     let root = &source.node_id;
@@ -620,20 +633,32 @@ pub(in crate::kani::generate) fn lower(
             InvalidObligationItem::ValueClauseCallableMismatch,
         )));
     }
-    Ok(plan(&lookup.view, &declaration, root, &callable.parameters)
-        .and_then(|plan| {
-            let operations =
-                selected_operation_widths(plan.oracle.native_integer_selection.as_ref());
-            refuse_clause_features(
-                root,
-                &plan.oracle,
-                operations,
-                IntegerRoute::Native,
-                decider,
-            )?;
-            Ok(plan)
-        })
-        .map_err(ValueClauseRefusal::Unsupported))
+    let plan = match plan(
+        &lookup.view,
+        &declaration,
+        root,
+        &callable.parameters,
+        context.bounds(),
+        context.storage(),
+    ) {
+        Ok(plan) => plan,
+        Err(ValueClauseReadError::Stopped(stop)) => {
+            return Err(KaniObligationError::Stopped(stop));
+        }
+        Err(ValueClauseReadError::Unsupported(refusal)) => {
+            return Ok(Err(ValueClauseRefusal::Unsupported(refusal)));
+        }
+    };
+    let operations = selected_operation_widths(plan.oracle.native_integer_selection.as_ref());
+    Ok(refuse_clause_features(
+        root,
+        &plan.oracle,
+        operations,
+        IntegerRoute::Native,
+        decider,
+    )
+    .map(|()| plan)
+    .map_err(ValueClauseRefusal::Unsupported))
 }
 
 impl ValueClausePlan {
@@ -661,16 +686,13 @@ impl ValueClausePlan {
 }
 
 pub(in crate::kani::generate) fn render_with_context(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredValueClause,
 ) -> Result<Result<KaniV2ClauseObligationHarness, UnsupportedObligation>, KaniObligationError> {
-    let units = lowered.plan.oracle.source.len().div_ceil(256)
-        + lowered.plan.oracle.descriptor.inputs.len()
-        + lowered.plan.arithmetic.len();
     context
-        .work(index, "render value-clause proof", units as u128)
+        .poll_cancellation(index, "render value-clause proof")
         .map_err(KaniObligationError::Stopped)?;
     context.render(index, "render value-clause proof", || {
         render_proof(request, lowered)
@@ -771,24 +793,28 @@ fn render_proof(
         ));
         "clause_holds"
     } else {
-        if plan.metered {
-            body.push(binding(
-                "meter",
-                Init::ScalarMeter(SCALAR_HARNESS_LIMITS),
-                true,
-            ));
-            oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
-        }
+        body.push(binding(
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
+        ));
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 0,
+        });
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 1,
+        });
         body.push(Statement::Call {
             result: "clause_outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: oracle_arguments,
         });
-        if plan.metered {
-            "matches!(clause_outcome, Ok(true))"
-        } else {
-            "clause_outcome"
-        }
+        "matches!(clause_outcome, Ok(true))"
     };
     body.push(Statement::Assert {
         condition: expression(condition)?,

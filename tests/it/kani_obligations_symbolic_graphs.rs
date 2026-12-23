@@ -19,7 +19,9 @@ use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
 };
-use fsl_replay::{call_site, ClauseName, DependencyInput, Identifier, SourceIdentity};
+use fsl_replay::{
+    call_site, CallSiteInputs, ClauseName, DependencyInput, Identifier, SourceIdentity,
+};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, time::Duration};
@@ -62,20 +64,20 @@ fn document_with(kids_upper: Option<u64>) -> Value {
         relation("loop", 1, Some(1), true)
     ]);
     // A parameter the operation clauses can name as a second reference operand.
-    let mut target = document["types"][1]["fields"]
+    let mut goal = document["types"][1]["fields"]
         .as_array()
         .unwrap()
         .iter()
         .find(|field| field["name"] == "next")
         .unwrap()
         .clone();
-    target["identity"] = json!("ix://ir268.test/domain/Node/visit/target");
-    target["name"] = json!("target");
-    target["origin"]["generated"]["inputIdentities"] =
-        json!(["ix://ir268.test/domain/Node/visit/target"]);
+    goal["identity"] = json!("ix://ir268.test/domain/Node/visit/goal");
+    goal["name"] = json!("goal");
+    goal["origin"]["generated"]["inputIdentities"] =
+        json!(["ix://ir268.test/domain/Node/visit/goal"]);
     document["types"][1]["operations"] = json!([{
         "identity": "ix://ir268.test/domain/Node/visit", "name": "visit",
-        "params": [target], "pre": [], "post": [],
+        "params": [goal], "pre": [], "post": [],
         "origin": {"source": {"sourceIdentity": "ix://ir268.test/spec", "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
         "frame": {"modifies": [], "creates": [], "deletes": []}
     }]);
@@ -117,14 +119,35 @@ fn try_authored_clause(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"ir268.test/domain\";\n{bound}predicate inspect using v (input: M::Node): Boolean {{ true }}\n{}\n",
         declarations.join("\n")
     );
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let packages = fsl_model_intake::package_input([bytes.as_slice()], &bounds, &storage)
+        .map_err(|error| format!("model package input: {error:?}"))?;
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.symbolic_graph"),
+    );
+    let clause_name = ClauseName(
+        Identifier::construct(clause_name.to_owned(), &bounds, &storage)
+            .map_err(|error| format!("bounded clause name: {error:?}"))?,
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", "graph.native"),
         fsl_replay::CallSiteUnit::new("graph".to_owned(), "graph.native", source.as_bytes()),
-        &crate::model_packages([bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new(clause_name).unwrap()),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &clause_name,
+        &exec,
     )
     .map_err(|error| format!("{error:?}"))?;
     let mut evidence = CheckedPackageEvidence::new();
@@ -675,7 +698,7 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
     for form in ["precondition", "postcondition"] {
         let authored = authored(
             form,
-            "reaches(self, target, kids) implies reaches(self, target, kids)",
+            "reaches(self, goal, kids) implies reaches(self, goal, kids)",
             Some(3),
         );
         assert!(
@@ -689,7 +712,7 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
     // The location check still comes first: a path naming no reachability is `MissingClaim`.
     let authored = authored(
         "precondition",
-        "reaches(self, target, kids) implies reaches(self, target, kids)",
+        "reaches(self, goal, kids) implies reaches(self, goal, kids)",
         Some(3),
     );
     assert!(refused_with(
@@ -811,13 +834,6 @@ fn every_identity_component_changes_the_harness_and_equal_inputs_regenerate_it()
         &[0],
     );
     let KaniObligationOutcome::Emitted {
-        graph_harnesses: other_subject,
-        ..
-    } = outcome_with(&base.package, &[&[0]], 8, "crate::other_subject")
-    else {
-        panic!("valid")
-    };
-    let KaniObligationOutcome::Emitted {
         graph_harnesses: other_unwind,
         ..
     } = outcome_with(&base.package, &[&[0]], 9, "crate::graph_subject")
@@ -841,7 +857,6 @@ fn every_identity_component_changes_the_harness_and_equal_inputs_regenerate_it()
         &other_extent,
         &other_multiplicity,
         &other_condition,
-        &other_subject[0],
         &other_unwind[0],
         &other_path[0],
     ] {
@@ -866,7 +881,10 @@ fn every_identity_component_changes_the_harness_and_equal_inputs_regenerate_it()
         first.identity.edge.declaration
     );
     assert_ne!(components(&other_edge).1.unique, first.identity.edge.unique);
-    assert_ne!(components(&other_subject[0]).2, components(&first).2);
+    assert!(
+        first.identity.subject_path.is_empty(),
+        "a graph claim calls no customer subject"
+    );
     assert_ne!(components(&other_unwind[0]).3, components(&first).3);
     assert_ne!(
         other_path[0].identity.argument_path,
@@ -895,7 +913,10 @@ fn graph_run_evidence_preserves_every_ordered_identity_option() {
     let launcher = scratch.path.join("cargo-kani");
     fs::write(
         &launcher,
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\nprintf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+        format!(
+            "#!/bin/sh\n{}printf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+            crate::kani_obligations::version_answer()
+        ),
     )
     .unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1204,7 +1225,10 @@ fn verified(label: &str, condition: &str, maximum: u64, path: &[usize]) {
     let evidence = run_graph_kani(&installation, &harness, label);
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{label}");
     assert_eq!(evidence.exit_code, Some(0));
-    assert_eq!(evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+    assert_eq!(
+        evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+    );
 }
 
 /// Smoke run over a unique `{0,3}` end: the claim is a tautology, so `Verified` shows only that

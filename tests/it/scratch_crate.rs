@@ -11,7 +11,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, PoisonError},
     thread::ThreadId,
 };
 
@@ -29,8 +29,14 @@ pub(crate) fn agreement_target() -> PathBuf {
 
 /// Keep compilation and execution together: Cargo releases its build lock before a
 /// test runs, when another child could otherwise replace the executable.
+///
+/// The lock serializes processes and guards no data, so a test that fails while holding it
+/// leaves nothing inconsistent: the next holder takes the poisoned lock instead of failing
+/// with an error that hides which test broke.
 pub(crate) fn lock_agreement_build() -> MutexGuard<'static, ()> {
-    AGREEMENT_BUILD.lock().expect("agreement build lock")
+    AGREEMENT_BUILD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The `filament-contract-runtime` dependency line of a scratch manifest, with `features`.
@@ -124,17 +130,19 @@ pub(crate) fn resolve_seeded_lock(directory: &Path) -> serde_json::Value {
         serde_json::from_slice(&output.stdout).expect("scratch metadata JSON");
     let root_lock = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"))
         .expect("read the root lock");
-    let locked_sources: BTreeSet<&str> = root_lock
+    let locked_sources: BTreeSet<String> = root_lock
         .lines()
         .filter_map(|line| line.strip_prefix("source = \"")?.strip_suffix('"'))
+        .map(|source| source.replace("%2F", "/"))
         .collect();
     for package in metadata["packages"].as_array().expect("metadata packages") {
         if let Some(source) = package["source"]
             .as_str()
             .filter(|source| source.starts_with("git+"))
         {
+            let source = source.replace("%2F", "/");
             assert!(
-                locked_sources.contains(source),
+                locked_sources.contains(&source),
                 "scratch package {} changed the root Git source: {source}",
                 package["name"]
             );
@@ -332,7 +340,8 @@ mod tests {
             .find_map(|line| line.strip_prefix("source = \""))
             .and_then(|rest| rest.strip_suffix('"'))
             .expect("the runtime entry has a source")
-            .to_owned()
+            // The lock percent-encodes the branch name; `cargo metadata` does not.
+            .replace("%2F", "/")
     }
 
     /// Architecture evidence: AD-004 L-11.

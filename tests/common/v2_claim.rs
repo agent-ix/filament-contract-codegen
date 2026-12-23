@@ -14,24 +14,39 @@ use fsl_package::ObligationIdentity;
 /// The key CG's resolver yields for `clause`: the package's structural key for the node,
 /// rebuilt as a `NodeKey` (FR-015-AC-135). Fixtures that are not exercising the binding use it.
 pub fn resolved_key(package: &CheckedPackageV2, clause: &CheckedNodeId) -> NodeKey {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     node_key(
         package
             .structural_key(clause)
             .expect("admitted clause node has a structural key"),
+        &bounds,
+        &storage,
     )
 }
 
-fn node_key(id: &CheckedNodeId) -> NodeKey {
+fn node_key(
+    id: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> NodeKey {
     let path = id
         .path
         .iter()
         .map(|segment| match segment {
             CheckedNodePathSegment::Name(name) => PathSegment::Text(name.to_string()),
-            CheckedNodePathSegment::Node(child) => PathSegment::Node(node_key(child)),
+            CheckedNodePathSegment::Node(child) => {
+                PathSegment::Node(node_key(child, bounds, storage))
+            }
             other => PathSegment::Text(format!("{other:?}")),
         })
         .collect();
-    NodeKey::new(id.package.to_string(), path, id.ordinal).expect("admitted structural key")
+    NodeKey::construct(id.package.to_string(), path, id.ordinal, bounds, storage)
+        .expect("admitted structural key")
 }
 
 /// The clause's claim at ordinal 0, probed alone.

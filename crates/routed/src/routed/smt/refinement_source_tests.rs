@@ -14,8 +14,8 @@ use crate::replay::{
     RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject, RefinementUniverse,
     ReplayLimits, StageLimits,
 };
-use filament_exact::NodeKey;
-use filament_exact::{Cancel, ScalarLimits};
+use filament_exact::{Bounds, Cancel, NodeKey};
+use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_foundation::{ident::PopulationName, SourceIdentity};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
@@ -174,7 +174,7 @@ fn with_source_request<T>(
     reverse: bool,
     matched: bool,
     any: bool,
-    body: impl FnOnce(&RefinementQueryRequest<'_>) -> T,
+    body: impl FnOnce(&RefinementQueryRequest<'_>, &mut EvalContext<'_>, &Cancel) -> T,
 ) -> T {
     let names: Vec<_> = (0..row_count).map(|index| format!("op{index}")).collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
@@ -202,8 +202,19 @@ fn with_source_request<T>(
     if any {
         source = source.replace("-> stutter;", "-> any;");
     }
-    let model_packages = fsl_model_intake::package_input(packages.values().map(Vec::as_slice))
-        .expect("the refinement model packages are valid");
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, cancel.clone());
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        16 * 1024 * 1024,
+    );
+    let model_packages =
+        fsl_model_intake::package_input(packages.values().map(Vec::as_slice), &bounds, &storage)
+            .expect("the refinement model packages are valid");
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.refinement_source"),
+    );
     let compiled = acquire_checked_closure(
         CompileUnit {
             source: SourceIdentity::new("agent-ix", "ir1120-refinement"),
@@ -215,6 +226,7 @@ fn with_source_request<T>(
         &DependencyInput::default(),
         StageLimits::default(),
         ReplayLimits::default(),
+        &exec,
     )
     .expect("authored seven-row refinement admits");
     let handle = compiled.handle();
@@ -232,19 +244,6 @@ fn with_source_request<T>(
                 vec!["only".to_owned()],
             )],
             1_000_000,
-            ScalarLimits {
-                integer_bits: 1 << 20,
-                decimal_digits: 1 << 20,
-                scale_expansion: 1 << 20,
-                text_input_bytes: 1 << 20,
-                text_scalars: 1 << 20,
-                normalized_scalars: 1 << 20,
-                unit_edges: 1 << 20,
-                value_occurrences: 1 << 20,
-                work_units: 1 << 30,
-                result_units: 1 << 30,
-                projection_bytes: u64::MAX,
-            },
             crate::replay::CallerLimits::default()
                 .spine
                 .package
@@ -258,11 +257,19 @@ fn with_source_request<T>(
         subject(CONCRETE, concrete_initial),
         subject(ABSTRACT, abstract_initial),
     );
-    body(&request)
+    let mut eval = EvalContext::route_root(
+        &bounds,
+        filament_eval::StorageLimits::default(),
+        StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
+        },
+    );
+    body(&request, &mut eval, &cancel)
 }
 
 fn source_records_with_rows(row_count: usize, reverse: bool) -> (Vec<Expected>, Vec<Run>) {
-    with_source_request(row_count, reverse, false, false, |request| {
+    with_source_request(row_count, reverse, false, false, |request, eval, cancel| {
         let refinement = request.refinement_key().clone();
         let mut expected = Vec::new();
         let mut records = Vec::new();
@@ -275,7 +282,7 @@ fn source_records_with_rows(row_count: usize, reverse: bool) -> (Vec<Expected>, 
                     row: u64::try_from(row).expect("seven rows fit u64"),
                 },
             };
-            let query = encode_refinement_query(request, kind).expect("FSL canonical query");
+            let query = encode_refinement_query(request, kind, eval).expect("FSL canonical query");
             let execution = run_solver_query(
                 QuerySelection {
                     product: (),
@@ -427,8 +434,8 @@ fn source_refinement_with_zero_step_rows_has_only_base() {
 #[test]
 fn production_refinement_preserves_encoding_refusal_and_cancellation() {
     use crate::routed::smt::refinement_driver::{prepare_refinement, RefinementPreparationError};
-    with_source_request(1, false, false, true, |request| {
-        let refusal = prepare_refinement(request, &Cancel::new());
+    with_source_request(1, false, false, true, |request, eval, cancel| {
+        let refusal = prepare_refinement(request, eval, cancel);
         assert!(
             matches!(
                 refusal,
@@ -441,10 +448,9 @@ fn production_refinement_preserves_encoding_refusal_and_cancellation() {
             ),
             "the admitted any row must retain the original encoding refusal"
         );
-        let cancel = Cancel::new();
         cancel.cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
-            prepare_refinement(request, &cancel),
+            prepare_refinement(request, eval, cancel),
             Err(RefinementPreparationError::Cancelled(
                 filament_exact::CancelCause::Requested
             ))
@@ -460,9 +466,8 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
     use crate::routed::smt::refinement_driver::prepare_refinement;
     let executable = std::env::var_os("FILAMENT_CVC5_BIN")
         .expect("live refinement qualification requires FILAMENT_CVC5_BIN");
-    with_source_request(7, false, true, false, |request| {
-        let cancel = Cancel::new();
-        let prepared = prepare_refinement(request, &cancel).expect("matched queries encode");
+    with_source_request(7, false, true, false, |request, eval, cancel| {
+        let prepared = prepare_refinement(request, eval, cancel).expect("matched queries encode");
         let execution = prepared
             .execute(
                 std::path::Path::new(&executable),
@@ -552,7 +557,7 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
             assert_eq!(Some(part.proof.as_slice()), record.proof_bytes());
         }
         let checked = request
-            .check_smt_proof(&certificate, &limits, &cancel)
+            .check_smt_proof(&certificate, &limits, eval)
             .expect("FSL native proof reader completes on real emitted Alethe");
         assert!(
             matches!(
@@ -573,9 +578,8 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
 #[test]
 fn production_refinement_zero_rows_preserves_missing_tool() {
     use crate::routed::smt::refinement_driver::prepare_refinement;
-    with_source_request(0, false, false, false, |request| {
-        let cancel = Cancel::new();
-        let execution = prepare_refinement(request, &cancel)
+    with_source_request(0, false, false, false, |request, eval, cancel| {
+        let execution = prepare_refinement(request, eval, cancel)
             .expect("Initial encodes")
             .execute(
                 std::path::Path::new("/nonexistent/ir1120/solver"),
@@ -613,15 +617,14 @@ fn production_refinement_zero_rows_preserves_missing_tool() {
 fn production_refinement_source_permutation_preserves_named_query_associations() {
     use crate::routed::smt::refinement_driver::prepare_refinement;
     let collect = |reverse| {
-        with_source_request(7, reverse, false, false, |request| {
+        with_source_request(7, reverse, false, false, |request, eval, cancel| {
             let authoritative = std::iter::once(RefinementQueryKind::Initial)
                 .chain((0..7).map(|row| RefinementQueryKind::Step { row }))
                 .map(|kind| {
-                    encode_refinement_query(request, kind).expect("authoritative FSL query")
+                    encode_refinement_query(request, kind, eval).expect("authoritative FSL query")
                 })
                 .collect::<Vec<_>>();
-            let cancel = Cancel::new();
-            let execution = prepare_refinement(request, &cancel)
+            let execution = prepare_refinement(request, eval, cancel)
                 .expect("all source queries prepare")
                 .execute(
                     std::path::Path::new("/bin/sh"),
@@ -719,11 +722,11 @@ fn production_refinement_source_permutation_preserves_named_query_associations()
 fn production_refinement_executes_one_nonzero_step() {
     use crate::routed::smt::refinement_driver::prepare_refinement;
 
-    with_source_request(1, false, false, false, |request| {
-        let expected_step = encode_refinement_query(request, RefinementQueryKind::Step { row: 0 })
-            .expect("the one authored refinement step encodes");
-        let cancel = Cancel::new();
-        let execution = prepare_refinement(request, &cancel)
+    with_source_request(1, false, false, false, |request, eval, cancel| {
+        let expected_step =
+            encode_refinement_query(request, RefinementQueryKind::Step { row: 0 }, eval)
+                .expect("the one authored refinement step encodes");
+        let execution = prepare_refinement(request, eval, cancel)
             .expect("the Base and one Step prepare")
             .execute(
                 std::path::Path::new("/bin/sh"),
@@ -782,11 +785,10 @@ fn production_refinement_retains_completed_records_after_a_later_mechanism_error
     .expect("write the actual selected executable");
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
         .expect("make the selected executable runnable");
-    with_source_request(1, false, false, false, |request| {
-        let base_query = encode_refinement_query(request, RefinementQueryKind::Initial)
+    with_source_request(1, false, false, false, |request, eval, cancel| {
+        let base_query = encode_refinement_query(request, RefinementQueryKind::Initial, eval)
             .expect("independent authoritative Base bytes");
-        let cancel = Cancel::new();
-        let result = prepare_refinement(request, &cancel)
+        let result = prepare_refinement(request, eval, cancel)
             .expect("both queries prepare")
             .execute(
                 &executable,

@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Funded invariant selection and native lowering over the linked Rust slots.
 
-use std::{cell::RefCell, mem::size_of};
+use std::{cell::RefCell, collections::BTreeSet, mem::size_of};
 
 use filament_canonical::{
     encode_with_reservation, Error as CanonicalError, Limits, Node, NodeRef, Reservation,
     ReservationDenied, ReservationRequest, Sink,
 };
+use filament_codegen_core::core::ir::traversal;
 use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, BorrowedTypeInvariantForm, CheckedMemberType,
     CheckedModelOperation, CheckedNodeComparisonError, CheckedNodeId, CheckedPackageV2,
-    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget,
-    CheckedTraversalBudgetError, CheckedTraversalCharge, CheckedTraversalFootprint, LiteralKind,
+    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, LeasedVec, LiteralKind,
     NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, TypeInvariantFormRow,
 };
+use filament_exact::Stop;
 use ix_trace_rs::implements;
 
-use super::{application, escape_message_label, reference, MAX_CONDITION_TERMS};
+use super::{application, escape_message_label, reference};
 use crate::kani::generate::outcome::{
     TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot,
 };
 
-pub(in crate::kani::generate) type Budget<'a> =
-    dyn CheckedTraversalBudget<Error = CheckedTraversalBudgetError> + 'a;
+pub(in crate::kani::generate) type Budget<'a> = dyn CheckedTraversalBudget<Error = Stop> + 'a;
 
 pub(in crate::kani::generate) struct InvariantFacts<'a> {
     package: &'a CheckedPackageV2,
-    forms: Vec<BorrowedTypeInvariantForm<'a>>,
+    forms: LeasedVec<BorrowedTypeInvariantForm<'a>>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,8 +67,8 @@ impl LinkedInvariant {
             + row.clause_source_span.as_ref().map_or(0, String::len)
             + slot_bytes(&row.slot)
             + row_bytes(&row.invariant, budget, self.locus)?;
-        work(budget, self.locus, bytes as u128)?;
-        own(budget, self.locus, bytes)?;
+        poll_cancellation(budget)?;
+        admit(budget, bytes)?;
         Ok(row.clone())
     }
 
@@ -88,8 +88,8 @@ impl LinkedInvariant {
         // Each check retains its predicate in the specification and emits it into Rust.
         // Message escaping can expand a byte to a percent escape plus two hex digits.
         let bytes = self.condition.len() * checks * 2 + message * 4;
-        work(budget, self.locus, bytes as u128)?;
-        own(budget, self.locus, bytes)
+        poll_cancellation(budget)?;
+        admit(budget, bytes)
     }
 
     pub(in crate::kani::generate) fn fund_additional_rendering(
@@ -98,15 +98,15 @@ impl LinkedInvariant {
         condition_bytes: usize,
     ) -> Result<(), TypeInvariantRefusal> {
         let bytes = condition_bytes.saturating_mul(2);
-        work(budget, self.locus, bytes as u128)?;
-        own(budget, self.locus, bytes)
+        poll_cancellation(budget)?;
+        admit(budget, bytes)
     }
 
     pub(in crate::kani::generate) fn fund_rebinding_scan(
         &self,
         budget: &mut Budget<'_>,
     ) -> Result<(), TypeInvariantRefusal> {
-        work(budget, self.locus, self.condition.len() as u128)
+        poll_cancellation(budget)
     }
 }
 
@@ -154,9 +154,11 @@ impl<'a> InvariantFacts<'a> {
     pub(in crate::kani::generate) fn read(
         package: &'a CheckedPackageV2,
         budget: &mut Budget<'_>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<Self, TypeInvariantRefusal> {
         let forms = package
-            .type_invariant_forms_with_budget(budget)
+            .type_invariant_forms_bounded(bounds, storage)
             .map_err(|error| match error {
                 CheckedReferenceTraversalError::Budget(source) => budget_refusal(source),
                 CheckedReferenceTraversalError::Allocation { requested } => {
@@ -185,7 +187,7 @@ impl<'a> InvariantFacts<'a> {
                 ),
                 form: "type_invariant_forms",
             };
-            work(budget, locus, 1)?;
+            poll_cancellation(budget)?;
             let mut applies = false;
             for effective in &form.row.applies_to {
                 if equal(effective, target, budget, locus)? {
@@ -207,8 +209,8 @@ impl<'a> InvariantFacts<'a> {
                 + row_bytes
                 + clause_identity.len()
                 + slot_bytes(&slot);
-            work(budget, locus, footprint as u128)?;
-            own(budget, locus, footprint)?;
+            poll_cancellation(budget)?;
+            admit(budget, footprint)?;
             let attribution = TypeInvariantAttribution {
                 invariant: form.row.clone(),
                 clause_identity: clause_identity.to_owned(),
@@ -222,22 +224,22 @@ impl<'a> InvariantFacts<'a> {
                     receiver: &form.row.self_parameter,
                     owner: &form.row.owner,
                     fields,
-                    visits: 0,
+                    visiting: BTreeSet::new(),
                     budget,
                     locus,
                     output: String::new(),
                 };
-                (read.term(form.body, 0)? == Some(PredicateType::Boolean)).then_some(read.output)
+                (read.term(form.body)? == Some(PredicateType::Boolean)).then_some(read.output)
             } else {
                 None
             };
             let Some(condition) = condition else {
-                reserve(budget, locus, size_of::<TypeInvariantAttribution>())?;
+                admit(budget, size_of::<TypeInvariantAttribution>())?;
                 return Err(TypeInvariantRefusal::Unsupported(Box::new(attribution)));
             };
             if linked.len() == linked.capacity() {
                 let bytes = (linked.len() + 1) * size_of::<LinkedInvariant>();
-                reserve(budget, locus, bytes)?;
+                admit(budget, bytes)?;
                 linked
                     .try_reserve_exact(1)
                     .map_err(|_| TypeInvariantRefusal::Allocation { bytes })?;
@@ -257,7 +259,7 @@ struct ExpressionReader<'a, 'field, 'borrow, 'budget> {
     receiver: &'a CheckedNodeId,
     owner: &'a CheckedNodeId,
     fields: &'field [InvariantField<'field>],
-    visits: usize,
+    visiting: BTreeSet<CheckedNodeId>,
     budget: &'borrow mut Budget<'budget>,
     locus: NativeJoinLocus,
     output: String,
@@ -270,22 +272,19 @@ enum PredicateType {
 }
 
 impl ExpressionReader<'_, '_, '_, '_> {
-    fn term(
-        &mut self,
-        term: &CheckedTerm,
-        depth: usize,
-    ) -> Result<Option<PredicateType>, TypeInvariantRefusal> {
-        work(self.budget, self.locus, 1)?;
-        self.visits += 1;
-        if depth == 128 || self.visits > MAX_CONDITION_TERMS {
-            return Ok(None);
-        }
+    fn term(&mut self, term: &CheckedTerm) -> Result<Option<PredicateType>, TypeInvariantRefusal> {
+        poll_cancellation(self.budget)?;
         if let Some(id) = reference(term) {
-            work(self.budget, self.locus, node_work(id))?;
-            return match self.package.term(id) {
-                Some(target) => self.term(target, depth + 1),
+            if !self.visiting.insert(id.clone()) {
+                return Ok(None);
+            }
+            poll_cancellation(self.budget)?;
+            let result = match self.package.term(id) {
+                Some(target) => self.term(target),
                 None => Ok(None),
             };
+            self.visiting.remove(id);
+            return result;
         }
         if let CheckedTerm::Literal {
             value_kind, value, ..
@@ -303,12 +302,12 @@ impl ExpressionReader<'_, '_, '_, '_> {
                     let Some(text) = value.as_str() else {
                         return Ok(None);
                     };
-                    work(self.budget, self.locus, text.len() as u128)?;
+                    poll_cancellation(self.budget)?;
                     let Ok(value) = text.parse::<i128>() else {
                         return Ok(None);
                     };
                     let scratch = size_of::<i128>() * 3 + 12;
-                    own(self.budget, self.locus, scratch)?;
+                    admit(self.budget, scratch)?;
                     self.push(&crate::core::rust_literal::i128_literal(value))?;
                     Some(PredicateType::Integer)
                 }
@@ -332,7 +331,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
         use PredicateType::{Boolean, Integer};
         if let ("filament.op.boolean.not", [argument]) = (identity, arguments.as_slice()) {
             self.push("(!")?;
-            let accepted = self.term(argument, depth + 1)? == Some(Boolean);
+            let accepted = self.term(argument)? == Some(Boolean);
             self.push(")")?;
             return Ok(accepted.then_some(Boolean));
         }
@@ -352,11 +351,11 @@ impl ExpressionReader<'_, '_, '_, '_> {
             return Ok(None);
         };
         self.push(prefix)?;
-        if self.term(left, depth + 1)? != Some(operand) {
+        if self.term(left)? != Some(operand) {
             return Ok(None);
         }
         self.push(operator)?;
-        if self.term(right, depth + 1)? != Some(operand) {
+        if self.term(right)? != Some(operand) {
             return Ok(None);
         }
         self.push(")")?;
@@ -377,11 +376,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
         let Some(id) = reference(subject) else {
             return Ok(None);
         };
-        work(
-            self.budget,
-            self.locus,
-            node_work(id).saturating_add(node_work(self.receiver)),
-        )?;
+        poll_cancellation(self.budget)?;
         if !equal(id, self.receiver, self.budget, self.locus)? {
             let Some(deref) = self.package.term(id) else {
                 return Ok(None);
@@ -399,13 +394,7 @@ impl ExpressionReader<'_, '_, '_, '_> {
             }
         }
         for field in self.fields {
-            work(
-                self.budget,
-                self.locus,
-                node_work(field.declaring).saturating_add(node_work(declaration))
-                    + field.model_name.len() as u128
-                    + name.len() as u128,
-            )?;
+            poll_cancellation(self.budget)?;
             if field.model_name == name
                 && (equal(declaration, self.owner, self.budget, self.locus)?
                     || equal(declaration, field.declaring, self.budget, self.locus)?)
@@ -430,10 +419,6 @@ impl ExpressionReader<'_, '_, '_, '_> {
     }
 }
 
-fn node_work(id: &CheckedNodeId) -> u128 {
-    1 + id.package.len() as u128 + id.path.len() as u128
-}
-
 fn row_bytes(
     row: &TypeInvariantFormRow,
     budget: &mut Budget<'_>,
@@ -444,7 +429,7 @@ fn row_bytes(
         .into_iter()
         .chain(&row.applies_to)
     {
-        work(budget, locus, 1)?;
+        poll_cancellation(budget)?;
         // Path buffers are cloned. Their Arc-backed spellings and operands stay shared.
         bytes += std::mem::size_of_val(node.path.as_slice());
     }
@@ -466,7 +451,7 @@ fn clause_member<'a>(
 ) -> Result<Option<NodeRef<'a>>, TypeInvariantRefusal> {
     if let Node::Object(members) = clause.node() {
         for (key, value) in members {
-            work(budget, locus, 1 + key.len() as u128 + name.len() as u128)?;
+            poll_cancellation(budget)?;
             if key == name {
                 return Ok(Some(value));
             }
@@ -531,9 +516,9 @@ impl Reservation for ProvenanceReservation<'_, '_, '_> {
         let mut held = self.0.borrow_mut();
         let locus = held.locus;
         let result = match request {
-            ReservationRequest::Capacity { bytes } => reserve(held.budget, locus, bytes),
-            ReservationRequest::Work { units, .. } => work(held.budget, locus, units as u128),
-            ReservationRequest::Initialized { bytes, .. } => own(held.budget, locus, bytes),
+            ReservationRequest::Capacity { bytes } => admit(held.budget, bytes),
+            ReservationRequest::Work { .. } => poll_cancellation(held.budget),
+            ReservationRequest::Initialized { bytes, .. } => admit(held.budget, bytes),
             _ => Err(TypeInvariantRefusal::Provenance),
         };
         result.map_err(|refusal| {
@@ -553,9 +538,9 @@ impl Sink for ProvenanceOutput<'_, '_, '_> {
         let mut held = self.funding.borrow_mut();
         let locus = held.locus;
         let needed = self.bytes.len() + bytes.len();
-        let result = own(held.budget, locus, bytes.len()).and_then(|()| {
+        let result = admit(held.budget, bytes.len()).and_then(|()| {
             if needed > self.bytes.capacity() {
-                reserve(held.budget, locus, needed)?;
+                admit(held.budget, needed)?;
                 self.bytes
                     .try_reserve_exact(bytes.len())
                     .map_err(|_| TypeInvariantRefusal::Allocation { bytes: needed })?;
@@ -571,15 +556,13 @@ impl Sink for ProvenanceOutput<'_, '_, '_> {
     }
 }
 
-pub(super) fn budget_refusal(source: CheckedTraversalBudgetError) -> TypeInvariantRefusal {
+pub(super) fn budget_refusal(source: Stop) -> TypeInvariantRefusal {
     TypeInvariantRefusal::Budget {
         source: Box::new(source),
     }
 }
 
-pub(super) fn comparison_refusal(
-    error: CheckedNodeComparisonError<CheckedTraversalBudgetError>,
-) -> TypeInvariantRefusal {
+pub(super) fn comparison_refusal(error: CheckedNodeComparisonError<Stop>) -> TypeInvariantRefusal {
     match error {
         CheckedNodeComparisonError::Budget(source) => budget_refusal(source),
         CheckedNodeComparisonError::Allocation { requested, .. } => {
@@ -599,40 +582,18 @@ fn equal(
         .map_err(comparison_refusal)
 }
 
-pub(in crate::kani::generate) fn work(
+pub(in crate::kani::generate) fn poll_cancellation(
     budget: &mut Budget<'_>,
-    locus: NativeJoinLocus,
-    units: u128,
 ) -> Result<(), TypeInvariantRefusal> {
-    budget
-        .charge(CheckedTraversalCharge::Work { units, locus })
-        .map_err(budget_refusal)
+    traversal::poll(&*budget).map_err(budget_refusal)
 }
 
-pub(in crate::kani::generate) fn own(
+/// Admit `bytes` of retained or reserved storage against the caller's storage owner.
+pub(in crate::kani::generate) fn admit(
     budget: &mut Budget<'_>,
-    locus: NativeJoinLocus,
     bytes: usize,
 ) -> Result<(), TypeInvariantRefusal> {
-    budget
-        .charge(CheckedTraversalCharge::Storage {
-            footprint: CheckedTraversalFootprint {
-                logical_units: bytes as u128,
-                owned_bytes: bytes as u128,
-            },
-            locus,
-        })
-        .map_err(budget_refusal)
-}
-
-pub(in crate::kani::generate) fn reserve(
-    budget: &mut Budget<'_>,
-    locus: NativeJoinLocus,
-    bytes: usize,
-) -> Result<(), TypeInvariantRefusal> {
-    budget
-        .charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })
-        .map_err(budget_refusal)
+    traversal::admit_bytes(&*budget, bytes as u128).map_err(budget_refusal)
 }
 
 fn append(
@@ -641,11 +602,11 @@ fn append(
     output: &mut String,
     text: &str,
 ) -> Result<(), TypeInvariantRefusal> {
-    work(budget, locus, text.len() as u128)?;
-    own(budget, locus, text.len())?;
+    poll_cancellation(budget)?;
+    admit(budget, text.len())?;
     let needed = output.len() + text.len();
     if needed > output.capacity() {
-        reserve(budget, locus, needed)?;
+        admit(budget, needed)?;
         output
             .try_reserve_exact(text.len())
             .map_err(|_| TypeInvariantRefusal::Allocation { bytes: needed })?;

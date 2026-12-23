@@ -173,7 +173,10 @@ pub(super) enum LetType {
 #[derive(Clone, Debug)]
 pub(super) enum Init {
     Expression(ExprText),
-    ScalarMeter(filament_exact::ScalarLimits),
+    ExecutionOwner {
+        limits: filament_exact::ValueLimits,
+        storage_bytes: u64,
+    },
 }
 #[derive(Clone, Debug)]
 pub(super) struct LetBinding {
@@ -188,7 +191,25 @@ pub(super) enum Argument {
     /// A fixed lazy Boolean outcome passed to the generated oracle.
     BooleanOutcomeClosure(String),
     Borrow(String),
+    BorrowTupleField {
+        base: String,
+        index: u8,
+    },
     BorrowMut(String),
+}
+
+impl Argument {
+    pub(super) fn render(&self) -> String {
+        match self {
+            Self::Value(name) => name.to_owned(),
+            Self::BooleanOutcomeClosure(name) => {
+                format!("|_, _| rt::Outcome::Completed({name})")
+            }
+            Self::Borrow(name) => format!("&{name}"),
+            Self::BorrowTupleField { base, index } => format!("&{base}.{index}"),
+            Self::BorrowMut(name) => format!("&mut {name}"),
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub(super) enum Statement {
@@ -626,7 +647,7 @@ impl HarnessSpec {
                     }
                 }
                 Statement::Assume { .. } if called => {
-                    return Err(HarnessSpecError::AssumeAfterCall)
+                    return Err(HarnessSpecError::AssumeAfterCall);
                 }
                 Statement::Assume { .. } => {}
                 Statement::CoverHere => {
@@ -646,13 +667,20 @@ impl HarnessSpec {
                     bind(&mut names, result)?;
                     identifier(callee)?;
                     for argument in args {
-                        let name = match argument {
+                        match argument {
                             Argument::Value(name)
                             | Argument::BooleanOutcomeClosure(name)
                             | Argument::Borrow(name)
-                            | Argument::BorrowMut(name) => name,
-                        };
-                        identifier(name)?;
+                            | Argument::BorrowMut(name) => {
+                                identifier(name)?;
+                            }
+                            Argument::BorrowTupleField { base, index } => {
+                                identifier(base)?;
+                                if *index > 1 {
+                                    return Err(HarnessSpecError::InvalidExpression);
+                                }
+                            }
+                        }
                     }
                     called = true;
                 }
@@ -667,7 +695,11 @@ impl HarnessSpec {
                     message(text)?;
                 }
                 Statement::ProducedResultDomainAssert { message: text, .. } => {
-                    if called || !(names.contains("subject_result") || names.contains("subject")) {
+                    // A linked operation returning unit binds its call to `_subject`.
+                    let produced = ["subject_result", "subject", "_subject"]
+                        .iter()
+                        .any(|name| names.contains(*name));
+                    if called || !produced {
                         return Err(HarnessSpecError::AssertBeforeCall);
                     }
                     message(text)?;
@@ -1553,6 +1585,68 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn borrow_tuple_field_validates_its_base_and_owner_index() {
+        for index in [0, 1] {
+            assert!(construct(
+                vec![
+                    input("execution_owner"),
+                    Statement::Call {
+                        result: "answer".into(),
+                        callee: "probe".into(),
+                        args: vec![Argument::BorrowTupleField {
+                            base: "execution_owner".into(),
+                            index,
+                        }],
+                    },
+                ],
+                vec![cover()],
+                1,
+            )
+            .is_ok());
+        }
+
+        let invalid_index = construct(
+            vec![
+                input("execution_owner"),
+                Statement::Call {
+                    result: "answer".into(),
+                    callee: "probe".into(),
+                    args: vec![Argument::BorrowTupleField {
+                        base: "execution_owner".into(),
+                        index: 2,
+                    }],
+                },
+            ],
+            vec![cover()],
+            1,
+        );
+        assert_eq!(
+            invalid_index.unwrap_err(),
+            HarnessSpecError::InvalidExpression
+        );
+
+        let invalid_base = construct(
+            vec![
+                input("execution_owner"),
+                Statement::Call {
+                    result: "answer".into(),
+                    callee: "probe".into(),
+                    args: vec![Argument::BorrowTupleField {
+                        base: "execution_owner.0".into(),
+                        index: 0,
+                    }],
+                },
+            ],
+            vec![cover()],
+            1,
+        );
+        assert!(matches!(
+            invalid_base,
+            Err(HarnessSpecError::InvalidIdentifier(_))
+        ));
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1582,9 +1676,7 @@ impl HarnessSpec {
             }
             KaniUnwind::ToolchainDefault => true,
         };
-        if !unwind_valid
-            || conditions.preconditions.len() != identity.operations.len()
-        {
+        if !unwind_valid || conditions.preconditions.len() != identity.operations.len() {
             return Err(HarnessSpecError::InvalidDomain);
         }
         let path = HarnessPath {

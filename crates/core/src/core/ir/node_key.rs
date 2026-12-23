@@ -4,21 +4,46 @@
 //! Convert an admitted IR node identity to the exact structural key used by FSL.
 
 use filament_contract_model::{CheckedNodeId, CheckedOperandEntry};
+use filament_exact::{Bounds, Stop, StorageBudget};
 
 /// Resolve identities in the node table of an already checked producer document.
-pub fn producer_node_keys(bytes: &[u8]) -> Option<fsl_package::wire_id::WireGraph> {
-    let document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let ids = document
-        .get("semantic_graph")?
-        .get("nodes")?
-        .as_array()?
+pub fn producer_node_keys(
+    bytes: &[u8],
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<fsl_package::wire_id::WireGraph>, Stop> {
+    let document: serde_json::Value = match serde_json::from_slice(bytes) {
+        Ok(document) => document,
+        Err(_) => return Ok(None),
+    };
+    let Some(nodes) = document
+        .get("semantic_graph")
+        .and_then(|graph| graph.get("nodes"))
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let Some(ids) = nodes
         .iter()
         .map(|node| serde_json::from_value::<CheckedNodeId>(node.get("node_id")?.clone()).ok())
-        .collect::<Option<Vec<_>>>()?;
-    let rows: Vec<Vec<CheckedOperandEntry>> =
-        serde_json::from_value(document.get("semantic_graph")?.get("operand_rows")?.clone())
-            .ok()?;
-    fsl_package::wire_id::WireGraph::with_operand_rows(&ids, &rows).ok()
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let Some(rows) = document
+        .get("semantic_graph")
+        .and_then(|graph| graph.get("operand_rows"))
+        .and_then(|rows| {
+            serde_json::from_value::<Vec<Vec<CheckedOperandEntry>>>(rows.clone()).ok()
+        })
+    else {
+        return Ok(None);
+    };
+    match fsl_package::wire_id::WireGraph::with_operand_rows(&ids, &rows, bounds, storage) {
+        Ok(graph) => Ok(Some(graph)),
+        Err(fsl_package::wire_id::WireIdError::Stopped(stop)) => Err(stop),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Emit a typed IR identity without recursion or a digest adaptation.

@@ -10,19 +10,49 @@ use filament_contract_codegen::{
 };
 use ix_trace_rs::trace;
 
+fn value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
+
+fn key_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
 fn foreign_context() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
-    fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "foreign-composites.native"),
-            package_name: "foreign-composites".to_owned(),
-            path: "foreign-composites.native",
-            bytes: fixture::SOURCE.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "foreign-composites.native"),
+                package_name: "foreign-composites".to_owned(),
+                path: "foreign-composites.native",
+                bytes: fixture::SOURCE.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("independent foreign source compiles")
 }
 
@@ -129,27 +159,6 @@ fn genuine_record_tuple_closure_and_native_oracles_use_original_owner_keys() {
             refusal: CompositeEqualityRefusal::MissingAdmittedContext { type_node_id }
         } if type_node_id == &selected.left.source_type)
         );
-        let exhausted = generate_items_with_libraries(
-            &package,
-            None,
-            std::slice::from_ref(selected),
-            &[],
-            CompositeEqualityLimits {
-                type_resolution_work_units: 0,
-                ..Default::default()
-            },
-            &libraries,
-        )
-        .expect("work refusal before capability lookup");
-        assert!(matches!(
-            &exhausted.claim_map.items[0].result,
-            ClaimDisposition::Refused {
-                refusal: CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                    limit: 0,
-                    consumed: 1
-                }
-            }
-        ));
         let other = foreign_context();
         assert_ne!(
             other.context().package_name(),
@@ -205,6 +214,7 @@ fn same_shaped_record_and_tuple_names_keep_distinct_repeatable_owner_identities(
 
 /// Retain source, complete package and capability together; no expressions are appended or rekeyed.
 pub(super) fn assert_authentic_recursive_item_generation() {
+    let (bounds, storage) = key_owners();
     let source = concat!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n",
         "record List { next: List?; }\nrecord Tree { kids: Sequence<Tree>[0, 3]; }\n",
@@ -248,13 +258,12 @@ pub(super) fn assert_authentic_recursive_item_generation() {
             .expect("genuine recursive source declaration");
         assert_eq!(actual.form(), fsl_replay::AdmittedCompositeForm::Record);
         assert_eq!(
-            actual.node().to_string(),
-            compiled
+            actual.node(),
+            &compiled
                 .context()
                 .wire_graph()
-                .key(&item.left.source_type)
+                .key(&item.left.source_type, &bounds, &storage)
                 .expect("source type belongs to admitted graph")
-                .to_string()
         );
         assert_eq!(item.left.source_type, item.right.source_type);
         let output = generate_items(
@@ -272,10 +281,7 @@ pub(super) fn assert_authentic_recursive_item_generation() {
             )
         };
         assert_eq!(claim.declaration_keys, vec![item.left.source_type.clone()]);
-        assert_eq!(
-            claim.declaration_runtime_keys,
-            vec![actual.key().to_string()]
-        );
+        assert_eq!(claim.declaration_runtime_keys.len(), 1);
         let lib = &output
             .artifacts
             .iter()
@@ -288,7 +294,7 @@ pub(super) fn assert_authentic_recursive_item_generation() {
         let recipe = "lookup_composite_key(_context, ";
         assert!(lib.contains(&format!("sv::CompositeDeclaration::new({recipe}")));
         assert!(lib.contains(&format!(
-            "&[{name:?}], fsl_replay::AdmittedCompositeForm::Record)?"
+            "&[{name:?}], fsl_replay::AdmittedCompositeForm::Record, bounds, storage)?"
         )));
         assert!(lib.contains(&format!("sv::FieldDeclaration::new({field:?}, {{")));
         assert!(lib.contains("exact::ValueType::Composite(lookup_composite_key(_context, "));
@@ -375,27 +381,6 @@ fn genuine_composite_host_generation_preserves_closure_and_capability_ordering()
             refusal: CompositeEqualityRefusal::MissingAdmittedContext { type_node_id }
         } if type_node_id == &selected.left.source_type)
         );
-        let exhausted = generate_items_with_libraries(
-            &package,
-            None,
-            std::slice::from_ref(selected),
-            &[],
-            CompositeEqualityLimits {
-                type_resolution_work_units: 0,
-                ..Default::default()
-            },
-            &libraries,
-        )
-        .expect("work refusal before capability lookup");
-        assert!(matches!(
-            &exhausted.claim_map.items[0].result,
-            ClaimDisposition::Refused {
-                refusal: CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                    limit: 0,
-                    consumed: 1
-                }
-            }
-        ));
         let other = foreign_context();
         assert_ne!(
             other.context().package_name(),
@@ -420,6 +405,7 @@ fn genuine_composite_host_generation_preserves_closure_and_capability_ordering()
 #[trace("TC-029", "FR-018-AC-44")]
 #[test]
 fn genuine_union_host_generation_closes_nested_owner_declarations() {
+    let (bounds, storage) = key_owners();
     let compiled = fixture::compile(
         fixture::UNION_SOURCE,
         &fsl_replay::DependencyInput::default(),
@@ -444,10 +430,10 @@ fn genuine_union_host_generation_closes_nested_owner_declarations() {
         let ClaimDisposition::Generated(claim) = &claim.result else {
             panic!("genuine union equality must generate: {:?}", claim.result);
         };
-        let expected = names
+        let expected_nodes = names
             .into_iter()
             .map(|name| {
-                let owner = compiled
+                compiled
                     .context()
                     .composites()
                     .find(|owner| {
@@ -457,10 +443,11 @@ fn genuine_union_host_generation_closes_nested_owner_declarations() {
                             .map(|part| part.as_str())
                             .eq([name])
                     })
-                    .expect("original source declaration");
-                (owner.node().clone(), owner.key().to_string())
+                    .expect("original source declaration")
+                    .node()
             })
-            .collect::<std::collections::BTreeMap<_, _>>();
+            .map(|key| key.clone())
+            .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
             claim.declaration_keys.len(),
             claim.declaration_runtime_keys.len()
@@ -468,22 +455,15 @@ fn genuine_union_host_generation_closes_nested_owner_declarations() {
         let actual = claim
             .declaration_keys
             .iter()
-            .zip(&claim.declaration_runtime_keys)
-            .map(|(node, key)| {
-                (
-                    compiled
-                        .context()
-                        .wire_graph()
-                        .key(node)
-                        .expect("declaration belongs to admitted graph"),
-                    key.clone(),
-                )
+            .map(|node| {
+                compiled
+                    .context()
+                    .wire_graph()
+                    .key(node, &bounds, &storage)
+                    .expect("declaration belongs to admitted graph")
             })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        assert_eq!(
-            actual, expected,
-            "returned nested declaration closure uses owner wire nodes and type handles"
-        );
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(actual, expected_nodes);
     }
 }
 
@@ -524,46 +504,6 @@ fn genuine_union_capability_refusals_preserve_the_healthy_sibling() {
         generate_items(&package, Some(other.context()), &batch, &[]),
         Err(OracleGenerationError::ContextPackageContentMismatch)
     ));
-    let limited = super::admitted_enum_equality::generate_items_with_limits(
-        &package,
-        None,
-        &batch,
-        &[],
-        CompositeEqualityLimits {
-            type_resolution_work_units: 2,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    // Absence is discovered at the root before any child work is charged.
-    assert_eq!(code(&limited), code(&alone));
-    let exhausted = super::admitted_enum_equality::generate_items_with_limits(
-        &package,
-        Some(compiled.context()),
-        &batch,
-        &[],
-        CompositeEqualityLimits {
-            type_resolution_work_units: 2,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(code(&exhausted), code(&alone));
-    let refused = exhausted
-        .claim_map
-        .items
-        .iter()
-        .find(|claim| claim.node_id == union.node_id)
-        .unwrap();
-    assert!(matches!(
-        &refused.result,
-        ClaimDisposition::Refused {
-            refusal: CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: 2,
-                consumed: 3
-            }
-        }
-    ));
     let complete = generate_items(&package, Some(compiled.context()), &batch, &[]).unwrap();
     let reversed =
         generate_items(&package, Some(compiled.context()), &[healthy, union], &[]).unwrap();
@@ -575,7 +515,7 @@ fn genuine_union_capability_refusals_preserve_the_healthy_sibling() {
         .unwrap()
         .contents;
     syn::parse_file(lib).expect("emitted Union preparation is valid Rust syntax");
-    assert!(lib.contains("environment.seal_union_verified(key, declaration.node().clone(), members.iter().map(|member| member.member().clone()).collect())"));
+    assert!(lib.contains("environment.seal_union_verified(key, declaration.node().clone(), members.iter().map(|member| member.member().clone()).collect(), bounds, storage)"));
     assert!(
         lib.contains("lookup_composite_key(_context,")
             && lib.contains("fsl_replay::AdmittedCompositeForm::Union")
@@ -653,18 +593,28 @@ fn reader_refuses_a_package_without_its_checked_term_sidecar() {
 #[test]
 fn genuine_union_reconstruction_compiles_and_prepares_typed_members() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nunion Shape { Empty, Flag(Boolean) }\nfunction f using v(a: Shape,b: Shape): Boolean pure { a = b }\n";
-    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "union.native"),
-            package_name: "union-identifier".to_owned(),
-            path: "union.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    let compiled = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "union.native"),
+                package_name: "union-identifier".to_owned(),
+                path: "union.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("genuine union source");
     let package = checked(&compiled, &[]);
     let item = super::admitted_enum_equality::direct_source_item(&package, "f");

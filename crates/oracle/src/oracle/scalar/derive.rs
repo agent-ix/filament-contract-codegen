@@ -5,7 +5,7 @@
 
 use super::lower::{
     division_operand_bound_refusal, lowered, operand_form, scalar_profile, scalar_type_form,
-    BoundView, Bounds, DivisionBounds,
+    BoundView, BoundsForNode, DivisionBounds,
 };
 use super::{
     BooleanOperator, BoundForm, ClaimDerivationRefusal, DecimalOperator, EqualityOperandKind,
@@ -311,9 +311,16 @@ pub(super) fn family_of_identity(identity: &str) -> Option<Family> {
 pub(super) fn derive_exact_scalar_items(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    let lowering = package.lower(node_ids, &scalar_profile());
-    derive_exact_scalar_items_from_records(package, node_ids, &lowering.records)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    let lowering = package
+        .lower(node_ids, &scalar_profile(), bounds, storage)
+        .map_err(crate::oracle::checked_graph::CheckedGraphError::Stopped)?;
+    derive_exact_scalar_items_from_records(package, node_ids, &lowering.records, bounds, storage)
 }
 
 /// Classify each item under its original one-key lowering semantics while
@@ -321,21 +328,33 @@ pub(super) fn derive_exact_scalar_items(
 pub fn derive_exact_scalar_items_independent(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    let records = package.lower_independent_records(node_ids, &scalar_profile());
-    derive_exact_scalar_items_from_records(package, node_ids, &records)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    let records = package
+        .lower_independent_records(node_ids, &scalar_profile(), bounds, storage)
+        .map_err(crate::oracle::checked_graph::CheckedGraphError::Stopped)?;
+    derive_exact_scalar_items_from_records(package, node_ids, &records, bounds, storage)
 }
 
 fn derive_exact_scalar_items_from_records(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
     records: &[CompleteLoweringRecordV2],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    let graph = Graph::from_checked_with_node_visit(package, || {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    let graph = Graph::from_checked_with_node_visit(package, bounds, storage, || {
         #[cfg(any(test, feature = "test-support"))]
         SCALAR_DERIVE_GRAPH_VISITS.with(|count| count.set(count.get() + 1));
-    });
-    node_ids
+    })?;
+    Ok(node_ids
         .iter()
         .zip(records)
         .map(|(node_id, record)| {
@@ -344,7 +363,7 @@ fn derive_exact_scalar_items_from_records(
                 operation,
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -414,7 +433,7 @@ impl<Body: GraphBody, NodeBody, BoundBody> Derivation<'_, '_, '_, Body, NodeBody
         form: BoundForm,
         read: fn(&[CheckedTerm]) -> Option<T>,
     ) -> Result<T, ExactScalarRefusal> {
-        let bounds = Bounds {
+        let bounds = BoundsForNode {
             graph: self.graph,
             node: self.bounds.clone(),
         };
@@ -471,7 +490,7 @@ impl<Body: GraphBody, NodeBody, BoundBody> Derivation<'_, '_, '_, Body, NodeBody
     }
 
     fn integer_domain(&self) -> Result<IntegerDomain, ExactScalarRefusal> {
-        let bounds = Bounds {
+        let bounds = BoundsForNode {
             graph: self.graph,
             node: self.bounds.clone(),
         };
@@ -573,7 +592,7 @@ pub(super) fn derive_operation_from_view<'g, Body: GraphBody, NodeBody, BoundBod
         Family::IntegerDivision => Op::IntegerDivision {
             profile: derivation.division_profile()?,
             domain: IntegerDomain::Bounded(
-                Bounds {
+                BoundsForNode {
                     graph,
                     node: derivation.bounds.clone(),
                 }
@@ -586,7 +605,7 @@ pub(super) fn derive_operation_from_view<'g, Body: GraphBody, NodeBody, BoundBod
             Op::IntegerRemainder {
                 profile,
                 domain: IntegerDomain::Bounded(
-                    Bounds {
+                    BoundsForNode {
                         graph,
                         node: derivation.bounds.clone(),
                     }
@@ -597,7 +616,7 @@ pub(super) fn derive_operation_from_view<'g, Body: GraphBody, NodeBody, BoundBod
         }
         Family::IntegerModulo => Op::IntegerModulo {
             domain: IntegerDomain::Bounded(
-                Bounds {
+                BoundsForNode {
                     graph,
                     node: derivation.bounds.clone(),
                 }

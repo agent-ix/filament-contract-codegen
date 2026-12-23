@@ -23,6 +23,7 @@ use filament_codegen_strategy::strategy::{
     selected_claim::V2SelectedClaimKey,
 };
 use filament_contract_model::CheckedPackageV2;
+use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_replay_spine::spine::native_result::{
     read_native_run_result_bounded, NativeRunLimits, NativeRunReadError, NativeRunResult,
 };
@@ -41,6 +42,9 @@ pub struct LiveBoundCoverageLimits {
 /// Non-success while preparing or running a live generated campaign.
 #[derive(Debug, thiserror::Error)]
 pub enum LiveBoundCoverageError {
+    /// The caller's request owner stopped structural identity reconstruction.
+    #[error("V2 identity reconstruction stopped: {0:?}")]
+    Stopped(Stop),
     /// The supplied original FSL wire document exceeded its encoded bound.
     #[error("encoded input limit exceeded: {actual} bytes > {limit} bytes")]
     EncodedInputLimit {
@@ -142,6 +146,8 @@ pub fn run_live_v2_numeric_coverage(
     policy: V2NumericPolicy,
     fsl_wire: impl Read,
     limits: LiveBoundCoverageLimits,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<LiveV2NumericCoverageRun, LiveBoundCoverageError> {
     let wire = read_limited_wire(fsl_wire, limits.max_encoded_input_bytes)?;
     let native = read_native_run_result_bounded(
@@ -170,7 +176,7 @@ pub fn run_live_v2_numeric_coverage(
             diagnostic.path, diagnostic.code
         ))
     })?;
-    validate_v2_run_identity(package, &native, &generated.identity)?;
+    validate_v2_run_identity(package, &native, &generated.identity, bounds, storage)?;
     let identity = generated.identity.clone();
     let (campaign_succeeded, export_tool_version, producer_error) =
         run_v2_producers(&generated, &wire)?;
@@ -188,6 +194,8 @@ fn validate_v2_run_identity(
     package: &CheckedPackageV2,
     result: &NativeRunResult,
     expected: &V2NumericIdentity,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<(), LiveBoundCoverageError> {
     let NativeRunResult::Clause(record) = result else {
         return Err(LiveBoundCoverageError::V2IdentityMismatch(
@@ -217,17 +225,26 @@ fn validate_v2_run_identity(
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        bounds,
+        storage,
     )
-    .map_err(|_| {
-        LiveBoundCoverageError::V2IdentityMismatch(
+    .map_err(|error| match error {
+        fsl_package::wire_id::WireIdError::Stopped(stop) => LiveBoundCoverageError::Stopped(stop),
+        _ => LiveBoundCoverageError::V2IdentityMismatch(
             "checked package graph cannot resolve FSL structural identities",
-        )
+        ),
     })?;
-    let expected_node = graph.key(&expected.clause).map_err(|_| {
-        LiveBoundCoverageError::V2IdentityMismatch(
-            "selected checked clause cannot resolve to an FSL structural identity",
-        )
-    })?;
+    let expected_node =
+        graph
+            .key(&expected.clause, bounds, storage)
+            .map_err(|error| match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    LiveBoundCoverageError::Stopped(stop)
+                }
+                _ => LiveBoundCoverageError::V2IdentityMismatch(
+                    "selected checked clause cannot resolve to an FSL structural identity",
+                ),
+            })?;
     if claim.node() != &expected_node {
         return Err(LiveBoundCoverageError::V2IdentityMismatch(
             "claim node differs from selected checked clause",
@@ -250,7 +267,7 @@ fn canonical_identity<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, LiveBou
     let value = serde_json::to_value(value).map_err(|error| {
         LiveBoundCoverageError::Unsupported(format!("identity serialization failed: {error}"))
     })?;
-    filament_canonical::to_vec(&value, filament_canonical::Limits::new(1 << 20)).map_err(|error| {
+    filament_codegen_core::core::canonical::content_bytes(&value).map_err(|error| {
         LiveBoundCoverageError::Unsupported(format!("identity canonicalization failed: {error}"))
     })
 }
@@ -875,8 +892,14 @@ fn spawn_capture(command: &mut Command) -> io::Result<(Child, Vec<u8>, Vec<u8>)>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("child stdout is not piped"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("child stderr is not piped"))?;
     let stdout = thread::spawn(move || read_pipe(stdout));
     let stderr = thread::spawn(move || read_pipe(stderr));
     let stdout = stdout

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
@@ -47,7 +48,6 @@ pub fn routed_contract_lowering_profile() -> CompleteLoweringProfileV2 {
             CheckedNodeTag::Model,
         ]),
         require_bounds: false,
-        work_limit: 65_536,
     }
 }
 
@@ -106,6 +106,8 @@ impl ContractRequestPosition {
 /// A mismatch between the driver's request and one admitted package.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PackageRequestError {
+    /// The caller's request owner stopped structural identity reconstruction.
+    Stopped(Stop),
     /// The supplied source package differs from the admitted package's source identity or lock.
     SourceMismatch {
         /// Source identity and lock recorded by the admitted package.
@@ -241,6 +243,8 @@ impl<'a> PackageItems<'a> {
         source: &'a CheckedPackageV2,
         package: &'a ContractPackageV1,
         positions: &'a [ContractRequestPosition],
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<Self, PackageRequestError> {
         let actual = ContractSourceV1 {
             name: source.name().into(),
@@ -309,23 +313,37 @@ impl<'a> PackageItems<'a> {
                 ContractRequestPosition::ContextRoot { .. } => {}
             }
         }
-        let output_frame = fsl_package::wire_id::WireGraph::new(
+        let output_frame = match fsl_package::wire_id::WireGraph::new(
             package
                 .wire()
                 .semantic_graph
                 .nodes
                 .iter()
                 .map(|node| &node.node_id),
-        )
-        .ok();
-        let source_frame = fsl_package::wire_id::WireGraph::new(
+            bounds,
+            storage,
+        ) {
+            Ok(frame) => Some(frame),
+            Err(fsl_package::wire_id::WireIdError::Stopped(stop)) => {
+                return Err(PackageRequestError::Stopped(stop));
+            }
+            Err(_) => None,
+        };
+        let source_frame = match fsl_package::wire_id::WireGraph::new(
             source
                 .resolved_graph()
                 .nodes
                 .iter()
                 .map(|node| &node.node_id),
-        )
-        .ok();
+            bounds,
+            storage,
+        ) {
+            Ok(frame) => Some(frame),
+            Err(fsl_package::wire_id::WireIdError::Stopped(stop)) => {
+                return Err(PackageRequestError::Stopped(stop));
+            }
+            Err(_) => None,
+        };
         let represented_nodes: BTreeMap<_, _> = source
             .resolved_graph()
             .nodes

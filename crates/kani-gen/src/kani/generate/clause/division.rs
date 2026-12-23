@@ -572,7 +572,7 @@ fn visit(
                                 *overflow = Some(identity.clone());
                                 return None;
                             };
-                            let corners = [corners.0.0, corners.0.1, corners.1.0, corners.1.1];
+                            let corners = [corners.0 .0, corners.0 .1, corners.1 .0, corners.1 .1];
                             ("Multiply", (*corners.iter().min()?, *corners.iter().max()?))
                         }
                         _ => return None,
@@ -637,19 +637,17 @@ mod tests {
                 result_bound: None,
             };
             let term = apply(apply(ClauseTerm::Integer("-7".to_owned())));
-            assert!(
-                native_term(
-                    &term,
-                    &[],
-                    &[],
-                    &mut Vec::new(),
-                    &mut None,
-                    None,
-                    None,
-                    &mut FunctionHelpers::default()
-                )
-                .is_none()
-            );
+            assert!(native_term(
+                &term,
+                &[],
+                &[],
+                &mut Vec::new(),
+                &mut None,
+                None,
+                None,
+                &mut FunctionHelpers::default()
+            )
+            .is_none());
         }
     }
 }

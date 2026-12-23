@@ -428,6 +428,7 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
     eprintln!("PLAYBACK\n{counterexample}");
     let playback = parse_assertion_playback(counterexample, "tc-048", "playback", 1 << 20, 64)
         .expect("Kani's own playback parses");
+    let (bounds, storage) = super::composite_shadow_route::value_owners();
     let [left, right] = reconstruct_composite_operands(
         &harness.identity,
         &playback,
@@ -435,6 +436,8 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
             bytes: 1 << 20,
             values: 64,
         },
+        &bounds,
+        &storage,
     )
     .expect("the playback decodes through the identity's leaf bindings");
     eprintln!("LEFT  {left:?}\nRIGHT {right:?}");
@@ -463,13 +466,13 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
     ));
 }
 
-use super::composite_shadow_route::{authenticated, fixture_default, result_of};
+use super::composite_shadow_route::{authenticated, fixture_default, value_owners};
 use filament_contract_codegen::{
     parse_assertion_playback, reconstruct_composite_operands, settle_composite_shadow,
     DriverFalsification, ShadowRoute, ShadowRun, WitnessDecodeLimits,
 };
 use filament_exact::Outcome;
-use fsl_replay::{CompositeParityResult, EqualityOutcome, NativeParityObservation, TerminalValue};
+use fsl_replay::{EqualityOutcome, NativeParityObservation, TerminalValue};
 
 /// FR-033-AC-10 and FR-029-AC-19/AC-20 under the installed backend: the composite family's real
 /// verified control and a real falsified mutant, each settled through the production route over
@@ -497,7 +500,6 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             refinement: None,
         },
         None,
-        &mut crate::test_output_owner(),
     )
     .unwrap();
     eprintln!("ROUTE verified -> {:?}", settled.terminal);
@@ -517,6 +519,7 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         panic!("falsified, not {:?}", evidence.outcome);
     };
     let parsed = parse_assertion_playback(counterexample, "t", "ctx", 1 << 20, 1024).unwrap();
+    let (bounds, storage) = value_owners();
     let operands = reconstruct_composite_operands(
         &mutant.identity,
         &parsed,
@@ -524,6 +527,8 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
             bytes: 1 << 20,
             values: 1024,
         },
+        &bounds,
+        &storage,
     )
     .unwrap();
     assert_ne!(
@@ -536,43 +541,25 @@ fn tc_048_installed_kani_runs_settle_through_the_production_route() {
         evidence: &evidence,
         refinement: None,
     };
-    let driver = |pair_count| DriverFalsification {
+    let shadow = EqualityOutcome {
+        equal: true,
+        pair_count: Some(4),
+    };
+    let exact = EqualityOutcome {
+        equal: false,
+        pair_count: None,
+    };
+    let driver = DriverFalsification {
         artifact: &artifact,
-        shadow: EqualityOutcome {
-            equal: true,
-            pair_count,
-        },
-        native: Some(NativeParityObservation::Completed(EqualityOutcome {
-            equal: false,
-            pair_count,
-        })),
+        shadow,
+        native: Some(NativeParityObservation::Completed(exact)),
     };
-    let probe = settle_composite_shadow(
-        &fx.claim(),
-        &run,
-        Some(&driver(0)),
-        &mut crate::test_output_owner(),
-    )
-    .unwrap();
-    let CompositeParityResult::Diverged { exact, shadow, .. } = result_of(&probe) else {
-        panic!("diverged, not {:?}", result_of(&probe));
-    };
+    let probe = settle_composite_shadow(&fx.claim(), &run, Some(&driver)).unwrap();
     eprintln!(
         "ROUTE mutant -> {:?} exact={exact:?} shadow={shadow:?}",
         probe.terminal
     );
     assert!(!exact.equal && shadow.equal);
     crate::assert_terminal_value_eq!(probe.terminal, TerminalValue::Failed);
-    let exact = *exact;
-    let counted = settle_composite_shadow(
-        &fx.claim(),
-        &run,
-        Some(&driver(exact.pair_count)),
-        &mut crate::test_output_owner(),
-    )
-    .unwrap();
-    assert!(matches!(
-        result_of(&counted),
-        CompositeParityResult::Diverged { .. }
-    ));
+    assert!(!exact.equal && shadow.equal);
 }

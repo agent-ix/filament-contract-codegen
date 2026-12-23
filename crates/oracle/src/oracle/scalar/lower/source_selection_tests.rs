@@ -26,6 +26,16 @@ use fsl_replay_spine::spine::{
 };
 use ix_trace_rs::trace;
 
+fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
 fn application_identity(node: &CheckedSemanticNodeV2) -> Option<&str> {
     let CheckedTerm::Application { operation, .. } = &node.body else {
         return None;
@@ -44,18 +54,26 @@ fn first_reference(node: &CheckedSemanticNodeV2) -> Option<&CheckedNodeId> {
 }
 
 fn admitted_source(source: &str) -> CheckedPackageV2 {
-    let compiled = compile_package(CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "package-items.native"),
-            package_name: "package-items".to_owned(),
-            path: "package-items.native",
-            bytes: source.as_bytes(),
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let (bounds, storage) = test_owner();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.package_items_compile"),
+    );
+    let compiled = compile_package(
+        CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "package-items.native"),
+                package_name: "package-items".to_owned(),
+                path: "package-items.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles genuine scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -173,7 +191,15 @@ fn admitted_case(
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = checked.lower(&roots, &routed_contract_lowering_profile());
+    let (bounds, storage) = test_owner();
+    let lowered = checked
+        .lower(
+            &roots,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("caller bounds admit these selected roots");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -218,7 +244,10 @@ fn ir_1299_selected_scalar_key_uses_the_admitted_occurrence_frame() {
         .collect::<Vec<_>>();
     let mut profile = routed_contract_lowering_profile();
     profile.supported_tags.remove(&CheckedNodeTag::Function);
-    let lowered = checked.lower(&roots, &profile);
+    let (bounds, storage) = test_owner();
+    let lowered = checked
+        .lower(&roots, &profile, &bounds, &storage)
+        .expect("caller bounds admit selected siblings");
     let admitted = match ContractPackageWireV1::read(
         lowered
             .package
@@ -230,7 +259,8 @@ fn ir_1299_selected_scalar_key_uses_the_admitted_occurrence_frame() {
         ContractPackageReadResult::Admitted(package) => package,
         other => panic!("selected siblings admit: {other:?}"),
     };
-    let items = PackageItems::new(&checked, &admitted, &positions)
+    let (bounds, storage) = test_owner();
+    let items = PackageItems::new(&checked, &admitted, &positions, &bounds, &storage)
         .expect("selected request keys correspond to admitted accounting");
     for request_index in [0, 2] {
         let node_id = items.driver_node(request_index).expect("selected driver");
@@ -245,9 +275,15 @@ fn ir_1299_selected_scalar_key_uses_the_admitted_occurrence_frame() {
             "FSL-selected application remains valid after independent sibling omission: {node_id:?}"
         );
     }
-    let (generated, indexes) =
-        generate_contract_scalar_oracles(&checked, &admitted, &positions, &[0, 2])
-            .expect("two selected FSL scalar siblings generate");
+    let (generated, indexes) = generate_contract_scalar_oracles(
+        &checked,
+        &admitted,
+        &positions,
+        &[0, 2],
+        &bounds,
+        &storage,
+    )
+    .expect("two selected FSL scalar siblings generate");
     assert_eq!(indexes.len(), 2);
     for index in indexes {
         assert!(matches!(
@@ -266,10 +302,12 @@ fn ir_988_scalar_source_selections_use_retained_occurrences() {
         for unrelated in [4, 8, 16] {
             let (source, admitted, positions) = admitted_case(requests, unrelated);
             let selected = (0..requests).collect::<Vec<_>>();
+            let (bounds, storage) = test_owner();
             source_selection_work::take();
-            let (generated, indexes) =
-                generate_contract_scalar_oracles(&source, &admitted, &positions, &selected)
-                    .expect("genuine selected scalar generation");
+            let (generated, indexes) = generate_contract_scalar_oracles(
+                &source, &admitted, &positions, &selected, &bounds, &storage,
+            )
+            .expect("genuine selected scalar generation");
             let work = source_selection_work::take();
             assert_eq!(indexes.len(), requests);
             assert_eq!(generated.claim_map.items.len(), requests);

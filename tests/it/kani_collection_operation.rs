@@ -81,7 +81,24 @@ fn fixture_with_invariant_table(
     carry_invariants: bool,
 ) -> CheckedPackageV2 {
     let bytes = filament_canonical::to_vec(doc, filament_canonical::Limits::new(1 << 20)).unwrap();
-    let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\n{preconditions}\npost CollectionReady using v on M::Node::step {{ {body} }}\n");
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.kani_collection_operation"),
+    );
+    let storage = exec.storage().budget();
+    let packages = fsl_model_intake::package_input([bytes.as_slice()], &bounds, storage)
+        .expect("the model package is valid");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{MODEL}\";\n{preconditions}\npost CollectionReady using v on M::Node::step {{ {body} }}\n"
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", "ir1091-operation.native"),
@@ -90,10 +107,16 @@ fn fixture_with_invariant_table(
             "ir1091-operation.native",
             source.as_bytes(),
         ),
-        &crate::model_packages([bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new("CollectionReady").unwrap()),
+        fsl_replay::CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &ClauseName(
+            Identifier::construct("CollectionReady".to_owned(), &bounds, &storage)
+                .expect("the clause identifier fits the test owner"),
+        ),
+        &exec,
     )
     .unwrap_or_else(|error| panic!("FSL emits {body}: {error:?}"));
     let mut evidence = CheckedPackageEvidence::new();
@@ -174,12 +197,22 @@ fn linked_collection_fixture(
     claim: &V2ClauseObligationClaim,
     alternate: bool,
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let result = package
         .resolved_graph()
         .nodes
         .iter()
         .filter(|node| node.semantic_form.as_ref() == "object_type")
-        .filter_map(|node| package.model_operations(&node.node_id, 65_536).ok())
+        .filter_map(|node| {
+            package
+                .model_operations_bounded(&node.node_id, &bounds, &storage)
+                .ok()
+        })
         .any(|census| {
             census
                 .operations()
@@ -199,14 +232,19 @@ fn linked_collection_fixture(
     } else {
         "step"
     };
+    let result_view = if result {
+        " result means Int[0, 3]"
+    } else {
+        ""
+    };
     let source = format!(
         r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
 model M = "{MODEL}";
 post CollectionReady using v on M::Node::step {{ self.m_count >= 0 }}
 abstraction Bindings using v {{
-    type M::Node to "CollectionSubject" {{ z_items to "z_items"; a_unread to "a_unread"; m_count to "m_count"; }};
-    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit", enabled to "enabled");
+    type M::Node to "CollectionSubject" {{ z_items to "z_items" means OrderedSet<Int[0, 3]>[0, 3]; a_unread to "a_unread" means Boolean; m_count to "m_count" means Int[0, 3]; }};
+    operation M::Node::step to "CollectionSubject::{method}" receiver "self" (limit to "limit" means Int[0, 3], enabled to "enabled" means Boolean){result_view};
 }}
 "#
     );
@@ -228,10 +266,18 @@ abstraction Bindings using v {{
     // collection expression control supplies its own selected occurrence.
     link.bound.item = fsl_replay::OccurrenceKey::new(
         claim.obligation.node().clone(),
-        fsl_replay::Origin::new(
-            fsl_replay::Role::new(claim.record.occurrence.role.as_wire()),
+        fsl_replay::Origin::construct(
+            fsl_replay::Role::construct(
+                claim.record.occurrence.role.as_wire().to_owned(),
+                &bounds,
+                &storage,
+            )
+            .expect("the fixture role fits the test owner"),
             claim.record.occurrence.ordinal,
-        ),
+            &bounds,
+            &storage,
+        )
+        .expect("the fixture occurrence fits the test owner"),
     );
     link
 }
@@ -302,7 +348,10 @@ const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
         "seq",
         "convert<Integer>(result) = size(seq(i in 0 .. 1: i))",
     ),
-    ("contains", "contains(self.z_items, result) or convert<Integer>(result) = 0"),
+    (
+        "contains",
+        "contains(self.z_items, result) or convert<Integer>(result) = 0",
+    ),
     (
         "count",
         "convert<Integer>(result) = count<Total>(i in self.z_items: i >= 1)",
@@ -323,8 +372,14 @@ const FLAT_COLLECTION_CLAUSES: &[(&str, &str)] = &[
         "remove_one",
         "convert<Integer>(result) = size(removeOne(self.z_items, limit))",
     ),
-    ("fold", "convert<Integer>(result) = fold<Total>(acc, i in self.z_items: acc + i, identity: 0)"),
-    ("reduce", "let source: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in source: acc + i)"),
+    (
+        "fold",
+        "convert<Integer>(result) = fold<Total>(acc, i in self.z_items: acc + i, identity: 0)",
+    ),
+    (
+        "reduce",
+        "let items: Sequence<Integer>[1,3] = sequence[1,1] in convert<Integer>(result) = reduce<Total>(acc, i in items: acc + i)",
+    ),
 ];
 
 const UNORDERED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
@@ -339,9 +394,18 @@ const UNORDERED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
 ];
 
 const NESTED_COLLECTION_CLAUSES: &[(&str, &str)] = &[
-    ("flatten", "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in convert<Integer>(result) = size(flatten(rows))"),
-    ("flat_map", "convert<Integer>(result) = size(flatMap(i in seq(index in 0 .. 1: index): seq(index in i .. i: index)))"),
-    ("nested_quantifier", "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in if forall(row in rows: exists(item in row: item = 1)) then convert<Integer>(result) = size(flatten(rows)) else convert<Integer>(result) = 0"),
+    (
+        "flatten",
+        "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in convert<Integer>(result) = size(flatten(rows))",
+    ),
+    (
+        "flat_map",
+        "convert<Integer>(result) = size(flatMap(i in seq(index in 0 .. 1: index): seq(index in i .. i: index)))",
+    ),
+    (
+        "nested_quantifier",
+        "let rows: Sequence<Sequence<Integer>[0,2]>[0,3] = sequence[sequence[1], sequence[1]] in if forall(row in rows: exists(item in row: item = 1)) then convert<Integer>(result) = size(flatten(rows)) else convert<Integer>(result) = 0",
+    ),
 ];
 
 const NUMERIC_COLLECTION_TYPES: &str = "\
@@ -357,12 +421,30 @@ type LengthValue = Quantity<m>;
 type CarriedLength = Quantity<m, Int[0,4]>;";
 
 const NUMERIC_COLLECTION_CLAUSES: &[(&str, &str)] = &[
-    ("rational", "let s: Sequence<RIn>[0,2] = sequence[rational(1,1), rational(1,1)] in if sum<R>(i in s: i) = rational(2,1) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
-    ("decimal", "let s: Sequence<DIn>[0,2] = sequence[1.0, 1.0] in if sum<D>(i in s: i) = 2.0 then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
-    ("float32", "let s: Sequence<F32>[0,2] = sequence[float32(bits:0x3f800000), float32(bits:0x3f800000)] in if filament::value::ieee::numericEqual(sum<F32>(i in s: i), float32(bits:0x40000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
-    ("float64", "let s: Sequence<F64>[0,2] = sequence[float64(bits:0x3ff0000000000000), float64(bits:0x3ff0000000000000)] in if filament::value::ieee::numericEqual(sum<F64>(i in s: i), float64(bits:0x4000000000000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
-    ("quantity", "let s: Sequence<LengthValue>[0,2] = sequence[1 m, 1 m] in if sum<LengthValue>(i in s: i) = 2 m then convert<Integer>(result) = 2 else convert<Integer>(result) = 0"),
-    ("carried_quantity", "let s: Sequence<CarriedLength>[1,1] = sequence[convert<CarriedLength>(2 m)] in let total: CarriedLength = sum<CarriedLength>(i in s: i) in let witness: Sequence<CarriedLength>[2,2] = sequence[total,total] in convert<Integer>(result) = size(witness)"),
+    (
+        "rational",
+        "let s: Sequence<RIn>[0,2] = sequence[rational(1,1), rational(1,1)] in if sum<R>(i in s: i) = rational(2,1) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
+    ),
+    (
+        "decimal",
+        "let s: Sequence<DIn>[0,2] = sequence[1.0, 1.0] in if sum<D>(i in s: i) = 2.0 then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
+    ),
+    (
+        "float32",
+        "let s: Sequence<F32>[0,2] = sequence[float32(bits:0x3f800000), float32(bits:0x3f800000)] in if filament::value::ieee::numericEqual(sum<F32>(i in s: i), float32(bits:0x40000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
+    ),
+    (
+        "float64",
+        "let s: Sequence<F64>[0,2] = sequence[float64(bits:0x3ff0000000000000), float64(bits:0x3ff0000000000000)] in if filament::value::ieee::numericEqual(sum<F64>(i in s: i), float64(bits:0x4000000000000000)) then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
+    ),
+    (
+        "quantity",
+        "let s: Sequence<LengthValue>[0,2] = sequence[1 m, 1 m] in if sum<LengthValue>(i in s: i) = 2 m then convert<Integer>(result) = 2 else convert<Integer>(result) = 0",
+    ),
+    (
+        "carried_quantity",
+        "let s: Sequence<CarriedLength>[1,1] = sequence[convert<CarriedLength>(2 m)] in let total: CarriedLength = sum<CarriedLength>(i in s: i) in let witness: Sequence<CarriedLength>[2,2] = sequence[total,total] in convert<Integer>(result) = size(witness)",
+    ),
 ];
 
 #[test]
@@ -442,7 +524,7 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             assert!(harness
                 .rust
                 .contents
-                .contains("!removed && membership_equal(probe, value)"));
+                .contains("if !removed && membership_equal(execution, probe, value)?"));
         }
         if name == "seq" {
             let filament_contract_codegen::CollectionOperationConditionIdentity::Expression {
@@ -454,10 +536,17 @@ fn linked_bounded_collection_expressions_generate_from_fsl() {
             };
             assert!(expression.contains("Integer::from(2_u64)"), "{expression}");
             assert!(!expression.contains("range_value"), "{expression}");
-            assert!(harness
-                .rust
-                .contents
-                .contains("let field_0_occurrences = match field_0_len"));
+            // Bounded integer collections use the compact admitted-small-int constructor instead
+            // of the general ValueBuffer path; the guard below still checks the ordered-set
+            // invariant for the third slot.
+            assert!(
+                harness
+                    .rust
+                    .contents
+                    .contains("from_admitted_small_ints(type_field_0("),
+                "the bounded integer sequence uses its admitted small-int lowering: {}",
+                harness.rust.contents
+            );
             assert!(harness
                 .rust
                 .contents
@@ -504,9 +593,9 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     assert!(outcome.checked_rule_harness(0).is_none());
 
     use filament_exact::{
-        from_admitted, member_equal, planned_equality, CardinalityBound, CollectionKind,
-        CollectionType, FloatType, IeeeValue, IeeeWidth, Meter, Outcome, RoundingMode,
-        ScalarLimits, Value, ValueType,
+        form_collection, member_equal, planned_equality, Bounds, Cancel, CardinalityBound,
+        CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, Outcome, RoundingMode,
+        StorageBudget, StorageClass, Value, ValueLimits, ValueType,
     };
     let ty = CollectionType::new(
         CollectionKind::Sequence,
@@ -516,13 +605,7 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
         )),
         Some(CardinalityBound::new(1, 1).unwrap()),
     );
-    let Value::Collection(source) =
-        from_admitted(ty, vec![Value::Float(IeeeValue::binary32(0x0000_0000))])
-    else {
-        panic!("the admitted source is a collection")
-    };
-    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
-    let limits = ScalarLimits {
+    let limits = ValueLimits {
         integer_bits: u64::MAX,
         decimal_digits: u64::MAX,
         scale_expansion: u64::MAX,
@@ -531,16 +614,24 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
         normalized_scalars: u64::MAX,
         unit_edges: u64::MAX,
         value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
     };
+    let bounds = Bounds::new(limits, Cancel::new());
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    let Outcome::Completed(Value::Collection(source)) = form_collection(
+        &ty,
+        vec![Value::Float(IeeeValue::binary32(0x0000_0000))],
+        &bounds,
+        &storage,
+    ) else {
+        panic!("the bounded source is an admitted collection")
+    };
+    let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
     assert!(matches!(
-        member_equal(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        member_equal(&probe, &source.elements()[0], &bounds, &storage),
         Outcome::Completed(false)
     ));
     assert!(matches!(
-        planned_equality(&probe, &source.elements()[0], &mut Meter::new(limits)),
+        planned_equality(&probe, &source.elements()[0], &bounds, &storage),
         Outcome::Completed(true)
     ));
 }
@@ -562,7 +653,10 @@ fn linked_collection_expressions_verify_and_falsify_user_results() {
             "ordered_set_literal",
             "let s: OrderedSet<Integer>[0,3] = orderedSet[1,1,2] in convert<Integer>(result) = size(s)",
         ),
-        ("index", "let s: Sequence<Integer>[1,3] = sequence[2,3] in convert<Integer>(result) = s[0]"),
+        (
+            "index",
+            "let s: Sequence<Integer>[1,3] = sequence[2,3] in convert<Integer>(result) = s[0]",
+        ),
         (
             "sum",
             "let s: OrderedSet<Integer>[0,3] = orderedSet[0,2] in convert<Integer>(result) = sum<Total>(i in s: i)",
@@ -768,13 +862,17 @@ fn operation_context_retains_every_field_and_parameter_in_declared_order() {
             .collect::<Vec<_>>(),
         ["limit", "enabled"]
     );
-    assert!(context.fields.iter().all(|field| package
-        .model_object_fields(&field.declaring_node_id)
-        .unwrap()
-        .fields()
-        .iter()
-        .any(|actual| actual.name() == field.field_name
-            && *actual.declaring_node_id() == field.declaring_node_id)));
+    assert!(context.fields.iter().all(|field| {
+        package
+            .model_object_fields(&field.declaring_node_id)
+            .unwrap()
+            .fields()
+            .iter()
+            .any(|actual| {
+                actual.name() == field.field_name
+                    && *actual.declaring_node_id() == field.declaring_node_id
+            })
+    }));
     assert!(harness.rust.contents.contains("build_typed_prestate"));
     assert!(harness.rust.contents.contains("inspect_typed_poststate"));
     assert!(harness
@@ -890,23 +988,25 @@ impl Executable {
                 &format!("pub(super) fn {}()", harness.identity.harness_symbol),
             );
         if expose_remove_one {
-            let private = "fn structural_equal(left: &filament_exact::Value";
-            assert!(
-                generated.contains(private),
-                "the linked expression emits structural_equal"
+            let mut expose = |private: &str, visible: &str| {
+                assert!(
+                    generated.contains(private),
+                    "the linked expression emits {private}"
+                );
+                generated = generated.replacen(private, visible, 1);
+            };
+            expose(
+                "struct Execution {\n    bounds: Bounds,\n    storage: StorageBudget,\n    builder: StorageBudget,\n}",
+                "pub(super) struct Execution {\n    pub(super) bounds: Bounds,\n    pub(super) storage: StorageBudget,\n    pub(super) builder: StorageBudget,\n}",
             );
-            generated = generated.replacen(
-                private,
-                "pub(super) fn structural_equal(left: &filament_exact::Value",
-                1,
+            expose(
+                "fn structural_equal(execution: &Execution,",
+                "pub(super) fn structural_equal(execution: &Execution,",
             );
-            let private = "fn remove_value(ty: CollectionType";
-            assert!(
-                generated.contains(private),
-                "the linked expression emits remove_value"
+            expose(
+                "fn remove_value(\n    execution: &Execution,",
+                "pub(super) fn remove_value(\n    execution: &Execution,",
             );
-            generated =
-                generated.replacen(private, "pub(super) fn remove_value(ty: CollectionType", 1);
         }
         let driver = r#"
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
@@ -946,6 +1046,12 @@ pub fn finish() { assert!(DRAWS.lock().unwrap().is_empty(), "every declared stat
             String::from_utf8_lossy(&output.stderr)
         );
         let subject = r#"
+fn subject_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }, filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
 struct CollectionSubject {
     z_items: filament_exact::Value,
     a_unread: filament_exact::Value,
@@ -974,12 +1080,29 @@ fn step(&mut self, limit: i64, enabled: bool) {
         "field-type" => *unread = filament_exact::Value::Integer(filament_exact::Integer::from(0_i64)),
         "field-domain" => *count = filament_exact::Value::Integer(filament_exact::Integer::from(99_i64)),
         "duplicate" | "element-domain" | "cardinality" | "collection-kind" | "below-minimum" | "reorder" => {
-            let mut ty = collection.collection_type().clone();
-            let values = match action.as_str() {
+            // The kernel forms only admitted values, so a bad production is a value of the type
+            // that admits it, not the declared one.
+            let (bounds, storage) = subject_owners();
+            let declared = collection.collection_type();
+            let numbers = match action.as_str() {
                 "duplicate" => vec![1,1], "element-domain" => vec![99], "cardinality" => vec![0,1,2,3], "below-minimum" => vec![], "reorder" => vec![2,1], _ => vec![1,2],
-            }.into_iter().map(|value: i64| filament_exact::Value::Integer(filament_exact::Integer::from(value))).collect();
-            if action == "collection-kind" { ty = filament_exact::CollectionType::new(filament_exact::CollectionKind::Sequence, ty.element().clone(), ty.bound()); }
-            *items = filament_exact::from_admitted(ty, values);
+            };
+            let values = numbers.iter().map(|value: &i64| filament_exact::Value::Integer(filament_exact::Integer::from(*value))).collect();
+            let kind = match action.as_str() {
+                "duplicate" | "collection-kind" => filament_exact::CollectionKind::Sequence,
+                _ => declared.kind(),
+            };
+            let element = match action.as_str() {
+                "element-domain" => filament_exact::ValueType::Integer,
+                _ => declared.element().checked_copy(&bounds, &storage).expect("element type copy"),
+            };
+            let cardinality = match action.as_str() {
+                "cardinality" | "below-minimum" => Some(filament_exact::CardinalityBound::new(0, 4).expect("wide cardinality")),
+                _ => declared.bound(),
+            };
+            let ty = filament_exact::CollectionType::new(kind, element, cardinality);
+            let filament_exact::Outcome::Completed(produced) = filament_exact::form_collection(&ty, values, &bounds, &storage) else { panic!("the produced collection forms under its own type") };
+            *items = produced;
         }
         "healthy" | "result-domain" | "wrong-result" => {},
         _ => panic!("unknown subject action"),
@@ -991,9 +1114,10 @@ fn step(&mut self, limit: i64, enabled: bool) {
         let subject = if let Some(result) = &context.result {
             let (ty, value) = match result.domain {
                 filament_contract_codegen::CollectionElementIdentity::Boolean => ("bool", "true"),
-                filament_contract_codegen::CollectionElementIdentity::Integer { .. } => {
-                    ("i64", "match action.as_str() { \"result-domain\" => 99, \"wrong-result\" => 1, _ => 2 }")
-                }
+                filament_contract_codegen::CollectionElementIdentity::Integer { .. } => (
+                    "i64",
+                    "match action.as_str() { \"result-domain\" => 99, \"wrong-result\" => 1, _ => 2 }",
+                ),
             };
             let subject = subject.replace(
                 "fn step(&mut self, limit: i64, enabled: bool) {",
@@ -1011,31 +1135,40 @@ fn step(&mut self, limit: i64, enabled: bool) {
                 r#"
 if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
     use filament_exact::{{CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, RoundingMode, Value, ValueType}};
-    let ty = CollectionType::new(
+    let ty = || CollectionType::new(
         CollectionKind::Sequence,
         ValueType::Float(FloatType::new(IeeeWidth::Binary32, RoundingMode::NearestEven)),
         Some(CardinalityBound::new(0, 3).unwrap()),
     );
-    let source = filament_exact::from_admitted(
-        ty.clone(),
+    let (bounds, storage) = subject_owners();
+    let filament_exact::Outcome::Completed(source) = filament_exact::form_collection(
+        &ty(),
         vec![Value::Float(IeeeValue::binary32(0x0000_0000))],
-    );
+        &bounds,
+        &storage,
+    ) else {{ panic!("the source collection forms") }};
     let Value::Collection(source_collection) = &source else {{ panic!("source is a collection") }};
     let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
-    assert!({}::structural_equal(&probe, &source_collection.elements()[0]), "signed zeros distinguish the two relations");
-    let removed = {}::remove_value(ty, &source, &probe).expect("linked remove_one returns an admitted sequence");
+    let execution = {}::Execution {{ bounds, storage, builder: filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, 1 << 20) }};
+    assert!({}::structural_equal(&execution, &probe, &source_collection.elements()[0]).expect("structural equality"), "signed zeros distinguish the two relations");
+    let removed = {}::remove_value(&execution, ty(), &source, &probe).expect("linked remove_one returns an admitted sequence");
     let Value::Collection(removed) = removed else {{ panic!("remove_one returns a collection") }};
     assert_eq!(removed.elements().len(), 1, "opposite-signed zero remains after membership removal");
     assert!(matches!(removed.elements()[0], Value::Float(value) if value.bits() == 0x0000_0000));
     return;
 }}
 "#,
-                harness.identity.module_symbol, harness.identity.module_symbol
+                harness.identity.module_symbol,
+                harness.identity.module_symbol,
+                harness.identity.module_symbol
             )
         } else {
             String::new()
         };
-        let main = format!("\nfn main() {{ let draws = std::env::args().nth(2).unwrap_or_default().split(',').filter(|part| !part.is_empty()).map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {signed_zero_control} {}::{}(); kani::finish(); }}", harness.identity.module_symbol, harness.identity.harness_symbol);
+        let main = format!(
+            "\nfn main() {{ let draws = std::env::args().nth(2).unwrap_or_default().split(',').filter(|part| !part.is_empty()).map(|part| part.parse::<i64>().unwrap()).collect(); kani::seed(draws); {signed_zero_control} {}::{}(); kani::finish(); }}",
+            harness.identity.module_symbol, harness.identity.harness_symbol
+        );
         fs::write(
             scratch.path.join("main.rs"),
             format!("extern crate self as filament_user_crate;\n{subject}\n{generated}\n{main}"),
@@ -1046,25 +1179,35 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
             .parent()
             .unwrap()
             .to_path_buf();
-        let exact = fs::read_dir(&deps)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("libfilament_exact-")
-                    && path
-                        .extension()
-                        .is_some_and(|extension| extension == "rlib")
-            })
-            .expect("current locked exact library");
+        let library = |name: &str| {
+            let prefix = format!("lib{name}-");
+            fs::read_dir(&deps)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(&prefix)
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension == "rlib")
+                })
+                .unwrap_or_else(|| panic!("current locked {name} library"))
+        };
+        let exact = library("filament_exact");
+        let semantic_value = library("filament_semantic_value");
         let output = Command::new("timeout")
             .args(["120s", "rustc", "--edition=2021", "main.rs", "-L"])
             .arg(format!("dependency={}", deps.display()))
             .arg("--extern")
             .arg(format!("filament_exact={}", exact.display()))
+            .arg("--extern")
+            .arg(format!(
+                "filament_semantic_value={}",
+                semantic_value.display()
+            ))
             .args(["--extern", "kani=libkani.rlib", "-o", "operation"])
             .current_dir(&scratch.path)
             .output()
@@ -1108,7 +1251,7 @@ fn linked_remove_one_preserves_opposite_signed_zero() {
     assert!(harness
         .rust
         .contents
-        .contains("membership_equal(probe, value)"));
+        .contains("membership_equal(execution, probe, value)"));
     let executable = Executable::compile_for_remove_one_signed_zero(&harness);
     let output = executable.run("signed-zero-remove-one", "", "");
     assert!(
@@ -1156,7 +1299,10 @@ fn operation_context_executes_exact_state_and_rejects_every_bad_produced_axis() 
         let output = executable.run(action, "2,1,2,0,1,2,2,1", "1,2");
         assert!(!output.status.success(), "produced {action} must fail");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("every produced"), "{action} fails a produced-domain assertion, not an input assumption or setup: {stderr}");
+        assert!(
+            stderr.contains("every produced"),
+            "{action} fails a produced-domain assertion, not an input assumption or setup: {stderr}"
+        );
         assert!(!stderr.contains("symbolic input excluded"));
     }
 }
@@ -1164,7 +1310,10 @@ fn operation_context_executes_exact_state_and_rejects_every_bad_produced_axis() 
 #[test]
 #[trace("TC-025", "FR-015-AC-43", "FR-015-AC-96", "FR-015-AC-99")]
 fn operation_context_requires_and_assumes_same_anchor_preconditions() {
-    let package = fixture(&document(), "pre Ready using v on M::Node::step { forall(item in self.z_items: item >= 0) and self.m_count >= limit and enabled }\npre ItemsReady using v on M::Node::step { forall(item in self.z_items: item >= 0) }");
+    let package = fixture(
+        &document(),
+        "pre Ready using v on M::Node::step { forall(item in self.z_items: item >= 0) and self.m_count >= limit and enabled }\npre ItemsReady using v on M::Node::step { forall(item in self.z_items: item >= 0) }",
+    );
     let ids = clauses(&package);
     let harness = postcondition(negotiate(&package, &ids));
     assert_eq!(
@@ -1402,7 +1551,10 @@ fn whole_object_precondition_totality_and_playback_keep_all_state_and_parameters
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let transcript = format!("/// Test generated for harness `{}::{}`\n/// Check for `assertion`: \"\"the selected precondition completes a Boolean\"\"\nlet concrete_vals: Vec<Vec<u8>> = vec![\n{entries}\n];", harness.identity.module_symbol, harness.identity.harness_symbol);
+    let transcript = format!(
+        "/// Test generated for harness `{}::{}`\n/// Check for `assertion`: \"\"the selected precondition completes a Boolean\"\"\nlet concrete_vals: Vec<Vec<u8>> = vec![\n{entries}\n];",
+        harness.identity.module_symbol, harness.identity.harness_symbol
+    );
     let limits = filament_contract_codegen::WitnessDecodeLimits {
         bytes: 4096,
         values: 8,
@@ -1415,9 +1567,21 @@ fn whole_object_precondition_totality_and_playback_keep_all_state_and_parameters
         limits.values,
     )
     .unwrap();
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.collection_precondition_decode"),
+    );
     let (witness, settlement) =
         filament_contract_codegen::settle_v2_collection_precondition_falsification(
-            harness, &playback, limits,
+            harness, &playback, limits, &exec,
         )
         .unwrap();
     assert_eq!(
@@ -1529,7 +1693,10 @@ fn retained_prestate_order_is_an_authored_obligation_separate_from_collection_do
     let reordered = executable.run("reorder", "2,1,2,0,1,2,2,1", "1,2");
     assert!(!reordered.status.success());
     let stderr = String::from_utf8_lossy(&reordered.stderr);
-    assert!(stderr.contains("the produced state satisfies the authored collection postcondition"), "a valid reordered set passes inspection and fails only its order-preservation clause: {stderr}");
+    assert!(
+        stderr.contains("the produced state satisfies the authored collection postcondition"),
+        "a valid reordered set passes inspection and fails only its order-preservation clause: {stderr}"
+    );
     assert!(!stderr.contains("every produced collection"));
     let below = executable.run("below-minimum", "2,1,2,0,1,2,2,1", "1,2");
     assert!(!below.status.success());
@@ -1651,9 +1818,11 @@ fn postcondition_nonvacuity_accepts_intermediate_lengths_selected_by_sibling_pre
     let mut doc = document();
     doc["types"][1]["fields"][0]["typeRef"] = json!("ix://filament/native/Boolean");
     doc["types"][1]["fields"][0]["multiplicity"]["upper"] = json!(2);
-    let package = fixture_with_body(&doc,
+    let package = fixture_with_body(
+        &doc,
         "pre OnlyTrue using v on M::Node::step { forall(flag in self.z_items: flag != false) }\npre NonEmpty using v on M::Node::step { exists(flag in self.z_items: flag != false) }",
-        "exists(flag in self.z_items: flag != false)");
+        "exists(flag in self.z_items: flag != false)",
+    );
     let harness = postcondition(negotiate(&package, &clauses(&package)));
     assert_eq!(
         harness
@@ -2287,7 +2456,7 @@ fn imported_operation_clause_does_not_generate_a_local_operation_obligation() {
             &frame_request,
             crate::common::state_frame_identities::roles(),
         ),
-        Err(filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at })
+        Ok(Err(filament_contract_codegen::StateFrameRefusal::ConditionNotSupported { at }))
             if at == imported
     ));
 }
@@ -2404,7 +2573,7 @@ fn constrained_method_refuses_imported_operation_preconditions() {
         initial: &initial,
         operations: &operations,
         maximum_steps: 1,
-        evaluator_limits: filament_exact::ScalarLimits {
+        evaluator_limits: filament_exact::ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -2413,11 +2582,7 @@ fn constrained_method_refuses_imported_operation_preconditions() {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         },
-        census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
     let outcome = negotiate_kani_obligations(
@@ -2518,7 +2683,7 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
         initial: &initial,
         operations: &operations,
         maximum_steps: 1,
-        evaluator_limits: filament_exact::ScalarLimits {
+        evaluator_limits: filament_exact::ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
             scale_expansion: u64::MAX,
@@ -2527,11 +2692,7 @@ fn constrained_method_ignores_unrelated_imported_operation_precondition() {
             normalized_scalars: u64::MAX,
             unit_edges: u64::MAX,
             value_occurrences: u64::MAX,
-            work_units: u64::MAX,
-            result_units: u64::MAX,
-            projection_bytes: u64::MAX,
         },
-        census_work: 100_000,
     };
     let item = ObligationItem::ConstrainedMethod { request: &request };
     let outcome = negotiate_kani_obligations(

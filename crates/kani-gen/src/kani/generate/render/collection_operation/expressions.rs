@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use filament_exact::{CollectionType, Integer, Outcome, Value, ValueType};
+use filament_exact::{CollectionType, Integer, ValueType};
 
 fn retained<T>(value: T) -> std::mem::ManuallyDrop<T> {
     // A generated proof runs once. Retain exact temporaries so Kani can avoid
@@ -16,26 +16,23 @@ fn as_integer_value(value: Integer) -> Value {
     Value::Integer(value)
 }
 
-fn form_value(ty: CollectionType, elements: Vec<Value>) -> Option<Value> {
-    if elements
-        .iter()
-        .any(|element| !admits_sum_value(ty.element(), element))
-    {
-        return None;
-    }
-    if ty.kind() == filament_exact::CollectionKind::Sequence {
-        if ty
-            .bound()
-            .is_some_and(|bound| bound.violation(elements.len() as u64).is_some())
-        {
-            return None;
+fn form_value(
+    execution: &Execution,
+    ty: CollectionType,
+    elements: Vec<Value>,
+) -> Result<Value, Stop> {
+    for element in &elements {
+        execution.bounds.poll()?;
+        if !admits_sum_value(execution, ty.element(), element)? {
+            return Err(invalid_value());
         }
-        return Some(filament_exact::from_admitted(ty, elements));
     }
-    match filament_exact::form(&ty, elements, &mut meter()) {
-        filament_exact::Outcome::Completed(value) => Some(value),
-        _ => None,
-    }
+    completed(filament_exact::form(
+        &ty,
+        elements,
+        &execution.bounds,
+        &execution.storage,
+    ))
 }
 
 fn same_collection(left: &Value, right: &Value) -> bool {
@@ -45,13 +42,14 @@ fn same_collection(left: &Value, right: &Value) -> bool {
 }
 
 fn ordered_set_poststate(
+    execution: &Execution,
     ty: &CollectionType,
     value: &Value,
     admits: impl Fn(&Value) -> bool,
     equal: impl Fn(&Value, &Value) -> bool,
-) -> bool {
+) -> Result<bool, Stop> {
     let Value::Collection(value) = value else {
-        return false;
+        return Ok(false);
     };
     let elements = value.elements();
     if value.collection_type() != ty
@@ -59,284 +57,409 @@ fn ordered_set_poststate(
             .bound()
             .is_some_and(|bound| bound.violation(elements.len() as u64).is_some())
     {
-        return false;
+        return Ok(false);
     }
     for (index, candidate) in elements.iter().enumerate() {
-        if !admits(candidate)
-            || elements[..index]
-                .iter()
-                .any(|prior| equal(prior, candidate))
-        {
-            return false;
+        execution.bounds.poll()?;
+        if !admits(candidate) {
+            return Ok(false);
+        }
+        for prior in &elements[..index] {
+            execution.bounds.poll()?;
+            if equal(prior, candidate) {
+                return Ok(false);
+            }
         }
     }
-    true
+    Ok(true)
 }
 
 fn range_value(
+    execution: &Execution,
     ty: CollectionType,
     low: &Integer,
     high: &Integer,
-    mut body: impl FnMut(Value) -> Option<Value>,
-) -> Option<Value> {
-    let mut index = low.clone();
-    let mut elements = Vec::new();
-    for _ in 0..ty.bound()?.maximum() {
+    mut body: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
+    let mut index = low.checked_copy(&execution.bounds, &execution.storage)?;
+    let maximum = ty.bound().ok_or_else(invalid_value)?.maximum();
+    let mut elements = ValueBuffer::new(
+        execution,
+        usize::try_from(maximum).map_err(|_| capacity_stop())?,
+    )?;
+    for _ in 0..maximum {
+        execution.bounds.poll()?;
         if &index > high {
             break;
         }
-        elements.push(body(as_integer_value(index.clone()))?);
-        index = index.add(&Integer::one());
+        elements.values.push(body(as_integer_value(
+            index.checked_copy(&execution.bounds, &execution.storage)?,
+        ))?);
+        index = completed(filament_exact::evaluate_integer_arithmetic(
+            filament_exact::IntegerArithmetic::Add(&index, &Integer::one()),
+            None,
+            &execution.bounds,
+            &execution.storage,
+        ))?;
     }
     if &index <= high {
-        return None;
+        return Err(invalid_value());
     }
-    form_value(ty, elements)
+    form_value(execution, ty, elements.values)
 }
 
 fn map_value(
+    execution: &Execution,
     ty: CollectionType,
     source: &Value,
-    mut body: impl FnMut(Value) -> Option<Value>,
-) -> Option<Value> {
-    let mut output = Vec::new();
-    for value in collection(source).elements() {
-        output.push(body(value.clone())?);
+    mut body: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
+    let source = collection(source).elements();
+    let mut output = ValueBuffer::new(execution, source.len())?;
+    for value in source {
+        execution.bounds.poll()?;
+        output.values.push(body(
+            value.checked_copy(&execution.bounds, &execution.storage)?,
+        )?);
     }
-    form_value(ty, output)
+    form_value(execution, ty, output.values)
 }
 
 fn filter_value(
+    execution: &Execution,
     ty: CollectionType,
     source: &Value,
-    mut predicate: impl FnMut(Value) -> Option<Value>,
-) -> Option<Value> {
-    let mut output = Vec::new();
-    for value in collection(source).elements() {
-        if boolean(&predicate(value.clone())?) {
-            output.push(value.clone());
+    mut predicate: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
+    let source = collection(source).elements();
+    let mut output = ValueBuffer::new(execution, source.len())?;
+    for value in source {
+        execution.bounds.poll()?;
+        if boolean(&predicate(
+            value.checked_copy(&execution.bounds, &execution.storage)?,
+        )?) {
+            output
+                .values
+                .push(value.checked_copy(&execution.bounds, &execution.storage)?);
         }
     }
-    form_value(ty, output)
+    form_value(execution, ty, output.values)
 }
 
-fn count_value(source: &Value, mut predicate: impl FnMut(Value) -> Option<Value>) -> Option<Value> {
+fn count_value(
+    execution: &Execution,
+    source: &Value,
+    mut predicate: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
     let mut count = 0u64;
     for value in collection(source).elements() {
-        if boolean(&predicate(value.clone())?) {
+        execution.bounds.poll()?;
+        if boolean(&predicate(
+            value.checked_copy(&execution.bounds, &execution.storage)?,
+        )?) {
             count += 1;
         }
     }
-    Some(as_integer_value(Integer::from(count)))
+    Ok(as_integer_value(Integer::from(count)))
 }
 
-fn only_value(source: &Value, mut body: impl FnMut(Value) -> Option<Value>) -> Option<Value> {
+fn only_value(
+    execution: &Execution,
+    source: &Value,
+    mut body: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
+    execution.bounds.poll()?;
     let [value] = collection(source).elements() else {
-        return None;
+        return Err(Stop::Semantic(filament_exact::SemanticStop::Undefined(
+            filament_exact::Undefined::NoElement,
+        )));
     };
-    body(value.clone())
+    body(value.checked_copy(&execution.bounds, &execution.storage)?)
 }
 
 fn sum_value(
+    execution: &Execution,
     ty: ValueType,
     source: &Value,
-    mut body: impl FnMut(Value) -> Option<Value>,
-) -> Option<Value> {
+    mut body: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
     let mut total = None;
     for value in collection(source).elements() {
-        let next = body(value.clone())?;
+        execution.bounds.poll()?;
+        let next = body(value.checked_copy(&execution.bounds, &execution.storage)?)?;
         let next = match total {
-            Some(previous) => sum_pair(&ty, previous, next)?,
+            Some(previous) => sum_pair(execution, &ty, previous, next)?,
             None => next,
         };
-        total = Some(admitted_value(ty.clone(), next)?);
+        if !admits_sum_value(execution, &ty, &next)? {
+            return Err(Stop::Semantic(filament_exact::SemanticStop::Undefined(
+                filament_exact::Undefined::SumOutOfDomain,
+            )));
+        }
+        total = Some(next);
     }
     let value = match total {
         Some(total) => total,
-        None => sum_zero(&ty)?,
+        None => sum_zero(execution, &ty)?,
     };
-    admitted_value(ty, value)
+    admitted_value(execution, ty, value)
 }
 
-fn sum_zero(ty: &ValueType) -> Option<Value> {
+fn sum_zero(execution: &Execution, ty: &ValueType) -> Result<Value, Stop> {
     match ty {
-        ValueType::Integer | ValueType::Int(_) => Some(as_integer_value(Integer::zero())),
-        ValueType::Rational(_) => Some(Value::Rational(filament_exact::Rational::from_integer(
-            Integer::zero(),
-        ))),
-        ValueType::Decimal(_) => Some(Value::Decimal(filament_exact::Decimal::new(
+        ValueType::Integer | ValueType::Int(_) => Ok(as_integer_value(Integer::zero())),
+        ValueType::Rational(_) => Ok(Value::Rational(filament_exact::Rational::from_parts(
+            &Integer::zero(),
+            &Integer::one(),
+            &execution.bounds,
+            &execution.storage,
+        )?)),
+        ValueType::Decimal(_) => Ok(Value::Decimal(filament_exact::Decimal::from_coefficient(
             Integer::zero(),
             0,
-        ))),
-        ValueType::Float(ty) => Some(Value::Float(match ty.width() {
+            &execution.bounds,
+            &execution.storage,
+        )?)),
+        ValueType::Float(ty) => Ok(Value::Float(match ty.width() {
             filament_exact::IeeeWidth::Binary32 => filament_exact::IeeeValue::binary32(0),
             filament_exact::IeeeWidth::Binary64 => filament_exact::IeeeValue::binary64(0),
         })),
-        ValueType::Quantity(unit) => Some(quantity_zero(unit)),
-        ValueType::CarriedQuantity(ty) => Some(quantity_zero(ty.unit())),
-        _ => None,
+        ValueType::Quantity(unit) => quantity_zero(execution, unit),
+        ValueType::CarriedQuantity(ty) => quantity_zero(execution, ty.unit()),
+        _ => Err(invalid_value()),
     }
 }
 
-fn quantity_zero(unit: &filament_exact::UnitId) -> Value {
-    Value::Quantity(filament_exact::Quantity::new(
-        filament_exact::Rational::from_integer(Integer::zero()),
+fn quantity_zero(execution: &Execution, unit: &filament_exact::UnitId) -> Result<Value, Stop> {
+    execution.bounds.poll()?;
+    Ok(Value::Quantity(filament_exact::Quantity::new(
+        filament_exact::Rational::from_parts(
+            &Integer::zero(),
+            &Integer::one(),
+            &execution.bounds,
+            &execution.storage,
+        )?,
         unit.clone(),
-    ))
+    )))
 }
 
-fn ieee_equal(left: &Value, right: &Value) -> Option<bool> {
+fn ieee_equal(execution: &Execution, left: &Value, right: &Value) -> Result<bool, Stop> {
     let (Value::Float(left), Value::Float(right)) = (left, right) else {
-        return None;
+        return Err(invalid_value());
     };
-    match filament_exact::compare_ieee(
-        filament_exact::IeeeComparison::NumericEqual,
-        *left,
-        *right,
-        &mut meter(),
+    completed(
+        filament_exact::compare_ieee(
+            filament_exact::IeeeComparison::NumericEqual,
+            *left,
+            *right,
+            &execution.bounds,
+            &execution.storage,
+        )
+        .map_err(|_| invalid_value())?,
     )
-    .ok()?
-    {
-        Outcome::Completed(value) => Some(value),
-        _ => None,
-    }
 }
 
-fn quantity_equal(left: &Value, right: &Value) -> Option<bool> {
+fn quantity_equal(execution: &Execution, left: &Value, right: &Value) -> Result<bool, Stop> {
     let (Value::Quantity(left), Value::Quantity(right)) = (left, right) else {
-        return None;
+        return Err(invalid_value());
     };
-    (left.unit() == right.unit()).then(|| left.magnitude() == right.magnitude())
+    completed(
+        filament_exact::compare_quantity(
+            filament_exact::ComparisonOperator::Equal,
+            left,
+            right,
+            &execution.bounds,
+            &execution.storage,
+        )
+        .map_err(|_| invalid_value())?,
+    )
 }
 
-fn sum_pair(ty: &ValueType, left: Value, right: Value) -> Option<Value> {
+fn integer_operation(
+    execution: &Execution,
+    operation: filament_exact::IntegerArithmetic<'_>,
+) -> Result<Value, Stop> {
+    Ok(as_integer_value(completed(
+        filament_exact::evaluate_integer_arithmetic(
+            operation,
+            None,
+            &execution.bounds,
+            &execution.storage,
+        ),
+    )?))
+}
+
+fn sum_pair(
+    execution: &Execution,
+    ty: &ValueType,
+    left: Value,
+    right: Value,
+) -> Result<Value, Stop> {
     match (ty, left, right) {
         (ValueType::Integer | ValueType::Int(_), Value::Integer(left), Value::Integer(right)) => {
-            Some(as_integer_value(left.add(&right)))
+            integer_operation(
+                execution,
+                filament_exact::IntegerArithmetic::Add(&left, &right),
+            )
         }
-        (ValueType::Rational(domain), Value::Rational(left), Value::Rational(right)) => {
-            match filament_exact::evaluate_rational_arithmetic(
+        (ValueType::Rational(domain), Value::Rational(left), Value::Rational(right)) => Ok(
+            Value::Rational(completed(filament_exact::evaluate_rational_arithmetic(
                 filament_exact::RationalArithmetic::Add(&left, &right),
                 Some(domain),
-                &mut meter(),
-            ) {
-                Outcome::Completed(value) => Some(Value::Rational(value)),
-                _ => None,
-            }
-        }
+                &execution.bounds,
+                &execution.storage,
+            ))?),
+        ),
         (ValueType::Decimal(domain), Value::Decimal(left), Value::Decimal(right)) => {
-            match filament_exact::evaluate_decimal(
+            let result = completed(filament_exact::evaluate_decimal(
                 filament_exact::DecimalOperation::Add(&left, &right),
                 domain,
-                &mut meter(),
-            ) {
-                Outcome::Completed(result) => Some(Value::Decimal(result.value().clone())),
-                _ => None,
-            }
+                &execution.bounds,
+                &execution.storage,
+            ))?;
+            Ok(Value::Decimal(
+                result
+                    .value()
+                    .checked_copy(&execution.bounds, &execution.storage)?,
+            ))
         }
         (ValueType::Float(domain), Value::Float(left), Value::Float(right)) => {
-            match filament_exact::evaluate_ieee(
-                filament_exact::IeeeOperation::Add(left, right),
-                domain.rounding(),
-                &mut meter(),
-            )
-            .ok()?
-            {
-                Outcome::Completed(result) => Some(Value::Float(result.value())),
-                _ => None,
-            }
+            let result = completed(
+                filament_exact::evaluate_ieee(
+                    filament_exact::IeeeOperation::Add(left, right),
+                    domain.rounding(),
+                    &execution.bounds,
+                    &execution.storage,
+                )
+                .map_err(|_| invalid_value())?,
+            )?;
+            Ok(Value::Float(result.value()))
         }
         (
             ValueType::Quantity(_) | ValueType::CarriedQuantity(_),
             Value::Quantity(left),
             Value::Quantity(right),
-        ) => {
-            match filament_exact::evaluate_quantity_arithmetic(
+        ) => Ok(Value::Quantity(completed(
+            filament_exact::evaluate_quantity_arithmetic(
                 filament_exact::QuantityArithmetic::Add(&left, &right),
-                &mut meter(),
+                &execution.bounds,
+                &execution.storage,
             )
-            .ok()?
-            {
-                Outcome::Completed(value) => Some(Value::Quantity(value)),
-                _ => None,
-            }
-        }
-        _ => None,
+            .map_err(|_| invalid_value())?,
+        )?)),
+        _ => Err(invalid_value()),
     }
 }
 
 fn quantify_value(
+    execution: &Execution,
     source: &Value,
     universal: bool,
-    mut predicate: impl FnMut(Value) -> Option<Value>,
-) -> Option<Value> {
+    mut predicate: impl FnMut(Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
     for value in collection(source).elements() {
-        if boolean(&predicate(value.clone())?) != universal {
-            return Some(Value::Boolean(!universal));
+        execution.bounds.poll()?;
+        if boolean(&predicate(
+            value.checked_copy(&execution.bounds, &execution.storage)?,
+        )?) != universal
+        {
+            return Ok(Value::Boolean(!universal));
         }
     }
-    Some(Value::Boolean(universal))
+    Ok(Value::Boolean(universal))
 }
 
-fn contains_value(source: &Value, probe: &Value) -> Option<Value> {
+fn contains_value(execution: &Execution, source: &Value, probe: &Value) -> Result<Value, Stop> {
     for value in collection(source).elements() {
-        if membership_equal(probe, value) {
-            return Some(Value::Boolean(true));
+        execution.bounds.poll()?;
+        if membership_equal(execution, probe, value)? {
+            return Ok(Value::Boolean(true));
         }
     }
-    Some(Value::Boolean(false))
+    Ok(Value::Boolean(false))
 }
 
-fn remove_value(ty: CollectionType, source: &Value, probe: &Value) -> Option<Value> {
+fn remove_value(
+    execution: &Execution,
+    ty: CollectionType,
+    source: &Value,
+    probe: &Value,
+) -> Result<Value, Stop> {
+    let source = collection(source).elements();
     let mut removed = false;
-    let mut output = Vec::new();
-    for value in collection(source).elements() {
-        if !removed && membership_equal(probe, value) {
+    let mut output = ValueBuffer::new(execution, source.len())?;
+    for value in source {
+        execution.bounds.poll()?;
+        if !removed && membership_equal(execution, probe, value)? {
             removed = true;
         } else {
-            output.push(value.clone());
+            output
+                .values
+                .push(value.checked_copy(&execution.bounds, &execution.storage)?);
         }
     }
-    form_value(ty, output)
+    form_value(execution, ty, output.values)
+}
+
+fn copy_tail(
+    execution: &Execution,
+    ty: CollectionType,
+    source: &Value,
+    skip: usize,
+) -> Result<Value, Stop> {
+    let source = collection(source).elements();
+    let mut output = ValueBuffer::new(execution, source.len().saturating_sub(skip))?;
+    for value in source.iter().skip(skip) {
+        execution.bounds.poll()?;
+        output
+            .values
+            .push(value.checked_copy(&execution.bounds, &execution.storage)?);
+    }
+    form_value(execution, ty, output.values)
 }
 
 fn fold_value(
+    execution: &Execution,
     source: &Value,
     seed: Option<Value>,
-    mut step: impl FnMut(Value, Value) -> Option<Value>,
-) -> Option<Value> {
+    mut step: impl FnMut(Value, Value) -> Result<Value, Stop>,
+) -> Result<Value, Stop> {
     let mut values = collection(source).elements().iter();
     let mut accumulator = match seed {
         Some(seed) => seed,
-        None => values.next()?.clone(),
+        None => values
+            .next()
+            .ok_or_else(|| {
+                Stop::Semantic(filament_exact::SemanticStop::Undefined(
+                    filament_exact::Undefined::EmptyReduction,
+                ))
+            })?
+            .checked_copy(&execution.bounds, &execution.storage)?,
     };
     for value in values {
-        accumulator = step(accumulator, value.clone())?;
+        execution.bounds.poll()?;
+        accumulator = step(
+            accumulator,
+            value.checked_copy(&execution.bounds, &execution.storage)?,
+        )?;
     }
-    Some(accumulator)
+    Ok(accumulator)
 }
 
-fn admitted_value(ty: filament_exact::ValueType, value: Value) -> Option<Value> {
-    admits_sum_value(&ty, &value).then_some(value)
+fn admitted_value(execution: &Execution, ty: ValueType, value: Value) -> Result<Value, Stop> {
+    if admits_sum_value(execution, &ty, &value)? {
+        Ok(value)
+    } else {
+        Err(invalid_value())
+    }
 }
 
-fn admits_sum_value(ty: &ValueType, value: &Value) -> bool {
-    let (ValueType::CarriedQuantity(ty), Value::Quantity(value)) = (ty, value) else {
-        return ty.admits(value);
-    };
-    if value.unit() != ty.unit() {
-        return false;
-    }
-    let magnitude = value.magnitude();
-    match ty.carrier() {
-        filament_exact::QuantityCarrier::Integer { domain, .. } => {
-            magnitude.is_integer() && domain.contains(magnitude.numerator())
-        }
-        filament_exact::QuantityCarrier::Decimal(domain) => domain
-            .placement(magnitude)
-            .and_then(|placement| placement.materialize())
-            .and_then(|placed| placed.admit())
-            .is_ok_and(|admitted| admitted.retain().loss().is_none()),
-        filament_exact::QuantityCarrier::Rational(domain) => domain.contains(magnitude),
-    }
+fn admits_sum_value(execution: &Execution, ty: &ValueType, value: &Value) -> Result<bool, Stop> {
+    use filament_semantic_value::declaration::{EnvironmentError, TypeEnvironment};
+    TypeEnvironment::default()
+        .admits(ty, value, &execution.bounds, &execution.storage)
+        .map_err(|error| match error {
+            EnvironmentError::Stopped(stop) => stop,
+            EnvironmentError::Failure(_) => invalid_value(),
+        })
 }

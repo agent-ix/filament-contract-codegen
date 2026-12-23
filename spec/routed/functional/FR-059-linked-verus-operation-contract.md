@@ -252,6 +252,10 @@ postcondition. Other widths, bounds, operators, observations or projections
 receive a typed source-located refusal at the owning clause or binding locus.
 The positive complete-premise witness is `balance = 0, amount = 0`; failure
 of that witness is a refusal and cannot qualify an artifact.
+A checked parameter domain that excludes `0` fails that witness whether or not
+a precondition is selected. The refusal reason is `receiver-inhabitant`, at the
+precondition occurrence when one is selected and with form `postcondition`
+otherwise.
 
 ### Bounded run and evidence handoff
 

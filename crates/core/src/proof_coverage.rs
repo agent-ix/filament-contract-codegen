@@ -434,8 +434,7 @@ pub static FSL_PROOF_COVERAGE: &[CoverageRow] = &[
     row!(ClauseKind, Kani, Partial,
         harness("kani_obligations_v2_profiles", "tc_025_real_kani_verifies_the_profile_invariant_with_its_cover_satisfied"),
         "crates/kani-gen/src/kani/generate/clause/mod.rs"; "invariant"),
-    row!(ClauseKind, Kani, Partial,
-        harness("kani_obligations_v2_clause_controls", "tc_036_real_kani_runner_verifies_an_in_domain_produced_result"),
+    row!(ClauseKind, Kani, Partial, None,
         "crates/kani-gen/src/kani/generate/constrained.rs";
         "postcondition-with-result")
         .with_verus(

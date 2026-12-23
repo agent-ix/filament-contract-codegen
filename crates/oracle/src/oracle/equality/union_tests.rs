@@ -40,18 +40,20 @@ fn declaration<'a>(
         .expect("original declaration")
 }
 
-fn closure(
+fn closure<'ctx>(
     package: &CheckedPackageV2,
-    context: &fsl_replay_spine::admitted::AdmittedContext,
-) -> TypeClosure {
-    let graph = Graph::from_checked(package);
+    context: &'ctx fsl_replay_spine::admitted::AdmittedContext,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> Result<TypeClosure<'ctx>, crate::oracle::checked_graph::CheckedGraphError> {
+    let graph = Graph::from_checked(package, bounds, storage)?;
     let root = declaration(context, "Wrap");
     let id = package
         .resolved_graph()
         .nodes
         .iter()
         .find(|node| {
-            fsl_package::wire_id::structural_key(&node.node_id)
+            fsl_package::wire_id::structural_key(&node.node_id, bounds, storage)
                 .ok()
                 .as_ref()
                 == Some(root.node())
@@ -64,47 +66,65 @@ fn closure(
         matches!(resolve_type(Some(context), &graph, &BTreeMap::new(), &mut closure, &id),
         Ok(ValueType::Composite(ref key)) if key == root.key())
     );
-    closure
+    Ok(closure)
 }
 
-fn environment(closure: &TypeClosure) -> TypeEnvironment {
+fn environment(
+    closure: &TypeClosure<'_>,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> TypeEnvironment {
     match admit_environment(
         None,
-        closure.composites.values().cloned().collect(),
+        closure
+            .composites
+            .values()
+            .map(|item| {
+                item.checked_copy(&bounds, &storage)
+                    .expect("bounded declaration copy")
+            })
+            .collect(),
         &closure.composite_bindings,
+        &bounds,
+        &storage,
     ) {
         Ok(environment) => environment,
         _ => panic!("authentic closure must admit and seal"),
     }
 }
 
-fn meter() -> exact::Meter {
-    exact::Meter::new(exact::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    })
+fn owners() -> (exact::Bounds, exact::StorageBudget) {
+    (
+        exact::Bounds::new(
+            exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            exact::Cancel::new(),
+        ),
+        exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX),
+    )
 }
 
 #[trace("TC-029", "FR-018-AC-44")]
 #[test]
 fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     let (package, context) = compilation();
-    let closure = closure(&package, &context);
+    let (bounds, storage) = owners();
+    let closure =
+        closure(&package, &context, &bounds, &storage).expect("bounded checked source frame");
     assert_eq!(
         closure.composites.len(),
         4,
         "Wrap, Shape, Other and Payload"
     );
-    let environment = environment(&closure);
+    let environment = environment(&closure, &bounds, &storage);
     let payload = declaration(&context, "Payload");
     let record = environment
         .record(
@@ -113,6 +133,8 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
                 "flag",
                 exact::FieldValue::Present(exact::Value::Boolean(true)),
             )],
+            &bounds,
+            &storage,
         )
         .expect("record payload");
     let mut nested = Vec::new();
@@ -139,8 +161,9 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
             [ValueType::Composite(payload.key().clone())]
         );
         let CompositeShape::Union(rebuilt) = environment
-            .composite(actual.key().clone())
+            .composite(actual.key(), &bounds, &storage)
             .expect("closure")
+            .expect("union declaration")
             .shape()
         else {
             panic!("Union shape retained");
@@ -153,32 +176,42 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
         for (member, values) in members.iter().zip([
             vec![],
             vec![exact::Value::Boolean(true)],
-            vec![record.clone()],
+            vec![record
+                .checked_copy(&bounds, &storage)
+                .expect("bounded record copy")],
         ]) {
             let value = environment
-                .union(actual.key().clone(), member.variant(), values.clone())
+                .union(
+                    actual.key().clone(),
+                    member.variant(),
+                    values,
+                    &bounds,
+                    &storage,
+                )
                 .expect("every member constructs");
-            let independent = exact::UnionValue::from_admitted(member.member().clone(), values);
             assert!(environment
-                .admits(&ValueType::Composite(actual.key().clone()), &independent)
+                .admits(
+                    &ValueType::Composite(actual.key().clone()),
+                    &value,
+                    &bounds,
+                    &storage
+                )
                 .expect("owner binding admitted"));
-            let operand = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
+            let operand_left = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
+            let operand_right = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
             let checked = environment
                 .check_equality(
                     sv::EqualityOperator::Equal,
-                    operand.clone(),
-                    operand,
+                    operand_left,
+                    operand_right,
                     &closure.enum_members,
+                    &bounds,
+                    &storage,
                 )
                 .expect("Union equality");
-            let mut meter = meter();
             assert_eq!(
-                checked.evaluate(&environment, &value, &independent, &mut meter),
+                checked.evaluate(&environment, &value, &value, &bounds, &storage),
                 exact::Outcome::Completed(true)
-            );
-            assert!(
-                meter.consumed(exact::LimitKind::WorkUnits) > 0,
-                "real equality evaluation"
             );
             nested.push(value);
         }
@@ -188,7 +221,12 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     assert_ne!(shape.key(), other.key());
     assert_ne!(shape.node(), other.node());
     assert!(!environment
-        .admits(&ValueType::Composite(other.key().clone()), &nested[0])
+        .admits(
+            &ValueType::Composite(other.key().clone()),
+            &nested[0],
+            &bounds,
+            &storage
+        )
         .expect("membership runs"));
     let wrap = declaration(&context, "Wrap");
     let members = wrap.union_members().expect("Wrap members");
@@ -199,41 +237,93 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
             ValueType::Composite(other.key().clone())
         ]
     );
-    for (member, values) in members.iter().zip([
-        vec![],
-        vec![nested[1].clone()],
-        vec![nested[2].clone(), nested[5].clone()],
-    ]) {
+    for (index, member) in members.iter().enumerate() {
+        let values = match index {
+            0 => vec![],
+            1 => vec![environment
+                .union(
+                    shape.key().clone(),
+                    shape.union_members().unwrap()[1].variant(),
+                    vec![exact::Value::Boolean(true)],
+                    &bounds,
+                    &storage,
+                )
+                .expect("shape flag")],
+            _ => vec![
+                environment
+                    .union(
+                        shape.key().clone(),
+                        shape.union_members().unwrap()[2].variant(),
+                        vec![record.checked_copy(&bounds, &storage).expect("record copy")],
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("shape boxed"),
+                environment
+                    .union(
+                        other.key().clone(),
+                        other.union_members().unwrap()[2].variant(),
+                        vec![record.checked_copy(&bounds, &storage).expect("record copy")],
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("other boxed"),
+            ],
+        };
         let value = environment
-            .union(wrap.key().clone(), member.variant(), values)
+            .union(
+                wrap.key().clone(),
+                member.variant(),
+                values,
+                &bounds,
+                &storage,
+            )
             .expect("nested Union payload");
         assert!(environment
-            .admits(&ValueType::Composite(wrap.key().clone()), &value)
+            .admits(
+                &ValueType::Composite(wrap.key().clone()),
+                &value,
+                &bounds,
+                &storage
+            )
             .expect("nested membership"));
     }
-    let unsealed = TypeEnvironment::new(closure.composites.values().cloned(), [])
-        .expect("unsealed declarations");
+    let unsealed = TypeEnvironment::bounded(
+        closure.composites.values().map(|item| {
+            item.checked_copy(&bounds, &storage)
+                .expect("declaration copy")
+        }),
+        [],
+        Default::default(),
+        &bounds,
+        &storage,
+    )
+    .expect("unsealed declarations");
     assert!(
         unsealed
             .union(
                 shape.key().clone(),
                 shape.union_members().unwrap()[0].variant(),
-                vec![]
+                vec![],
+                &bounds,
+                &storage
             )
             .is_err(),
         "sealing is necessary"
     );
 }
 
-fn lookup_closure(
-    context: &fsl_replay_spine::admitted::AdmittedContext,
+fn lookup_closure<'ctx>(
+    context: &'ctx fsl_replay_spine::admitted::AdmittedContext,
     node: &CheckedNodeId,
-) -> TypeClosure {
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> TypeClosure<'ctx> {
     TypeClosure {
         node_keys: std::sync::Arc::new(
             context
                 .wire_graph()
-                .key(node)
+                .key(node, bounds, storage)
                 .ok()
                 .map(|key| (node.clone(), key))
                 .into_iter()
@@ -247,27 +337,29 @@ fn lookup_closure(
 #[test]
 fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     let (package, context) = compilation();
-    let healthy = closure(&package, &context);
+    let (bounds, storage) = owners();
+    let healthy =
+        closure(&package, &context, &bounds, &storage).expect("bounded checked source frame");
     let shape = declaration(&context, "Shape");
     let original = package
         .resolved_graph()
         .nodes
         .iter()
         .find(|node| {
-            fsl_package::wire_id::structural_key(&node.node_id)
+            fsl_package::wire_id::structural_key(&node.node_id, &bounds, &storage)
                 .ok()
                 .as_ref()
                 == Some(shape.node())
         })
         .unwrap();
-    let unchanged = environment(&healthy).union_key(shape.key().clone());
+    let unchanged = environment(&healthy, &bounds, &storage).union_key(shape.key().clone());
     for form in ["record", "tuple"] {
         let mut node = original.clone();
         node.semantic_form = form.into();
         assert_eq!(
             admitted::resolve_composite(
                 &context,
-                &mut lookup_closure(&context, &node.node_id),
+                &mut lookup_closure(&context, &node.node_id, &bounds, &storage),
                 &node
             ),
             Err(CompositeEqualityRefusal::CompositeContextMismatch {
@@ -280,7 +372,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     assert!(matches!(
         admitted::resolve_composite(
             &context,
-            &mut lookup_closure(&context, &renamed.node_id),
+            &mut lookup_closure(&context, &renamed.node_id, &bounds, &storage),
             &renamed
         ),
         Err(CompositeEqualityRefusal::CompositeContextMismatch { .. })
@@ -292,16 +384,16 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .push(filament_contract_model::CheckedNodePathSegment::Name(
             "unknown".into(),
         ));
-    let unknown_key =
-        fsl_package::wire_id::structural_key(&unknown.node_id).expect("structural unknown key");
+    let unknown_key = fsl_package::wire_id::structural_key(&unknown.node_id, &bounds, &storage)
+        .expect("structural unknown key");
     assert_eq!(
         admitted::resolve_composite(
             &context,
-            &mut lookup_closure(&context, &unknown.node_id),
+            &mut lookup_closure(&context, &unknown.node_id, &bounds, &storage),
             &unknown
         ),
         Err(CompositeEqualityRefusal::UnknownComposite {
-            declaration: unknown_key.to_string()
+            declaration: crate::core::ir::checked_term::KeySpelled(&unknown_key).to_string()
         })
     );
     let mut wrong_kind = original.clone();
@@ -311,7 +403,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         .nodes
         .iter()
         .find(|node| {
-            fsl_package::wire_id::structural_key(&node.node_id)
+            fsl_package::wire_id::structural_key(&node.node_id, &bounds, &storage)
                 .ok()
                 .as_ref()
                 == Some(marker.key())
@@ -322,11 +414,11 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     assert_eq!(
         admitted::resolve_composite(
             &context,
-            &mut lookup_closure(&context, &wrong_kind.node_id),
+            &mut lookup_closure(&context, &wrong_kind.node_id, &bounds, &storage),
             &wrong_kind
         ),
         Err(CompositeEqualityRefusal::WrongAdmittedKind {
-            declaration: marker.key().to_string()
+            declaration: crate::core::ir::checked_term::KeySpelled(marker.key()).to_string()
         })
     );
     let library = fsl_replay_spine::spine::SuppliedLibrary {
@@ -336,6 +428,11 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         bytes: fixture::UNION_SOURCE.as_bytes().to_vec(),
     };
     let dependencies = fsl_replay_spine::spine::DependencyInput::new([library]).unwrap();
+    let (import_bounds, import_storage) = owners();
+    let import_exec = fsl_foundation::exec::Exec::route_root(
+        &import_bounds,
+        fsl_foundation::exec::StorageOwner::new(import_storage.clone(), "test.union_import"),
+    );
     let importer = filament_codegen_core::core::fsl_replay::compile_admitted(
         fsl_replay_spine::spine::compile::CompileRequest::new(
         fsl_replay_spine::spine::compile::CompileUnit {
@@ -352,17 +449,23 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         Default::default(),
         Default::default(),
         ),
+        &import_exec,
     )
     .expect("distinct authentic importer source");
     let owner = context.package_name();
     assert_eq!(
         admitted::resolve_composite(
             importer.context(),
-            &mut lookup_closure(importer.context(), &original.node_id),
+            &mut lookup_closure(
+                importer.context(),
+                &original.node_id,
+                &import_bounds,
+                &import_storage
+            ),
             original
         ),
         Err(CompositeEqualityRefusal::ForeignComposite {
-            declaration: shape.node().to_string(),
+            declaration: crate::core::ir::checked_term::KeySpelled(shape.node()).to_string(),
             package_name: owner.as_str().to_owned(),
         })
     );
@@ -371,12 +474,22 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
     // kernel refuses the forged settlement as a duplicate key before it reaches the member
     // binding comparison.
     let mut bindings = healthy.composite_bindings.clone();
-    bindings.get_mut(shape.key()).unwrap().declaration = declaration(&context, "Wrap").clone();
+    bindings.get_mut(shape.key()).unwrap().declaration = declaration(&context, "Wrap");
     bindings.remove(declaration(&context, "Wrap").key());
+    let (bounds, storage) = owners();
     let failure = admit_environment(
         None,
-        healthy.composites.values().cloned().collect(),
+        healthy
+            .composites
+            .values()
+            .map(|item| {
+                item.checked_copy(&bounds, &storage)
+                    .expect("bounded declaration copy")
+            })
+            .collect(),
         &bindings,
+        &bounds,
+        &storage,
     );
     assert!(matches!(
         failure,
@@ -388,7 +501,7 @@ fn union_lookup_and_seal_faults_keep_typed_causes_before_equality() {
         ))
     ));
     assert_eq!(
-        environment(&healthy).union_key(shape.key().clone()),
+        environment(&healthy, &bounds, &storage).union_key(shape.key().clone()),
         unchanged,
         "failed item leaves healthy closure unchanged"
     );

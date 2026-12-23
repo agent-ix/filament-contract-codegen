@@ -63,6 +63,23 @@ fn limits() -> WitnessDecodeLimits {
     }
 }
 
+fn value_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    let value_limits = filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    };
+    (
+        filament_exact::Bounds::new(value_limits, filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
 fn reconstruct(
     identity: &ShadowIdentity,
     entries: &[E],
@@ -70,7 +87,8 @@ fn reconstruct(
     let text = transcript_for(&harness_path(identity), entries);
     let playback = parse_assertion_playback(&text, "t", "ctx", text.len(), 1024)
         .expect("the synthesized transcript parses");
-    reconstruct_composite_operands(identity, &playback, limits())
+    let (bounds, storage) = value_owners();
+    reconstruct_composite_operands(identity, &playback, limits(), &bounds, &storage)
 }
 
 /// One `Flags { a, b, c? }` parameter's entries: `c` is drawn only when its state is 0.
@@ -124,26 +142,50 @@ fn recorded_composite_structural_keys_preserve_components_and_refuse_nonstructur
         path: vec![Name("leaf".into())],
         ordinal: 11,
     });
-    let child_key = NodeKey::new("child", vec![PathSegment::Text("leaf".into())], 11)
-        .expect("the hand-stated child key");
+    let (bounds, storage) = value_owners();
+    let child_key = NodeKey::construct(
+        "child".to_owned(),
+        vec![PathSegment::Text("leaf".into())],
+        11,
+        &bounds,
+        &storage,
+    )
+    .expect("the hand-stated child key");
     let mut rows = vec![
         (
             id(vec![Name("name".into())]),
             Some(
-                NodeKey::new("recorded", vec![PathSegment::Text("name".into())], 7)
-                    .expect("the hand-stated name key"),
+                NodeKey::construct(
+                    "recorded".to_owned(),
+                    vec![PathSegment::Text("name".into())],
+                    7,
+                    &bounds,
+                    &storage,
+                )
+                .expect("the hand-stated name key"),
             ),
         ),
         (
             id(vec![Node(Arc::clone(&child)), Node(child)]),
             Some(
-                NodeKey::new(
-                    "recorded",
+                NodeKey::construct(
+                    "recorded".to_owned(),
                     vec![
-                        PathSegment::Node(child_key.clone()),
+                        PathSegment::Node(
+                            NodeKey::construct(
+                                "child".to_owned(),
+                                vec![PathSegment::Text("leaf".into())],
+                                11,
+                                &bounds,
+                                &storage,
+                            )
+                            .expect("the first shared child key"),
+                        ),
                         PathSegment::Node(child_key),
                     ],
                     7,
+                    &bounds,
+                    &storage,
                 )
                 .expect("the hand-stated shared-operand key"),
             ),
@@ -623,14 +665,18 @@ fn tc_048_nested_option_presence_rebuilds_each_level_and_skips_the_payload_of_an
 #[test]
 fn tc_048_rebuilt_operands_round_trip_through_the_canonical_value_text() {
     let harness = flags_identity();
+    let (bounds, storage) = value_owners();
     for state in [0, 1, 2] {
         // The widest values: the integer leaves are exact integers inside the composite.
         let mut entries = flags(false, 2, state, 0);
         entries.extend(flags(true, 0, 0, 2));
         let operands = reconstruct(&harness.identity, &entries).unwrap();
         for operand in &operands {
-            let text = operand.to_value_text().expect("a canonical text");
-            let back = WitnessValue::from_wire_bytes(text.as_bytes()).expect("the text reads back");
+            let text = operand
+                .to_value_text(&bounds, &storage)
+                .expect("a canonical text");
+            let back = WitnessValue::from_wire_bytes(text.as_bytes(), &bounds, &storage)
+                .expect("the text reads back");
             assert!(&back == operand, "{text}");
         }
     }
@@ -640,7 +686,7 @@ fn tc_048_rebuilt_operands_round_trip_through_the_canonical_value_text() {
             let mut entries = flags(true, 1, *state, 0);
             entries.extend(flags(true, 1, 0, 2));
             reconstruct(&harness.identity, &entries).unwrap()[0]
-                .to_value_text()
+                .to_value_text(&bounds, &storage)
                 .unwrap()
         })
         .collect();
@@ -649,14 +695,17 @@ fn tc_048_rebuilt_operands_round_trip_through_the_canonical_value_text() {
     // A wide integer leaf is the whole i64 range, exact.
     let wide = super::composite_equality_closure::wide_corpus();
     let identity = generate(&wide, 0).identity;
+    let (bounds, storage) = value_owners();
     let operands = reconstruct(
         &identity,
         &[E::I(i64::MIN), E::I(i64::MAX), E::I(-1), E::I(0)],
     )
     .unwrap();
     for operand in &operands {
-        let text = operand.to_value_text().unwrap();
-        assert!(&WitnessValue::from_wire_bytes(text.as_bytes()).unwrap() == operand);
+        let text = operand.to_value_text(&bounds, &storage).unwrap();
+        assert!(
+            &WitnessValue::from_wire_bytes(text.as_bytes(), &bounds, &storage).unwrap() == operand
+        );
     }
     let WitnessValue::Record { fields, .. } = &operands[0] else {
         panic!("a record");
@@ -672,6 +721,7 @@ fn tc_048_rebuilt_operands_round_trip_through_the_canonical_value_text() {
 #[test]
 fn tc_048_a_playback_that_does_not_fit_the_leaf_schema_refuses_at_its_typed_boundary() {
     let identity = flags_identity().identity;
+    let (bounds, storage) = value_owners();
     let good = {
         let mut entries = flags(true, 1, 0, 2);
         entries.extend(flags(true, 1, 0, 2));
@@ -722,7 +772,7 @@ fn tc_048_a_playback_that_does_not_fit_the_leaf_schema_refuses_at_its_typed_boun
     let text = transcript_for("shadow_proof::other", &good);
     let playback = parse_assertion_playback(&text, "t", "ctx", text.len(), 1024).unwrap();
     assert_eq!(
-        reconstruct_composite_operands(&identity, &playback, limits())
+        reconstruct_composite_operands(&identity, &playback, limits(), &bounds, &storage)
             .unwrap_err()
             .code,
         "cg_witness_harness_identity_mismatch"
@@ -732,7 +782,7 @@ fn tc_048_a_playback_that_does_not_fit_the_leaf_schema_refuses_at_its_typed_boun
     let text = transcript_for(&harness_path(&identity), &good).replacen("// 1\n", "// 2\n", 1);
     let playback = parse_assertion_playback(&text, "t", "ctx", text.len(), 1024).unwrap();
     assert_eq!(
-        reconstruct_composite_operands(&identity, &playback, limits())
+        reconstruct_composite_operands(&identity, &playback, limits(), &bounds, &storage)
             .unwrap_err()
             .code,
         "kani_witness_comment_mismatch"
@@ -755,7 +805,7 @@ fn tc_048_a_playback_that_does_not_fit_the_leaf_schema_refuses_at_its_typed_boun
         decode_composite_falsification(&identity, &playback, limits()).unwrap()
     };
     assert_eq!(
-        rebuild_composite_operands(&broken, &decoded)
+        rebuild_composite_operands(&broken, &decoded, &bounds, &storage)
             .unwrap_err()
             .code,
         "cg_composite_leaf_missing"
@@ -793,7 +843,7 @@ fn tc_048_the_encoded_byte_and_value_limits_admit_the_limit_and_refuse_one_over(
 
 #[trace("TC-048", "FR-033-AC-4")]
 #[test]
-fn tc_048_a_100000_link_value_clones_compares_formats_and_drops_on_a_512_kib_stack() {
+fn tc_048_a_100000_link_value_compares_formats_and_drops_on_a_512_kib_stack() {
     let handle = std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(|| {
@@ -802,7 +852,10 @@ fn tc_048_a_100000_link_value_clones_compares_formats_and_drops_on_a_512_kib_sta
             for _ in 0..100_000 {
                 value = WitnessValue::Option(Some(Box::new(value)));
             }
-            let copy = value.clone();
+            let mut copy = WitnessValue::ExactInteger(filament_exact::Integer::from(7_654_321_i64));
+            for _ in 0..100_000 {
+                copy = WitnessValue::Option(Some(Box::new(copy)));
+            }
             assert!(copy == value);
             let rendered = format!("{value:?}");
             assert!(!rendered.is_empty());

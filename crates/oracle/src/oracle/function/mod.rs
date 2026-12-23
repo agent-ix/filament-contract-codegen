@@ -7,7 +7,7 @@
 //! graph, and emits a Rust body factory. Each generated oracle reacquires the
 //! checked closure through `fsl-replay`, selects the function by its owner and
 //! wire node identity, registers the generated body, and applies it through
-//! `filament-eval`. The FSL application session owns the call charge and
+//! `filament-eval`. The FSL application session owns call admission and
 //! refusal ordering; this module does not implement a second evaluator.
 //!
 //! ## Scope of the function-body vocabulary (V1)
@@ -229,11 +229,9 @@ pub struct FunctionScheduleGeneration {
     pub source_bytes: usize,
 }
 
-/// Caller-selected work and source ceilings for function schedule generation.
+/// Caller-selected source ceiling for function schedule generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FunctionScheduleLimits {
-    /// Maximum charged work per function body.
-    pub generation_work_units: u64,
     /// Maximum total generated Rust source bytes across the crate and modules.
     pub source_bytes: usize,
 }
@@ -241,7 +239,6 @@ pub struct FunctionScheduleLimits {
 impl Default for FunctionScheduleLimits {
     fn default() -> Self {
         Self {
-            generation_work_units: schedule::DEFAULT_GENERATION_WORK_LIMIT,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         }
     }
@@ -249,28 +246,27 @@ impl Default for FunctionScheduleLimits {
 
 /// Builds target-neutral flat body schedules from one admitted V2 graph.
 ///
-/// Every declaration and item is resolved against the package's retained node identities. The
-/// work ceiling applies independently to each function body.
+/// Every declaration and item is resolved against the package's retained node identities.
 pub fn generate_function_schedules(
     package: &CheckedPackageV2,
     declarations: &[FunctionScheduleDeclaration],
     items: &[FunctionScheduleItem],
-    work_limit: u64,
-) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<FunctionScheduleGeneration, schedule::ScheduleGenerationError> {
     generate_function_schedules_with_limits(
         package,
         declarations,
         items,
         FunctionScheduleLimits {
-            generation_work_units: work_limit,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         },
+        bounds,
+        storage,
     )
 }
 
-/// Builds target-neutral schedules with caller-selected work and source-byte limits.
-///
-/// The work ceiling applies independently to each function body. The default source ceiling is
+/// Builds target-neutral schedules with a caller-selected source-byte limit. The default is
 /// 1,048,576 bytes; larger callers may raise it, while each emitted source artifact remains
 /// bounded by the publication artifact limit and is split into deterministic ordinal modules.
 pub fn generate_function_schedules_with_limits(
@@ -278,10 +274,20 @@ pub fn generate_function_schedules_with_limits(
     declarations: &[FunctionScheduleDeclaration],
     items: &[FunctionScheduleItem],
     limits: FunctionScheduleLimits,
-) -> Result<FunctionScheduleGeneration, schedule::ScheduleRefusal> {
-    // Reject the unrepresentable setting before package indexing or graph projection begins.
-    let _ = schedule::WorkCounter::new(limits.generation_work_units)?;
-    let source_nodes = Graph::from_checked(package);
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<FunctionScheduleGeneration, schedule::ScheduleGenerationError> {
+    let source_nodes =
+        Graph::from_checked(package, bounds, storage).map_err(|error| match error {
+            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                schedule::ScheduleGenerationError::Stopped(stop)
+            }
+            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                schedule::ScheduleGenerationError::Refused(
+                    schedule::ScheduleRefusal::CheckedGraphRefused,
+                )
+            }
+        })?;
     let mut type_kinds = BTreeMap::new();
     for node in &package.resolved_graph().nodes {
         if node.node_tag.as_ref() == "scalar_type" {
@@ -315,7 +321,9 @@ pub fn generate_function_schedules_with_limits(
     let lowering_failures = if scalar_roots.is_empty() {
         BTreeMap::new()
     } else {
-        let lowered_scalars = package.lower(&scalar_roots, &lowering_profile());
+        let lowered_scalars = package
+            .lower(&scalar_roots, &lowering_profile(), bounds, storage)
+            .map_err(schedule::ScheduleGenerationError::Stopped)?;
         scalar_roots
             .iter()
             .zip(&lowered_scalars.records)
@@ -336,7 +344,9 @@ pub fn generate_function_schedules_with_limits(
     let call_lowering_failures = if call_nodes.is_empty() {
         BTreeMap::new()
     } else {
-        let lowered_calls = package.lower(&call_nodes, &lowering_profile());
+        let lowered_calls = package
+            .lower(&call_nodes, &lowering_profile(), bounds, storage)
+            .map_err(schedule::ScheduleGenerationError::Stopped)?;
         call_nodes
             .iter()
             .zip(&lowered_calls.records)
@@ -360,7 +370,8 @@ pub fn generate_function_schedules_with_limits(
         if function_node.node_tag.as_ref() != "function" {
             return Err(schedule::ScheduleRefusal::MalformedTerm(
                 declaration.function_node_id.clone(),
-            ));
+            )
+            .into());
         }
         if decode_reference(
             source_nodes.term(&function_node.node_id).ok_or_else(|| {
@@ -372,7 +383,8 @@ pub fn generate_function_schedules_with_limits(
             return Err(schedule::ScheduleRefusal::WrongBodyBinding {
                 function: declaration.function_node_id.clone(),
                 expected: declaration.body_node_id.clone(),
-            });
+            }
+            .into());
         }
         if declaration
             .parameters
@@ -445,24 +457,25 @@ pub fn generate_function_schedules_with_limits(
                     .map_err(|_| schedule::ScheduleRefusal::CounterOverflow)
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let mut work = schedule::WorkCounter::new(limits.generation_work_units)?;
         let result = if let Some(refusal) = lowering_failures.get(&declaration.body_node_id) {
-            Err(refusal.clone())
+            Err(refusal.clone().into())
         } else {
             project_body_graph(
                 &source_nodes,
                 &type_kinds,
                 &declaration.body_node_id,
-                &mut work,
+                bounds,
+                storage,
             )
             .and_then(|projected| {
-                let schedule = schedule::build_schedule_with_work(
+                let schedule = schedule::build_schedule(
                     &declaration.body_node_id,
                     &projected,
                     &parameters,
                     binding,
                     &bindings,
-                    &mut work,
+                    bounds,
+                    storage,
                 )?;
                 let root = schedule
                     .instructions
@@ -483,7 +496,10 @@ pub fn generate_function_schedules_with_limits(
                     schedule,
                 });
             }
-            Err(refusal) => {
+            Err(schedule::ScheduleGenerationError::Stopped(stop)) => {
+                return Err(schedule::ScheduleGenerationError::Stopped(stop));
+            }
+            Err(schedule::ScheduleGenerationError::Refused(refusal)) => {
                 schedules_by_node
                     .insert(declaration.function_node_id.clone(), Err(refusal.clone()));
                 refused_functions.push(RefusedFunctionBody {
@@ -625,7 +641,6 @@ struct ScheduleSourcePart<'a> {
     instruction_end: usize,
     instructions: &'a [schedule::Instruction],
     locations: &'a [schedule::LocationRecord],
-    control_flow: &'a [schedule::ControlBlock],
 }
 
 fn render_schedule_source(
@@ -678,7 +693,6 @@ fn render_schedule_source(
             (
                 &function.function_node_id,
                 &function.name,
-                function.schedule.entry,
                 function.schedule.instructions.len(),
             )
         })
@@ -706,15 +720,6 @@ fn render_schedule_source(
             let end = start
                 .saturating_add(SCHEDULE_INSTRUCTIONS_PER_MODULE)
                 .min(instruction_count);
-            let block_start = start
-                .checked_mul(2)
-                .ok_or(schedule::ScheduleRefusal::CounterOverflow)?;
-            let mut block_end = end
-                .checked_mul(2)
-                .ok_or(schedule::ScheduleRefusal::CounterOverflow)?;
-            if end == instruction_count {
-                block_end = function.schedule.control_flow.len();
-            }
             let part = ScheduleSourcePart {
                 function_node_id: &function.function_node_id,
                 function_name: &function.name,
@@ -722,13 +727,6 @@ fn render_schedule_source(
                 instruction_end: end,
                 instructions: &function.schedule.instructions[start..end],
                 locations: &function.schedule.locations[start..end],
-                control_flow: function
-                    .schedule
-                    .control_flow
-                    .get(block_start..block_end)
-                    .ok_or_else(|| {
-                        schedule::ScheduleRefusal::MalformedTerm(function.function_node_id.clone())
-                    })?,
             };
             let part_json = serde_json::to_string(&part)
                 .map_err(|_| schedule::ScheduleRefusal::SerializationFailure)?;
@@ -814,8 +812,9 @@ fn project_body_graph(
     source_nodes: &CheckedGraph<'_, CheckedTerm>,
     type_kinds: &BTreeMap<CheckedNodeId, schedule::ValueKind>,
     root: &CheckedNodeId,
-    work: &mut schedule::WorkCounter,
-) -> Result<BTreeMap<CheckedNodeId, schedule::GraphNode>, schedule::ScheduleRefusal> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<BTreeMap<CheckedNodeId, schedule::GraphNode>, schedule::ScheduleGenerationError> {
     enum ProjectionEvent {
         Enter(CheckedNodeId),
         Continue {
@@ -825,25 +824,33 @@ fn project_body_graph(
     }
 
     let mut projected = BTreeMap::new();
-    let mut stack = vec![ProjectionEvent::Enter(root.clone())];
-    while let Some(event) = stack.pop() {
+    let mut stack = vec![(
+        ProjectionEvent::Enter(root.clone()),
+        storage
+            .reserve(std::mem::size_of::<ProjectionEvent>() as u64)
+            .map_err(schedule::ScheduleGenerationError::Stopped)?,
+    )];
+    let mut output_leases = Vec::new();
+    while let Some((event, _event_lease)) = stack.pop() {
+        bounds
+            .poll()
+            .map_err(schedule::ScheduleGenerationError::Stopped)?;
         match event {
             ProjectionEvent::Enter(node_id) => {
-                work.charge()?;
                 if projected.contains_key(&node_id) {
                     continue;
                 }
                 let source = source_nodes
                     .node(&node_id)
                     .ok_or_else(|| schedule::ScheduleRefusal::MissingNode(node_id.clone()))?;
-                if source_nodes.operator(&source.node_id) == Some(ApplicationOperator::Call) {
-                    // The call's argument-zero declaration binding is a child edge and is
-                    // charged before its identity is decoded or any value argument is visited.
-                    work.charge()?;
-                }
                 let (value_kind, kind, children) =
                     project_function_node(source, source_nodes.term(&source.node_id), type_kinds)?
                         .ok_or_else(|| schedule::ScheduleRefusal::MalformedTerm(node_id.clone()))?;
+                output_leases.push(
+                    storage
+                        .reserve(std::mem::size_of::<schedule::GraphNode>() as u64)
+                        .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                );
                 projected.insert(
                     node_id.clone(),
                     schedule::GraphNode {
@@ -852,17 +859,41 @@ fn project_body_graph(
                         kind,
                     },
                 );
-                stack.push(ProjectionEvent::Continue { children, next: 0 });
+                let continue_bytes = std::mem::size_of::<ProjectionEvent>().saturating_add(
+                    children
+                        .len()
+                        .saturating_mul(std::mem::size_of::<schedule::GraphOperand>()),
+                );
+                stack.push((
+                    ProjectionEvent::Continue { children, next: 0 },
+                    storage
+                        .reserve(u64::try_from(continue_bytes).unwrap_or(u64::MAX))
+                        .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                ));
             }
             ProjectionEvent::Continue { children, next } => {
                 if let Some(child) = children.get(next).cloned() {
-                    work.charge()?;
-                    stack.push(ProjectionEvent::Continue {
-                        children,
-                        next: next + 1,
-                    });
+                    let continue_bytes = std::mem::size_of::<ProjectionEvent>().saturating_add(
+                        children
+                            .len()
+                            .saturating_mul(std::mem::size_of::<schedule::GraphOperand>()),
+                    );
+                    stack.push((
+                        ProjectionEvent::Continue {
+                            children,
+                            next: next + 1,
+                        },
+                        storage
+                            .reserve(u64::try_from(continue_bytes).unwrap_or(u64::MAX))
+                            .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                    ));
                     if let schedule::GraphOperand::Node(child) = child {
-                        stack.push(ProjectionEvent::Enter(child));
+                        stack.push((
+                            ProjectionEvent::Enter(child),
+                            storage
+                                .reserve(std::mem::size_of::<ProjectionEvent>() as u64)
+                                .map_err(schedule::ScheduleGenerationError::Stopped)?,
+                        ));
                     }
                 }
             }
@@ -1126,9 +1157,6 @@ fn schedule_term_value_kind(
         .ok_or(schedule::ScheduleRefusal::MissingNode(type_node_id))
 }
 
-/// Work budget for lowering one requested function body or call node.
-pub const EXACT_FUNCTION_LOWERING_WORK_LIMIT: u64 = 65_536;
-
 /// Name of the generated crate.
 pub const EXACT_FUNCTION_CRATE_NAME: &str = "filament-exact-function-oracles";
 
@@ -1190,7 +1218,7 @@ pub struct ExactFunctionDeclaration {
     /// any capability at all, so a non-empty list always negotiates
     /// `unsupported` (AC-6) -- mirroring FR-273-AC-4's pre-application
     /// negotiation, decided at generation time, before any item naming the
-    /// function is applied and before any `Meter` is touched.
+    /// function is applied and before any execution context is used.
     ///
     /// Unlike `capability_requirements`, this request type carries no field
     /// at all for the underlying `IeeeItemRequirement`/`IntegerDivisionConsumer`
@@ -1301,7 +1329,7 @@ pub enum ExactFunctionRefusal {
     },
     /// The function's declared operator requirements name a capability no
     /// registered backend can discharge (AC-6). Decided at generation time,
-    /// before any item naming the function is applied; no `Meter` is
+    /// before any item naming the function is applied; no execution context is
     /// touched to reach this disposition.
     UnsupportedCapability {
         /// The first named, undischargeable capability.
@@ -1346,14 +1374,6 @@ pub enum ExactFunctionRefusal {
         expected: usize,
         /// Requested argument count.
         found: usize,
-    },
-    /// Lowering exceeded [`EXACT_FUNCTION_LOWERING_WORK_LIMIT`]; the refusal of the work ceiling
-    /// and of nothing else.
-    LoweringWorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
     },
     /// The package's byte ceiling failed the lowering (Contract IR FR-038-AC-95).
     LoweringByteLimitExceeded {
@@ -1416,7 +1436,7 @@ pub enum ExactFunctionRefusal {
         /// The original typed refusal rendered for diagnostics.
         detail: String,
     },
-    /// Begin refused before any generated body or application charge.
+    /// Begin refused before any generated body or application item was admitted.
     ApplicationBeginRefused {
         /// Stable CG cause code, mapped exhaustively from FSL's typed refusal.
         cause_code: &'static str,
@@ -1545,7 +1565,7 @@ pub struct ExactFunctionOracles {
 
 type Graph<'a> = CheckedGraph<'a>;
 
-/// Ordered key whose comparisons expose actual indexed lookup work to tests.
+/// Ordered key whose comparisons expose the actual indexed lookup count to tests.
 #[derive(Eq, PartialEq)]
 struct IndexedNodeId(CheckedNodeId);
 
@@ -1618,8 +1638,9 @@ impl<'a> FunctionPreflightGraph<'a> {
         let before = FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(std::cell::Cell::get);
         let found = self.nodes.get(&IndexedNodeId(node_id.clone())).copied();
         #[cfg(any(test, feature = "test-support"))]
-        FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK.with(|work| {
-            work.borrow_mut()
+        FUNCTION_PREFLIGHT_GRAPH_LOOKUP_COMPARISONS.with(|comparisons| {
+            comparisons
+                .borrow_mut()
                 .push(FUNCTION_PREFLIGHT_KEY_COMPARISONS.with(std::cell::Cell::get) - before);
         });
         found
@@ -1797,6 +1818,17 @@ impl<'a, Body: GraphBody> FunctionSourceIndex<'a, Body> {
             .copied()
             .flatten()
     }
+}
+
+#[cfg(test)]
+fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
 }
 
 #[cfg(test)]
@@ -2064,6 +2096,7 @@ mod ir988_admitted_generation_tests {
                     item_positions,
                     items,
                 } = admitted_case(requests, functions);
+                let (bounds, storage) = test_owner();
                 IR988_SOURCE_GRAPH_VISITS.with(|visits| visits.set(0));
                 let output = generate_exact_function_oracles(
                     &source,
@@ -2073,6 +2106,8 @@ mod ir988_admitted_generation_tests {
                     &declarations,
                     &item_positions,
                     &items,
+                    &bounds,
+                    &storage,
                 )
                 .expect("admitted function generation");
                 let visits = IR988_SOURCE_GRAPH_VISITS.with(std::cell::Cell::get);
@@ -2100,6 +2135,8 @@ mod ir988_admitted_generation_tests {
                     &declarations,
                     &item_positions,
                     &items,
+                    &bounds,
+                    &storage,
                 )
                 .expect("repeat generation from the same admitted package");
                 assert_eq!(
@@ -2174,7 +2211,7 @@ thread_local! {
     static FUNCTION_PREFLIGHT_INDICES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     static FUNCTION_PREFLIGHT_GRAPH_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FUNCTION_PREFLIGHT_KEY_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FUNCTION_PREFLIGHT_GRAPH_LOOKUP_COMPARISONS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2193,8 +2230,9 @@ pub fn take_function_preflight_graph_visits() -> usize {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn take_function_preflight_graph_lookup_work() -> Vec<usize> {
-    FUNCTION_PREFLIGHT_GRAPH_LOOKUP_WORK.with(|work| std::mem::take(&mut *work.borrow_mut()))
+pub fn take_function_preflight_graph_lookup_comparisons() -> Vec<usize> {
+    FUNCTION_PREFLIGHT_GRAPH_LOOKUP_COMPARISONS
+        .with(|comparisons| std::mem::take(&mut *comparisons.borrow_mut()))
 }
 
 /// Non-admitted result of the internal function-package reader.
@@ -2202,7 +2240,7 @@ pub enum FunctionPackageReadFailure {
     Refused(Box<CheckedPackageRefusal>),
     Incomplete(CheckedPackageIncomplete),
     CatalogUnavailable(filament_contract_model::CatalogReadError),
-    HostAllocationFailed(filament_contract_model::CheckedPackageHostAllocationFailed),
+    Stopped(filament_exact::Stop),
 }
 
 /// Classify a function item using the request's shared admitted-graph view.
@@ -2213,6 +2251,8 @@ pub fn checked_integer_function_application_is_supported_with_graph(
     call_node_id: &CheckedNodeId,
     argument_node_ids: &[CheckedNodeId],
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<bool, FunctionPackageReadFailure> {
     if !graph
         .checked
@@ -2220,7 +2260,7 @@ pub fn checked_integer_function_application_is_supported_with_graph(
     {
         return Ok(false);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, _, request_index)) = admitted {
         FUNCTION_PREFLIGHT_INDICES.with(|indices| indices.borrow_mut().push(request_index));
     }
@@ -2333,7 +2373,14 @@ pub fn checked_integer_function_application_is_supported_with_graph(
             };
             (package, positions, [body_index], [request_index])
         } else {
-            let lowered = checked.lower(&requested_ids, &routed_contract_lowering_profile());
+            let lowered = checked
+                .lower(
+                    &requested_ids,
+                    &routed_contract_lowering_profile(),
+                    bounds,
+                    storage,
+                )
+                .map_err(FunctionPackageReadFailure::Stopped)?;
             let Some(bytes) = lowered.package.canonical_bytes() else {
                 return Ok(false);
             };
@@ -2354,8 +2401,8 @@ pub fn checked_integer_function_application_is_supported_with_graph(
                 ContractPackageReadResult::Incomplete(incomplete) => {
                     return Err(FunctionPackageReadFailure::Incomplete(incomplete));
                 }
-                ContractPackageReadResult::HostAllocationFailed(failure) => {
-                    return Err(FunctionPackageReadFailure::HostAllocationFailed(failure));
+                ContractPackageReadResult::Stopped(stop) => {
+                    return Err(FunctionPackageReadFailure::Stopped(stop));
                 }
             };
             owned_positions = requested_ids.map(|node_id| ContractRequestPosition::DriverItem {
@@ -2366,7 +2413,7 @@ pub fn checked_integer_function_application_is_supported_with_graph(
         };
     let declarations = [declaration];
     let items = [item];
-    let Ok(oracles) = generate_exact_function_oracles(
+    let oracles = match generate_exact_function_oracles(
         checked,
         contract,
         positions,
@@ -2374,8 +2421,14 @@ pub fn checked_integer_function_application_is_supported_with_graph(
         &declarations,
         &item_position,
         &items,
-    ) else {
-        return Ok(false);
+        bounds,
+        storage,
+    ) {
+        Ok(oracles) => oracles,
+        Err(OracleGenerationError::PackageRequest(PackageRequestError::Stopped(stop))) => {
+            return Err(FunctionPackageReadFailure::Stopped(stop));
+        }
+        Err(_) => return Ok(false),
     };
     Ok(matches!(
         oracles.claim_map.items.first().map(|claim| &claim.result),
@@ -2655,7 +2708,6 @@ fn lowering_profile() -> CompleteLoweringProfileV2 {
             CheckedNodeTag::Correspondence,
         ]),
         require_bounds: false,
-        work_limit: EXACT_FUNCTION_LOWERING_WORK_LIMIT,
     }
 }
 
@@ -2663,9 +2715,6 @@ fn schedule_lowering_failure(
     record: &CompleteLoweringRecordV2,
 ) -> Option<schedule::ScheduleRefusal> {
     classify_lowering_failure(record).map(|failure| match failure {
-        LoweringFailure::WorkExhausted { limit, consumed } => {
-            schedule::ScheduleRefusal::LoweringWorkExhausted { limit, consumed }
-        }
         LoweringFailure::ByteLimitExceeded { limit, consumed } => {
             schedule::ScheduleRefusal::LoweringByteLimitExceeded { limit, consumed }
         }
@@ -2894,7 +2943,24 @@ fn validate_signature(
 }
 
 /// Each source `pure_function` node's index in the admitted source's own function order.
-fn source_body_indices(source: &CheckedPackageV2) -> BTreeMap<&CheckedNodeId, usize> {
+pub(super) fn checked_graph_error(
+    error: crate::oracle::checked_graph::CheckedGraphError,
+) -> OracleGenerationError {
+    match error {
+        crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+            OracleGenerationError::Stopped(stop)
+        }
+        crate::oracle::checked_graph::CheckedGraphError::Refused => {
+            OracleGenerationError::InvalidPlanState
+        }
+    }
+}
+
+fn source_body_indices<'a>(
+    source: &'a CheckedPackageV2,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<BTreeMap<&'a CheckedNodeId, usize>, OracleGenerationError> {
     let mut source_positions = BTreeMap::new();
     for entry in source.source_map() {
         for region in &entry.regions {
@@ -2909,7 +2975,8 @@ fn source_body_indices(source: &CheckedPackageV2) -> BTreeMap<&CheckedNodeId, us
                 .or_insert(position);
         }
     }
-    let original_graph = Graph::from_checked(source);
+    let original_graph =
+        Graph::from_checked(source, bounds, storage).map_err(checked_graph_error)?;
     let source_order = |node_id: &CheckedNodeId| source_positions.get(node_id).copied();
     let mut bodies_by_source = original_graph
         .nodes()
@@ -2927,11 +2994,11 @@ fn source_body_indices(source: &CheckedPackageV2) -> BTreeMap<&CheckedNodeId, us
         })
         .collect::<Vec<_>>();
     bodies_by_source.sort();
-    bodies_by_source
+    Ok(bodies_by_source
         .into_iter()
         .enumerate()
         .map(|(index, (_, function, _))| (function, index))
-        .collect()
+        .collect())
 }
 
 /// Generate function-application oracles for `items`, over the declared
@@ -2948,8 +3015,10 @@ pub fn generate_exact_function_oracles(
     functions: &[ExactFunctionDeclaration],
     item_positions: &[usize],
     items: &[ExactFunctionItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactFunctionOracles, OracleGenerationError> {
-    let accounting = PackageItems::new(source, package, requested)
+    let accounting = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(OracleGenerationError::PackageRequest)?;
     for (positions, count) in [
         (function_positions, functions.len()),
@@ -2974,7 +3043,8 @@ pub fn generate_exact_function_oracles(
     for (item, &position) in items.iter().zip(item_positions) {
         check_position(&accounting, position, &item.call_node_id)?;
     }
-    let source_index = FunctionSourceIndex::new(Graph::new(package));
+    let source_graph = Graph::new(package, bounds, storage).map_err(checked_graph_error)?;
+    let source_index = FunctionSourceIndex::new(source_graph);
     let graph = &source_index.graph;
 
     // Order declared functions by declaring node id (digest domain, then
@@ -3208,7 +3278,7 @@ pub fn generate_exact_function_oracles(
     // A location origin follows the admitted source's function order, which
     // is what the checked FSL call site records. Omitting or refusing another
     // function in the request cannot renumber this source location.
-    let location_index = source_body_indices(source);
+    let location_index = source_body_indices(source, bounds, storage)?;
     let source_location = |declaration: &ExactFunctionDeclaration| {
         let body = accounting.represented_node(&declaration.node_id)?;
         let function = source_index.source_function_node_id(&declaration.name, body)?;
@@ -3271,7 +3341,8 @@ pub fn generate_exact_function_oracles(
         by_key.entry(key).or_insert((position, item));
     }
 
-    let original_graph = Graph::from_checked(source);
+    let original_graph =
+        Graph::from_checked(source, bounds, storage).map_err(checked_graph_error)?;
     let mut source = SourceBuilder::default();
     let mut claims = Vec::with_capacity(by_key.len());
     let mut unauthenticated_root: Option<(usize, CheckedNodeId)> = None;
@@ -3462,6 +3533,17 @@ pub fn generate_exact_function_oracles(
     let location_text = String::from_utf8(location_bytes)
         .map_err(|_| OracleGenerationError::LocationMapSerialization)?;
 
+    // The support module is emitted from this repository's own source, so it takes the same
+    // generated header as every other emitted Rust file in place of the repository's (NFR-002).
+    let support = include_str!("application_support.rs");
+    let support = crate::core::provenance::with_rust_header(
+        support
+            .strip_prefix("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
+            .unwrap_or(support)
+            .to_owned(),
+        subjects.iter().map(String::as_str),
+    );
+
     Ok(ExactFunctionOracles {
         artifacts: vec![
             Artifact::new(
@@ -3469,10 +3551,7 @@ pub fn generate_exact_function_oracles(
                 function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
             ),
             Artifact::new("src/lib.rs", lib),
-            Artifact::new(
-                "src/application_support.rs",
-                include_str!("application_support.rs"),
-            ),
+            Artifact::new("src/application_support.rs", support),
             Artifact::new("claim-map.json", map_text),
             Artifact::new("location-map.json", location_text),
         ],
@@ -3816,6 +3895,16 @@ impl SourceBuilder {
 
 #[cfg(test)]
 mod tests {
+    fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+        )
+    }
+
     use super::*;
     type Graph<'a> = crate::oracle::checked_graph::CheckedGraph<'a, CheckedTerm>;
     use crate::oracle::failed_records::{failed_record, unrecognised_kinds};
@@ -3841,18 +3930,26 @@ mod tests {
         let library_source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function f using v(a: Int[0, 9]): Boolean pure { a < 5 }\n";
-        let library_compiled = compile_package(CompileRequest::new(
-            CompileUnit {
-                source: SourceIdentity::new("test", "selected-library"),
-                package_name: "test/selected-library".to_owned(),
-                path: "selected-library.native",
-                bytes: library_source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (library_bounds, library_storage) = test_owner();
+        let library_exec = fsl_foundation::exec::Exec::route_root(
+            &library_bounds,
+            fsl_foundation::exec::StorageOwner::new(library_storage, "test.selected_library"),
+        );
+        let library_compiled = compile_package(
+            CompileRequest::new(
+                CompileUnit {
+                    source: SourceIdentity::new("test", "selected-library"),
+                    package_name: "test/selected-library".to_owned(),
+                    path: "selected-library.native",
+                    bytes: library_source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &library_exec,
+        )
         .expect("source-backed library compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3875,18 +3972,26 @@ mod tests {
             bytes: library_source.as_bytes().to_vec(),
         }])
         .expect("one selected library");
-        let compiled = compile_package(CompileRequest::new(
-            CompileUnit {
-                source: SourceIdentity::new("test", "selected-program"),
-                package_name: "selected-program".to_owned(),
-                path: "selected-program.native",
-                bytes: source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let (program_bounds, program_storage) = test_owner();
+        let program_exec = fsl_foundation::exec::Exec::route_root(
+            &program_bounds,
+            fsl_foundation::exec::StorageOwner::new(program_storage, "test.selected_program"),
+        );
+        let compiled = compile_package(
+            CompileRequest::new(
+                CompileUnit {
+                    source: SourceIdentity::new("test", "selected-program"),
+                    package_name: "selected-program".to_owned(),
+                    path: "selected-program.native",
+                    bytes: source.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &program_exec,
+        )
         .expect("imported call compiles");
         evidence
             .insert_dependency_package(
@@ -3920,10 +4025,15 @@ mod tests {
             .expect("source-backed imported call root")
             .node_id
             .clone();
-        let lowered = checked.lower(
-            std::slice::from_ref(&call_id),
-            &routed_contract_lowering_profile(),
-        );
+        let (bounds, storage) = test_owner();
+        let lowered = checked
+            .lower(
+                std::slice::from_ref(&call_id),
+                &routed_contract_lowering_profile(),
+                &bounds,
+                &storage,
+            )
+            .map_err(|stop| format!("lowering stopped: {stop:?}"))?;
         let mut contract_dependencies = ContractDependencies::new();
         contract_dependencies.insert(
             "test/selected-library",
@@ -3944,15 +4054,17 @@ mod tests {
             node_id: call_id.clone(),
             result_selection: ContractDriverResultSelection::NotApplicable,
         }];
-        let accounting =
-            PackageItems::new(&checked, &admitted, &requests).expect("exact real request");
+        let (bounds, storage) = test_owner();
+        let accounting = PackageItems::new(&checked, &admitted, &requests, &bounds, &storage)
+            .expect("exact real request");
         let item = accounting.at(0, &call_id).expect("selected call closure");
         let PackageItem::Lowered { closure, .. } = &item else {
             return Err("selected call must lower".to_owned());
         };
         assert!(!closure.selected_references.is_empty());
         assert_eq!(closure.root.semantic_form.as_ref(), "call");
-        let graph = super::Graph::new(&admitted);
+        let graph =
+            super::Graph::new(&admitted, &bounds, &storage).expect("bounded admitted graph frame");
         assert!(!item_reaches_temporal_body(&item, &graph));
         assert!(matches!(
             admitted_binary_body(item, &graph, &accounting),
@@ -3992,7 +4104,7 @@ mod tests {
         nodes[0].node_tag = "function".into();
         nodes[0].semantic_form = "pure_function".into();
         let _ = take_function_preflight_graph_visits();
-        let _ = take_function_preflight_graph_lookup_work();
+        let _ = take_function_preflight_graph_lookup_comparisons();
         let graph = FunctionPreflightGraph::from_nodes(&nodes);
         for ordinal in [0, 15, 31, 0, 31] {
             assert_eq!(
@@ -4032,14 +4144,14 @@ mod tests {
             &[nodes[31].node_id.clone(), nodes[15].node_id.clone()]
         ));
         assert_eq!(take_function_preflight_graph_visits(), nodes.len());
-        let lookup_work = take_function_preflight_graph_lookup_work();
-        assert_eq!(lookup_work.len(), 12);
+        let lookup_comparisons = take_function_preflight_graph_lookup_comparisons();
+        assert_eq!(lookup_comparisons.len(), 12);
         // Twelve indexed lookups stay below a full 32-node walk each.
         assert!(
-            lookup_work
+            lookup_comparisons
                 .iter()
                 .all(|&comparisons| (1..=10).contains(&comparisons)),
-            "{lookup_work:?}"
+            "{lookup_comparisons:?}"
         );
     }
 
@@ -4463,18 +4575,10 @@ mod tests {
         }
     }
 
-    /// The public flat scheduler preserves Contract IR's per-record limit details for its
-    /// separate call-item batch as well as the function-body batch.
+    /// A failed byte-limit record retains its size refusal details.
     #[trace("FR-021-AC-23", "TC-031")]
     #[test]
-    fn schedule_call_item_lowering_failure_keeps_its_own_limit_details() {
-        assert_eq!(
-            schedule_lowering_failure(&failed_record(CheckedPackageLimit::Work, 23, 24)),
-            Some(schedule::ScheduleRefusal::LoweringWorkExhausted {
-                limit: 23,
-                consumed: 24,
-            })
-        );
+    fn schedule_call_item_lowering_failure_keeps_its_byte_limit_details() {
         assert_eq!(
             schedule_lowering_failure(&failed_record(CheckedPackageLimit::Bytes, 31, 32)),
             Some(schedule::ScheduleRefusal::LoweringByteLimitExceeded {

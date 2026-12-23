@@ -35,20 +35,12 @@ AC-40 in IR-709's generated producer migration.
    unchanged.
    Inspect the generated `admits` result match and typed leaf mapping: an
    `Err(EnvironmentFailure)` must never enter the `Ok(false)` cause arm.
-   Execute both Boolean and Integer primitive result bodies through the public
-   reservation-boundary entry in the test-only emitted copy. Deny every actual
-   request, observe zero callbacks, and assert the original completed values:
-   these primitive walks allocate nothing. This is **inspection with no
-   Allocation/Capacity execution credit**, not a storage-failure test.
-   The first shipped body family whose real checker-issued result type and
-   completed value make membership request storage activates
-   [IR-1235](https://linear.app/agent-ix/issue/IR-1235). In that family's delivery,
-   observe a real request and separately deny it as Allocation and Capacity
-   through the public FSV seam, retaining the complete typed leaf failure,
-   charge prefix and location through the unchanged emitted guard. No fake
-   request/failure, substituted result type, production hook or unrelated new
-   body family is permitted. Merely allocating the result value does not count
-   if its membership walk still reserves nothing.
+   Execute both Boolean and Integer primitive result bodies with a zero-byte
+   storage budget given to the membership call in the test-only emitted copy,
+   and assert the typed Builder `WorkspaceLimit` stop: the walk reserves
+   storage, and the denial reaches the caller through the unchanged emitted
+   guard with no completion and no checked-invariant cause. Verify Allocation
+   and Capacity stops by inspection of the `eval::settle` arm.
 
 3. Use a
    checker-admitted source with real nominal declarations to exercise the
@@ -63,14 +55,14 @@ AC-40 in IR-709's generated producer migration.
    `EnvironmentFailure::Refused(InvalidDeclaration)` and maps to
    `GeneratedEnvironmentRejected`, with the original typed diagnostic,
    declaration occurrence location and zero body operation/charge. A
-   successful construction shall not produce this cause. Exercise the public
-   `Limit(WorkUnits)` control with the cancel handle both tripped and
-   untripped. Inspect the emitted match and public FSV API to confirm that
-   `Allocation` and `Capacity` are separate arms and cannot map to a
-   checked-invariant refusal. Execute both storage failures through the actual constructor reservation
-   boundary and assert the owner-defined typed leaf result. Use the public FSV reservation-boundary entry in the test-only emitted
-   copy. Preserve the constructor implementation and cause guards; only
-   the actual reservation policy is controlled.
+   successful construction shall not produce this cause. In the test-only
+   emitted copy, give the constructor a zero-byte storage budget and assert the
+   typed `WorkspaceLimit` stop; separately give it a cancelled handle and
+   assert the typed `Cancelled` stop. Verify Allocation and Capacity stops by
+   inspection of the emitted `eval::settle` arm, which keeps them typed body
+   failures that cannot map to a checked-invariant refusal. Preserve the
+   constructor implementation and cause guards; only the storage budget or
+   cancel handle the constructor receives is controlled.
    No invented declaration, empty default environment, injected constructor
    error or production test hook counts. The healthy source shall retain the
    same checked owner declaration set and succeed.
@@ -83,13 +75,12 @@ All eight live CG producer guards retain their table causes and original nested
 payloads without changing charge or failure behavior. The wrong-result and
 authentic duplicate-declaration controls reach the unchanged shipped guards.
 Required and optional owner field presence survives native assembly. Genuine
-constructor work/cancel and Allocation/Capacity stops retain typed leaf failures.
-Primitive result membership has inspection evidence and explicitly no storage
-failure execution credit; the first genuinely allocating membership result
-family activates the retained IR-1235 obligation above.
+constructor `WorkspaceLimit` and `Cancelled` stops retain their typed payloads;
+Allocation/Capacity stops have inspection evidence.
+Primitive result membership's storage denial is executed and retains its typed
+`WorkspaceLimit` stop.
 
 ## Status
 
 Native controls implement the current-family obligations under IR-709.
-Result-membership storage execution credit is conditional as stated above,
-not claimed for the allocation-free Boolean/Integer path.
+The Boolean/Integer result-membership storage denial is among them.

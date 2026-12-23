@@ -34,11 +34,14 @@ use filament_exact::Integer;
 use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::catalog::InternalFault;
 use fsl_foundation::bound::{DomainKind, FiniteBound, ProofBound, ProofBoundRefusal};
-use fsl_foundation::{InvalidQualifiedName, QualifiedName};
+use fsl_foundation::{
+    exec::{Exec, StorageOwner},
+    InvalidQualifiedName, QualifiedName,
+};
 use fsl_model_intake::ModelPackageInput;
-use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
 #[cfg(any(test, feature = "test-support"))]
-use fsl_replay::{StateClauseReplayResult, derive_state_clause_witness, replay_state_clause};
+use fsl_replay::{derive_state_clause_witness, replay_state_clause, StateClauseReplayResult};
+use fsl_replay::{DerivationRefusal, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     identity::DeclaredDomain,
     outcome::call_site_refusal::{CallSiteRefusal, ClauseName, OperationName},
@@ -49,17 +52,27 @@ use fsl_replay_base::{
         WitnessValue,
     },
 };
-use fsl_replay_spine::spine::call_site::CallSiteUnit;
+use fsl_replay_spine::spine::call_site::{CallSiteInputs, CallSiteUnit};
 use fsl_semantics::model::observation::{ClauseSelectionInput, DocumentRef};
 use serde::{Deserialize, Serialize};
 
+pub(super) fn request_exec<'a>(
+    bounds: &'a filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Exec<'a> {
+    Exec::route_root(
+        bounds,
+        StorageOwner::new(storage.clone(), "codegen.state_clause"),
+    )
+}
+
 use crate::{
-    core::canonical::{DigestError, content_bytes},
+    core::canonical::{content_bytes, DigestError},
     core::ir::clause::ClauseGraphView,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         generate::{
-            frame::{ClauseShape, field_range, postcondition_check_text},
+            frame::{field_range, postcondition_check_text, ClauseShape},
             outcome::{BoundNotResolvedCause, StateFrameRefusal},
         },
         identity::{ObligationBinding, StateFrameIdentity, StateFrameProperty},
@@ -68,8 +81,8 @@ use crate::{
     },
     replay::{
         e9::StateClauseReplayRequest,
-        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
-        witness::{DecodeFailure, decode_playback},
+        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
+        witness::{decode_playback, DecodeFailure},
     },
 };
 
@@ -95,7 +108,7 @@ pub struct DocumentLabel {
 }
 
 /// Everything one state-clause replay needs beyond the proved unit.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct StateClauseReplayInputs<'a> {
     /// The proving run's lock. A state-clause replay selects by the clause, so no function is
     /// named.
@@ -257,6 +270,8 @@ impl fmt::Display for StateClauseHarnessMember {
 /// Why a state-clause replay produced no result.
 #[derive(Debug)]
 pub enum StateClauseReplayError {
+    /// The caller-owned bounds stopped checked clause reading.
+    Stopped(filament_exact::Stop),
     /// The original emitted package could not be retained for replay.
     RawPackage(ReadError),
     /// The supplied harness is not an operation-contract postcondition harness.
@@ -300,6 +315,8 @@ pub enum StateClauseReplayError {
     },
     /// A declared integer domain could not be paired with its finite range.
     ProofBound(ProofBoundRefusal),
+    /// A node key could not be rebuilt from its own view: a nested key was missing.
+    NodeKeyRebuild,
     /// The framed model declaration does not provide the requested field list.
     ModelFields {
         /// The model declaration node.
@@ -362,6 +379,7 @@ pub enum StateClauseReplayError {
 impl fmt::Display for StateClauseReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(cause) => write!(f, "state-clause replay stopped: {cause:?}"),
             Self::RawPackage(cause) => cause.fmt(f),
             Self::NotPostconditionHarness => f.write_str("the harness is not a postcondition"),
             Self::NotInvariantHarness => f.write_str("the harness is not a V2 invariant"),
@@ -386,6 +404,7 @@ impl fmt::Display for StateClauseReplayError {
                 write!(f, "two documents declare the same identity: {identity:?}")
             }
             Self::ProofBound(cause) => write!(f, "a proof bound was not built: {cause}"),
+            Self::NodeKeyRebuild => f.write_str("a node key could not be rebuilt from its view"),
             Self::ModelFields { object, cause } => {
                 write!(f, "model fields of {object:?} are unavailable: {cause:?}")
             }
@@ -443,6 +462,7 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-16")]
     fn from(error: &'a StateClauseReplayError) -> Self {
         match error {
+            StateClauseReplayError::Stopped(_) => Self::Fault,
             StateClauseReplayError::NotPostconditionHarness
             | StateClauseReplayError::NotInvariantHarness
             | StateClauseReplayError::HarnessMismatch { .. }
@@ -461,6 +481,7 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
             | StateClauseReplayError::Document(_)
             | StateClauseReplayError::DuplicateDocumentIdentity { .. }
             | StateClauseReplayError::ProofBound(_)
+            | StateClauseReplayError::NodeKeyRebuild
             | StateClauseReplayError::ModelFields { .. }
             | StateClauseReplayError::MissingField { .. }
             | StateClauseReplayError::UndeclaredField { .. }
@@ -486,6 +507,10 @@ pub struct StateClauseReplay {
     model_packages: ModelPackageInput,
     /// The envelope's members. `clause_node` and `occurrence_key` are the `ClauseSite`'s.
     packet: WitnessPacket<StateClauseCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    bounds: std::sync::Arc<filament_exact::Bounds>,
+    /// The same request's single caller-owned storage budget.
+    storage: std::sync::Arc<filament_exact::StorageBudget>,
     /// The caller's configured replay reader bound.
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
@@ -494,12 +519,14 @@ pub struct StateClauseReplay {
 pub struct StateClauseReplayPreparation {
     /// The exact request admitted and built by Codegen.
     wire: ReplayRequestWire,
-    /// The typed packet that supplied the initial envelope.
-    packet: WitnessPacket<StateClauseCounterexample>,
     /// The normalized domain packages needed by witness derivation.
     model_packages: ModelPackageInput,
     /// The admitted initial envelope supplied to FSL's derivation call.
     envelope: WitnessEnvelope<StateClauseCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    bounds: std::sync::Arc<filament_exact::Bounds>,
+    /// The same request's single caller-owned storage budget.
+    storage: std::sync::Arc<filament_exact::StorageBudget>,
     replay_limits: fsl_replay_base::bounds::ReplayLimits,
 }
 
@@ -511,28 +538,36 @@ impl StateClauseReplayPreparation {
         &ReplayRequestWire,
         &ModelPackageInput,
         &WitnessEnvelope<StateClauseCounterexample>,
+        std::sync::Arc<filament_exact::Bounds>,
+        std::sync::Arc<filament_exact::StorageBudget>,
         fsl_replay_base::bounds::ReplayLimits,
     ) {
         (
             &self.wire,
             &self.model_packages,
             &self.envelope,
+            std::sync::Arc::clone(&self.bounds),
+            std::sync::Arc::clone(&self.storage),
             self.replay_limits,
         )
     }
 
     /// Adds FSL's typed derivation result and returns the final E-9 request.
     pub fn with_derived_witness(
-        mut self,
+        self,
         derived: Result<Option<SeparatingWitnessRecord>, DerivationRefusal>,
     ) -> Result<StateClauseReplayRequest, StateClauseReplayError> {
-        carry_derived_witness(&mut self.packet, derived)?;
-        let envelope = WitnessEnvelope::reconstruct(self.packet, self.replay_limits)
-            .map_err(StateClauseReplayError::Envelope)?;
+        let mut packet = packet_from_envelope(&self.envelope, &self.bounds, &self.storage)?;
+        carry_derived_witness(&mut packet, derived)?;
+        let envelope =
+            WitnessEnvelope::reconstruct(packet, self.replay_limits, &self.bounds, &self.storage)
+                .map_err(StateClauseReplayError::Envelope)?;
         Ok(StateClauseReplayRequest {
             wire: self.wire,
             model_packages: self.model_packages,
             envelope,
+            bounds: self.bounds,
+            storage: self.storage,
             replay_limits: self.replay_limits,
         })
     }
@@ -714,8 +749,17 @@ impl StateClauseReplay {
             run.admit().map_err(StateClauseReplayError::Dependencies)?;
         let model_packages = crate::replay::intake::package_input(
             packages.iter().map(|package| package.bytes.as_slice()),
+            &run.bounds,
+            &run.storage,
         )
-        .map_err(|cause| StateClauseReplayError::ModelIntake(Box::new(cause)))?;
+        .map_err(|failure| match failure {
+            fsl_semantics::model::intake::ReadFailure::Refused(cause) => {
+                StateClauseReplayError::ModelIntake(Box::new(cause))
+            }
+            fsl_semantics::model::intake::ReadFailure::Stopped(stop) => {
+                StateClauseReplayError::Stopped(stop)
+            }
+        })?;
         let located = crate::call_site_context()
             .call_site::<fsl_package::UseEmissionBudget, _>(
                 run.source.source_identity(),
@@ -724,21 +768,29 @@ impl StateClauseReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                &model_packages,
-                &dependencies,
-                &clocks,
+                CallSiteInputs {
+                    packages: &model_packages,
+                    dependencies: &dependencies,
+                    clocks: &clocks,
+                },
                 &clause,
+                &request_exec(&run.bounds, &run.storage),
             )
             .map_err(StateClauseReplayError::CallSite)?;
         let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)
             .map_err(StateClauseReplayError::RawPackage)?;
         let site = located.site;
-        if package
+        let clause_id = package
             .structural_key(clause_node)
-            .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
-            .as_ref()
-            != Some(&site.node)
-        {
+            .ok_or(StateClauseReplayError::ClauseSelectionMismatch)?;
+        let clause_key = fsl_package::wire_id::structural_key(clause_id, &run.bounds, &run.storage)
+            .map_err(|error| match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    StateClauseReplayError::Stopped(stop)
+                }
+                _ => StateClauseReplayError::ClauseSelectionMismatch,
+            })?;
+        if clause_key != site.node {
             return Err(StateClauseReplayError::ClauseSelectionMismatch);
         }
 
@@ -756,7 +808,7 @@ impl StateClauseReplay {
         let fields = state_fields(&graph, &shape.scope.object, &requested_fields)?;
         let pre = bind(&fields, &playback, Side::Playback)?;
         let post = bind(&fields, &post_state, Side::PostState)?;
-        let domains = declared_domains(package, &shape, &fields)?;
+        let domains = declared_domains(package, &shape, &fields, &run.bounds, &run.storage)?;
 
         let model = model_header(&packages, &object.object_type)
             .map_err(|cause| StateClauseReplayError::Document(DocumentError::Model(cause)))?;
@@ -808,20 +860,22 @@ impl StateClauseReplay {
             .chain(state_documents.iter().map(|bytes| bytes.as_slice()))
             .collect::<Vec<_>>();
         ensure_unique_documents(&documents)?;
-        let wire = run.wire(
-            raw_package.clone(),
-            RequestTargetWire::state_clause(selected.clone()),
-            ReplaySource::Witness(witness.clone()),
-            obligation_identity.clone(),
-            &documents,
-        );
+        let wire = run
+            .wire(
+                raw_package.clone(),
+                RequestTargetWire::state_clause(selected.clone()),
+                ReplaySource::Witness(witness.clone()),
+                obligation_identity.clone(),
+                &documents,
+            )
+            .map_err(StateClauseReplayError::Stopped)?;
         let packet = WitnessPacket {
             obligation_identity: Some(obligation_identity),
             occurrence_key: Some(site.occurrence),
             clause_node: Some(site.node),
             replay_target: ReplayTargetMembers::state_clause(selected),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(run.accounting_limits),
+            run_limits: Some(*run.bounds.limits()),
             declared_domains: Some(domains),
             backend: Some(wire.backend.clone()),
             trace_position: Some(None),
@@ -832,6 +886,8 @@ impl StateClauseReplay {
             wire,
             model_packages,
             packet,
+            bounds: std::sync::Arc::clone(&run.bounds),
+            storage: std::sync::Arc::clone(&run.storage),
             replay_limits: run.replay_limits,
         })
     }
@@ -844,13 +900,19 @@ impl StateClauseReplay {
     /// [`StateClauseReplayError::ModelIntake`] when the provided packages cannot be normalized.
     #[implements("FR-024-AC-11")]
     pub fn prepare_e9(self) -> Result<StateClauseReplayPreparation, StateClauseReplayError> {
-        let envelope = WitnessEnvelope::reconstruct(self.packet.clone(), self.replay_limits)
-            .map_err(StateClauseReplayError::Envelope)?;
+        let envelope = WitnessEnvelope::reconstruct(
+            self.packet,
+            self.replay_limits,
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(StateClauseReplayError::Envelope)?;
         Ok(StateClauseReplayPreparation {
             wire: self.wire,
-            packet: self.packet,
             model_packages: self.model_packages,
             envelope,
+            bounds: self.bounds,
+            storage: self.storage,
             replay_limits: self.replay_limits,
         })
     }
@@ -858,9 +920,19 @@ impl StateClauseReplay {
     /// Test-only executor retained for integration fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
-        self.replay_through(move |wire, packages, envelope, replay_limits| {
-            replay_state_clause(wire, packages, envelope, replay_limits)
-        })
+        self.replay_through(
+            move |wire, packages, envelope, replay_limits, bounds, storage, cancel| {
+                replay_state_clause(
+                    wire,
+                    packages,
+                    envelope,
+                    replay_limits,
+                    bounds,
+                    storage,
+                    cancel,
+                )
+            },
+        )
     }
 
     /// Test-only executor injection retained for integration fixtures.
@@ -872,21 +944,222 @@ impl StateClauseReplay {
             &ModelPackageInput,
             &WitnessEnvelope<StateClauseCounterexample>,
             fsl_replay_base::bounds::ReplayLimits,
+            &filament_exact::Bounds,
+            &filament_exact::StorageBudget,
+            &filament_exact::Cancel,
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let preparation = self.prepare_e9()?;
-        let (wire, packages, envelope, limits) = preparation.derivation_parts();
-        let derived = derive_state_clause_witness(wire.clone(), packages, envelope, limits);
+        let (wire, packages, envelope, _bounds, _storage, limits) = preparation.derivation_parts();
+        let derived = derive_state_clause_witness(
+            wire,
+            packages,
+            envelope,
+            limits,
+            &_bounds,
+            &_storage,
+            _bounds.cancel(),
+        );
         let request = preparation.with_derived_witness(derived)?;
-        let (wire, packages, envelope, limits) = request.into_parts();
-        executor(wire, &packages, &envelope, limits)
-            .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
+        let (wire, packages, envelope, bounds, storage, limits) = request.into_parts();
+        executor(
+            wire,
+            &packages,
+            &envelope,
+            limits,
+            &bounds,
+            &storage,
+            bounds.cancel(),
+        )
+        .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
+}
+
+fn packet_from_envelope(
+    envelope: &WitnessEnvelope<StateClauseCounterexample>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<WitnessPacket<StateClauseCounterexample>, StateClauseReplayError> {
+    let copy_value = |value: &filament_exact::Value| {
+        value
+            .checked_copy(bounds, storage)
+            .map_err(StateClauseReplayError::Stopped)
+    };
+    let copy_path = |path: &filament_semantic_value::value_path::RuntimeValuePath| {
+        use filament_semantic_value::value_path::{RuntimeValuePath, ValuePathStep};
+        let steps = path
+            .steps
+            .iter()
+            .map(|step| match step {
+                ValuePathStep::Field(name) => Ok(ValuePathStep::Field(name.clone())),
+                ValuePathStep::OptionValue => Ok(ValuePathStep::OptionValue),
+                ValuePathStep::Member(name) => Ok(ValuePathStep::Member(name.clone())),
+                ValuePathStep::Index(index) => Ok(ValuePathStep::Index(*index)),
+                ValuePathStep::MapKey(value) => Ok(ValuePathStep::MapKey(copy_value(value)?)),
+                ValuePathStep::Reference(object) => Ok(ValuePathStep::Reference(object.clone())),
+            })
+            .collect::<Result<Vec<_>, StateClauseReplayError>>()?;
+        Ok::<_, StateClauseReplayError>(RuntimeValuePath {
+            observation: path.observation.clone(),
+            subject: path.subject.clone(),
+            steps,
+        })
+    };
+    let copy_witness = |record: &SeparatingWitnessRecord| {
+        let operands = record
+            .operands
+            .as_ref()
+            .map(|values| Ok([copy_value(&values[0])?, copy_value(&values[1])?]))
+            .transpose()?;
+        let deciding_element = match &record.deciding_element {
+            fsl_replay_base::result::DecidingElement::Value(value) => {
+                fsl_replay_base::result::DecidingElement::Value(copy_value(value)?)
+            }
+            fsl_replay_base::result::DecidingElement::Protocol(node) => {
+                fsl_replay_base::result::DecidingElement::Protocol(node.clone())
+            }
+        };
+        Ok::<_, StateClauseReplayError>(SeparatingWitnessRecord {
+            quantifier: record.quantifier.clone(),
+            deciding_comparison: record.deciding_comparison.clone(),
+            operands,
+            decision_path: record.decision_path.clone(),
+            deciding_element,
+            index: record.index,
+            value_path: copy_path(&record.value_path)?,
+            trace_position: record.trace_position.clone(),
+        })
+    };
+    let payload = envelope.family_payload();
+    let witness = payload.witness.as_ref().map(copy_witness).transpose()?;
+    let replay_target =
+        ReplayTargetMembers::try_from(envelope.replay_target().clone()).map_err(|_| {
+            StateClauseReplayError::Envelope(WitnessRefusal::ModelSubjectHasExternalTarget)
+        })?;
+    let declared_domains = envelope
+        .declared_domains()
+        .iter()
+        .map(|domain| {
+            domain
+                .checked_copy(bounds, storage)
+                .map_err(StateClauseReplayError::Stopped)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let copy_occurrence = |occurrence: &filament_semantic_value::provenance::OccurrenceKey| {
+        let node = copy_node_key(occurrence.node(), bounds, storage)?;
+        let role = filament_exact::Role::construct(
+            occurrence.origin().role().as_str().to_owned(),
+            bounds,
+            storage,
+        )
+        .map_err(StateClauseReplayError::Stopped)?;
+        let origin =
+            filament_exact::Origin::construct(role, occurrence.origin().ordinal(), bounds, storage)
+                .map_err(StateClauseReplayError::Stopped)?;
+        Ok::<_, StateClauseReplayError>(filament_semantic_value::provenance::OccurrenceKey::new(
+            node, origin,
+        ))
+    };
+    Ok(WitnessPacket {
+        obligation_identity: Some(envelope.obligation_identity()),
+        occurrence_key: Some(copy_occurrence(envelope.occurrence_key())?),
+        clause_node: Some(copy_node_key(envelope.clause_node(), bounds, storage)?),
+        replay_target,
+        profile_selections: Some(
+            envelope
+                .profile_selections()
+                .iter()
+                .map(|profile| {
+                    fsl_replay_base::identity::ProfileSelection::new(
+                        profile.profile().to_owned(),
+                        profile.value().to_owned(),
+                    )
+                })
+                .collect(),
+        ),
+        run_limits: Some(envelope.run_limits()),
+        declared_domains: Some(declared_domains),
+        backend: Some(envelope.backend().as_str().to_owned()),
+        trace_position: Some(envelope.trace_position().cloned()),
+        source: Some(
+            envelope
+                .source()
+                .checked_copy(bounds, storage)
+                .map_err(StateClauseReplayError::Stopped)?,
+        ),
+        family_payload: Some(StateClauseCounterexample {
+            observation: payload.observation.clone(),
+            witness,
+        }),
+    })
+}
+
+#[implements("FR-024-AC-12")]
+fn copy_node_key(
+    key: &filament_exact::NodeKey,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<filament_exact::NodeKey, StateClauseReplayError> {
+    use filament_exact::{NodeKeyView, PathSegment, PathSegmentView};
+    enum Task<'a> {
+        Enter(NodeKeyView<'a>),
+        Finish(&'a str, u64, Vec<PathSegmentView<'a>>),
+    }
+    let mut tasks = vec![Task::Enter(key.view())];
+    let mut built = Vec::new();
+    while let Some(task) = tasks.pop() {
+        bounds.poll().map_err(StateClauseReplayError::Stopped)?;
+        match task {
+            Task::Enter(view) => {
+                let segments = view.path().collect::<Vec<_>>();
+                tasks.push(Task::Finish(
+                    view.package(),
+                    view.ordinal(),
+                    segments.clone(),
+                ));
+                for segment in segments.into_iter().rev() {
+                    if let PathSegmentView::Node(child) = segment {
+                        tasks.push(Task::Enter(child));
+                    }
+                }
+            }
+            Task::Finish(package, ordinal, segments) => {
+                let child_count = segments
+                    .iter()
+                    .filter(|segment| matches!(segment, PathSegmentView::Node(_)))
+                    .count();
+                let start = built.len().saturating_sub(child_count);
+                // `built` holds the children in segment order: the first is entered first.
+                let mut children = built.split_off(start).into_iter();
+                let path = segments
+                    .into_iter()
+                    .map(|segment| match segment {
+                        PathSegmentView::Text(text) => Ok(PathSegment::Text(text.to_owned())),
+                        PathSegmentView::Node(_) => children
+                            .next()
+                            .map(PathSegment::Node)
+                            .ok_or(StateClauseReplayError::NodeKeyRebuild),
+                    })
+                    .collect::<Result<_, _>>()?;
+                built.push(
+                    filament_exact::NodeKey::construct(
+                        package.to_owned(),
+                        path,
+                        ordinal,
+                        bounds,
+                        storage,
+                    )
+                    .map_err(StateClauseReplayError::Stopped)?,
+                );
+            }
+        }
+    }
+    built.pop().ok_or(StateClauseReplayError::NodeKeyRebuild)
 }
 
 /// Stores the record FSL derived (FR-269) in the packet's payload. No record is a closed scope and
 /// leaves the payload as it is. A post state out of range, a clause that holds, and an evaluation
-/// FSL refused, left undefined or ran out of meter on are settled by the replay itself, which
+/// FSL refused or left undefined are settled by the replay itself, which
 /// reports them as an inconclusive `NoValue` disagreement with the replayed category (FR-122,
 /// FR-029-AC-16), not by a catalog code, so each leaves it too. A refusal of the request ends the
 /// replay as the replay's own refusal, and an internal fault as a fault.
@@ -1300,6 +1573,8 @@ fn declared_domains(
     package: &CheckedPackageV2,
     shape: &ClauseShape,
     fields: &[StateField],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<DeclaredDomain>, StateClauseReplayError> {
     let unreadable = |at: &CheckedNodeId| {
         StateClauseReplayError::Document(DocumentError::Clause {
@@ -1309,18 +1584,36 @@ fn declared_domains(
     let Some(self_parameter) = shape.parameters.first() else {
         return Err(unreadable(&shape.scope.anchor));
     };
-    let parameter = package
+    let parameter_id = package
         .structural_key(self_parameter)
-        .and_then(|id| fsl_package::wire_id::structural_key(id).ok())
         .ok_or_else(|| unreadable(self_parameter))?;
+    let parameter =
+        fsl_package::wire_id::structural_key(parameter_id, bounds, storage).map_err(|error| {
+            match error {
+                fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                    StateClauseReplayError::Stopped(stop)
+                }
+                _ => unreadable(self_parameter),
+            }
+        })?;
     let mut domains = Vec::new();
     for (position, field) in fields.iter().enumerate() {
         let Some((minimum, maximum)) = field.range else {
             continue;
         };
         let path = u32::try_from(position).map_err(|_| unreadable(self_parameter))?;
-        let bound = FiniteBound::integer_range(Integer::from(minimum), Integer::from(maximum))
-            .map_err(|_| unreadable(&shape.scope.object))?;
+        let bound = FiniteBound::integer_range(
+            Integer::from(minimum),
+            Integer::from(maximum),
+            bounds,
+            storage,
+        )
+        .map_err(|error| match error {
+            fsl_foundation::bound::EmptyFiniteBound::Stopped(stop) => {
+                StateClauseReplayError::Stopped(stop)
+            }
+            _ => unreadable(&shape.scope.object),
+        })?;
         domains.push(DeclaredDomain::new(
             ProofBound::new(
                 DomainKey::Node {
@@ -1509,7 +1802,7 @@ mod tests {
                 "the production source names `{banned}`"
             );
         }
-        let manifest = include_str!("../../../../Cargo.toml");
+        let manifest = include_str!("../../Cargo.toml");
         let dependencies = manifest
             .split("[dependencies]")
             .nth(1)
@@ -1517,6 +1810,36 @@ mod tests {
             .expect("the manifest has a dependencies table");
         assert!(!dependencies.contains("sha2 ="));
         assert!(!dependencies.contains("sha2="));
+    }
+
+    /// FR-024-AC-12: the node the envelope is rebuilt with is the `ClauseSite` node, so a copy
+    /// keeps every child in its segment.
+    #[trace("FR-024-AC-12", "TC-035")]
+    #[test]
+    fn tc_035_a_copied_node_key_keeps_its_child_nodes_in_order() {
+        use filament_exact::{NodeKey, PathSegment};
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 16);
+        let key = |path, ordinal| {
+            NodeKey::construct("graph".to_owned(), path, ordinal, &bounds, &storage)
+                .expect("a small key is admitted")
+        };
+        let child =
+            |name: &str| PathSegment::Node(key(vec![PathSegment::Text(name.to_owned())], 0));
+        let parent = key(
+            vec![
+                child("left"),
+                PathSegment::Text("between".to_owned()),
+                child("right"),
+            ],
+            1,
+        );
+        let copy = copy_node_key(&parent, &bounds, &storage).expect("the key is copied");
+        assert_eq!(copy, parent);
     }
 
     fn packet() -> WitnessPacket<StateClauseCounterexample> {
@@ -1544,7 +1867,7 @@ mod tests {
     }
 
     /// FR-024-AC-77: no record (a closed scope), a post state out of range, a clause that holds and
-    /// an evaluation FSL refused, left undefined or ran out of meter on each leave the payload's
+    /// an evaluation FSL refused or left undefined each leave the payload's
     /// witness absent and the replay running, so the replay's own settlement stands.
     #[trace("FR-024-AC-77", "TC-035")]
     #[test]

@@ -16,6 +16,16 @@ use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
+fn owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
 // The published-fixture evidence helpers, mounted here as this module's own instance.
 #[allow(clippy::duplicate_mod)] // each tests module holds its own instance of the shared helper
 #[path = "../../../../../../tests/checked_package_support/evidence.rs"]
@@ -106,16 +116,9 @@ fn opaque_operation_member_does_not_add_a_consumer_to_true_narrowing() {
     let original = read(&original_bytes, &evidence, "ORIGINAL");
     // Extend a detached inspection draft, then explicitly author its new local
     // operand rows at encode_draft. Unchanged published bytes were admitted above.
-    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire).unwrap();
+    let (bounds, storage) = owners();
     // Equal literal nodes can refer to different operands in their holders' rows.
-    for (holder, node) in wire["semantic_graph"]["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .enumerate()
-    {
-        *node = frame.document_value_in_row(holder, node).unwrap();
-    }
+    fsl_package::wire_id::resolve_operand_slots_bounded(&mut wire, &bounds, &storage).unwrap();
     let target = original.resolved_graph().nodes.iter().find(|n| matches!(original.term(&n.node_id),
         Some(CheckedTerm::Application { operation, .. }) if operation.identity() == Some("filament.op.integer.mul"))).unwrap();
     let bound = original
@@ -247,7 +250,9 @@ fn opaque_operation_member_does_not_add_a_consumer_to_true_narrowing() {
     );
     {
         let (package, add_key) = (&baseline, &opaque_node.node_id);
-        let graph = Graph::from_checked(package);
+        let (bounds, storage) = owners();
+        let graph =
+            Graph::from_checked(package, &bounds, &storage).expect("admitted source graph frame");
         let Some(CheckedTerm::Application {
             temporal_profile: _,
             operator: ApplicationOperator::Convert,
@@ -316,7 +321,9 @@ fn opaque_operation_member_does_not_add_a_consumer_to_true_narrowing() {
         semantic.resolved_graph().nodes.len(),
         baseline.resolved_graph().nodes.len()
     );
-    let graph = Graph::from_checked(&semantic);
+    let (bounds, storage) = owners();
+    let graph = Graph::from_checked(&semantic, &bounds, &storage)
+        .expect("admitted semantic source graph frame");
     assert!(references(graph.term(&key), &target.node_id));
     assert!(
         references(graph.term(&semantic_key), &target.node_id),

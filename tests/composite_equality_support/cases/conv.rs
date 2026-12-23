@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 
@@ -25,20 +24,21 @@ fn original_free_conversion_vectors() {
                 let left = Value::Integer(Integer::from(l));
                 let right = Value::Integer(Integer::from(r));
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(
-                    ValueType::Int(IntegerInterval::new(Integer::from(-100_i64), Integer::from(100_i64)).unwrap()),
+                    corpus_integer_type(),
                     ValueType::Integer,
                 ),
                 operand_typed(ValueType::Integer),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_conv_equal( // E_CONV Equal
-                &generated::environment_e_conv_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_conv_equal( // E_CONV Equal
+                &generated::environment_e_conv_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

@@ -15,8 +15,9 @@ use std::cell::Cell;
 use filament_contract_codegen::{
     negotiate_kani_native_obligations, negotiate_kani_obligations, parse_assertion_playback,
     replay_settlement, KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
-    ObligationItem, ReplayE9Result, ReplaySettlement, StateClauseHarness, StateClauseHarnessMember,
-    StateClauseReplay, StateClauseReplayError, StateFrameObligations, StateFrameRequest,
+    ObligationItem, OwnedRuleFunctionLink, ReplayE9Result, ReplaySettlement, RuleFunctionLink,
+    StateClauseHarness, StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
+    StateFrameObligations, StateFrameRequest,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::Category;
@@ -24,22 +25,35 @@ use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
     replay_state_clause, AnchorKind, ClauseName, ClauseSelectionInput, DisagreementCause,
     Identifier, InvocationIdentityCause, ReplayLimits, ReplayRefusal, ReplayRequest,
-    ReplayRequestRefusal, ReplayResult, StateClauseReplayResult, WitnessSettlement,
+    ReplayRequestRefusal, ReplayResult, StateClauseReplayResult, TerminalValue, WitnessSettlement,
 };
 use serde_json::{json, Value};
 
 use super::kani_collection_operation as collection_operation;
 use super::kani_obligations_state_frame::native_twin::{playback_text_for_path, Twin};
+use super::kani_obligations_v2_control::result_clause_link;
 use ix_trace_rs::trace;
 
 /// The message of the generated invariant assertion, as Kani prints it between two quote layers.
 const ASSERTION: &str = "\"the V2 invariant holds for every admitted state\"";
+
+fn fixture_identifier(value: &str) -> Identifier {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    Identifier::construct(value.to_owned(), &bounds, &storage)
+        .expect("fixture identifier fits its owners")
+}
 
 /// A generated V2 clause harness over a FSL-emitted package.
 struct Fixture {
     package: CheckedPackageV2,
     clause: CheckedNodeId,
     harness: KaniV2ClauseObligationHarness,
+    bounds: std::sync::Arc<filament_exact::Bounds>,
+    storage: std::sync::Arc<filament_exact::StorageBudget>,
 }
 
 fn generate(twin: &Twin, clause: &str) -> Fixture {
@@ -60,17 +74,21 @@ fn generate_claimed(
     identity: Option<&ObligationIdentity>,
 ) -> Fixture {
     let (package, node) = twin.emitted_package(clause);
-    fixture_of(package, node, native, identity)
+    // A native postcondition harness calls the method its link binds.
+    let link = native.then(|| result_clause_link(twin));
+    let link = link.as_ref().map(OwnedRuleFunctionLink::as_link);
+    fixture_of(package, node, link, identity)
 }
 
-/// The harness generated for `node` of an already-admitted `package`.
+/// The harness generated for `node` of an already-admitted `package`; `link` selects the native
+/// route and binds the method it calls.
 fn fixture_of(
     package: CheckedPackageV2,
     node: CheckedNodeId,
-    native: bool,
+    link: Option<RuleFunctionLink<'_>>,
     identity: Option<&ObligationIdentity>,
 ) -> Fixture {
-    let negotiate = if native {
+    let negotiate = if link.is_some() {
         negotiate_kani_native_obligations
     } else {
         negotiate_kani_obligations
@@ -87,7 +105,7 @@ fn fixture_of(
                 package: &package,
                 clause: &node,
                 claim: &claims[0],
-                link: None,
+                link,
                 dependencies: None,
             }],
             unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
@@ -106,6 +124,14 @@ fn fixture_of(
         package,
         clause: node,
         harness: v2_clause_harnesses.remove(0),
+        bounds: std::sync::Arc::new(filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        )),
+        storage: std::sync::Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1_000_000,
+        )),
     }
 }
 
@@ -140,8 +166,15 @@ impl Fixture {
         text: &str,
         harness: StateClauseHarness<'_>,
     ) -> Result<filament_contract_codegen::InvariantReplayInputs<'a>, StateClauseReplayError> {
-        let mut inputs =
-            twin.invariant_inputs(&self.package, &self.clause, object, clause, &["balance"]);
+        let mut inputs = twin.invariant_inputs(
+            &self.bounds,
+            &self.storage,
+            &self.package,
+            &self.clause,
+            object,
+            clause,
+            &["balance"],
+        );
         // The inputs hold FSL's own call-site identity, which equals the harness's now that a
         // claim's NodeKey is the clause's resolved key (FR-024-AC-65).
         assert_eq!(inputs.obligation_identity, self.harness.obligation);
@@ -243,7 +276,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
     assert!(replay.wire().invocation.is_none());
     assert!(replay.wire().source_invocation.is_none());
     fsl_replay_certificate_check::request::decoder::decode(
-        replay.wire().clone(),
+        replay.wire().fixture_copy(),
         ReplayLimits::default(),
     )
     .expect("FSL admits the state-clause request without function invocation references");
@@ -251,7 +284,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
         (false, "/replay/invocation"),
         (true, "/replay/source/invocation"),
     ] {
-        let mut wire = replay.wire().clone();
+        let mut wire = replay.wire().fixture_copy();
         if source {
             wire.source_invocation = Some(crate::test_invocation_ref());
         } else {
@@ -471,23 +504,25 @@ fn tc_035_unread_declared_field_is_completed_from_the_supplied_value() {
 fn through(replay: StateClauseReplay) -> (Value, String, StateClauseReplayResult) {
     let captured = std::cell::RefCell::new(None);
     let result = replay
-        .replay_through(|wire, packages, envelope, limits| {
-            let snapshots = wire
-                .documents
-                .iter()
-                .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-                .filter(|document| document["format"] == "filament.state.snapshot/v1")
-                .collect::<Vec<_>>();
-            assert_eq!(snapshots.len(), 1, "exactly one state document");
-            let fsl_replay::ReplaySource::Witness(witness) = &wire.source else {
-                panic!("the invariant envelope rides the witness arm");
-            };
-            *captured.borrow_mut() = Some((
-                snapshots[0]["populations"][0]["objects"][0]["fields"].clone(),
-                witness.transcript().to_owned(),
-            ));
-            replay_state_clause(wire, packages, envelope, limits)
-        })
+        .replay_through(
+            |wire, packages, envelope, limits, bounds, storage, cancel| {
+                let snapshots = wire
+                    .documents
+                    .iter()
+                    .filter_map(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+                    .filter(|document| document["format"] == "filament.state.snapshot/v1")
+                    .collect::<Vec<_>>();
+                assert_eq!(snapshots.len(), 1, "exactly one state document");
+                let fsl_replay::ReplaySource::Witness(witness) = wire.source.as_ref() else {
+                    panic!("the invariant envelope rides the witness arm");
+                };
+                *captured.borrow_mut() = Some((
+                    snapshots[0]["populations"][0]["objects"][0]["fields"].clone(),
+                    witness.transcript().to_owned(),
+                ));
+                replay_state_clause(wire, packages, envelope, limits, bounds, storage, cancel)
+            },
+        )
         .expect("FSL settles the replay");
     let (fields, transcript) = captured.into_inner().expect("the executor ran");
     (fields, transcript, result)
@@ -498,7 +533,7 @@ fn refuse(inputs: filament_contract_codegen::InvariantReplayInputs<'_>) -> State
     let called = Cell::new(false);
     let error = match StateClauseReplay::new_invariant(inputs) {
         Ok(replay) => replay
-            .replay_through(|_, _, _, _| {
+            .replay_through(|_, _, _, _, _, _, _| {
                 called.set(true);
                 Err(ReplayRefusal::WrongModelGraphEntry)
             })
@@ -616,6 +651,8 @@ fn tc_035_each_unread_value_refusal_is_a_distinct_variant_before_any_document() 
     let two_fixture = generate(&two, UNREAD);
     let two_object = two_fixture.object();
     let mut read = two.invariant_inputs(
+        &two_fixture.bounds,
+        &two_fixture.storage,
         &two_fixture.package,
         &two_fixture.clause,
         &two_object,
@@ -645,12 +682,12 @@ fn tc_035_each_unread_value_refusal_is_a_distinct_variant_before_any_document() 
         ),
         (
             &wide,
-            fixture_of(string_package, string_node, false, None),
+            fixture_of(string_package, string_node, None, None),
             "a string field",
         ),
         (
             &wide,
-            fixture_of(wide_package, wide_node, false, None),
+            fixture_of(wide_package, wide_node, None, None),
             "a range wider than i64",
         ),
     ];
@@ -734,25 +771,44 @@ fn ir492_tc_035_public_invariant_request_settles_success_and_disagreement() {
         let direct = Cell::new(None);
         let through = fixture
             .built(&twin, CLAUSE, &[value])
-            .replay_through(|wire, packages, envelope, limits| {
-                let result = replay_state_clause(wire, packages, envelope, limits);
-                direct.set(Some(()));
-                result
-            })
+            .replay_through(
+                |wire, packages, envelope, limits, bounds, storage, cancel| {
+                    let result = replay_state_clause(
+                        wire, packages, envelope, limits, bounds, storage, cancel,
+                    );
+                    direct.set(Some(()));
+                    result
+                },
+            )
             .expect("the replay returns Ok");
         assert!(direct.get().is_some());
         let preparation = replay
             .prepare_e9()
             .expect("Codegen prepares the public invariant request");
-        let (wire, packages, envelope, limits) = preparation.derivation_parts();
-        let derived =
-            fsl_replay::derive_state_clause_witness(wire.clone(), packages, envelope, limits);
+        let (wire, packages, envelope, bounds, storage, limits) = preparation.derivation_parts();
+        let derived = fsl_replay::derive_state_clause_witness(
+            wire,
+            packages,
+            envelope,
+            limits,
+            &bounds,
+            &storage,
+            bounds.cancel(),
+        );
         let request = preparation
             .with_derived_witness(derived)
             .expect("the checked invariant pair finalizes");
-        let (wire, packages, envelope, limits) = request.into_parts();
-        let result = replay_state_clause(wire, &packages, &envelope, limits)
-            .expect("Driver's FSL call settles the invariant");
+        let (wire, packages, envelope, bounds, storage, limits) = request.into_parts();
+        let result = replay_state_clause(
+            wire,
+            &packages,
+            &envelope,
+            limits,
+            &bounds,
+            &storage,
+            bounds.cancel(),
+        )
+        .expect("Driver's FSL call settles the invariant");
         if violating {
             assert_violation(&result);
             assert_violation(&through);
@@ -761,11 +817,11 @@ fn ir492_tc_035_public_invariant_request_settles_success_and_disagreement() {
             assert_verdicts(&through);
         }
         let outcome = Ok(ReplayE9Result::StateClause(Box::new(result)));
-        let settlement = replay_settlement(&outcome);
+        let settlement = replay_settlement(outcome);
         if violating {
-            assert!(matches!(settlement, ReplaySettlement::Reproduced));
+            assert!(matches!(settlement, TerminalValue::Refuted));
         } else {
-            assert!(matches!(settlement, ReplaySettlement::Disagreement(_)));
+            assert!(matches!(settlement, TerminalValue::Inconclusive(_)));
         }
     }
 
@@ -773,7 +829,7 @@ fn ir492_tc_035_public_invariant_request_settles_success_and_disagreement() {
     let sentinel_refusal = ReplayRefusal::WrongModelGraphEntry;
     let sentinel = fixture
         .built(&twin, CLAUSE, &[0])
-        .replay_through(|_, _, _, _| Err(sentinel_refusal))
+        .replay_through(|_, _, _, _, _, _, _| Err(sentinel_refusal))
         .err()
         .expect("the executor's refusal is returned");
     assert!(matches!(
@@ -806,7 +862,7 @@ fn tc_035_each_playback_refusal_is_a_distinct_variant_before_any_document() {
         let called = Cell::new(false);
         let error = match StateClauseReplay::new_invariant(inputs) {
             Ok(replay) => replay
-                .replay_through(|_, _, _, _| {
+                .replay_through(|_, _, _, _, _, _, _| {
                     called.set(true);
                     Err(ReplayRefusal::WrongModelGraphEntry)
                 })
@@ -932,6 +988,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
             },
             crate::common::state_frame_identities::roles(),
         )
+        .expect("generation context completes")
         .expect("state-frame harnesses generate");
     for harness in [&frames.postcondition.identity, &frames.frame.identity] {
         let error = fixture
@@ -959,8 +1016,15 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
         (0, 100),
     );
     let two = generate(&other_clause, "Other");
-    let mut inputs =
-        other_clause.invariant_inputs(&two.package, &two.clause, &object, "Other", &["balance"]);
+    let mut inputs = other_clause.invariant_inputs(
+        &two.bounds,
+        &two.storage,
+        &two.package,
+        &two.clause,
+        &object,
+        "Other",
+        &["balance"],
+    );
     assert_eq!(inputs.obligation_identity, two.harness.obligation);
     let two_text = two.playback(&[0]);
     let parsed_two = parse_assertion_playback(
@@ -1000,6 +1064,8 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     )
     .expect("parses");
     let mut inputs = twin.invariant_inputs(
+        &fixture.bounds,
+        &fixture.storage,
         &fixture.package,
         &fixture.clause,
         &object,
@@ -1022,6 +1088,8 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     );
     let wrong_object = fixture.clause.clone();
     let mut inputs = twin.invariant_inputs(
+        &fixture.bounds,
+        &fixture.storage,
         &fixture.package,
         &fixture.clause,
         &wrong_object,
@@ -1070,7 +1138,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     let mut undeclared = fixture
         .decoded(&twin, &object, CLAUSE, &good, v2)
         .expect("decodes");
-    undeclared.clause = ClauseName(Identifier::new("NoSuchClause").expect("identifier"));
+    undeclared.clause = ClauseName(fixture_identifier("NoSuchClause"));
     assert!(matches!(
         StateClauseReplay::new_invariant(undeclared)
             .err()
@@ -1087,7 +1155,19 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
         (0, 100),
     );
     let (multi_package, other_node) = multi.emitted_package("Other");
+    let (bounds, storage) = (
+        std::sync::Arc::new(filament_exact::Bounds::new(
+            filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        )),
+        std::sync::Arc::new(filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1_000_000,
+        )),
+    );
     let mut selected = multi.invariant_inputs(
+        &bounds,
+        &storage,
         &multi_package,
         &other_node,
         &object,
@@ -1106,18 +1186,20 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
     // snapshot in the built request and call FSL.
     let replay = fixture.built(&twin, CLAUSE, &[0]);
     let error = replay
-        .replay_through(|mut wire, packages, envelope, limits| {
-            for bytes in &mut wire.documents {
-                let Ok(mut document) = serde_json::from_slice::<Value>(bytes) else {
-                    continue;
-                };
-                if document["format"] == "filament.state.snapshot/v1" {
-                    document["anchor"] = json!({"kind": "handler", "name": "withdraw"});
-                    *bytes = document.to_string().into_bytes();
+        .replay_through(
+            |mut wire, packages, envelope, limits, bounds, storage, cancel| {
+                for bytes in &mut wire.documents {
+                    let Ok(mut document) = serde_json::from_slice::<Value>(bytes) else {
+                        continue;
+                    };
+                    if document["format"] == "filament.state.snapshot/v1" {
+                        document["anchor"] = json!({"kind": "handler", "name": "withdraw"});
+                        *bytes = document.to_string().into_bytes();
+                    }
                 }
-            }
-            replay_state_clause(wire, packages, envelope, limits)
-        })
+                replay_state_clause(wire, packages, envelope, limits, bounds, storage, cancel)
+            },
+        )
         .err()
         .expect("FSL refuses the wrong anchor");
     let StateClauseReplayError::Refused(refusal) = error else {
@@ -1138,7 +1220,7 @@ fn tc_035_bank_invariant_mutants_settle_a_violation() {
     let replay = fixture.built(&twin, CLAUSE, &[0]);
     let payload = replay.packet().family_payload.as_ref().expect("a payload");
     assert!(payload.witness.is_none());
-    let fsl_replay::ReplaySource::Witness(witness) = &replay.wire().source else {
+    let fsl_replay::ReplaySource::Witness(witness) = replay.wire().source.as_ref() else {
         panic!("the invariant envelope rides the witness arm");
     };
     assert_eq!(
@@ -1206,6 +1288,8 @@ fn tc_035_the_remaining_invariant_refusals_are_typed() {
     .expect("parses");
     let decode = |harness: &KaniV2ClauseObligationHarness| {
         let mut inputs = twin.invariant_inputs(
+            &fixture.bounds,
+            &fixture.storage,
             &fixture.package,
             &fixture.clause,
             &object,
@@ -1267,8 +1351,15 @@ fn tc_035_the_remaining_invariant_refusals_are_typed() {
     let none = generate(&constant, "Constant");
     assert!(none.harness.identity.state_fields.is_empty());
     let none_object = none.clause.clone();
-    let mut inputs =
-        constant.invariant_inputs(&none.package, &none.clause, &none_object, "Constant", &[]);
+    let mut inputs = constant.invariant_inputs(
+        &none.bounds,
+        &none.storage,
+        &none.package,
+        &none.clause,
+        &none_object,
+        "Constant",
+        &[],
+    );
     assert_eq!(inputs.obligation_identity, none.harness.obligation);
     let none_identity = &none.harness.identity;
     let none_text = none.playback(&[]);
@@ -1420,6 +1511,8 @@ fn tc_035_an_equal_obligation_identity_is_accepted_and_carried_unchanged() {
     );
     let object = fixture.object();
     let mut inputs = twin.invariant_inputs(
+        &fixture.bounds,
+        &fixture.storage,
         &fixture.package,
         &fixture.clause,
         &object,
@@ -1492,8 +1585,15 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
     };
     let v2 = StateClauseHarness::V2Clause(&fixture.harness);
     let refuse = |caller: ObligationIdentity, fields: &[&str], harness: StateClauseHarness<'_>| {
-        let mut inputs =
-            twin.invariant_inputs(&fixture.package, &fixture.clause, &object, CLAUSE, fields);
+        let mut inputs = twin.invariant_inputs(
+            &fixture.bounds,
+            &fixture.storage,
+            &fixture.package,
+            &fixture.clause,
+            &object,
+            CLAUSE,
+            fields,
+        );
         inputs.obligation_identity = caller;
         let error = inputs
             .decode_falsification(harness, &parsed, crate::unbounded_decode_limits())
@@ -1571,6 +1671,7 @@ fn tc_035_a_different_obligation_identity_is_refused_before_the_harness_members(
         },
         crate::common::state_frame_identities::roles(),
     )
+    .expect("obligation generation completes")
     .expect("state-frame harnesses generate");
     let error = refuse(
         ordinal_only.clone(),

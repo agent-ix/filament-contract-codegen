@@ -186,13 +186,6 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
             .omitted_bytes,
         17
     );
-    let mut zero = request.evaluator_limits;
-    zero.work_units = 0;
-    let incomplete = support::owner_evaluation(&f, "Safe", 0, false, 0, zero);
-    assert!(matches!(
-        incomplete,
-        filament_codegen_core::core::fsl_replay::ClauseEvaluation::Incomplete(_)
-    ));
     // FSL refuses a divisor it cannot prove nonzero when it compiles the source, so a zero
     // divisor is the owner's typed compile refusal and never a runtime `Undefined` evaluation.
     let compile = support::compile_refusal(
@@ -230,7 +223,6 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     for (original, status) in [
         (&undefined, ConstrainedMethodStatus::EvaluationViolation),
         (&refusal, ConstrainedMethodStatus::Refused),
-        (&incomplete, ConstrainedMethodStatus::Incomplete),
     ] {
         let stopped = ConstrainedOwnerObservation {
             safety: Ok(&healthy),

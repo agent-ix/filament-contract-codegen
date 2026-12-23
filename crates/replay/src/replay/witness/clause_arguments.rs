@@ -12,6 +12,8 @@ use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOblig
 pub(super) fn group(
     identity: &V2ClauseObligationIdentity,
     decoded: Vec<(String, WitnessValue)>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
     if identity.argument_groups.is_empty() {
         return Ok(decoded);
@@ -80,14 +82,14 @@ pub(super) fn group(
                 let value = if !present {
                     None
                 } else if let Some(tuple) = tuple {
-                    let declaration = fsl_package::wire_id::structural_key(tuple)
+                    let declaration = fsl_package::wire_id::structural_key(tuple, bounds, storage)
                         .map_err(|_| invalid(parameter))?;
                     Some(Box::new(WitnessValue::Tuple {
                         declaration,
                         components: leaves.into_iter().map(|(_, value)| value).collect(),
                     }))
                 } else if let Some(record) = record {
-                    let declaration = fsl_package::wire_id::structural_key(record)
+                    let declaration = fsl_package::wire_id::structural_key(record, bounds, storage)
                         .map_err(|_| invalid(parameter))?;
                     Some(Box::new(WitnessValue::Record {
                         declaration,
@@ -178,8 +180,9 @@ pub(super) fn group(
                         }
                     }
                 }
-                let declaration = fsl_package::wire_id::structural_key(declaration)
-                    .map_err(|_| invalid(parameter))?;
+                let declaration =
+                    fsl_package::wire_id::structural_key(declaration, bounds, storage)
+                        .map_err(|_| invalid(parameter))?;
                 groups.push((
                     index,
                     (

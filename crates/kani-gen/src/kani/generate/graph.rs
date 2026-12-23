@@ -43,7 +43,7 @@ use crate::{
 pub enum GraphRefusal {
     Unsupported(Reason),
     RequiresBound(CheckedNodeId),
-    Stopped(filament_contract_model::CheckedTraversalBudgetError),
+    Stopped(filament_exact::Stop),
 }
 
 impl From<Reason> for GraphRefusal {
@@ -201,9 +201,7 @@ pub(super) fn lower_graph(
     clause: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
     path: &[usize],
-    mut admit: impl FnMut(
-        &'static str,
-    ) -> Result<(), filament_contract_model::CheckedTraversalBudgetError>,
+    mut admit: impl FnMut(&'static str) -> Result<(), filament_exact::Stop>,
 ) -> Result<LoweredGraph, GraphRefusal> {
     let missing = || GraphRefusal::Unsupported(Reason::MissingClaim);
     // The claim is keyed by the document-held node id (the form the source map and every report
@@ -807,7 +805,7 @@ pub fn render_with_bounds(
 
 /// Render every admitted slot. A representation or resource refusal never shrinks a domain.
 pub(super) fn render_graph_with_context(
-    context: &mut super::context::GenerationContext<'_>,
+    context: &mut super::context::GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredGraph,
@@ -819,7 +817,7 @@ pub(super) fn render_graph_with_context(
     let mut pending = vec![&lowered.condition];
     while let Some(claim) = pending.pop() {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(super::outcome::KaniObligationError::Stopped)?;
         match claim {
             Claim::Reaches(..) => {}

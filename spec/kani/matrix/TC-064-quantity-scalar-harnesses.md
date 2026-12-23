@@ -30,7 +30,7 @@ Execute generated proofs only with the authorized runner and budget.
    or scope and never symbolic or CG-minted (AC-2).
 3. Compare the generated arithmetic oracle with an independent native expression over
    public `evaluate_quantity_unit` from matching entry state and limits: completed
-   value, identified result unit, outcome, ordered charges, denied next charge and
+   value and its identified result unit, outcome, ordered charges, denied next charge and
    counters at zero, exact and short budgets. Compare comparisons on `Outcome<bool>`,
    charges and counters only (AC-3).
 4. Exercise `IllTyped` dimension mismatch, `1 m + 1 cm` distinct units, `Identity`,

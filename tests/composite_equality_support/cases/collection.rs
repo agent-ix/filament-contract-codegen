@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 
@@ -30,20 +29,19 @@ fn original_shape_vectors_collection_3() {
                 let left = sequence_int(&l);
                 let right = sequence_int(&r);
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
-                operand_typed(ValueType::collection(sequence_type())),
-                operand_typed(ValueType::collection(sequence_type())),
+                operand_typed(sequence_value_type()),
+                operand_typed(sequence_value_type()),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_collection_equal( // E_COLLECTION Equal
-                &generated::environment_e_collection_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_collection_equal( // E_COLLECTION Equal
+                &generated::environment_e_collection_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
-
-
 }

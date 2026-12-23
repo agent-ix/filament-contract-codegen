@@ -12,16 +12,15 @@
 //! computes it under FR-290's candidate-set rule; this module is the consumer
 //! on the far side of the FR-331 envelope.
 
+use filament_exact::Stop;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use filament_contract_model::{ApplicationOperator, CheckedTerm};
 use filament_contract_model::{
-    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageHostAllocationFailed,
-    CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageRefusalLocation,
-    CheckedProtocolRefusalDetail, CheckedTraversalBudgetError, ContractPackageV1, NativeJoinBudget,
-    NativeJoinLocusSource, PackageReadStage,
+    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedPackageRefusalLocation, CheckedProtocolRefusalDetail, ContractPackageV1,
 };
 use serde::Serialize;
 
@@ -58,7 +57,7 @@ mod exact_scalar_fixture;
 
 #[cfg(test)]
 mod scalar_cache_tests {
-    use super::{exact_scalar_fixture, CapabilityLookups, KaniFormFamily};
+    use super::{exact_scalar_fixture, scalar_owner, CapabilityLookups, KaniFormFamily};
     use ix_trace_rs::trace;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -90,9 +89,13 @@ mod scalar_cache_tests {
                 scalar_families: BTreeMap::new(),
                 functions: BTreeMap::new(),
             };
+            let (bounds, storage) = scalar_owner();
             let _ = crate::oracle::scalar::derive::take_scalar_derive_graph_visits();
             for (node_id, expected) in order {
-                assert_eq!(lookups.scalar_family(&package, node_id), Some(expected));
+                assert_eq!(
+                    lookups.scalar_family(&package, node_id, &bounds, &storage),
+                    Ok(Some(expected))
+                );
             }
             assert_eq!(
                 crate::oracle::scalar::derive::take_scalar_derive_graph_visits(),
@@ -101,6 +104,17 @@ mod scalar_cache_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+fn scalar_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
 }
 
 struct CapabilityLookups<'a> {
@@ -154,22 +168,33 @@ impl<'a> CapabilityLookups<'a> {
         &mut self,
         package: &filament_contract_model::CheckedPackageV2,
         node_id: &CheckedNodeId,
-    ) -> Option<KaniFormFamily> {
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<KaniFormFamily>, crate::oracle::checked_graph::CheckedGraphError> {
         let package_key = std::ptr::from_ref(package);
-        let families = self.scalar_families.entry(package_key).or_insert_with(|| {
+        if !self.scalar_families.contains_key(&package_key) {
             let node_ids = self
                 .scalar_targets
                 .get(&package_key)
                 .into_iter()
                 .flat_map(|targets| targets.iter().cloned())
                 .collect::<Vec<_>>();
-            crate::oracle::scalar::derive::derive_exact_scalar_items_independent(package, &node_ids)
+            let derived = crate::oracle::scalar::derive::derive_exact_scalar_items_independent(
+                package, &node_ids, bounds, storage,
+            )?;
+            let families = derived
                 .into_iter()
                 .zip(node_ids)
                 .map(|(result, id)| (id, result.ok().map(scalar_family_from_item)))
-                .collect()
-        });
-        families.get(node_id).copied().flatten()
+                .collect();
+            self.scalar_families.insert(package_key, families);
+        }
+        Ok(self
+            .scalar_families
+            .get(&package_key)
+            .and_then(|families| families.get(node_id))
+            .copied()
+            .flatten())
     }
 
     fn checked_node(
@@ -368,14 +393,16 @@ fn checked_node_family<'a>(
     package: &'a filament_contract_model::CheckedPackageV2,
     node_id: &CheckedNodeId,
     lookups: &mut CapabilityLookups<'a>,
-) -> KaniFormFamily {
-    if let Some(family) = lookups.scalar_family(package, node_id) {
-        return family;
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<KaniFormFamily, crate::oracle::checked_graph::CheckedGraphError> {
+    if let Some(family) = lookups.scalar_family(package, node_id, bounds, storage)? {
+        return Ok(family);
     }
     let identity = lookups
         .checked_node(package, node_id)
         .and_then(|_| checked_operation_identity(package, node_id));
-    match identity {
+    Ok(match identity {
         Some(
             "filament.op.boolean.and"
             | "filament.op.boolean.or"
@@ -395,7 +422,7 @@ fn checked_node_family<'a>(
         ) => KaniFormFamily::BoundedCollection,
         Some("filament.op.graph.reachability") => KaniFormFamily::BoundedGraph,
         _ => KaniFormFamily::OutsideSet,
-    }
+    })
 }
 
 fn checked_function_call_matches(
@@ -488,8 +515,13 @@ fn resolve_checked_reference<'a>(
 }
 
 impl KaniForm {
-    fn identity<'a>(&'a self, lookups: &mut CapabilityLookups<'a>) -> KaniFormIdentity {
-        match self {
+    fn identity<'a>(
+        &'a self,
+        lookups: &mut CapabilityLookups<'a>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<KaniFormIdentity, crate::oracle::checked_graph::CheckedGraphError> {
+        Ok(match self {
             Self::V2ScalarClaim {
                 package, node_id, ..
             } => {
@@ -503,7 +535,8 @@ impl KaniForm {
                         &*node.node_tag == "state" && &*node.semantic_form == "state_clause"
                     })
                     .and_then(|_| checked_state_clause_role(package, node_id));
-                let identity_family = checked_node_family(package, node_id, lookups);
+                let identity_family =
+                    checked_node_family(package, node_id, lookups, bounds, storage)?;
                 KaniFormIdentity {
                     family: if state_clause_role.is_some() {
                         KaniFormFamily::StateFrame
@@ -570,7 +603,7 @@ impl KaniForm {
                 role: None,
                 state_frame_role: None,
             },
-        }
+        })
     }
 
     #[implements("FR-019-AC-55")]
@@ -579,14 +612,26 @@ impl KaniForm {
         backend: &NegotiationDescriptor,
         admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
         lookups: &mut CapabilityLookups<'a>,
-        context: &mut GenerationContext<'_>,
+        context: &mut GenerationContext,
         request_index: usize,
     ) -> Result<KaniFormPreflightOutcome, Box<Cause>> {
         #[cfg(test)]
         if let Some((_, _, request_index)) = admitted {
             PACKAGE_CLASSIFIER_INDICES.with(|indices| indices.borrow_mut().push(request_index));
         }
-        let identity = self.identity(lookups);
+        let identity = match self.identity(lookups, context.bounds(), context.storage()) {
+            Ok(identity) => identity,
+            Err(stop) => {
+                return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(match stop {
+                    crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                        EnvelopeRefusal::ScalarPreflightStopped { stop }
+                    }
+                    crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                        EnvelopeRefusal::ScalarGraphRefused
+                    }
+                }));
+            }
+        };
         match self {
             Self::V2ScalarClaim {
                 package,
@@ -612,6 +657,8 @@ impl KaniForm {
                     *request_index,
                     node_id,
                     &mut lookups.scalar,
+                    context.bounds(),
+                    context.storage(),
                 ) {
                     ScalarFormAssessment::Supported => Ok(KaniFormPreflightOutcome::Ready),
                     ScalarFormAssessment::RequiresBound => {
@@ -630,6 +677,11 @@ impl KaniForm {
                             refusal,
                             backend: backend.identity().to_owned(),
                         }))
+                    }
+                    ScalarFormAssessment::Stopped(stop) => {
+                        Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ))
                     }
                 }
             }
@@ -652,7 +704,7 @@ impl KaniForm {
                     Err(stop) => {
                         return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
                             EnvelopeRefusal::ValueClausePreflightStopped { stop },
-                        ))
+                        ));
                     }
                 };
                 match assessment {
@@ -673,6 +725,11 @@ impl KaniForm {
                     ScalarFormAssessment::Supported => Ok(KaniFormPreflightOutcome::Ready),
                     ScalarFormAssessment::RequiresBound => {
                         Ok(KaniFormPreflightOutcome::RequiresBound)
+                    }
+                    ScalarFormAssessment::Stopped(stop) => {
+                        Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ))
                     }
                 }
             }
@@ -721,11 +778,31 @@ impl KaniForm {
                     link: link.as_link(),
                     unwind: filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(4),
                 };
-                match crate::kani::generate::frame::classify_state_frame_role(&request, role) {
-                    Ok(()) => Ok(KaniFormPreflightOutcome::Ready),
-                    Err(refusal) => Err(Box::new(Cause::KaniStateFrameRefused {
+                match crate::kani::generate::frame::classify_state_frame_role(
+                    &request,
+                    role,
+                    context.bounds(),
+                    context.storage(),
+                ) {
+                    Ok(Ok(())) => Ok(KaniFormPreflightOutcome::Ready),
+                    Ok(Err(refusal)) => Err(Box::new(Cause::KaniStateFrameRefused {
                         form: identity,
                         refusal,
+                        backend: backend.identity().to_owned(),
+                    })),
+                    Err(crate::kani::generate::outcome::KaniObligationError::Stopped(stop)) => {
+                        Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                            EnvelopeRefusal::ScalarPreflightStopped { stop },
+                        ))
+                    }
+                    Err(
+                        crate::kani::generate::outcome::KaniObligationError::CheckedGraphRefused,
+                    ) => Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                        EnvelopeRefusal::ScalarGraphRefused,
+                    )),
+                    Err(_) => Err(Box::new(Cause::KaniFormInvalid {
+                        form: identity,
+                        refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
                         backend: backend.identity().to_owned(),
                     })),
                 }
@@ -759,6 +836,8 @@ impl KaniForm {
                         call_node_id,
                         argument_node_ids,
                         admitted,
+                        context.bounds(),
+                        context.storage(),
                     ) {
                         Ok(supported) => supported,
                         Err(crate::oracle::function::FunctionPackageReadFailure::CatalogUnavailable(cause)) => {
@@ -787,11 +866,11 @@ impl KaniForm {
                                 },
                             ));
                         }
-                        Err(crate::oracle::function::FunctionPackageReadFailure::HostAllocationFailed(
-                            failure,
-                        )) => return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
-                            project_host_allocation_failure(failure),
-                        )),
+                        Err(crate::oracle::function::FunctionPackageReadFailure::Stopped(stop)) => {
+                            return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(
+                                EnvelopeRefusal::ContractPackageReadStopped { stop },
+                            ));
+                        }
                     };
                 if supported {
                     Ok(KaniFormPreflightOutcome::Ready)
@@ -815,9 +894,25 @@ impl KaniForm {
                         backend: backend.identity().to_owned(),
                     }));
                 };
-                if lookups.scalar_family(package, node_id).is_some()
-                    || &*node.semantic_form == "state_clause"
-                {
+                let scalar = match lookups.scalar_family(
+                    package,
+                    node_id,
+                    context.bounds(),
+                    context.storage(),
+                ) {
+                    Ok(scalar) => scalar,
+                    Err(stop) => {
+                        return Ok(KaniFormPreflightOutcome::EnvelopeRefusal(match stop {
+                            crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+                                EnvelopeRefusal::ScalarPreflightStopped { stop }
+                            }
+                            crate::oracle::checked_graph::CheckedGraphError::Refused => {
+                                EnvelopeRefusal::ScalarGraphRefused
+                            }
+                        }));
+                    }
+                };
+                if scalar.is_some() || &*node.semantic_form == "state_clause" {
                     Err(Box::new(Cause::KaniFormInvalid {
                         form: identity,
                         refusal: crate::kani::generate::outcome::InvalidObligationItem::UnknownNode,
@@ -831,16 +926,6 @@ impl KaniForm {
                 }
             }
         }
-    }
-}
-
-fn project_host_allocation_failure(failure: CheckedPackageHostAllocationFailed) -> EnvelopeRefusal {
-    EnvelopeRefusal::ContractPackageHostAllocationFailed {
-        stage: package_read_stage_name(failure.stage),
-        locus: native_join_locus_source_name(failure.locus.source),
-        form: failure.locus.form.to_owned(),
-        requested: failure.requested,
-        consumed: failure.consumed,
     }
 }
 
@@ -864,7 +949,7 @@ pub enum KaniRequestInput {
 }
 
 /// One request item.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct RequestItem {
     /// The one FR-290 kind this item requires.
     pub kind: RequestedKind,
@@ -881,7 +966,7 @@ pub struct RequestItem {
 }
 
 /// The FR-331 backend provider envelope, as far as settlement reads it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct BackendProviderEnvelope {
     /// Exactly [`BACKEND_PROVIDER_CONTRACT`].
     pub contract_version: String,
@@ -899,11 +984,19 @@ pub struct BackendProviderEnvelope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "code", content = "cause")]
 pub enum EnvelopeRefusal {
+    /// The admitted scalar package could not produce its structural identity frame.
+    ScalarGraphRefused,
+    /// Scalar form derivation stopped under the caller's bounds or cancellation.
+    ScalarPreflightStopped {
+        /// The owner-issued stop record.
+        #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
+        stop: Stop,
+    },
     /// The original caller budget or cancellation stopped value-clause preflight.
     ValueClausePreflightStopped {
-        /// Exact denial or cancellation, including the index and paid prefix.
+        /// The owner's stop: a limit, storage refusal or cancellation.
         #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
-        stop: CheckedTraversalBudgetError,
+        stop: Stop,
     },
     /// The owner operation catalog could not be read; this is not a package defect.
     ContractPackageCatalogUnavailable {
@@ -942,122 +1035,13 @@ pub enum EnvelopeRefusal {
         /// The reader's public limit fields.
         incomplete: ContractPackageIncompleteProjection,
     },
-    /// The host allocator could not provide a block after the Contract IR
-    /// reader had admitted and charged it. This is not a package refusal.
-    ContractPackageHostAllocationFailed {
-        /// The original reader stage.
-        stage: &'static str,
-        /// The original native join location, including any row index.
-        locus: String,
-        /// The native operation that requested the block.
-        form: String,
-        /// The exact original allocation request.
-        requested: u64,
-        /// The reader's original cumulative charged storage.
-        consumed: u64,
+    /// The Contract IR read stopped on a limit, storage refusal or cancellation.
+    /// This is not a package refusal.
+    ContractPackageReadStopped {
+        /// The owner's stop.
+        #[serde(serialize_with = "crate::kani::generate::outcome::serialize_traversal_budget")]
+        stop: Stop,
     },
-}
-
-fn package_read_stage_name(stage: PackageReadStage) -> &'static str {
-    match stage {
-        PackageReadStage::Envelope => "envelope",
-        PackageReadStage::Canonical => "canonical",
-        PackageReadStage::WireDecode => "wire_decode",
-        PackageReadStage::WireChecks => "wire_checks",
-        PackageReadStage::NodeIndex => "node_index",
-        PackageReadStage::Lock => "lock",
-        PackageReadStage::ModelDocument => "model_document",
-        PackageReadStage::Graph => "graph",
-        PackageReadStage::SourceMap => "source_map",
-        PackageReadStage::Equivalence => "equivalence",
-        PackageReadStage::Extension => "extension",
-        PackageReadStage::Capabilities => "capabilities",
-        PackageReadStage::Diagnostics => "diagnostics",
-        PackageReadStage::OperationEffects => "operation_effects",
-        PackageReadStage::OperationBodies => "operation_bodies",
-        PackageReadStage::CheckedTermData => "checked_term_data",
-        PackageReadStage::TypeInvariantForms => "type_invariant_forms",
-        PackageReadStage::Retained => "retained",
-    }
-}
-
-fn native_join_locus_source_name(source: NativeJoinLocusSource) -> String {
-    match source {
-        NativeJoinLocusSource::Package => "package".to_owned(),
-        NativeJoinLocusSource::MonitorSeed(index) => format!("monitor_seed:{index}"),
-        NativeJoinLocusSource::ReachedRow(index) => format!("reached_row:{index}"),
-        NativeJoinLocusSource::GraphNode(index) => format!("graph_node:{index}"),
-        NativeJoinLocusSource::SelectedDeclaration(index) => {
-            format!("selected_declaration:{index}")
-        }
-        NativeJoinLocusSource::IdentityDeclaration(index) => {
-            format!("identity_declaration:{index}")
-        }
-        NativeJoinLocusSource::TupleRow(index) => format!("tuple_row:{index}"),
-        NativeJoinLocusSource::ModelTupleRow(index) => format!("model_tuple_row:{index}"),
-        NativeJoinLocusSource::ModelUnionRow(index) => format!("model_union_row:{index}"),
-        NativeJoinLocusSource::SourceUnitRow(index) => format!("source_unit_row:{index}"),
-        NativeJoinLocusSource::AdapterRow(index) => format!("adapter_row:{index}"),
-        NativeJoinLocusSource::AuthorityRow => "authority_row".to_owned(),
-        NativeJoinLocusSource::PreparationSelection(index) => {
-            format!("preparation_selection:{index}")
-        }
-        NativeJoinLocusSource::PreparationOutput(index) => {
-            format!("preparation_output:{index}")
-        }
-        NativeJoinLocusSource::MonitorAuthority => "monitor_authority".to_owned(),
-        NativeJoinLocusSource::PackageRead(stage, index) => {
-            format!("package_read:{}:{index}", package_read_stage_name(stage))
-        }
-    }
-}
-
-#[cfg(test)]
-mod host_allocation_projection_tests {
-    use super::{
-        project_host_allocation_failure, EnvelopeRefusal, NativeJoinLocusSource, PackageReadStage,
-    };
-    use filament_contract_model::{CheckedPackageHostAllocationFailed, NativeJoinLocus};
-    use ix_trace_rs::trace;
-
-    #[trace("TC-030")]
-    #[test]
-    fn host_allocation_failure_projection_preserves_reader_details() {
-        let failure = CheckedPackageHostAllocationFailed {
-            stage: PackageReadStage::Graph,
-            locus: NativeJoinLocus {
-                source: NativeJoinLocusSource::ReachedRow(7),
-                form: "graph-node-index",
-            },
-            requested: 113,
-            consumed: 701,
-        };
-
-        let projected = project_host_allocation_failure(failure);
-        assert_eq!(
-            serde_json::to_value(projected).expect("serialize projected host failure"),
-            serde_json::json!({
-                "code": "contract_package_host_allocation_failed",
-                "cause": {
-                    "stage": "graph",
-                    "locus": "reached_row:7",
-                    "form": "graph-node-index",
-                    "requested": 113,
-                    "consumed": 701
-                }
-            })
-        );
-        assert!(matches!(
-            project_host_allocation_failure(failure),
-            EnvelopeRefusal::ContractPackageHostAllocationFailed {
-                stage: "graph",
-                locus,
-                form,
-                requested: 113,
-                consumed: 701,
-            } if locus == "reached_row:7" && form == "graph-node-index"
-        ));
-    }
 }
 
 /// Serializable CG view of the public fields of a Contract IR read refusal.
@@ -1131,7 +1115,7 @@ pub fn project_contract_package_incomplete(
 }
 
 /// One item's settlement, in request order.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct ItemSettlement {
     /// The item's index in the request.
     pub request_index: usize,
@@ -1302,26 +1286,19 @@ impl BackendKind {
 // FR-019 requires the typed projection by value in the public refusal.
 #[allow(clippy::result_large_err)]
 pub fn negotiate_backend_provider(
+    context: &mut GenerationContext,
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
-    with_default_context(|context| negotiate_backend_provider_with_context(context, envelope))
+    negotiate_backend_provider_with_context(context, envelope)
 }
 
 /// Settle an envelope with the caller's cumulative value-clause allowance and cancellation.
 #[allow(clippy::result_large_err)]
 pub fn negotiate_backend_provider_with_context(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
     negotiate_backend_provider_with_package(envelope, None, context)
-}
-
-fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext<'_>) -> T) -> T {
-    let limits = CheckedPackageReadLimits::bounded();
-    // Index entries retain references to graph nodes or visited source and term rows.
-    let mut budget = NativeJoinBudget::new(limits.work, 2 * (limits.nodes + limits.work));
-    let cancel = filament_exact::Cancel::new();
-    settle(&mut GenerationContext::new(&mut budget, &cancel))
 }
 
 // FR-019 requires the typed projection by value in the public refusal.
@@ -1329,7 +1306,7 @@ fn with_default_context<T>(settle: impl FnOnce(&mut GenerationContext<'_>) -> T)
 fn negotiate_backend_provider_with_package(
     envelope: &BackendProviderEnvelope,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], &[usize])>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
 ) -> Result<Vec<ItemSettlement>, EnvelopeRefusal> {
     validate_backend_provider_envelope(envelope)?;
     let mut lookups = CapabilityLookups::new(&envelope.items);
@@ -1396,7 +1373,7 @@ fn validate_backend_provider_envelope(
 }
 
 /// The decision for one exact FR-330 request position.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct ContractItemSettlement {
     /// Original driver index; excluded positions count and context roots do not.
     pub request_index: usize,
@@ -1434,10 +1411,17 @@ pub fn negotiate_contract_package(
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
+    context: &mut GenerationContext,
     envelope: &BackendProviderEnvelope,
 ) -> Result<Vec<ContractItemSettlement>, ContractNegotiationError> {
-    let items =
-        PackageItems::new(source, package, positions).map_err(ContractNegotiationError::Package)?;
+    let items = PackageItems::new(
+        source,
+        package,
+        positions,
+        context.bounds(),
+        context.storage(),
+    )
+    .map_err(ContractNegotiationError::Package)?;
     validate_backend_provider_envelope(envelope).map_err(ContractNegotiationError::Envelope)?;
     if envelope.items.len() != items.bound_count() {
         return Err(ContractNegotiationError::EnvelopeItemCount {
@@ -1445,13 +1429,11 @@ pub fn negotiate_contract_package(
             supplied: envelope.items.len(),
         });
     }
-    let backend = with_default_context(|context| {
-        negotiate_backend_provider_with_package(
-            envelope,
-            Some((package, positions, items.bound_driver_indices())),
-            context,
-        )
-    })
+    let backend = negotiate_backend_provider_with_package(
+        envelope,
+        Some((package, positions, items.bound_driver_indices())),
+        context,
+    )
     .map_err(ContractNegotiationError::Envelope)?;
     backend
         .into_iter()
@@ -1499,13 +1481,12 @@ pub fn negotiate_contract_package(
 // Implements: FR-711
 // The refusal is boxed: it carries FR-019's typed projection by value.
 pub fn negotiate_item(
+    context: &mut GenerationContext,
     manifest: &[NegotiationDescriptor],
     item: &RequestItem,
 ) -> Result<SettlementDisposition, Box<EnvelopeRefusal>> {
     let mut lookups = CapabilityLookups::new(std::slice::from_ref(item));
-    with_default_context(|context| {
-        negotiate_item_in(manifest, item, None, &mut lookups, context, 0).map_err(Box::new)
-    })
+    negotiate_item_in(manifest, item, None, &mut lookups, context, 0).map_err(Box::new)
 }
 
 /// Settle one item, evaluating FR-290's rules in order; the first match settles.
@@ -1516,21 +1497,21 @@ fn negotiate_item_in<'a>(
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let kind = match &item.kind {
         RequestedKind::Absent => {
             return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::AbsentKind,
-            })
+            });
         }
         RequestedKind::Unknown(received) => {
             return Ok(SettlementDisposition::InvalidRequest {
                 cause: Cause::UnknownKind {
                     received: received.clone(),
                 },
-            })
+            });
         }
         RequestedKind::Known(kind) => *kind,
     };
@@ -1545,7 +1526,7 @@ fn negotiate_item_in<'a>(
                 cause: Cause::UnknownBackend {
                     backend: backend.clone(),
                 },
-            })
+            });
         }
         Candidates::Set(candidates) => candidates.as_slice(),
     };
@@ -1677,7 +1658,7 @@ fn negotiate_single_candidate<'a>(
     item: &'a RequestItem,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-    caller: (&mut GenerationContext<'_>, usize),
+    caller: (&mut GenerationContext, usize),
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let Some(backend) = descriptor(manifest, candidate) else {
         return Ok(SettlementDisposition::InvalidRequest {
@@ -1718,7 +1699,7 @@ fn negotiate_kani<'a>(
     kani_input: Option<&'a KaniRequestInput>,
     admitted: Option<(&ContractPackageV1, &[ContractRequestPosition], usize)>,
     lookups: &mut CapabilityLookups<'a>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request_index: usize,
 ) -> Result<SettlementDisposition, EnvelopeRefusal> {
     let kani_form = match kani_input {
@@ -1736,7 +1717,7 @@ fn negotiate_kani<'a>(
         Ok(readiness) => readiness,
         Err(cause) => match *cause {
             cause @ Cause::KaniFormInvalid { .. } => {
-                return Ok(SettlementDisposition::InvalidRequest { cause })
+                return Ok(SettlementDisposition::InvalidRequest { cause });
             }
             cause => return Ok(SettlementDisposition::Unsupported { cause }),
         },

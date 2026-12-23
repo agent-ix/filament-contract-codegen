@@ -7,6 +7,7 @@ use filament_codegen_core::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES
 use filament_codegen_rule_function::{
     resolve, IntegerRange, RangeFacts, ResolveCode, ResolvedFunction,
 };
+use filament_exact::{Bounds, StorageBudget};
 use fsl_foundation::source::provenance::SourceRegion;
 use fsl_package::BoundItem;
 use ix_trace_rs::implements;
@@ -15,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     invalid_rust_binding,
     lower::{self, ReceiverInhabitant, Rule, Rules},
-    UnsupportedPostcondition as Unsupported, VerusItemRefusal,
+    UnsupportedPostcondition as Unsupported, VerusGenerationError, VerusItemRefusal,
 };
 
 pub(super) struct Annotated {
@@ -42,8 +43,10 @@ pub(super) fn annotate(
     condition: &str,
     authored_precondition: Option<&str>,
     locus: &SourceRegion,
+    bounds: &Bounds,
+    storage: &StorageBudget,
     rules: &impl Rules,
-) -> Result<Annotated, VerusItemRefusal> {
+) -> Result<Annotated, VerusGenerationError> {
     let mut range_facts = RangeFacts::default();
     let representation = &field.representation;
     let field_range = IntegerRange {
@@ -64,33 +67,38 @@ pub(super) fn annotate(
             .insert(parameter.name.clone(), parameter_range);
         range_facts.assumed.push(parameter_range);
     }
-    let invalid_function = || invalid_rust_binding(bound.item.to_string().as_str(), root, locus);
-    let resolved = resolve(bound, root, &range_facts).map_err(|error| match error.code {
-        ResolveCode::SourceRead => VerusItemRefusal::SourceRead {
-            path: root.to_owned(),
-            cause: std::io::Error::new(std::io::ErrorKind::InvalidData, error.element),
-        },
-        ResolveCode::SourceTooLarge => VerusItemRefusal::SourceTooLarge {
-            path: root.to_owned(),
-            limit: MAX_GENERATED_SOURCE_BYTES,
-        },
-        _ => invalid_rust_binding(&error.element, root, locus),
+    let item_name = bound.item.render(bounds, storage)?;
+    let invalid_function = || invalid_rust_binding(&item_name, root, locus);
+    let resolved = resolve(bound, root, &range_facts, bounds, storage).map_err(|error| {
+        if let Some(stop) = error.stop {
+            return VerusGenerationError::Stopped(stop);
+        }
+        let refusal = match error.code {
+            ResolveCode::SourceRead => VerusItemRefusal::SourceRead {
+                path: root.to_owned(),
+                cause: std::io::Error::new(std::io::ErrorKind::InvalidData, error.element),
+            },
+            ResolveCode::SourceTooLarge => VerusItemRefusal::SourceTooLarge {
+                path: root.to_owned(),
+                limit: MAX_GENERATED_SOURCE_BYTES,
+            },
+            _ => invalid_rust_binding(&error.element, root, locus),
+        };
+        VerusGenerationError::from(refusal)
     })?;
     if resolved.parameters.len() != usize::from(field.parameter.is_some())
         || !resolved.mutable_receiver
     {
-        return Err(invalid_rust_binding(
-            resolved.function.join("::").as_str(),
-            root,
-            locus,
-        ));
+        return Err(
+            invalid_rust_binding(resolved.function.join("::").as_str(), root, locus).into(),
+        );
     }
     let return_type = resolved.return_type.as_ref();
     let inhabitant = checked_inhabitant(root, &resolved, field)?;
 
     let representation = &field.representation;
-    let entry = lower::read(&representation.rust_field, Observation::Pre);
-    let exit = lower::read(&representation.rust_field, Observation::Post);
+    let entry = lower::read_entry(&representation.rust_field);
+    let exit = lower::read_exit(&representation.rust_field);
     let entry = rules.apply(Rule::EntryRange, membership(&entry, representation));
     let exit = rules.apply(Rule::ExitRange, membership(&exit, representation));
     let original_body = resolved.body_span.clone();
@@ -130,7 +138,8 @@ pub(super) fn annotate(
         return Err(VerusItemRefusal::SourceTooLarge {
             path: root.to_owned(),
             limit: MAX_GENERATED_SOURCE_BYTES,
-        });
+        }
+        .into());
     }
     let file_name = root
         .file_name()
@@ -146,7 +155,7 @@ pub(super) fn annotate(
     })
 }
 
-#[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
+#[implements("FR-059-AC-2", "FR-059-AC-3", "FR-059-AC-8", "FSpec-FR-350-AC-8")]
 fn checked_inhabitant(
     root: &Path,
     resolved: &ResolvedFunction,
@@ -171,7 +180,13 @@ fn checked_inhabitant(
             return Err(unsupported(Unsupported::InexactIntegerRepresentation));
         }
     }
-    if !resolved.single_field_receiver || !(range.lower..=range.upper).contains(&0) {
+    if !resolved.single_field_receiver
+        || !(range.lower..=range.upper).contains(&0)
+        || !field
+            .parameter
+            .iter()
+            .all(lower::IntegerParameter::admits_zero)
+    {
         return Err(unsupported(Unsupported::ReceiverInhabitant));
     }
     Ok(ReceiverInhabitant {

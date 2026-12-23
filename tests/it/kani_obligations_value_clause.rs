@@ -21,7 +21,7 @@ use filament_contract_codegen::{
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
 };
 use fsl_foundation::SourceIdentity;
 use fsl_package::ObligationIdentity;
@@ -53,26 +53,45 @@ struct Fixture {
 
 fn fixture(source: &str) -> Fixture {
     let authored = format!("{SOURCE_HEADER}{source}");
-    let compiled = compile_package(CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "value-clause.native"),
-            package_name: "value-clause".to_owned(),
-            path: "value-clause.native",
-            bytes: authored.as_bytes(),
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        filament_contract_codegen::oracle::function::kani_harness::BODY_STORAGE_BYTES,
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.value_clause_fixture"),
+    );
+    let compiled = compile_package(
+        CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "value-clause.native"),
+                package_name: "value-clause".to_owned(),
+                path: "value-clause.native",
+                bytes: authored.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("compile the authored FSL value clause");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
-        compiled.package().bytes(),
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-    ) else {
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) =
+        CheckedPackageV2::read_with_budget_bounded(
+            compiled.package().bytes(),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &storage,
+        )
+    else {
         panic!("Contract IR must admit the emitted value clause");
     };
     let declaration = package
@@ -91,7 +110,7 @@ fn fixture(source: &str) -> Fixture {
         .node_id
         .clone();
     let callable_read = package
-        .source_callable(&declaration, 1024)
+        .source_callable_bounded(&declaration, &bounds, &storage)
         .expect("read callable");
     let root = &callable_read.callable().expect("source callable").body;
     let entry = package
@@ -148,7 +167,9 @@ impl Fixture {
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
 #[test]
 fn unused_parameters_keep_their_declared_order_and_full_domains() {
-    let input = fixture("function Growth using v(unused: Boolean, n: Int[0, 255], spare: Int[-4, -1]): Boolean pure { n + 1 > n }");
+    let input = fixture(
+        "function Growth using v(unused: Boolean, n: Int[0, 255], spare: Int[-4, -1]): Boolean pure { n + 1 > n }",
+    );
     let harness = input.harness();
     let scope = harness
         .identity
@@ -345,7 +366,7 @@ fn authored_zero_divisor_branch_completes_with_the_rules_result() {
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
 #[test]
-#[ignore = "installed Kani control on titan"]
+#[ignore = "kani lane: installed Kani control on titan"]
 fn installed_kani_proves_and_replays_value_clause_controls() {
     let healthy = fixture(TRUE).harness();
     let scratch = ScratchCrate::new_native("ir1674-growth", &healthy.rust.contents);

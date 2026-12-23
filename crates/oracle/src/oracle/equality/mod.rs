@@ -20,7 +20,7 @@
 //! per [`IllTypedCauseKind`] on failure), and emits two functions per
 //! surviving item: an environment constructor
 //! (`Result<TypeEnvironment, EnvironmentError>`) and an oracle function
-//! (`(&TypeEnvironment, &Value, &Value, &mut Meter) -> Outcome<bool>`). The
+//! (`(&TypeEnvironment, &Value, &Value, &Bounds, &StorageBudget) -> Outcome<bool>`). The
 //! oracle calls `TypeEnvironment::check_type` on each operand's comparison
 //! type before `check_equality`, so a caller-supplied environment that does
 //! not admit the descriptor's types is refused with
@@ -78,7 +78,12 @@ use crate::core::composite_authority::{
 use crate::core::contract_package::{
     ContractRequestPosition, PackageItem, PackageItems, PackageRequestError,
 };
-use crate::core::ir::checked_term::{aggregate_members, bound_members, literal_count};
+#[cfg(test)]
+#[cfg(test)]
+use crate::core::ir::checked_term::reader_context;
+use crate::core::ir::checked_term::{
+    aggregate_members, bound_members, literal_count, KeySpelled, Spelled,
+};
 use crate::core::ir::node_key::render_checked_node_id;
 use crate::core::ir::scalar_bounds::{
     read_decimal_range, read_integer_range, read_rational_range, read_text_bounds,
@@ -117,17 +122,14 @@ mod resolution;
 mod union_tests;
 mod units;
 
-/// Work budget for lowering one requested equality expression node.
-pub const COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT: u64 = 65_536;
-
-/// Type-node entries permitted while resolving one equality item.
-pub const COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT: u64 = 65_536;
+/// Maximum type-graph entries searched for one equality item.
+pub const COMPOSITE_EQUALITY_MAX_TYPE_NODES: u64 = 65_536;
 
 /// Caller limits for one composite equality generation request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompositeEqualityLimits {
-    /// Maximum charged type-node entries for each requested item.
-    pub type_resolution_work_units: u64,
+    /// Maximum type-graph entries searched for each requested item.
+    pub max_type_nodes: u64,
     /// Maximum bytes of generated Rust source across the request.
     pub source_bytes: usize,
 }
@@ -135,7 +137,7 @@ pub struct CompositeEqualityLimits {
 impl Default for CompositeEqualityLimits {
     fn default() -> Self {
         Self {
-            type_resolution_work_units: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
+            max_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
             source_bytes: MAX_GENERATED_SOURCE_BYTES,
         }
     }
@@ -359,7 +361,7 @@ impl TryFrom<sv::DeclarationCause> for DeclarationRefusalCause {
             sv::DeclarationCause::DuplicateKey => Self::DuplicateKey,
             sv::DeclarationCause::DuplicateMember(name) => Self::DuplicateMember { name },
             sv::DeclarationCause::UnknownDeclaration(key) => Self::UnknownDeclaration {
-                key: key.to_string(),
+                key: KeySpelled(&key).to_string(),
             },
             sv::DeclarationCause::Type(cause) => Self::Type {
                 cause: cause.try_into()?,
@@ -467,14 +469,6 @@ pub enum CompositeEqualityRefusal {
         /// The stopped node.
         body_node_id: CheckedNodeId,
     },
-    /// Lowering exceeded [`COMPOSITE_EQUALITY_LOWERING_WORK_LIMIT`]; the refusal of the work
-    /// ceiling and of nothing else.
-    LoweringWorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
-    },
     /// The package's byte ceiling failed the lowering (Contract IR FR-038-AC-95).
     LoweringByteLimitExceeded {
         /// The ceiling the package was read under.
@@ -482,7 +476,7 @@ pub enum CompositeEqualityRefusal {
         /// The canonical byte count the encoder needed.
         consumed: u64,
     },
-    /// A `failed` lowering record names a limit kind that is neither `work` nor `bytes`.
+    /// A lowering record names a limit kind the generator does not recognize.
     LoweringLimitUnrecognised {
         /// The snake_case name of the `CheckedPackageLimit` variant.
         limit_kind: &'static str,
@@ -501,11 +495,11 @@ pub enum CompositeEqualityRefusal {
         /// The repeated type node.
         repeated_type_node_id: CheckedNodeId,
     },
-    /// Resolving one item's type nodes exceeded its work ceiling.
-    TypeResolutionWorkExhausted {
+    /// Resolving one item's type graph exceeded its search bound.
+    TypeSearchLimitExceeded {
         /// The ceiling.
         limit: u64,
-        /// Counter at the failed charge.
+        /// Type-graph entries visited at refusal.
         consumed: u64,
     },
     /// A reachable node's family has no finite exact encoding this
@@ -627,10 +621,9 @@ fn map_refusal_nodes(
         | NotExpression { .. }
         | FormMismatch { .. }
         | BodyMismatch
-        | LoweringWorkExhausted { .. }
         | LoweringByteLimitExceeded { .. }
         | LoweringLimitUnrecognised { .. }
-        | TypeResolutionWorkExhausted { .. }
+        | TypeSearchLimitExceeded { .. }
         | Declaration { .. }
         | IllTyped { .. } => {}
     }
@@ -796,8 +789,8 @@ pub fn encode_original_package(
 /// and source occurrences are read at that exact index. A mismatch refuses
 /// the whole call before publication.
 ///
-/// Fails as a whole for an invalid work-limit setting, generated-source or
-/// publication bounds, claim-map serialization, or an unknown Contract Runtime
+/// Fails as a whole for generated-source or publication bounds, claim-map
+/// serialization, or an unknown Contract Runtime
 /// `#[non_exhaustive]` variant. Item-specific problems are refusals in the
 /// claim map.
 #[implements("FR-039-AC-13")]
@@ -809,9 +802,11 @@ pub fn generate_composite_equality_oracles(
     positions: &[usize],
     items: &[CompositeEqualityItem],
     limits: CompositeEqualityLimits,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<CompositeEqualityOracles, OracleGenerationError> {
-    if limits.type_resolution_work_units == u64::MAX {
-        return Err(OracleGenerationError::InvalidTypeResolutionWorkLimit);
+    if limits.max_type_nodes == u64::MAX {
+        return Err(OracleGenerationError::InvalidTypeSearchBound);
     }
     let expected_package = &package.wire().package.source.name;
     let original_bytes = match original {
@@ -841,7 +836,7 @@ pub fn generate_composite_equality_oracles(
         }
     }
     let source = original.ok_or(OracleGenerationError::MissingOriginalCheckedPackage)?;
-    let accounting = PackageItems::new(source, package, requested)
+    let accounting = PackageItems::new(source, package, requested, bounds, storage)
         .map_err(OracleGenerationError::PackageRequest)?;
     if positions.len() != items.len() {
         return Err(OracleGenerationError::PackageRequest(
@@ -851,15 +846,29 @@ pub fn generate_composite_equality_oracles(
             },
         ));
     }
-    let graph = Graph::new(package);
+    let graph = Graph::new(package, bounds, storage).map_err(|error| match error {
+        crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
+            OracleGenerationError::Stopped(stop)
+        }
+        crate::oracle::checked_graph::CheckedGraphError::Refused => {
+            OracleGenerationError::InvalidPlanState
+        }
+    })?;
     let source_frame = fsl_package::wire_id::WireGraph::new(
         source
             .resolved_graph()
             .nodes
             .iter()
             .map(|node| &node.node_id),
+        bounds,
+        storage,
     )
-    .map_err(|_| OracleGenerationError::InvalidPlanState)?;
+    .map_err(|error| match error {
+        fsl_package::wire_id::WireIdError::Stopped(stop) => {
+            OracleGenerationError::PackageRequest(PackageRequestError::Stopped(stop))
+        }
+        _ => OracleGenerationError::InvalidPlanState,
+    })?;
     let source_keys = source_frame
         .keys()
         .iter()
@@ -893,9 +902,18 @@ pub fn generate_composite_equality_oracles(
     };
 
     let structural_source_id = |id: &CheckedNodeId| {
-        fsl_package::wire_id::structural_key(id)
-            .ok()
-            .and_then(|key| source_keys.get(&key).map(|id| (*id).clone()))
+        let key =
+            fsl_package::wire_id::structural_key(id, bounds, storage).map_err(
+                |error| match error {
+                    fsl_package::wire_id::WireIdError::Stopped(stop) => {
+                        OracleGenerationError::Stopped(stop)
+                    }
+                    _ => OracleGenerationError::InvalidPlanState,
+                },
+            )?;
+        source_keys
+            .get(&key)
+            .map(|id| (*id).clone())
             .ok_or(OracleGenerationError::InvalidPlanState)
     };
 
@@ -1021,7 +1039,9 @@ pub fn generate_composite_equality_oracles(
                         &bounds_by_type,
                         closure.root,
                         &selected,
-                        limits.type_resolution_work_units,
+                        limits.max_type_nodes,
+                        bounds,
+                        storage,
                     )
                 })() {
                     Ok(mut generated) => {
@@ -1053,7 +1073,7 @@ pub fn generate_composite_equality_oracles(
                             .map(|id| {
                                 runtime_by_node
                                     .get(id)
-                                    .map(ToString::to_string)
+                                    .map(|key| KeySpelled(key).to_string())
                                     .ok_or(OracleGenerationError::InvalidPlanState)
                             })
                             .collect::<Result<Vec<_>, _>>()?;
@@ -1296,7 +1316,7 @@ impl DescriptorKey {
 // ---------------------------------------------------------------------------
 
 /// A checked, admitted item ready to emit.
-struct CheckedItem {
+struct CheckedItem<'ctx> {
     checked: sv::CheckedEquality,
     left_source: ValueType,
     left_target: Option<ValueType>,
@@ -1307,7 +1327,7 @@ struct CheckedItem {
     composites: Vec<CompositeDeclaration>,
     declaration_keys: Vec<CheckedNodeId>,
     enums: Vec<admitted::EnumBinding>,
-    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding<'ctx>>,
 }
 
 /// Why [`check_item`] produced no [`CheckedItem`]: a per-item refusal, or an
@@ -1330,14 +1350,16 @@ impl From<OracleGenerationError> for ItemCheckError {
     }
 }
 
-fn check_item<Body: GraphBody>(
-    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+fn check_item<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
     node: &CheckedSemanticNodeV2<Body>,
     item: &CompositeEqualityItem,
-    type_resolution_work_units: u64,
-) -> Result<CheckedItem, ItemCheckError> {
+    max_type_nodes: u64,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
+) -> Result<CheckedItem<'ctx>, ItemCheckError> {
     if let Some(node_tag) = direct_unsupported_form(node, graph.term(&node.node_id)) {
         return Err(CompositeEqualityRefusal::Unsupported {
             unsupported_node_id: node.node_id.clone(),
@@ -1376,62 +1398,106 @@ fn check_item<Body: GraphBody>(
 
     let mut closure = TypeClosure {
         node_keys: graph.node_keys(),
-        work_limit: type_resolution_work_units,
+        max_type_nodes: max_type_nodes,
         ..TypeClosure::default()
     };
-    let left_source = resolve_type(
+    let left_source = resolve_type_bounded(
         admitted,
         graph,
         bounds_by_type,
         &mut closure,
         &item.left.source_type,
+        bounds,
+        storage,
     )?;
     let left_target = item
         .left
         .conversion_target
         .as_ref()
-        .map(|target| resolve_type(admitted, graph, bounds_by_type, &mut closure, target))
+        .map(|target| {
+            resolve_type_bounded(
+                admitted,
+                graph,
+                bounds_by_type,
+                &mut closure,
+                target,
+                bounds,
+                storage,
+            )
+        })
         .transpose()?;
-    let right_source = resolve_type(
+    let right_source = resolve_type_bounded(
         admitted,
         graph,
         bounds_by_type,
         &mut closure,
         &item.right.source_type,
+        bounds,
+        storage,
     )?;
     let right_target = item
         .right
         .conversion_target
         .as_ref()
-        .map(|target| resolve_type(admitted, graph, bounds_by_type, &mut closure, target))
+        .map(|target| {
+            resolve_type_bounded(
+                admitted,
+                graph,
+                bounds_by_type,
+                &mut closure,
+                target,
+                bounds,
+                storage,
+            )
+        })
         .transpose()?;
 
     let mut declaration_keys = closure.node_ids.clone();
     declaration_keys.sort();
-    let composites: Vec<CompositeDeclaration> = closure.composites.values().cloned().collect();
-    let environment = admit_environment(admitted, composites.clone(), &closure.composite_bindings)?;
+    let exceeded = OracleGenerationError::Stopped;
+    let copy_type = |value: &ValueType| value.checked_copy(&bounds, &storage).map_err(exceeded);
+    let copy_composites = || {
+        closure
+            .composites
+            .values()
+            .map(|declaration| declaration.checked_copy(&bounds, &storage))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(exceeded)
+    };
+    let composites: Vec<CompositeDeclaration> = copy_composites()?;
+    let environment = admit_environment(
+        admitted,
+        copy_composites()?,
+        &closure.composite_bindings,
+        &bounds,
+        &storage,
+    )?;
 
-    let left_operand = match left_target.clone() {
-        Some(target) => EqualityOperand::converted(left_source.clone(), target),
-        None => EqualityOperand::typed(left_source.clone()),
+    let operand = |source: &ValueType, target: &Option<ValueType>| {
+        let source = copy_type(source)?;
+        Ok::<_, OracleGenerationError>(match target {
+            Some(target) => EqualityOperand::converted(source, copy_type(target)?),
+            None => EqualityOperand::typed(source),
+        })
     };
-    let right_operand = match right_target.clone() {
-        Some(target) => EqualityOperand::converted(right_source.clone(), target),
-        None => EqualityOperand::typed(right_source.clone()),
-    };
+    let left_operand = operand(&left_source, &left_target)?;
+    let right_operand = operand(&right_source, &right_target)?;
     let checked = match environment.check_equality(
         item.operator.to_runtime(),
         left_operand,
         right_operand,
         &closure.enum_members,
+        &bounds,
+        &storage,
     ) {
         Ok(checked) => checked,
-        Err(ill_typed) => {
+        Err(sv::EqualityCheckError::IllTyped(ill_typed)) => {
             return Err(CompositeEqualityRefusal::IllTyped {
                 cause: ill_typed.cause.try_into()?,
             }
             .into());
         }
+        Err(sv::EqualityCheckError::Stopped(stop)) => return Err(exceeded(stop).into()),
     };
 
     Ok(CheckedItem {
@@ -1450,12 +1516,24 @@ fn check_item<Body: GraphBody>(
 fn admit_environment(
     admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
     composites: Vec<CompositeDeclaration>,
-    bindings: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    bindings: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> Result<TypeEnvironment, ItemCheckError> {
     let mut environment = units::attach_owner_units(
-        TypeEnvironment::new(composites, std::iter::empty()).map_err(environment_failure)?,
+        TypeEnvironment::bounded(
+            composites,
+            std::iter::empty(),
+            sv::TypeEnvironmentLimits::default(),
+            bounds,
+            storage,
+        )
+        .map_err(environment_error)?,
         admitted,
-    );
+        bounds,
+        storage,
+    )
+    .map_err(OracleGenerationError::Stopped)?;
     for (key, binding) in bindings {
         if let Some(members) = binding.declaration.union_members() {
             environment
@@ -1466,14 +1544,20 @@ fn admit_environment(
                         .iter()
                         .map(|member| member.member().clone())
                         .collect(),
+                    bounds,
+                    storage,
                 )
-                .map_err(environment_failure)?;
+                .map_err(environment_error)?;
         }
     }
     Ok(environment)
 }
 
-fn environment_failure(failure: sv::EnvironmentFailure) -> ItemCheckError {
+fn environment_error(error: sv::EnvironmentError) -> ItemCheckError {
+    let failure = match error {
+        sv::EnvironmentError::Failure(failure) => failure,
+        sv::EnvironmentError::Stopped(stop) => return OracleGenerationError::Stopped(stop).into(),
+    };
     match failure {
         sv::EnvironmentFailure::Refused(invalid) => match invalid.cause.try_into() {
             Ok(cause) => CompositeEqualityRefusal::Declaration {
@@ -1600,26 +1684,26 @@ fn check_operand_types<Body: GraphBody>(
 // Type and declaration-closure reconstruction
 // ---------------------------------------------------------------------------
 
-struct TypeClosure {
+struct TypeClosure<'ctx> {
     composites: BTreeMap<NodeKey, CompositeDeclaration>,
     in_progress: BTreeSet<NodeKey>,
-    work_consumed: u64,
-    work_limit: u64,
+    searched_type_nodes: u64,
+    max_type_nodes: u64,
     enum_members: filament_semantic_value::enumeration::EnumMemberIndex,
     enums: Vec<admitted::EnumBinding>,
-    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composite_bindings: BTreeMap<NodeKey, admitted::CompositeBinding<'ctx>>,
     node_keys: std::sync::Arc<BTreeMap<CheckedNodeId, NodeKey>>,
     /// Every V2 node id whose declaration entered the closure, ascending.
     node_ids: Vec<CheckedNodeId>,
 }
 
-impl Default for TypeClosure {
+impl<'ctx> Default for TypeClosure<'ctx> {
     fn default() -> Self {
         Self {
             composites: BTreeMap::new(),
             in_progress: BTreeSet::new(),
-            work_consumed: 0,
-            work_limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
+            searched_type_nodes: 0,
+            max_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
             node_ids: Vec::new(),
             enum_members: Default::default(),
             enums: Vec::new(),
@@ -1676,29 +1760,61 @@ fn is_option_node<Body>(node: &CheckedSemanticNodeV2<Body>) -> bool {
 
 /// Resolve `type_id` to a `ValueType`, registering every reachable
 /// nominal composite declaration into `closure`.
-fn resolve_type<Body: GraphBody>(
-    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+fn resolve_type_bounded<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
     bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
-    closure: &mut TypeClosure,
+    closure: &mut TypeClosure<'ctx>,
     type_id: &CheckedNodeId,
+    bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> Result<ValueType, ItemCheckError> {
     if closure.node_keys.is_empty() {
         closure.node_keys = graph.node_keys();
     }
-    resolution::resolve_type(admitted, graph, bounds_by_type, closure, type_id)
+    resolution::resolve_type(
+        admitted,
+        graph,
+        bounds_by_type,
+        closure,
+        type_id,
+        bounds,
+        storage,
+    )
+}
+
+#[cfg(test)]
+fn resolve_type<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
+    graph: &Graph<'_, Body>,
+    bounds_by_type: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2<Body>>>,
+    closure: &mut TypeClosure<'ctx>,
+    type_id: &CheckedNodeId,
+) -> Result<ValueType, ItemCheckError> {
+    let (bounds, storage) = reader_context();
+    resolve_type_bounded(
+        admitted,
+        graph,
+        bounds_by_type,
+        closure,
+        type_id,
+        &bounds,
+        &storage,
+    )
 }
 
 /// Resolve a scalar type: `node` is the base `scalar_type` and `bounds` the `bounded_domain`
 /// nodes that bound it for this reference (every one over the scalar, or the one the member
 /// names); `type_id` is the member's type node, for refusals.
-fn resolve_scalar<Body: GraphBody>(
-    admitted: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+fn resolve_scalar<'ctx, Body: GraphBody>(
+    admitted: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
     graph: &Graph<'_, Body>,
-    closure: &mut TypeClosure,
+    closure: &mut TypeClosure<'ctx>,
     bounds: &[&CheckedSemanticNodeV2<Body>],
     type_id: &CheckedNodeId,
     node: &CheckedSemanticNodeV2<Body>,
+    owner_bounds: &exact::Bounds,
+    storage: &exact::StorageBudget,
 ) -> Result<ValueType, ItemCheckError> {
     let bound = |form: &'static str| -> Result<&[CheckedTerm], CompositeEqualityRefusal> {
         let candidates: Vec<_> = bounds
@@ -1789,6 +1905,8 @@ fn resolve_scalar<Body: GraphBody>(
             closure,
             node,
             graph.term(&node.node_id),
+            owner_bounds,
+            storage,
         ),
         other => Err(CompositeEqualityRefusal::Unsupported {
             unsupported_node_id: type_id.clone(),
@@ -1805,7 +1923,7 @@ fn resolve_scalar<Body: GraphBody>(
 // Rendering
 // ---------------------------------------------------------------------------
 
-const SOURCE_HEADER: &str = "// @generated by filament-contract-codegen composite equality oracles. Do not edit.\n// The prepared capability retains genuine owner context and an admitted private enum index.\n// The oracle remains the implementation under test: it calls FSV checking/evaluation directly.\nuse filament_semantic_value::declaration as sv;\nuse filament_exact as exact;\n\n/// A generated numeric, text, cardinality or enum descriptor failed reconstruction.\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum ReconstructionError {\n    /// Canonical integer spelling failed to parse.\n    Integer,\n    /// Interval endpoints are invalid.\n    Interval,\n    /// Rational bounds are invalid.\n    Rational,\n    /// Decimal bounds are invalid.\n    Decimal,\n    /// Text bounds are invalid.\n    Text,\n    /// Cardinality endpoints are invalid.\n    Cardinality,\n    /// Genuine enum keys could not reconstruct the declared enum.\n    Enum,\n    /// Genuine composite metadata disagrees with its retained lookup recipe.\n    Composite,\n}\n\n/// A constructor failed without publishing a partial prepared capability.\n#[derive(Clone, Debug, Eq, PartialEq)]\npub enum EnvironmentError {\n    /// Reached nominal declaration requires its genuine owner capability.\n    MissingAdmittedContext {\n        /// Structural declaration identity awaiting lookup.\n        declaration: filament_contract_model::CheckedNodeId,\n    },\n    /// The immutable context does not name the original checked package.\n    ContextPackageMismatch {\n        /// Expected original package name.\n        expected_name: &'static str,\n        /// Actual context package name.\n        actual_name: String,\n    },\n    /// The admitted context differs from the complete original checked package.\n    ContextPackageContentMismatch,\n    /// Genuine lookup retained the owner's Unknown/Foreign/WrongKind distinction.\n    Lookup(fsl_replay/*cg-boundary*/::AdmittedLookupRefusal),\n    /// Semantic refusal and resource failure remain owner-typed and distinct.\n    Declaration(sv::EnvironmentFailure),\n    /// Native owner comparison-type traversal failure, retained without projection.\n    TypeCheck(sv::TypeCheckError),\n    /// A non-lookup descriptor reconstruction failed.\n    Reconstruction(ReconstructionError),\n}\n\nimpl From<ReconstructionError> for EnvironmentError {\n    fn from(cause: ReconstructionError) -> Self { Self::Reconstruction(cause) }\n}\n\n/// An opaque item-bound environment prepared from a genuine admitted context.\npub struct PreparedEqualityEnvironment<'ctx> {\n    context: Option<&'ctx fsl_replay/*cg-boundary*/::AdmittedContext>,\n    expected_name: &'static str,\n    binding: &'static str,\n    requires_context: bool,\n    environment: sv::TypeEnvironment,\n    enum_members: filament_semantic_value::enumeration::EnumMemberIndex,\n    left_source: exact::ValueType,\n    left_target: Option<exact::ValueType>,\n    right_source: exact::ValueType,\n    right_target: Option<exact::ValueType>,\n    type_refusal: Option<exact::IllTyped>,\n}\n\nfn comparison_type_refusal(\n    environment: &sv::TypeEnvironment, left: &exact::ValueType, right: &exact::ValueType,\n) -> Result<Option<exact::IllTyped>, EnvironmentError> {\n    for comparison in [left, right] {\n        match environment.try_check_type(comparison) {\n            Ok(()) => {},\n            Err(sv::TypeCheckError::Refused(refusal)) => return Ok(Some(refusal)),\n            Err(error @ (sv::TypeCheckError::Allocation(_) | sv::TypeCheckError::Capacity(_))) => {\n                return Err(EnvironmentError::TypeCheck(error));\n            },\n        }\n    }\n    Ok(None)\n}\n";
+const SOURCE_HEADER: &str = "// @generated by filament-contract-codegen composite equality oracles. Do not edit.\n// The prepared capability retains genuine owner context and an admitted private enum index.\n// The oracle remains the implementation under test: it calls FSV checking/evaluation directly.\nuse filament_semantic_value::declaration as sv;\nuse filament_exact as exact;\n\n/// A generated numeric, text, cardinality or enum descriptor failed reconstruction.\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum ReconstructionError {\n    /// Canonical integer spelling failed to parse.\n    Integer,\n    /// Interval endpoints are invalid.\n    Interval,\n    /// Rational bounds are invalid.\n    Rational,\n    /// Decimal bounds are invalid.\n    Decimal,\n    /// Text bounds are invalid.\n    Text,\n    /// Cardinality endpoints are invalid.\n    Cardinality,\n    /// Genuine enum keys could not reconstruct the declared enum.\n    Enum,\n    /// Genuine composite metadata disagrees with its retained lookup recipe.\n    Composite,\n}\n\n/// A constructor failed without publishing a partial prepared capability.\n#[derive(Clone, Debug, Eq, PartialEq)]\npub enum EnvironmentError {\n    /// Reached nominal declaration requires its genuine owner capability.\n    MissingAdmittedContext {\n        /// Structural declaration identity awaiting lookup.\n        declaration: filament_contract_model::CheckedNodeId,\n    },\n    /// The immutable context does not name the original checked package.\n    ContextPackageMismatch {\n        /// Expected original package name.\n        expected_name: &'static str,\n        /// Actual context package name.\n        actual_name: String,\n    },\n    /// The admitted context differs from the complete original checked package.\n    ContextPackageContentMismatch,\n    /// Genuine lookup retained the owner's Unknown/Foreign/WrongKind distinction.\n    Lookup(fsl_replay/*cg-boundary*/::AdmittedLookupRefusal),\n    /// Semantic refusal and resource failure remain owner-typed and distinct.\n    Declaration(sv::EnvironmentFailure),\n    /// The owner stopped while admitting a descriptor.\n    Stopped(exact::Stop),\n    /// Native owner comparison-type traversal failure, retained without projection.\n    TypeCheck(sv::TypeCheckError),\n    /// A non-lookup descriptor reconstruction failed.\n    Reconstruction(ReconstructionError),\n}\n\nimpl From<ReconstructionError> for EnvironmentError {\n    fn from(cause: ReconstructionError) -> Self { Self::Reconstruction(cause) }\n}\nimpl From<exact::Stop> for EnvironmentError {\n    fn from(stop: exact::Stop) -> Self { Self::Stopped(stop) }\n}\nimpl From<sv::EnvironmentError> for EnvironmentError {\n    fn from(error: sv::EnvironmentError) -> Self {\n        match error {\n            sv::EnvironmentError::Failure(cause) => Self::Declaration(cause),\n            sv::EnvironmentError::Stopped(stop) => Self::Stopped(stop),\n        }\n    }\n}\n\n/// An opaque item-bound environment prepared from a genuine admitted context.\npub struct PreparedEqualityEnvironment<'ctx> {\n    context: Option<&'ctx fsl_replay/*cg-boundary*/::AdmittedContext>,\n    expected_name: &'static str,\n    binding: &'static str,\n    requires_context: bool,\n    environment: sv::TypeEnvironment,\n    enum_members: filament_semantic_value::enumeration::EnumMemberIndex,\n    left_source: exact::ValueType,\n    left_target: Option<exact::ValueType>,\n    right_source: exact::ValueType,\n    right_target: Option<exact::ValueType>,\n    type_refusal: Option<exact::IllTyped>,\n}\n\nfn comparison_type_refusal(\n    environment: &sv::TypeEnvironment, left: &exact::ValueType, right: &exact::ValueType,\n    bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> Result<Option<exact::IllTyped>, EnvironmentError> {\n    for comparison in [left, right] {\n        bounds.poll()?;\n        match environment.try_check_type(comparison, bounds, storage) {\n            Ok(()) => {},\n            Err(sv::TypeCheckError::Refused(refusal)) => return Ok(Some(refusal)),\n            Err(sv::TypeCheckError::Stopped(stop)) => return Err(EnvironmentError::Stopped(stop)),\n        }\n    }\n    Ok(None)\n}\n";
 
 /// One emitted reconstruction helper: its name, its source, and the names of the helpers its
 /// source calls. A helper is emitted only when the rendered functions call it, or when an
@@ -1819,17 +1937,17 @@ struct ReconstructionHelper {
 
 /// The reconstruction helpers, callees before callers.
 const RECONSTRUCTION_HELPERS: &[ReconstructionHelper] = &[
-    ReconstructionHelper { name: "lookup_composite_key", source: "\nfn lookup_composite_key(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>,\n    key: filament_contract_model::CheckedNodeId, qualified: &[&str], form: fsl_replay/*cg-boundary*/::AdmittedCompositeForm,\n) -> Result<exact::NodeKey, EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: key.clone() })?;\n    let admitted = context.composite_declaration(&context.wire_graph().key(&key).map_err(|_| ReconstructionError::Composite)?).map_err(EnvironmentError::Lookup)?;\n    if admitted.form() != form || !admitted.qualified_name().iter()\n        .map(|part| part.as_str()).eq(qualified.iter().copied())\n    { return Err(ReconstructionError::Composite.into()); }\n    Ok(admitted.key().clone())\n}\n", calls: &[] },
-    ReconstructionHelper { name: "rebuild_union", source: "\nfn rebuild_union(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, key: filament_contract_model::CheckedNodeId, qualified: &[&str],\n    payloads: Vec<Vec<exact::ValueType>>,\n) -> Result<sv::CompositeShape, EnvironmentError> {\n    let actual = lookup_composite_key(context, key.clone(), qualified, fsl_replay/*cg-boundary*/::AdmittedCompositeForm::Union)?;\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: key.clone() })?;\n    let declaration = context.composite_declaration(&context.wire_graph().key(&key).map_err(|_| ReconstructionError::Composite)?).map_err(EnvironmentError::Lookup)?;\n    if declaration.key() != &actual { return Err(ReconstructionError::Composite.into()); }\n    let members = declaration.union_members().ok_or(ReconstructionError::Composite)?;\n    if members.len() != payloads.len() { return Err(ReconstructionError::Composite.into()); }\n    let mut rebuilt = Vec::with_capacity(members.len());\n    for (member, payload) in members.iter().zip(payloads) {\n        if member.payload() != payload { return Err(ReconstructionError::Composite.into()); }\n        rebuilt.push(sv::UnionMemberDeclaration::resolved(exact::Identifier::new(member.identifier()).map_err(|_| ReconstructionError::Composite)?, payload));\n    }\n    Ok(sv::CompositeShape::Union(rebuilt))\n}\n", calls: &["lookup_composite_key"] },
-    ReconstructionHelper { name: "seal_union", source: "\nfn seal_union(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, environment: &mut sv::TypeEnvironment,\n    key: exact::NodeKey, declaration_key: filament_contract_model::CheckedNodeId,\n) -> Result<(), EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: declaration_key.clone() })?;\n    let declaration = context.composite_declaration(&context.wire_graph().key(&declaration_key).map_err(|_| ReconstructionError::Composite)?).map_err(EnvironmentError::Lookup)?;\n    if declaration.key() != &key { return Err(ReconstructionError::Composite.into()); }\n    let members = declaration.union_members().ok_or(ReconstructionError::Composite)?;\n    environment.seal_union_verified(key, declaration.node().clone(), members.iter().map(|member| member.member().clone()).collect())\n        .map_err(EnvironmentError::Declaration)\n}\n", calls: &[] },
-    ReconstructionHelper { name: "lookup_enum_case", source: "\nfn lookup_enum_case<'ctx>(\n    context: Option<&'ctx fsl_replay/*cg-boundary*/::AdmittedContext>,\n    declaration: &filament_contract_model::CheckedNodeId, case: &exact::Identifier,\n) -> Result<&'ctx fsl_replay/*cg-boundary*/::AdmittedEnumCase, EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: declaration.clone() })?;\n    context.enum_case(&context.wire_graph().key(declaration).map_err(|_| ReconstructionError::Enum)?, case).map_err(EnvironmentError::Lookup)\n}\n", calls: &[] },
-    ReconstructionHelper { name: "rebuild_enum", source: "\nfn rebuild_enum(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>,\n    enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex,\n    key: filament_contract_model::CheckedNodeId, qualified: &[&str], ordered: bool,\n) -> Result<exact::ValueType, EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: key.clone() })?;\n    let admitted = context.enum_declaration(&context.wire_graph().key(&key).map_err(|_| ReconstructionError::Enum)?).map_err(EnvironmentError::Lookup)?;\n    if admitted.is_ordered() != ordered\n        || !admitted.qualified_name().iter().map(|part| part.as_str()).eq(qualified.iter().copied())\n    { return Err(ReconstructionError::Enum.into()); }\n    let declaration = filament_semantic_value::enumeration::EnumDeclaration::new(\n        admitted.key().clone(), admitted.is_ordered(),\n        admitted.cases().iter().map(|case| case.case().as_str().to_owned()).collect(),\n    ).map_err(|_| ReconstructionError::Enum)?;\n    let mut variants = Vec::with_capacity(admitted.cases().len());\n    for case in admitted.cases() {\n        let selected = lookup_enum_case(Some(context), &key, case.case())?;\n        let value = declaration.member(selected.case().as_str(), selected.key().clone())\n            .map_err(|_| ReconstructionError::Enum)?;\n        variants.push(value.variant());\n        enum_members.record(value);\n    }\n    Ok(exact::ValueType::Enum(exact::EnumShape::new(ordered, variants)))\n}\n", calls: &["lookup_enum_case"] },
+    ReconstructionHelper { name: "lookup_composite_key", source: "\nfn lookup_composite_key(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>,\n    key: filament_contract_model::CheckedNodeId, qualified: &[&str], form: fsl_replay/*cg-boundary*/::AdmittedCompositeForm,\n    bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> Result<exact::NodeKey, EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: key.clone() })?;\n    let admitted = context.composite_declaration(&context.wire_graph().key(&key, bounds, storage).map_err(|_| ReconstructionError::Composite)?).map_err(EnvironmentError::Lookup)?;\n    if admitted.form() != form || !admitted.qualified_name().iter()\n        .map(|part| part.as_str()).eq(qualified.iter().copied())\n    { return Err(ReconstructionError::Composite.into()); }\n    Ok(admitted.key().clone())\n}\n", calls: &[] },
+    ReconstructionHelper { name: "rebuild_union", source: "\nfn rebuild_union(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, key: filament_contract_model::CheckedNodeId, qualified: &[&str],\n    payloads: Vec<Vec<exact::ValueType>>, bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> Result<sv::CompositeShape, EnvironmentError> {\n    let actual = lookup_composite_key(context, key.clone(), qualified, fsl_replay/*cg-boundary*/::AdmittedCompositeForm::Union, bounds, storage)?;\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: key.clone() })?;\n    let declaration = context.composite_declaration(&context.wire_graph().key(&key, bounds, storage).map_err(|_| ReconstructionError::Composite)?).map_err(EnvironmentError::Lookup)?;\n    if declaration.key() != &actual { return Err(ReconstructionError::Composite.into()); }\n    let members = declaration.union_members().ok_or(ReconstructionError::Composite)?;\n    if members.len() != payloads.len() { return Err(ReconstructionError::Composite.into()); }\n    let mut rebuilt = Vec::with_capacity(members.len());\n    for (member, payload) in members.iter().zip(payloads) {\n        bounds.poll()?;\n        if member.payload() != payload { return Err(ReconstructionError::Composite.into()); }\n        rebuilt.push(sv::UnionMemberDeclaration::resolved(exact::Identifier::construct(member.identifier().to_owned(), bounds, storage)?, payload));\n    }\n    Ok(sv::CompositeShape::Union(rebuilt))\n}\n", calls: &["lookup_composite_key"] },
+    ReconstructionHelper { name: "seal_union", source: "\nfn seal_union(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, environment: &mut sv::TypeEnvironment,\n    key: exact::NodeKey, declaration_key: filament_contract_model::CheckedNodeId, bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> Result<(), EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: declaration_key.clone() })?;\n    let declaration = context.composite_declaration(&context.wire_graph().key(&declaration_key, bounds, storage).map_err(|_| ReconstructionError::Composite)?).map_err(EnvironmentError::Lookup)?;\n    if declaration.key() != &key { return Err(ReconstructionError::Composite.into()); }\n    let members = declaration.union_members().ok_or(ReconstructionError::Composite)?;\n    environment.seal_union_verified(key, declaration.node().clone(), members.iter().map(|member| member.member().clone()).collect(), bounds, storage)\n        .map_err(EnvironmentError::from)\n}\n", calls: &[] },
+    ReconstructionHelper { name: "lookup_enum_case", source: "\nfn lookup_enum_case<'ctx>(\n    context: Option<&'ctx fsl_replay/*cg-boundary*/::AdmittedContext>,\n    declaration: &filament_contract_model::CheckedNodeId, case: &exact::Identifier,\n    bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> Result<&'ctx fsl_replay/*cg-boundary*/::AdmittedEnumCase, EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: declaration.clone() })?;\n    context.enum_case(&context.wire_graph().key(declaration, bounds, storage).map_err(|_| ReconstructionError::Enum)?, case).map_err(EnvironmentError::Lookup)\n}\n", calls: &[] },
+    ReconstructionHelper { name: "rebuild_enum", source: "\nfn rebuild_enum(\n    context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>,\n    enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex,\n    key: filament_contract_model::CheckedNodeId, qualified: &[&str], ordered: bool, bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> Result<exact::ValueType, EnvironmentError> {\n    let context = context.ok_or(EnvironmentError::MissingAdmittedContext { declaration: key.clone() })?;\n    let admitted = context.enum_declaration(&context.wire_graph().key(&key, bounds, storage).map_err(|_| ReconstructionError::Enum)?).map_err(EnvironmentError::Lookup)?;\n    if admitted.is_ordered() != ordered\n        || !admitted.qualified_name().iter().map(|part| part.as_str()).eq(qualified.iter().copied())\n    { return Err(ReconstructionError::Enum.into()); }\n    let declaration = filament_semantic_value::enumeration::EnumDeclaration::new(\n        admitted.key().clone(), admitted.is_ordered(),\n        admitted.cases().iter().map(|case| case.case().as_str().to_owned()).collect(), bounds, storage,\n    )?.map_err(|_| ReconstructionError::Enum)?;\n    let mut variants = Vec::with_capacity(admitted.cases().len());\n    for case in admitted.cases() {\n        bounds.poll()?;\n        let selected = lookup_enum_case(Some(context), &key, case.case(), bounds, storage)?;\n        let value = declaration.member(selected.case().as_str(), selected.key().clone(), bounds, storage)?\n            .map_err(|_| ReconstructionError::Enum)?;\n        variants.push(value.variant());\n        enum_members.record(value, bounds, storage)?;\n    }\n    Ok(exact::ValueType::Enum(exact::EnumShape::construct(ordered, variants, bounds, storage)?))\n}\n", calls: &["lookup_enum_case"] },
     ReconstructionHelper {
         name: "rebuild_integer",
         source: "\n\
 /// A canonical decimal integer literal, re-parsed from generation-time output.
-fn rebuild_integer(spelling: &str) -> Result<exact::Integer, ReconstructionError> {
-    spelling.parse().map_err(|_| ReconstructionError::Integer)
+fn rebuild_integer(spelling: &str, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<exact::Integer, exact::Stop> {
+    exact::Integer::parse_canonical(spelling, bounds, storage)
 }
 ",
         calls: &[],
@@ -1838,9 +1956,8 @@ fn rebuild_integer(spelling: &str) -> Result<exact::Integer, ReconstructionError
         name: "rebuild_interval",
         source: "\n\
 /// An integer interval over two canonical integer literals.
-fn rebuild_interval(lower: &str, upper: &str) -> Result<exact::IntegerInterval, ReconstructionError> {
-    exact::IntegerInterval::new(rebuild_integer(lower)?, rebuild_integer(upper)?)
-        .map_err(|_| ReconstructionError::Interval)
+fn rebuild_interval(lower: &str, upper: &str, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<exact::IntegerInterval, exact::Stop> {
+    exact::IntegerInterval::construct(rebuild_integer(lower, bounds, storage)?, rebuild_integer(upper, bounds, storage)?, bounds, storage)
 }
 ",
         calls: &["rebuild_integer"],
@@ -1852,8 +1969,9 @@ fn rebuild_interval(lower: &str, upper: &str) -> Result<exact::IntegerInterval, 
 fn rebuild_rational(
     numerator: exact::IntegerInterval,
     denominator: exact::IntegerInterval,
-) -> Result<exact::RationalDomain, ReconstructionError> {
-    exact::RationalDomain::new(numerator, denominator).map_err(|_| ReconstructionError::Rational)
+    bounds: &exact::Bounds, storage: &exact::StorageBudget,
+) -> Result<exact::RationalDomain, exact::Stop> {
+    exact::RationalDomain::construct(numerator, denominator, bounds, storage)
 }
 ",
         calls: &[],
@@ -1868,15 +1986,10 @@ fn rebuild_decimal(
     min_scale: u64,
     max_scale: u64,
     rounding: exact::RoundingMode,
-) -> Result<exact::DecimalType, ReconstructionError> {
-    exact::DecimalType::new(
-        rebuild_integer(lower)?,
-        rebuild_integer(upper)?,
-        min_scale,
-        max_scale,
-        rounding,
-    )
-    .map_err(|_| ReconstructionError::Decimal)
+    bounds: &exact::Bounds, storage: &exact::StorageBudget,
+) -> Result<exact::DecimalType, EnvironmentError> {
+    exact::DecimalType::from_bounds(rebuild_integer(lower, bounds, storage)?, rebuild_integer(upper, bounds, storage)?, min_scale, max_scale, rounding, bounds, storage)?
+        .map_err(|_| ReconstructionError::Decimal.into())
 }
 ",
         calls: &["rebuild_integer"],
@@ -1957,7 +2070,7 @@ impl RenderedItem {
     }
 }
 
-fn render_item(generated: &CheckedItem) -> Result<RenderedItem, RenderError> {
+fn render_item(generated: &CheckedItem<'_>) -> Result<RenderedItem, RenderError> {
     // Every reachable nominal composite declaration, in the same `NodeKey`
     // order `TypeEnvironment::new` admitted at generation time.
     let declared = generated.declaration_keys.iter().collect::<BTreeSet<_>>();
@@ -2001,7 +2114,7 @@ fn render_item(generated: &CheckedItem) -> Result<RenderedItem, RenderError> {
             let declaration = render_checked_node_id(&binding.node)
                 .ok_or(OracleGenerationError::InvalidPlanState)?;
             union_seals.push_str(&format!(
-                "    seal_union(context, &mut environment, {handle}, {declaration})?;\n",
+                "    seal_union(context, &mut environment, {handle}, {declaration}, bounds, storage)?;\n",
             ));
         }
     }
@@ -2182,7 +2295,7 @@ impl SourceBuilder {
         {
             if composites.is_empty() {
                 self.append_function(format!(
-                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    Ok(Vec::new())\n}}\n"
+                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, _bounds: &exact::Bounds, _storage: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    Ok(Vec::new())\n}}\n"
                 ))?;
             } else {
                 self.inline_composite_subjects
@@ -2191,8 +2304,9 @@ impl SourceBuilder {
                     .iter()
                     .map(|(_, value)| format!("    declarations.push({value});\n"))
                     .collect::<String>();
+                let (bounds, storage) = owner_parameters(&declarations);
                 self.append_function(format!(
-                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::with_capacity({});\n{declarations}    Ok(declarations)\n}}\n",
+                    "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {bounds}: &exact::Bounds, {storage}: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::with_capacity({});\n{declarations}    Ok(declarations)\n}}\n",
                     composites.len()
                 ))?;
             }
@@ -2238,15 +2352,19 @@ impl SourceBuilder {
                 )?;
             }
             self.append_function(format!(
-                "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::new();\n    let chunks: &[fn(Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError>] = &[\n{chunk_functions}    ];\n    for chunk in chunks {{\n        declarations.extend(chunk(_context, _enum_members)?);\n    }}\n    Ok(declarations)\n}}\n"
+                "\nfn composites_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::new();\n    let chunks: &[fn(Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, &mut filament_semantic_value::enumeration::EnumMemberIndex, &exact::Bounds, &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError>] = &[\n{chunk_functions}    ];\n    for chunk in chunks {{\n        bounds.poll()?;\n        declarations.extend(chunk(_context, _enum_members, bounds, storage)?);\n    }}\n    Ok(declarations)\n}}\n"
             ))?;
         }
 
+        let (ls_bounds, ls_storage) = owner_parameters(&left_source);
+        let (lt_bounds, lt_storage) = owner_parameters(&left_target);
+        let (rs_bounds, rs_storage) = owner_parameters(&right_source);
+        let (rt_bounds, rt_storage) = owner_parameters(&right_target);
         self.append_function(format!(
-            "\nfn left_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({left_source})\n}}\n\
-             fn left_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({left_target})\n}}\n\
-             fn right_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({right_source})\n}}\n\
-             fn right_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({right_target})\n}}\n"
+            "\nfn left_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {ls_bounds}: &exact::Bounds, {ls_storage}: &exact::StorageBudget) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({left_source})\n}}\n\
+             fn left_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {lt_bounds}: &exact::Bounds, {lt_storage}: &exact::StorageBudget) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({left_target})\n}}\n\
+             fn right_source_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {rs_bounds}: &exact::Bounds, {rs_storage}: &exact::StorageBudget) -> Result<exact::ValueType, EnvironmentError> {{\n    Ok({right_source})\n}}\n\
+             fn right_target_{symbol}(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {rt_bounds}: &exact::Bounds, {rt_storage}: &exact::StorageBudget) -> Result<Option<exact::ValueType>, EnvironmentError> {{\n    Ok({right_target})\n}}\n"
         ))?;
 
         let package = self
@@ -2255,9 +2373,9 @@ impl SourceBuilder {
             .ok_or(OracleGenerationError::InvalidPlanState)?;
         let package_name = package.as_ref();
         self.append_function(format!(
-"\n/// Prepare this item's descriptors and environment from the original package context.\npub fn environment_{symbol}<'ctx>(context: Option<&'ctx fsl_replay/*cg-boundary*/::AdmittedContext>) -> Result<PreparedEqualityEnvironment<'ctx>, EnvironmentError> {{\n    if let Some(context) = context {{\n    let actual = context.package_name();\n    if actual.as_str() != {package_name:?} {{\n        return Err(EnvironmentError::ContextPackageMismatch {{\n            expected_name: {package_name:?}, actual_name: actual.to_string(),\n        }});\n    }}\n    if EXPECTED_PACKAGE_BYTES != Some(context.package_bytes()) {{\n        return Err(EnvironmentError::ContextPackageContentMismatch);\n    }}\n    }}\n    let mut enum_members = filament_semantic_value::enumeration::EnumMemberIndex::default();\n    let composites = composites_{symbol}(context, &mut enum_members)?;\n    let environment = sv::TypeEnvironment::new(composites, core::iter::empty::<sv::ObjectTypeDeclaration>())\n        .map_err(EnvironmentError::Declaration)?;\n    let environment = match context {{\n        Some(context) => environment.with_units(context.unit_table().clone()),\n        None => environment,\n    }};\n{union_seals}    let left_source = left_source_{symbol}(context, &mut enum_members)?;\n    let left_target = left_target_{symbol}(context, &mut enum_members)?;\n    let right_source = right_source_{symbol}(context, &mut enum_members)?;\n    let right_target = right_target_{symbol}(context, &mut enum_members)?;\n    let left_comparison = match &left_target {{ Some(target) => target, None => &left_source }};\n    let right_comparison = match &right_target {{ Some(target) => target, None => &right_source }};\n    let type_refusal = comparison_type_refusal(&environment, left_comparison, right_comparison)?;\n    Ok(PreparedEqualityEnvironment {{\n        context, expected_name: {package_name:?},\n        binding: {symbol:?}, requires_context: {requires_context}, environment, enum_members,\n        left_source, left_target, right_source, right_target, type_refusal,\n    }})\n}}\n", package_name = package_name))?;
+"\n/// Prepare this item's descriptors and environment from the original package context.\npub fn environment_{symbol}<'ctx>(context: Option<&'ctx fsl_replay/*cg-boundary*/::AdmittedContext>, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<PreparedEqualityEnvironment<'ctx>, EnvironmentError> {{\n    bounds.poll()?;\n    if let Some(context) = context {{\n    let actual = context.package_name();\n    if actual.as_str() != {package_name:?} {{\n        return Err(EnvironmentError::ContextPackageMismatch {{\n            expected_name: {package_name:?}, actual_name: actual.to_string(),\n        }});\n    }}\n    if EXPECTED_PACKAGE_BYTES != Some(context.package_bytes()) {{\n        return Err(EnvironmentError::ContextPackageContentMismatch);\n    }}\n    }}\n    let mut enum_members = filament_semantic_value::enumeration::EnumMemberIndex::default();\n    let composites = composites_{symbol}(context, &mut enum_members, bounds, storage)?;\n    let environment = sv::TypeEnvironment::bounded(composites, core::iter::empty::<sv::ObjectTypeDeclaration>(), sv::TypeEnvironmentLimits::default(), bounds, storage)?;\n    let environment = match context {{\n        Some(context) => environment.with_units(context.unit_table().checked_copy(bounds, storage)?),\n        None => environment,\n    }};\n{union_seals}    let left_source = left_source_{symbol}(context, &mut enum_members, bounds, storage)?;\n    let left_target = left_target_{symbol}(context, &mut enum_members, bounds, storage)?;\n    let right_source = right_source_{symbol}(context, &mut enum_members, bounds, storage)?;\n    let right_target = right_target_{symbol}(context, &mut enum_members, bounds, storage)?;\n    let left_comparison = match &left_target {{ Some(target) => target, None => &left_source }};\n    let right_comparison = match &right_target {{ Some(target) => target, None => &right_source }};\n    let type_refusal = comparison_type_refusal(&environment, left_comparison, right_comparison, bounds, storage)?;\n    Ok(PreparedEqualityEnvironment {{\n        context, expected_name: {package_name:?},\n        binding: {symbol:?}, requires_context: {requires_context}, environment, enum_members,\n        left_source, left_target, right_source, right_target, type_refusal,\n    }})\n}}\n", package_name = package_name))?;
         self.append_function(format!(
-"\n/// Environment-checked oracle for `{operation}`.\npub fn oracle_{symbol}(\n    prepared: &PreparedEqualityEnvironment<'_>, left: &exact::Value,\n    right: &exact::Value, meter: &mut exact::Meter,\n) -> exact::Outcome<bool> {{\n    let context_mismatch = match prepared.context {{\n        Some(context) => {{ let actual = context.package_name();\n            actual.as_str() != {package_name:?}\n                || EXPECTED_PACKAGE_BYTES != Some(context.package_bytes()) }},\n        None => prepared.requires_context,\n    }};\n    if prepared.binding != {symbol:?} || prepared.expected_name != {package_name:?}\n        || prepared.requires_context != {requires_context} || context_mismatch\n    {{\n        return exact::Outcome::Refused(exact::Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }});\n    }}\n    let environment = &prepared.environment;\n    if let Some(refusal) = &prepared.type_refusal {{\n        return exact::Outcome::Refused(exact::Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedTypeCheckRejected {{ cause: refusal.cause }} }});\n    }}\n    let left_operand = match prepared.left_target.clone() {{\n        Some(target) => sv::EqualityOperand::converted(prepared.left_source.clone(), target),\n        None => sv::EqualityOperand::typed(prepared.left_source.clone()),\n    }};\n    let right_operand = match prepared.right_target.clone() {{\n        Some(target) => sv::EqualityOperand::converted(prepared.right_source.clone(), target),\n        None => sv::EqualityOperand::typed(prepared.right_source.clone()),\n    }};\n    let checked = match environment.check_equality({operator}, left_operand, right_operand, &prepared.enum_members) {{\n        Ok(checked) => checked,\n        Err(error) => return exact::Outcome::Refused(exact::Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {{ cause: error.cause }} }}),\n    }};\n    checked.evaluate(environment, left, right, meter)\n}}\n", operation = item.operator.identity(), operator = item.operator.path(), package_name = package_name))?;
+"\n/// Environment-checked oracle for `{operation}`.\npub fn oracle_{symbol}(\n    prepared: &PreparedEqualityEnvironment<'_>, left: &exact::Value,\n    right: &exact::Value, bounds: &exact::Bounds, storage: &exact::StorageBudget,\n) -> exact::Outcome<bool> {{\n    if let Err(stop) = bounds.poll() {{ return exact::Outcome::Stopped(stop); }}\n    let context_mismatch = match prepared.context {{\n        Some(context) => {{ let actual = context.package_name();\n            actual.as_str() != {package_name:?}\n                || EXPECTED_PACKAGE_BYTES != Some(context.package_bytes()) }},\n        None => prepared.requires_context,\n    }};\n    if prepared.binding != {symbol:?} || prepared.expected_name != {package_name:?}\n        || prepared.requires_context != {requires_context} || context_mismatch\n    {{\n        return exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }})));\n    }}\n    let environment = &prepared.environment;\n    if let Some(refusal) = &prepared.type_refusal {{\n        return exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedTypeCheckRejected {{ cause: refusal.cause }} }})));\n    }}\n    let operand = |source: &exact::ValueType, target: Option<&exact::ValueType>| -> Result<sv::EqualityOperand, exact::Stop> {{\n        let source = source.checked_copy(bounds, storage)?;\n        Ok(match target {{\n            Some(target) => sv::EqualityOperand::converted(source, target.checked_copy(bounds, storage)?),\n            None => sv::EqualityOperand::typed(source),\n        }})\n    }};\n    let left_operand = match operand(&prepared.left_source, prepared.left_target.as_ref()) {{ Ok(value) => value, Err(stop) => return exact::Outcome::Stopped(stop) }};\n    let right_operand = match operand(&prepared.right_source, prepared.right_target.as_ref()) {{ Ok(value) => value, Err(stop) => return exact::Outcome::Stopped(stop) }};\n    let checked = match environment.check_equality({operator}, left_operand, right_operand, &prepared.enum_members, bounds, storage) {{\n        Ok(checked) => checked,\n        Err(sv::EqualityCheckError::IllTyped(error)) => return exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant {{ cause: exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {{ cause: error.cause }} }}))),\n        Err(sv::EqualityCheckError::Stopped(stop)) => return exact::Outcome::Stopped(stop),\n    }};\n    checked.evaluate(environment, left, right, bounds, storage)\n}}\n", operation = item.operator.identity(), operator = item.operator.path(), package_name = package_name))?;
         Ok(())
     }
 
@@ -2272,9 +2390,10 @@ impl SourceBuilder {
     ) -> Result<(), OracleGenerationError> {
         let name = format!("composites_{symbol}_{index}");
         let module_declaration = format!("mod {name};\n");
+        let (bounds, storage) = owner_parameters(declarations);
         let module_source = crate::core::provenance::with_rust_header(
             format!(
-                "use super::*;\npub(super) fn declarations(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::new();\n{declarations}    Ok(declarations)\n}}\n"
+                "use super::*;\npub(super) fn declarations(_context: Option<&fsl_replay/*cg-boundary*/::AdmittedContext>, _enum_members: &mut filament_semantic_value::enumeration::EnumMemberIndex, {bounds}: &exact::Bounds, {storage}: &exact::StorageBudget) -> Result<Vec<sv::CompositeDeclaration>, EnvironmentError> {{\n    let mut declarations = Vec::new();\n{declarations}    Ok(declarations)\n}}\n"
             ),
             std::iter::once(subject).chain(composite_subjects.iter().map(String::as_str)),
         );
@@ -2359,7 +2478,7 @@ fn source_too_large(limit: usize) -> OracleGenerationError {
 fn render_composite_declaration(
     declaration: &CompositeDeclaration,
     enums: &[admitted::EnumBinding],
-    composites: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composites: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
 ) -> Result<String, RenderError> {
     let shape = match declaration.shape() {
         CompositeShape::Record(fields) => {
@@ -2413,7 +2532,7 @@ fn render_composite_declaration(
                 .join(", ");
             let node = render_checked_node_id(&binding.node)
                 .ok_or(OracleGenerationError::InvalidPlanState)?;
-            format!("rebuild_union(_context, {node}, &[{qualified}], vec![{payloads}])?")
+            format!("rebuild_union(_context, {node}, &[{qualified}], vec![{payloads}], bounds, storage)?")
         }
     };
     let key = render_composite_key(&declaration.key(), composites)?;
@@ -2438,7 +2557,7 @@ fn presence_path(presence: Presence) -> &'static str {
 fn render_value_type(
     value_type: &ValueType,
     enums: &[admitted::EnumBinding],
-    composites: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composites: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
 ) -> Result<String, RenderError> {
     enum Task<'a> {
         Value(&'a ValueType),
@@ -2459,7 +2578,7 @@ fn render_value_type(
                 let child = values
                     .pop()
                     .ok_or_else(|| OracleGenerationError::unknown_variant("ValueType"))?;
-                format!("exact::ValueType::option({child})")
+                format!("exact::ValueType::option({child}, bounds, storage)?")
             }
             Task::FinishCollection { kind, bound } => {
                 let child = values
@@ -2474,7 +2593,7 @@ fn render_value_type(
                     None => "None".to_owned(),
                 };
                 format!(
-                    "exact::ValueType::collection(exact::CollectionType::new({}, {child}, {bound}))",
+                    "exact::ValueType::collection(exact::CollectionType::new({}, {child}, {bound}), bounds, storage)?",
                     collection_kind_path(kind)?
                 )
             }
@@ -2485,7 +2604,7 @@ fn render_value_type(
                     format!("exact::ValueType::Int({})", render_interval(interval))
                 }
                 ValueType::Rational(domain) => format!(
-                    "exact::ValueType::Rational(rebuild_rational({}, {})?)",
+                    "exact::ValueType::Rational(rebuild_rational({}, {}, bounds, storage)?)",
                     render_interval(domain.numerator()),
                     render_interval(domain.denominator())
                 ),
@@ -2528,7 +2647,7 @@ fn render_value_type(
                     let node = render_checked_node_id(&binding.node)
                         .ok_or(OracleGenerationError::InvalidPlanState)?;
                     format!(
-                        "rebuild_enum(_context, _enum_members, {node}, &[{qualified}], {})?",
+                        "rebuild_enum(_context, _enum_members, {node}, &[{qualified}], {}, bounds, storage)?",
                         binding.ordered
                     )
                 }
@@ -2572,19 +2691,37 @@ fn render_value_type(
     Ok(rendered)
 }
 
+/// The parameter names of an emitted descriptor function's two request owners: an owner the
+/// rendered `body` never names takes the unused-binding prefix, so the generated crate compiles
+/// under `-D warnings`.
+fn owner_parameters(body: &str) -> (&'static str, &'static str) {
+    let names = |name: &str| {
+        body.split(|character: char| !character.is_alphanumeric() && character != '_')
+            .any(|token| token == name)
+    };
+    (
+        if names("bounds") { "bounds" } else { "_bounds" },
+        if names("storage") {
+            "storage"
+        } else {
+            "_storage"
+        },
+    )
+}
+
 fn render_interval(interval: &IntegerInterval) -> String {
     format!(
-        "rebuild_interval(\"{}\", \"{}\")?",
-        interval.lower(),
-        interval.upper()
+        "rebuild_interval(\"{}\", \"{}\", bounds, storage)?",
+        Spelled(interval.lower()),
+        Spelled(interval.upper())
     )
 }
 
 fn render_decimal_type(decimal: &DecimalType) -> Result<String, OracleGenerationError> {
     Ok(format!(
-        "rebuild_decimal(\"{}\", \"{}\", {}, {}, {})?",
-        decimal.lower(),
-        decimal.upper(),
+        "rebuild_decimal(\"{}\", \"{}\", {}, {}, {}, bounds, storage)?",
+        Spelled(decimal.lower()),
+        Spelled(decimal.upper()),
         decimal.min_scale(),
         decimal.max_scale(),
         rounding_path(decimal.rounding())?
@@ -2593,7 +2730,7 @@ fn render_decimal_type(decimal: &DecimalType) -> Result<String, OracleGeneration
 
 fn render_composite_key(
     key: &NodeKey,
-    composites: &BTreeMap<NodeKey, admitted::CompositeBinding>,
+    composites: &BTreeMap<NodeKey, admitted::CompositeBinding<'_>>,
 ) -> Result<String, RenderError> {
     let binding = composites
         .get(key)
@@ -2618,7 +2755,7 @@ fn render_composite_key(
     let node =
         render_checked_node_id(&binding.node).ok_or(OracleGenerationError::InvalidPlanState)?;
     Ok(format!(
-        "lookup_composite_key(_context, {node}, &[{qualified}], {form})?"
+        "lookup_composite_key(_context, {node}, &[{qualified}], {form}, bounds, storage)?"
     ))
 }
 
@@ -2667,11 +2804,30 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    fn compile_test(
+        request: fsl_replay_spine::spine::compile::CompileRequest<'_>,
+    ) -> Result<
+        filament_codegen_core::core::fsl_replay::EmittedUnit<
+            fsl_replay_spine::admitted::AdmittedContext,
+        >,
+        filament_codegen_core::core::fsl_replay::AdmittedRefusal,
+    > {
+        // The large fixtures' compile needs more live storage than the generation-time reader grants.
+        let (bounds, _) = reader_context();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.compile"),
+        );
+        filament_codegen_core::core::fsl_replay::compile_admitted(request, &exec)
+    }
+
     /// The owner context carries the package's `requirement_items`, so the re-encoding that the
     /// context comparison reads must carry them too (QSL-2938).
     #[test]
     fn original_package_encoding_equals_the_admitted_context_with_requirement_items() {
-        let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
+        let compiled = compile_test(
             fsl_replay_spine::spine::compile::CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "one-scalar.native"),
@@ -2865,7 +3021,7 @@ mod tests {
             include_str!("../../../../../tests/composite_equality_support/recursive.native"),
             "\nfunction integer_same using v(a: Integer,b: Integer): Boolean pure { a = b }\n"
         );
-        let compiled = compile_admitted(CompileRequest::new(
+        let compiled = compile_test(CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: SourceIdentity::new("a", "u"),
                 package_name: "recursive".to_owned(),
@@ -2941,20 +3097,18 @@ mod tests {
             "tuple Pair(Int[-100,100],Text[0,16;nfc],Decimal[-100,100;0,0;nearest-even],Rational[-10,10;1,1]);\n",
             "function f using v(a: Pair,b: Pair): Boolean pure { a = b }\n",
         );
-        let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(
-            fsl_replay_spine::spine::compile::CompileRequest::new(
-                fsl_replay_spine::spine::compile::CompileUnit {
-                    source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
-                    package_name: "numeric-member".to_owned(),
-                    path: "numeric-member.native",
-                    bytes: source.as_bytes(),
-                },
-                &fsl_model_intake::ModelPackageInput::new(),
-                &fsl_replay_spine::spine::DependencyInput::default(),
-                fsl_replay_base::limits::spine_limits::StageLimits::default(),
-                fsl_replay_base::bounds::ReplayLimits::default(),
-            ),
-        )
+        let compiled = compile_test(fsl_replay_spine::spine::compile::CompileRequest::new(
+            fsl_replay_spine::spine::compile::CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "numeric-member.native"),
+                package_name: "numeric-member".to_owned(),
+                path: "numeric-member.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &fsl_replay_spine::spine::DependencyInput::default(),
+            fsl_replay_base::limits::spine_limits::StageLimits::default(),
+            fsl_replay_base::bounds::ReplayLimits::default(),
+        ))
         .expect("the unchanged original numeric member source compiles");
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3110,9 +3264,9 @@ mod tests {
                 && through_scalars.contains("exact::ValueType::Rational(")
         );
         for reconstruction in [
-            "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)",
-            "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven)?)",
-            "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\")?, rebuild_interval(\"1\", \"1\")?)?)",
+            "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\", bounds, storage)?)",
+            "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven, bounds, storage)?)",
+            "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\", bounds, storage)?, rebuild_interval(\"1\", \"1\", bounds, storage)?, bounds, storage)?)",
         ] {
             assert!(
                 through_scalars.contains(reconstruction),
@@ -3227,6 +3381,7 @@ mod tests {
     #[test]
     fn tc_029_fsl_recursive_package_uses_the_reader_shapes() {
         let (package, context) = fsl_recursive_admission();
+        let (owner_bounds, owner_storage) = reader_context();
         let retained = fixture_nodes(&package);
         let nodes = &retained;
         let named = |name: &str| {
@@ -3242,12 +3397,35 @@ mod tests {
         };
         let list = named("List");
         let tree = named("Tree");
-        assert!(resolve_shape_with_context(Some(&context), nodes, &list.node_id).is_ok());
-        assert!(resolve_shape_with_context(Some(&context), nodes, &tree.node_id).is_ok());
-        let list_closure =
-            resolve_shape_with_context(Some(&context), nodes, &list.node_id).unwrap();
+        assert!(resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &list.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .is_ok());
+        assert!(resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &tree.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .is_ok());
+        let list_closure = resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &list.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .unwrap();
         let list_key = context
-            .composite_declaration(&fsl_package::wire_id::structural_key(&list.node_id).unwrap())
+            .composite_declaration(
+                &fsl_package::wire_id::structural_key(&list.node_id, &owner_bounds, &owner_storage)
+                    .unwrap(),
+            )
             .unwrap()
             .key()
             .clone();
@@ -3258,10 +3436,19 @@ mod tests {
         assert_eq!(fields[0].name(), "next");
         assert_eq!(fields[0].presence(), Presence::Optional);
         assert_eq!(fields[0].value_type(), &ValueType::Composite(list_key));
-        let tree_closure =
-            resolve_shape_with_context(Some(&context), nodes, &tree.node_id).unwrap();
+        let tree_closure = resolve_shape_with_context(
+            Some(&context),
+            nodes,
+            &tree.node_id,
+            &owner_bounds,
+            &owner_storage,
+        )
+        .unwrap();
         let tree_key = context
-            .composite_declaration(&fsl_package::wire_id::structural_key(&tree.node_id).unwrap())
+            .composite_declaration(
+                &fsl_package::wire_id::structural_key(&tree.node_id, &owner_bounds, &owner_storage)
+                    .unwrap(),
+            )
             .unwrap()
             .key()
             .clone();
@@ -3270,13 +3457,19 @@ mod tests {
         };
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].name(), "kids");
+        let (bounds, storage) = reader_context();
         assert_eq!(
             fields[0].value_type(),
-            &ValueType::collection(CollectionType::new(
-                CollectionKind::Sequence,
-                ValueType::Composite(tree_key),
-                Some(CardinalityBound::new(0, 3).unwrap()),
-            ))
+            &ValueType::collection(
+                CollectionType::new(
+                    CollectionKind::Sequence,
+                    ValueType::Composite(tree_key),
+                    Some(CardinalityBound::new(0, 3).unwrap()),
+                ),
+                &bounds,
+                &storage
+            )
+            .expect("owner-bounded tree collection")
         );
     }
 
@@ -3348,7 +3541,7 @@ mod tests {
         eprintln!(
             "genuine large fixture records={records}; optional={optional}; source_bytes={source_bytes}; token_bound={token_bound}; syntax_nodes={syntax_nodes}"
         );
-        let admitted = compile_admitted(CompileRequest::new(
+        let admitted = compile_test(CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: SourceIdentity::new("test", "deep.native"),
                 package_name: "deep".to_owned(),
@@ -3378,10 +3571,6 @@ mod tests {
                 .and_then(|value| value.checked_add(128))
                 .expect("finite occurrence bound"),
             diagnostics: count.checked_add(32).expect("finite diagnostic bound"),
-            work: count
-                .checked_mul(1024)
-                .and_then(|value| value.checked_add(1024))
-                .expect("finite read-work bound"),
         };
         let mut evidence = CheckedPackageEvidence::new();
         evidence.support_feature("filament.value.complete/v1");
@@ -3429,7 +3618,7 @@ mod tests {
     fn resolve_component(
         graph: &Graph<'_>,
         bounds: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>>,
-        closure: &mut TypeClosure,
+        closure: &mut TypeClosure<'static>,
         root: &CheckedNodeId,
     ) -> Result<ValueType, CompositeEqualityRefusal> {
         resolve_type(None, graph, bounds, closure, root).map_err(|error| match error {
@@ -3443,7 +3632,7 @@ mod tests {
     fn resolve_nominal_component(
         graph: &Graph<'_>,
         bounds: &BTreeMap<&CheckedNodeId, Vec<&CheckedSemanticNodeV2>>,
-        closure: &mut TypeClosure,
+        closure: &mut TypeClosure<'static>,
         root: &CheckedNodeId,
     ) -> Result<ValueType, CompositeEqualityRefusal> {
         resolve_type(Some(&recursive_fixture().1), graph, bounds, closure, root).map_err(|error| {
@@ -3459,34 +3648,50 @@ mod tests {
     fn resolve_shape(
         nodes: &[FixtureNode],
         type_id: &CheckedNodeId,
-    ) -> Result<TypeClosure, CompositeEqualityRefusal> {
-        resolve_shape_with_context(Some(&recursive_fixture().1), nodes, type_id)
+    ) -> Result<TypeClosure<'static>, CompositeEqualityRefusal> {
+        let (bounds, storage) = reader_context();
+        resolve_shape_with_context(
+            Some(&recursive_fixture().1),
+            nodes,
+            type_id,
+            &bounds,
+            &storage,
+        )
     }
 
-    fn resolve_shape_with_context(
-        context: Option<&fsl_replay_spine::admitted::AdmittedContext>,
+    fn resolve_shape_with_context<'ctx>(
+        context: Option<&'ctx fsl_replay_spine::admitted::AdmittedContext>,
         nodes: &[FixtureNode],
         type_id: &CheckedNodeId,
-    ) -> Result<TypeClosure, CompositeEqualityRefusal> {
+        owner_bounds: &filament_exact::Bounds,
+        owner_storage: &filament_exact::StorageBudget,
+    ) -> Result<TypeClosure<'ctx>, CompositeEqualityRefusal> {
         let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
-        let mut bounds = BTreeMap::new();
+        let mut bounds_by_type = BTreeMap::new();
         for node in nodes {
             if CheckedNodeTag::from_wire(&node.node_tag) == Some(CheckedNodeTag::BoundedDomain) {
-                bounds
+                bounds_by_type
                     .entry(&node.semantic_type)
                     .or_insert_with(Vec::new)
                     .push(&node.metadata);
             }
         }
         let mut closure = TypeClosure::default();
-        resolve_type(context, &graph, &bounds, &mut closure, type_id).map_err(
-            |error| match error {
-                ItemCheckError::Refusal(refusal) => refusal,
-                ItemCheckError::Generation(error) => {
-                    panic!("unexpected private shape generation error: {error:?}")
-                }
-            },
-        )?;
+        resolve_type_bounded(
+            context,
+            &graph,
+            &bounds_by_type,
+            &mut closure,
+            type_id,
+            owner_bounds,
+            owner_storage,
+        )
+        .map_err(|error| match error {
+            ItemCheckError::Refusal(refusal) => refusal,
+            ItemCheckError::Generation(error) => {
+                panic!("unexpected private shape generation error: {error:?}")
+            }
+        })?;
         Ok(closure)
     }
 
@@ -3595,6 +3800,7 @@ mod tests {
             Some(context) => context.package_name().as_str().into(),
             None => "test".into(),
         });
+        let (owner_bounds, storage) = reader_context();
         let outcomes = items
             .iter()
             .enumerate()
@@ -3605,7 +3811,9 @@ mod tests {
                     &bounds,
                     graph.node(&item.node_id).expect("synthetic node"),
                     item,
-                    limits.type_resolution_work_units,
+                    limits.max_type_nodes,
+                    &owner_bounds,
+                    &storage,
                 ) {
                     Ok(checked) => {
                         let rendered = render_item(&checked).expect("healthy item renders");
@@ -3701,18 +3909,18 @@ mod tests {
 
     #[trace("FR-018-AC-25", "TC-029")]
     #[test]
-    fn tc_029_type_resolution_charges_each_entry_and_the_first_over_limit_entry() {
-        const TEST_NAME: &str = "oracle::equality::tests::tc_029_type_resolution_charges_each_entry_and_the_first_over_limit_entry";
-        if std::env::var_os("FILAMENT_CG_TC029_WORK_CHILD").is_none() {
+    fn tc_029_type_resolution_observes_the_search_bound_at_first_over_limit_entry() {
+        const TEST_NAME: &str = "oracle::equality::tests::tc_029_type_resolution_observes_the_search_bound_at_first_over_limit_entry";
+        if std::env::var_os("FILAMENT_CG_TC029_SEARCH_CHILD").is_none() {
             let outcome = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--exact")
                 .arg(TEST_NAME)
-                .env("FILAMENT_CG_TC029_WORK_CHILD", "1")
+                .env("FILAMENT_CG_TC029_SEARCH_CHILD", "1")
                 .output()
-                .expect("work-bound subprocess starts");
+                .expect("search-bound subprocess starts");
             assert!(
                 outcome.status.success(),
-                "work-bound subprocess failed or aborted: {} {}",
+                "search-bound subprocess failed or aborted: {} {}",
                 String::from_utf8_lossy(&outcome.stdout),
                 String::from_utf8_lossy(&outcome.stderr)
             );
@@ -3724,15 +3932,15 @@ mod tests {
         let mut closure = TypeClosure::default();
         resolve_nominal_component(&graph, &bounds, &mut closure, &recursive_node_id('a'))
             .expect("List closes");
-        assert_eq!(closure.work_consumed, 3); // record, option, repeated record
+        assert_eq!(closure.searched_type_nodes, 3); // record, option, repeated record
         resolve_nominal_component(&graph, &bounds, &mut closure, &recursive_node_id('c'))
             .expect("Tree closes");
-        assert_eq!(closure.work_consumed, 7); // record, bound, sequence, repeated record
+        assert_eq!(closure.searched_type_nodes, 7); // record, bound, sequence, repeated record
         resolve_nominal_component(&graph, &bounds, &mut closure, &recursive_node_id('a'))
             .expect("cached List");
-        assert_eq!(closure.work_consumed, 8); // the cached root still charges
+        assert_eq!(closure.searched_type_nodes, 8); // cached roots remain in the search bound
 
-        let count = usize::try_from(COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT).unwrap();
+        let count = usize::try_from(COMPOSITE_EQUALITY_MAX_TYPE_NODES).unwrap();
         let (_, original, context, mut ids, leaf) = admitted_record_chain(count, false);
         ids.push(leaf);
         let chain = fixture_nodes(&original);
@@ -3746,21 +3954,21 @@ mod tests {
                     ItemCheckError::Generation(error) => panic!("{error:?}"),
                 })
                 .err(),
-            Some(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+            Some(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
             })
         );
         let mut at_limit = TypeClosure::default();
         assert!(resolve_type(Some(&context), &graph, &empty, &mut at_limit, &ids[2]).is_ok());
         assert_eq!(
-            at_limit.work_consumed,
-            COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT - 1
+            at_limit.searched_type_nodes,
+            COMPOSITE_EQUALITY_MAX_TYPE_NODES - 1
         );
         assert!(resolve_type(Some(&context), &graph, &empty, &mut at_limit, &ids[2]).is_ok());
         assert_eq!(
-            at_limit.work_consumed,
-            COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT
+            at_limit.searched_type_nodes,
+            COMPOSITE_EQUALITY_MAX_TYPE_NODES
         );
         let mut sibling = TypeClosure::default();
         assert_eq!(
@@ -3769,8 +3977,7 @@ mod tests {
         );
 
         // Four roots in one item (left source/target, then right source/target)
-        // consume exactly the limit: the first 65,533-node walk plus three
-        // cached-root entries. The item must still be generated.
+        // fit the retained type-search bound. The item must still be generated.
         let at_limit_operand = EqualityOperandDescriptor::converted(ids[4].clone(), ids[4].clone());
         let (at_limit_outcomes, at_limit_source) = check_component_items_with_context(
             Some(&context),
@@ -3781,11 +3988,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        // This work-accounting fixture already selected an unlimited source
-        // allowance above; do not reapply the unrelated default while inspecting it.
+        // This fixture selected an unlimited source allowance above; do not
+        // reapply the unrelated default while inspecting it.
         let at_limit_source = at_limit_source
             .finish(usize::MAX)
-            .expect("the selected work fixture source allowance admits its output")
+            .expect("the selected source allowance admits its output")
             .into_iter()
             .find(|artifact| artifact.path == "src/lib.rs")
             .expect("the at-limit item emits a library")
@@ -3808,9 +4015,9 @@ mod tests {
         let emitted = test_source(emitted);
         assert_eq!(
             outcomes[0],
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
             })
         );
         assert!(outcomes[1].is_ok());
@@ -3879,17 +4086,14 @@ mod tests {
                 let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
                 let mut closure = TypeClosure::default();
                 let value_type = resolve_component(&graph, &BTreeMap::new(), &mut closure, &ids[0])
-                    .expect("deep Option resolves within the work budget");
-                assert_eq!(closure.work_consumed, DEPTH as u64 + 1);
+                    .expect("deep Option resolves within the type-node search bound");
+                assert_eq!(closure.searched_type_nodes, DEPTH as u64 + 1);
                 assert!(matches!(value_type, ValueType::Option(_)));
-                let copy = value_type.clone();
-                assert_eq!(copy, value_type);
                 let rendered = render_value_type(&value_type, &[], &BTreeMap::new())
                     .expect("deep Option renders");
                 assert_eq!(rendered.matches("exact::ValueType::option(").count(), DEPTH);
                 assert!(rendered.contains("exact::ValueType::Boolean"));
                 assert!(rendered.len() < MAX_GENERATED_SOURCE_BYTES);
-                drop(copy);
                 drop(value_type);
             })
             .expect("small-stack worker starts")
@@ -3899,12 +4103,12 @@ mod tests {
 
     #[trace("FR-018-AC-29", "TC-029")]
     #[test]
-    fn cycle_refusal_follows_its_charged_entry_and_work_refusal_wins_at_the_boundary() {
+    fn cycle_refusal_follows_type_node_visits_and_search_bound_refuses_at_the_boundary() {
         let mut nodes = recursive_shape_nodes();
         *fixture_reference_mut(&mut fixture_members_mut(&mut nodes[1])[0]) = recursive_node_id('b');
         let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
         let mut cycle = TypeClosure {
-            work_limit: 3,
+            max_type_nodes: 3,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -3918,9 +4122,9 @@ mod tests {
                 repeated_type_node_id: recursive_node_id('b')
             })
         );
-        assert_eq!(cycle.work_consumed, 2);
+        assert_eq!(cycle.searched_type_nodes, 2);
         let mut denied = TypeClosure {
-            work_limit: 1,
+            max_type_nodes: 1,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -3930,7 +4134,7 @@ mod tests {
                 &mut denied,
                 &recursive_node_id('b')
             ),
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                 limit: 1,
                 consumed: 2
             })
@@ -3953,7 +4157,7 @@ mod tests {
             nodes.clone(),
             &requests,
             CompositeEqualityLimits {
-                type_resolution_work_units: 3,
+                max_type_nodes: 3,
                 ..CompositeEqualityLimits::default()
             },
         );
@@ -3982,14 +4186,14 @@ mod tests {
             denied_nodes,
             &requests,
             CompositeEqualityLimits {
-                type_resolution_work_units: 2,
+                max_type_nodes: 2,
                 ..CompositeEqualityLimits::default()
             },
         );
         assert_eq!(
             denied_items,
             vec![
-                Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+                Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                     limit: 2,
                     consumed: 3,
                 }),
@@ -4003,10 +4207,10 @@ mod tests {
 
     #[trace("FR-018-AC-31", "TC-029")]
     #[test]
-    fn maximum_work_setting_refuses_and_last_denied_count_is_representable() {
+    fn maximum_type_node_search_setting_refuses_at_its_boundary() {
         let mut closure = TypeClosure {
-            work_limit: u64::MAX - 1,
-            work_consumed: u64::MAX - 1,
+            max_type_nodes: u64::MAX - 1,
+            searched_type_nodes: u64::MAX - 1,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -4016,7 +4220,7 @@ mod tests {
                 &mut closure,
                 &node_id('a')
             ),
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                 limit: u64::MAX - 1,
                 consumed: u64::MAX,
             })
@@ -4110,14 +4314,14 @@ mod tests {
                         ItemCheckError::Refusal(cause) => cause,
                         ItemCheckError::Generation(error) => panic!("{error:?}"),
                     }),
-                    Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                        limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                        consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+                    Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                        limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                        consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
                     })
                 );
                 let entry_count = 2 * RECORDS as u64 + 1;
                 let mut one_below = TypeClosure {
-                    work_limit: entry_count - 1,
+                    max_type_nodes: entry_count - 1,
                     ..TypeClosure::default()
                 };
                 assert_eq!(
@@ -4132,7 +4336,7 @@ mod tests {
                         ItemCheckError::Refusal(cause) => cause,
                         ItemCheckError::Generation(error) => panic!("{error:?}"),
                     }),
-                    Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+                    Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                         limit: entry_count - 1,
                         consumed: entry_count,
                     })
@@ -4141,7 +4345,7 @@ mod tests {
                 let healthy = EqualityOperandDescriptor::typed(leaf.clone());
                 let requests = [(deep.clone(), deep), (healthy.clone(), healthy)];
                 for limit in [
-                    COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
+                    COMPOSITE_EQUALITY_MAX_TYPE_NODES,
                     entry_count - 1,
                 ] {
                     let (outcomes, source) = check_component_items_with_context(
@@ -4149,14 +4353,14 @@ mod tests {
                         nodes.clone(),
                         &requests,
                         CompositeEqualityLimits {
-                            type_resolution_work_units: limit,
+                            max_type_nodes: limit,
                             source_bytes: usize::MAX,
                         },
                     );
                     assert_eq!(
                         outcomes,
                         vec![
-                            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
+                            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
                                 limit,
                                 consumed: limit + 1,
                             }),
@@ -4177,7 +4381,7 @@ mod tests {
                     nodes,
                     &[(operand.clone(), operand)],
                     CompositeEqualityLimits {
-                        type_resolution_work_units: entry_count + 1,
+                        max_type_nodes: entry_count + 1,
                         source_bytes: usize::MAX,
                     },
                 );
@@ -4230,7 +4434,7 @@ mod tests {
                 // that actually reconstructs Chain0, rather than assuming its key sorts first.
                 let root_expr = render_checked_node_id(&root).expect("rendered structural identity");
                 let root_lookup = format!(
-                    "sv::CompositeDeclaration::new(lookup_composite_key(_context, {root_expr}, &[\"Chain0\"], {}AdmittedCompositeForm::Record)?",
+                    "sv::CompositeDeclaration::new(lookup_composite_key(_context, {root_expr}, &[\"Chain0\"], {}AdmittedCompositeForm::Record, bounds, storage)?",
                     ["fsl_replay", "::"].concat()
                 );
                 let root_module = exact
@@ -4259,9 +4463,14 @@ mod tests {
         let scratch = crate::core::test_support::discover_scratch("oracle-equality-deep");
         std::fs::create_dir_all(scratch.join("src")).expect("scratch source directory");
         std::fs::create_dir_all(scratch.join("tests")).expect("scratch test directory");
+        // The recompiling test drives the compiler, so it needs the execution owner.
         std::fs::write(
             scratch.join("Cargo.toml"),
-            equality_oracle_crate_manifest(COMPOSITE_EQUALITY_CRATE_NAME),
+            format!(
+                "{}\n[dev-dependencies]\nfsl-foundation = {{ {} }}\n",
+                equality_oracle_crate_manifest(COMPOSITE_EQUALITY_CRATE_NAME),
+                crate::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE
+            ),
         )
         .expect("scratch manifest");
         std::fs::write(scratch.join("deep.native"), &original_source)
@@ -4281,27 +4490,41 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
 #[test]
 fn deep_matches_shallow() {
     let source = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/deep.native"));
-    let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
-        fsl_replay_spine::spine::compile::CompileUnit {
-            source: fsl_foundation::SourceIdentity::new("test", "deep.native"),
-            package_name: "deep".to_owned(),
-            path: "deep.native",
-            bytes: source,
-        },
-        [], &fsl_replay_spine::spine::DependencyInput::default(),
-        {
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    // Live compile storage, which exceeds the emitted-output allowance for this fixture.
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.deep_compile"),
+    );
+    let admitted = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "deep.native"),
+                package_name: "deep".to_owned(),
+                path: "deep.native",
+                bytes: source,
+            },
+            &fsl_replay::ModelPackageInput::new(),
+            &fsl_replay::DependencyInput::default(),
+            {
             let bytes = u64::try_from(source.len()).expect("finite retained source bytes");
             let tokens = bytes.checked_add(1).expect("finite byte-derived token allowance plus EOF");
             let nodes = (__RECORDS___u64).checked_mul(8).and_then(|n| n.checked_add(32))
                 .expect("finite fixed-record grammar node allowance");
-            fsl_replay_base::limits::spine_limits::StageLimits::default()
+            fsl_replay::StageLimits::default()
                 .with_named("emit.output_bytes", __OUTPUT_BYTES___u64)
                 .and_then(|limits| limits.with_named("s1.input_bytes", bytes))
                 .and_then(|limits| limits.with_named("s1.tokens", tokens))
                 .and_then(|limits| limits.with_named("s1.nodes", nodes))
                 .expect("public fixed-fixture intake settings")
-        },
-        fsl_replay_base::bounds::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
+            },
+            fsl_replay::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
+        ),
+        &exec,
     ).expect("same retained source must admit independently");
     assert_eq!(
         EXPECTED_PACKAGE_BYTES,
@@ -4313,29 +4536,31 @@ fn deep_matches_shallow() {
         let key = |name: &str| context.composites().find(|declaration|
             declaration.qualified_name().iter().map(|part| part.as_str()).eq([name])
         ).expect("original source declaration").key().clone();
-        let deep = environment_test0(Some(context)).expect("deep genuine prepared environment");
-        let deep_value = deep.environment.record(key("Chain0"), vec![]).expect("absent optional field");
-        let shallow_key = key("Shallow");
-        let shallow = sv::TypeEnvironment::new(vec![sv::CompositeDeclaration::new(
-            shallow_key.clone(), "Shallow", sv::CompositeShape::Record(vec![sv::FieldDeclaration::new(
-                "next", exact::ValueType::Boolean, exact::Presence::Optional,
-            )]),
-        )], core::iter::empty::<sv::ObjectTypeDeclaration>()).expect("shallow environment");
-        let shallow_value = shallow.record(shallow_key.clone(), vec![]).expect("absent optional field");
-        let limits = exact::ScalarLimits {
+        let bounds = exact::Bounds::new(exact::ValueLimits {
             integer_bits: u64::MAX, decimal_digits: u64::MAX,
             scale_expansion: u64::MAX, text_input_bytes: u64::MAX,
             text_scalars: u64::MAX, normalized_scalars: u64::MAX,
             unit_edges: u64::MAX, value_occurrences: u64::MAX,
-            work_units: u64::MAX, result_units: u64::MAX, projection_bytes: u64::MAX,
-        };
-        let actual = oracle_test0(&deep, &deep_value, &deep_value, &mut exact::Meter::new(limits));
+        }, exact::Cancel::new());
+        let storage = exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX);
+        let deep = environment_test0(Some(context), &bounds, &storage).expect("deep genuine prepared environment");
+        let deep_value = deep.environment.record(key("Chain0"), vec![], &bounds, &storage).expect("absent optional field");
+        let shallow_key = key("Shallow");
+        let shallow = sv::TypeEnvironment::bounded(vec![sv::CompositeDeclaration::new(
+            shallow_key.clone(), "Shallow", sv::CompositeShape::Record(vec![sv::FieldDeclaration::new(
+                "next", exact::ValueType::Boolean, exact::Presence::Optional,
+            )]),
+        )], core::iter::empty::<sv::ObjectTypeDeclaration>(), sv::TypeEnvironmentLimits::default(), &bounds, &storage).expect("shallow environment");
+        let shallow_value = shallow.record(shallow_key.clone(), vec![], &bounds, &storage).expect("absent optional field");
+        let actual = oracle_test0(&deep, &deep_value, &deep_value, &bounds, &storage);
         let expected = shallow.check_equality(
             sv::EqualityOperator::Equal,
             sv::EqualityOperand::typed(exact::ValueType::Composite(shallow_key.clone())),
             sv::EqualityOperand::typed(exact::ValueType::Composite(shallow_key)),
             &filament_semantic_value::enumeration::EnumMemberIndex::default(),
-        ).expect("shallow equality").evaluate(&shallow, &shallow_value, &shallow_value, &mut exact::Meter::new(limits));
+            &bounds,
+            &storage,
+        ).expect("shallow equality").evaluate(&shallow, &shallow_value, &shallow_value, &bounds, &storage);
         assert_eq!(actual, expected);
         assert_eq!(actual, exact::Outcome::Completed(true));
     }).expect("runtime worker starts").join().expect("runtime fits 512 KiB");
@@ -4350,7 +4575,7 @@ fn deep_matches_shallow() {
         // Recompilation must use the same public owner cohort as generation. Cargo
         // adapts the scratch package entry while retaining those resolved dependencies.
         std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
             scratch.join("Cargo.lock"),
         )
         .expect("seed the generated fixture with the executing owner's cohort");
@@ -4382,7 +4607,7 @@ fn deep_matches_shallow() {
 
     #[trace("FR-018-AC-25", "TC-029")]
     #[test]
-    fn tc_029_inline_collection_bound_is_charged_before_lookup() {
+    fn tc_029_inline_collection_bound_is_searched_before_lookup() {
         let mut nodes = recursive_shape_nodes();
         // Inline bounds remain meaningful for set/bag forms. A sequence's bound is a separate
         // typed node, so giving it a second body reference would now be malformed first.
@@ -4400,7 +4625,7 @@ fn deep_matches_shallow() {
         });
         let graph: Graph<'_> = nodes.iter().map(|node| (&node.node_id, node)).collect();
         let mut at_limit = TypeClosure {
-            work_consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT - 2,
+            searched_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES - 2,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -4415,11 +4640,11 @@ fn deep_matches_shallow() {
             })
         );
         assert_eq!(
-            at_limit.work_consumed,
-            COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT
+            at_limit.searched_type_nodes,
+            COMPOSITE_EQUALITY_MAX_TYPE_NODES
         );
         let mut over_limit = TypeClosure {
-            work_consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT - 1,
+            searched_type_nodes: COMPOSITE_EQUALITY_MAX_TYPE_NODES - 1,
             ..TypeClosure::default()
         };
         assert_eq!(
@@ -4429,9 +4654,9 @@ fn deep_matches_shallow() {
                 &mut over_limit,
                 &recursive_node_id('d')
             ),
-            Err(CompositeEqualityRefusal::TypeResolutionWorkExhausted {
-                limit: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT,
-                consumed: COMPOSITE_EQUALITY_TYPE_RESOLUTION_WORK_LIMIT + 1,
+            Err(CompositeEqualityRefusal::TypeSearchLimitExceeded {
+                limit: COMPOSITE_EQUALITY_MAX_TYPE_NODES,
+                consumed: COMPOSITE_EQUALITY_MAX_TYPE_NODES + 1,
             })
         );
     }
@@ -4458,13 +4683,19 @@ fn deep_matches_shallow() {
         assert_eq!(tree_fields.len(), 1);
         assert_eq!(tree_fields[0].name(), "kids");
         assert_eq!(tree_fields[0].presence(), Presence::Required);
+        let (bounds, storage) = reader_context();
         assert_eq!(
             tree_fields[0].value_type(),
-            &ValueType::collection(CollectionType::new(
-                CollectionKind::Sequence,
-                ValueType::Composite(tree_key),
-                Some(CardinalityBound::new(0, 3).unwrap()),
-            ))
+            &ValueType::collection(
+                CollectionType::new(
+                    CollectionKind::Sequence,
+                    ValueType::Composite(tree_key),
+                    Some(CardinalityBound::new(0, 3).unwrap()),
+                ),
+                &bounds,
+                &storage
+            )
+            .expect("owner-bounded tree collection")
         );
     }
 
@@ -4522,9 +4753,11 @@ fn deep_matches_shallow() {
             panic!("List is a record")
         };
         assert_eq!(fields[0].presence(), Presence::Required);
+        let (bounds, storage) = reader_context();
         assert_eq!(
             fields[0].value_type(),
-            &ValueType::option(ValueType::Composite(key))
+            &ValueType::option(ValueType::Composite(key), &bounds, &storage)
+                .expect("owner-bounded option")
         );
     }
 
@@ -4581,11 +4814,8 @@ fn deep_matches_shallow() {
     }
 
     fn interval_of(lower: &str, upper: &str) -> IntegerInterval {
-        IntegerInterval::new(
-            lower.parse().expect("integer"),
-            upper.parse().expect("integer"),
-        )
-        .expect("interval")
+        read_integer_range(&[member("min", lower), member("max", upper)])
+            .expect("checked integer interval")
     }
 
     fn member(name: &str, value: &str) -> CheckedTerm {
@@ -4718,20 +4948,32 @@ fn deep_matches_shallow() {
     }
 
     fn quantity() -> ValueType {
+        let (bounds, storage) = reader_context();
         ValueType::Quantity(
             filament_semantic_value::unit::compound_unit_id(
                 core::iter::empty::<(&exact::NodeKey, &exact::Integer)>(),
                 filament_semantic_value::semantic_node::IDENTITY_LIMITS,
+                &bounds,
+                &storage,
             )
+            .expect("bounded compound unit")
             .expect("the actual owner's empty compound unit is dimensionless"),
         )
     }
 
     fn reference() -> ValueType {
-        ValueType::Reference(exact::EffectiveId::new(
-            None,
-            exact::OriginalDeclarationKey::new("test", "reference"),
-        ))
+        let (bounds, storage) = reader_context();
+        let original = exact::OriginalDeclarationKey::construct(
+            "test".to_owned(),
+            "reference".to_owned(),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded original declaration");
+        ValueType::Reference(
+            exact::EffectiveId::construct(None, original, &bounds, &storage)
+                .expect("bounded effective identity"),
+        )
     }
 
     fn node_id(digit: char) -> CheckedNodeId {
@@ -4832,12 +5074,17 @@ fn deep_matches_shallow() {
                 render_value_type(&value_type, &[], &BTreeMap::new()),
                 expected
             );
+            let (bounds, storage) = reader_context();
+            let nested = ValueType::option(
+                value_type
+                    .checked_copy(&bounds, &storage)
+                    .expect("owner-bounded descriptor copy"),
+                &bounds,
+                &storage,
+            )
+            .expect("owner-bounded option descriptor");
             assert_eq!(
-                render_value_type(
-                    &ValueType::option(value_type.clone()),
-                    &[],
-                    &BTreeMap::new()
-                ),
+                render_value_type(&nested, &[], &BTreeMap::new()),
                 expected,
                 "{family} nested in an option"
             );
@@ -4927,7 +5174,7 @@ fn deep_matches_shallow() {
     ) {
         let requests = [request('1'), request('2')];
         let mut claims = vec![generated_claim('1'), generated_claim('2')];
-        let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
+        let admitted = compile_test(
             fsl_replay_spine::spine::compile::CompileRequest::new(
             fsl_replay_spine::spine::compile::CompileUnit {
                 source: fsl_foundation::SourceIdentity::new("test", "render-boundary.native"),
@@ -4951,9 +5198,22 @@ fn deep_matches_shallow() {
             .next()
             .expect("original metre unit")
             .id();
-        let environment = TypeEnvironment::new([], [])
-            .expect("scalar environment")
-            .with_units(admitted.context().unit_table().clone());
+        let (bounds, storage) = reader_context();
+        let environment = TypeEnvironment::bounded(
+            Vec::new(),
+            Vec::new(),
+            sv::TypeEnvironmentLimits::default(),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded scalar environment")
+        .with_units(
+            admitted
+                .context()
+                .unit_table()
+                .checked_copy(&bounds, &storage)
+                .expect("bounded unit table copy"),
+        );
         let pending = requests
             .iter()
             .zip(fails)
@@ -4969,17 +5229,27 @@ fn deep_matches_shallow() {
                 } else {
                     ValueType::Integer
                 };
+                let left_type = value_type
+                    .checked_copy(&bounds, &storage)
+                    .expect("left bounded type copy");
+                let right_type = value_type
+                    .checked_copy(&bounds, &storage)
+                    .expect("right bounded type copy");
                 let checked = environment
                     .check_equality(
                         item.operator.to_runtime(),
-                        EqualityOperand::typed(value_type.clone()),
-                        EqualityOperand::typed(value_type.clone()),
+                        EqualityOperand::typed(left_type),
+                        EqualityOperand::typed(right_type),
                         &filament_semantic_value::enumeration::EnumMemberIndex::default(),
+                        &bounds,
+                        &storage,
                     )
                     .expect("the owner admits this equality plan before rendering");
                 let prepared = CheckedItem {
                     checked,
-                    left_source: value_type.clone(),
+                    left_source: value_type
+                        .checked_copy(&bounds, &storage)
+                        .expect("bounded retained type copy"),
                     right_source: value_type,
                     left_target: None,
                     right_target: None,

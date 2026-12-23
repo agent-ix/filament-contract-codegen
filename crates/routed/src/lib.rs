@@ -50,7 +50,7 @@ pub use crate::core::contract_package::{
 #[cfg(test)]
 pub use filament_codegen_kani_run::kani::output::playback::WitnessDecodeLimits;
 #[cfg(test)]
-pub use filament_codegen_kani_run::kani::terminal::{scalar_run_terminal_value, ScalarSettlement};
+pub use filament_codegen_kani_run::kani::terminal::scalar_run_terminal_value;
 #[cfg(test)]
 pub use filament_codegen_replay::replay::{
     function::{LockedSource, ReplayInputs},

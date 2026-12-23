@@ -3,9 +3,9 @@
 
 use super::scalar_playback::{replay_fixture, transcript};
 use super::scalar_replay_binding::{context, observe, plan};
-use filament_contract_codegen::{ScalarBuildError, ScalarSentRequest};
+use filament_contract_codegen::ScalarBuildError;
 use filament_contract_model::{CheckedOccurrenceRole, CheckedScalarOperandChild};
-use filament_exact::Integer;
+use filament_exact::{Cancel, Integer};
 use fsl_replay::{NativeOutcome, OperatorParityResult};
 use ix_trace_rs::trace;
 
@@ -92,18 +92,13 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             "independent arithmetic oracle: {expression}"
         );
         let completed = original.complete(observation).unwrap();
-        let (wire, claim, limits) = completed.request();
-        let sent = ScalarSentRequest {
-            wire: wire.clone(),
-            claim: claim.clone(),
-            replay_limits: limits,
-        };
+        let (wire, claim, limits, verified) = completed.request();
         let report = fsl_replay::replay_operator_parity(
             wire,
             &crate::empty_model_packages(),
             claim,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         assert!(
             matches!(report.result(), OperatorParityResult::Agrees { .. }),
@@ -111,10 +106,8 @@ fn each_integer_operator_and_literal_keep_the_public_reader_body_and_real_route(
             report.result()
         );
         assert!(matches!(
-            completed
-                .settlement(&sent, Some(&report), &mut crate::test_output_owner())
-                .unwrap(),
-            filament_contract_codegen::ScalarSettlement::Parity(result) if std::ptr::eq(result, report.result())
+            filament_contract_codegen::CompletedScalarReplay::settlement(verified, Some(report)),
+            Ok(fsl_replay::TerminalValue::Inconclusive(_))
         ));
     }
 }
@@ -174,8 +167,8 @@ fn source_span_changes_preserve_identity_but_native_results_remain_independently
         second_observation.outcome,
         NativeOutcome::Completed(Integer::from(4_i64))
     );
-    let (_, first_claim, _) = original.complete(first_observation).unwrap().request();
-    let (_, second_claim, _) = changed_values
+    let (_, first_claim, _, _) = original.complete(first_observation).unwrap().request();
+    let (_, second_claim, _, _) = changed_values
         .complete(second_observation)
         .unwrap()
         .request();

@@ -16,26 +16,28 @@ use filament_contract_codegen::{
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
 
-use crate::common::panic_scan::{non_test_code_outside_literals, panic_tokens_in};
+use crate::common::panic_scan::{
+    non_test_code_outside_literals, panic_tokens_in, TEST_SUPPORT_ATTRIBUTES,
+};
 use crate::kani_obligations::{admitted_scalar_claims, scalar_package};
 
 /// The corpus file formerly holding the dated exception (NFR-005 Scope, IR-746).
-const CORPUS: &str = "src/kani/generate/corpus/bounded_kani_corpus.rs";
+const CORPUS: &str = "crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs";
 
 /// Files holding measured sites and source locations named by the applicable criteria.
 const MUST_SCAN: [&str; 12] = [
-    "src/oracle/function/mod.rs",
-    "src/kani/generate/scalar.rs",
+    "crates/oracle/src/oracle/function/mod.rs",
+    "crates/kani-gen/src/kani/generate/scalar.rs",
     CORPUS,
-    "src/routed/capability.rs",
-    "src/routed/generate.rs",
-    "src/evidence/v2_llvm.rs",
-    "src/evidence/live_coverage.rs",
-    "src/oracle/scalar/mod.rs",
-    "src/oracle/scalar/derive.rs",
-    "src/oracle/scalar/lower.rs",
-    "src/oracle/scalar/render.rs",
-    "src/oracle/equality/mod.rs",
+    "crates/routed/src/routed/capability.rs",
+    "crates/routed/src/routed/generate.rs",
+    "crates/oracle/src/evidence/llvm.rs",
+    "crates/routed/src/routed/live_coverage.rs",
+    "crates/oracle/src/oracle/scalar/mod.rs",
+    "crates/oracle/src/oracle/scalar/derive.rs",
+    "crates/oracle/src/oracle/scalar/lower.rs",
+    "crates/oracle/src/oracle/scalar/render.rs",
+    "crates/oracle/src/oracle/equality/mod.rs",
 ];
 
 /// The fewest files the walk must read.
@@ -56,9 +58,36 @@ fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// True when the module file `file` is declared by its parent under `#[cfg(test)]`: a line
-/// `mod <name>;` (with any visibility) whose attribute lines include `#[cfg(test)]`.
-fn declared_under_cfg_test(file: &Path) -> bool {
+/// Every Rust file of the root facade, the process runner and each workspace crate.
+fn implementation_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("process-runner/src"), &mut files);
+    let mut crates: Vec<PathBuf> = fs::read_dir(root.join("crates"))
+        .expect("read the crates directory")
+        .map(|entry| entry.expect("read a crate entry").path())
+        .collect();
+    crates.sort();
+    for directory in crates {
+        rust_files(&directory.join("src"), &mut files);
+    }
+    files
+}
+
+/// Whether the predicate of a `cfg` attribute, as tokens, makes what it gates test code: `test`,
+/// or the `test-support` feature with or without `any(test, ..)` around it, and nothing wider.
+fn is_test_predicate(predicate: &str) -> bool {
+    let spelled: String = predicate.split_whitespace().collect();
+    matches!(
+        spelled.as_str(),
+        "test" | "feature=\"test-support\"" | "any(test,feature=\"test-support\")"
+    )
+}
+
+/// True when the module file `file` is declared by its parent as test code: a `mod <name>;` (with
+/// any visibility), or a `#[path]` module naming it, under `#[cfg(test)]` or a `test-support`
+/// gate.
+pub(crate) fn declared_under_cfg_test(file: &Path) -> bool {
     // A path attribute may name a test module differently from its file stem.
     // Resolve that actual declaration rather than exempting files by naming convention.
     fn path_module_is_test(
@@ -75,7 +104,7 @@ fn declared_under_cfg_test(file: &Path) -> bool {
                 || module.attrs.iter().any(|attribute| {
                     attribute.path().is_ident("cfg")
                         && matches!(&attribute.meta,
-                    syn::Meta::List(list) if list.tokens.to_string() == "test")
+                    syn::Meta::List(list) if is_test_predicate(&list.tokens.to_string()))
                 });
             let path = module.attrs.iter().find_map(|attribute| {
                 if !attribute.path().is_ident("path") {
@@ -151,12 +180,15 @@ fn declared_under_cfg_test(file: &Path) -> bool {
     parents
         .iter()
         .filter(|parent| parent.as_path() != file)
-        .filter_map(|parent| fs::read_to_string(parent).ok())
-        .any(|parent_source| {
+        .filter_map(|parent| Some((parent, fs::read_to_string(parent).ok()?)))
+        .any(|(parent, parent_source)| {
             let mut gated = false;
             for line in parent_source.lines().map(str::trim) {
                 if line.starts_with("#[") {
-                    gated |= line.starts_with("#[cfg(test)]");
+                    gated |= line.starts_with("#[cfg(test)]")
+                        || TEST_SUPPORT_ATTRIBUTES
+                            .iter()
+                            .any(|gate| line.starts_with(gate));
                     continue;
                 }
                 let declares = line
@@ -165,7 +197,8 @@ fn declared_under_cfg_test(file: &Path) -> bool {
                     .is_some_and(|(prefix, declared)| {
                         declared.trim() == name && (prefix.is_empty() || prefix.starts_with("pub"))
                     });
-                if declares && gated {
+                // A module declared inside a test-only module is test code too.
+                if declares && (gated || declared_under_cfg_test(parent)) {
                     return true;
                 }
                 gated = false;
@@ -223,20 +256,28 @@ fn function_body(code: &str, name: &str) -> Option<std::ops::Range<usize>> {
 /// that only that function's own body holds, so a locator that returned an empty or wrong range
 /// would fail the scan instead of passing it vacuously.
 const INDEX_FREE_BODIES: [(&str, &str, &str); 5] = [
-    ("src/routed/generate.rs", "generate_kani", "route_records("),
-    ("src/routed/generate.rs", "route_records", "pair_records("),
     (
-        "src/routed/generate.rs",
+        "crates/routed/src/routed/generate.rs",
+        "generate_kani",
+        "route_records(",
+    ),
+    (
+        "crates/routed/src/routed/generate.rs",
+        "route_records",
+        "pair_records(",
+    ),
+    (
+        "crates/routed/src/routed/generate.rs",
         "rewrite_duplicate_position",
         "KaniDuplicatePositionOutOfRange",
     ),
     (
-        "src/evidence/v2_llvm.rs",
+        "crates/oracle/src/evidence/llvm.rs",
         "analyze_v2_llvm_coverage",
         "check_output_size(",
     ),
     (
-        "src/evidence/live_coverage.rs",
+        "crates/routed/src/routed/live_coverage.rs",
         "run_live_v2_numeric_coverage",
         "validate_v2_run_identity(",
     ),
@@ -322,14 +363,54 @@ fn bare() { abort() }
     }
 }
 
+/// What a `test-support` gate governs is removed, and so is the `expect` of a lint attribute; a
+/// panic token at a site production builds too is still found, whether it follows a gated
+/// variant, field, arm or function, or sits under a gate that also admits another predicate.
+#[trace("NFR-005-AC-1", "TC-042")]
+#[test]
+fn tc_042_ac1_the_scan_exempts_test_support_gates_and_still_catches_production_sites() {
+    let exempt = "\
+#[cfg(feature = \"test-support\")]
+#[doc(hidden)]
+pub fn a<T>(t: T) -> Result<T, E> { t.unwrap() }
+#[cfg(any(test, feature = \"test-support\"))]
+mod support { fn s() { panic!() } }
+struct S {
+    #[cfg(feature = \"test-support\")]
+    seen: Map<u8, u8>,
+}
+#[expect(clippy::result_large_err, reason = \"r\")]
+fn b() {}
+";
+    let code = non_test_code_outside_literals(exempt);
+    assert_eq!(panic_tokens_in(&code), Vec::<String>::new(), "{code}");
+
+    for production in [
+        "enum E { #[cfg(feature = \"test-support\")] F, }\nfn p() { a.unwrap() }\n",
+        "struct S {\n#[cfg(feature = \"test-support\")]\nf: u8,\n}\nfn p() { a.unwrap() }\n",
+        "fn p() { match e {\n#[cfg(feature = \"test-support\")]\nF => false,\n_ => a.unwrap(),\n} }\n",
+        "#[cfg(any(test, feature = \"test-support\"))]\nfn t() {}\nfn p() { a.unwrap() }\n",
+        "#[cfg(any(test, feature = \"other\"))]\nfn p() { a.unwrap() }\n",
+        "#[cfg(any(test, feature = \"test-support\", unix))]\nfn p() { a.unwrap() }\n",
+        "#[cfg(not(feature = \"test-support\"))]\nfn p() { a.unwrap() }\n",
+        "#[cfg(not(test))]\nfn p() { a.unwrap() }\n",
+    ] {
+        let code = non_test_code_outside_literals(production);
+        assert_eq!(
+            panic_tokens_in(&code),
+            vec!["unwrap".to_owned()],
+            "{production}"
+        );
+    }
+}
+
 /// No file under `src/` holds a panic token in its non-test,
 /// literal-free code; the scan read every file that holds a measured site.
 #[trace("NFR-005-AC-1", "NFR-005-M-1", "TC-042")]
 #[test]
 fn tc_042_ac1_src_holds_no_panic_token() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    let files = implementation_files(&root);
 
     let mut scanned = BTreeSet::new();
     let mut exempt = BTreeSet::new();
@@ -360,7 +441,7 @@ fn tc_042_ac1_src_holds_no_panic_token() {
     }
 
     assert!(
-        exempt.contains("src/kani/test_support.rs"),
+        exempt.contains("crates/kani-run/src/kani/test_support.rs"),
         "the `#[cfg(test)]` file is exempt: {exempt:?}"
     );
     for required in MUST_SCAN {
@@ -388,8 +469,7 @@ fn tc_042_ac1_src_holds_no_panic_token() {
 #[test]
 fn tc_023_canonical_encoding_has_one_source_boundary() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    let files = implementation_files(&root);
     let mut core_seen = false;
     for file in files {
         if declared_under_cfg_test(&file) {
@@ -400,7 +480,7 @@ fn tc_023_canonical_encoding_has_one_source_boundary() {
         let code = non_test_code_outside_literals(&source);
         assert!(!code.contains("fn deterministic_json"), "{relative}");
         assert!(!code.contains("fn artifact("), "{relative}");
-        if relative == "src/core/canonical.rs" {
+        if relative == "crates/core/src/core/canonical.rs" {
             core_seen = true;
             assert!(code.contains("filament_canonical::to_vec("));
             assert!(code.contains("filament_canonical::sha256("));
@@ -604,7 +684,8 @@ fn tc_042_ac3_an_unsupported_settlement_warns_only_for_an_unsupported_projection
     ];
     for cause in invalid {
         assert_eq!(cause.code(), "invalid_capability");
-        assert_eq!(settle(cause.clone()).warning(), None, "{cause:?}");
+        let debug = format!("{cause:?}");
+        assert_eq!(settle(cause).warning(), None, "{debug}");
     }
     let projection = [
         Cause::UnsupportedRequestedCapability {
@@ -618,12 +699,13 @@ fn tc_042_ac3_an_unsupported_settlement_warns_only_for_an_unsupported_projection
     ];
     for cause in projection {
         assert_eq!(cause.code(), "unsupported_projection");
-        let warning = settle(cause.clone()).warning();
+        let debug = format!("{cause:?}");
+        let warning = settle(cause).warning();
         assert!(
             warning
                 .as_deref()
                 .is_some_and(|text| text.contains(CapabilityKind::Refinement.label())),
-            "{cause:?} still warns: {warning:?}"
+            "{debug} still warns: {warning:?}"
         );
     }
 }

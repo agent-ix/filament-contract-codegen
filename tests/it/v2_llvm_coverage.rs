@@ -8,6 +8,16 @@ use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 
+fn test_owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
 fn fixture(
     condition: &str,
 ) -> (
@@ -24,7 +34,10 @@ fn input_for(
     package: &filament_contract_model::CheckedPackageV2,
     node_id: filament_contract_model::CheckedNodeId,
 ) -> V2ClauseCoverageInput<'static> {
-    let oracle = filament_contract_codegen::generate_v2_clause_oracle(package, &node_id).unwrap();
+    let (bounds, storage) = test_owner_pair();
+    let oracle =
+        filament_contract_codegen::generate_v2_clause_oracle(package, &node_id, &bounds, &storage)
+            .unwrap();
     let source = Box::leak(oracle.source.into_bytes().into_boxed_slice());
     let source_map = Box::leak(
         serde_json::to_vec(&oracle.source_map)
@@ -61,8 +74,10 @@ fn report(
     package: &filament_contract_model::CheckedPackageV2,
     inputs: &[V2ClauseCoverageInput<'_>],
 ) -> Value {
+    let (bounds, storage) = test_owner_pair();
     let value: Value = serde_json::from_slice(
-        &analyze_v2_llvm_coverage(package, inputs)
+        &analyze_v2_llvm_coverage(package, inputs, &bounds, &storage)
+            .expect("bounded coverage analysis")
             .to_json_bytes()
             .unwrap(),
     )
@@ -111,7 +126,9 @@ fn set_counts(input: &mut V2ClauseCoverageInput<'_>, counts: &[u64]) {
 )]
 #[test]
 fn admitted_clause_body_sets_the_population_and_implication_count() {
-    let (package, mut inputs) = fixture("self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))");
+    let (package, mut inputs) = fixture(
+        "self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))",
+    );
     let row = report(&package, &inputs);
     assert_eq!(row["state"], "complete");
     assert_eq!(row["clauses"][0]["expected_consequents"], 2);
@@ -205,7 +222,9 @@ fn every_admitted_clause_requires_its_own_generated_source_map_and_export() {
 #[trace("FR-004-AC-19", "FR-004-AC-21", "FR-004-AC-22")]
 #[test]
 fn entered_clause_classifies_zero_some_and_all_consequent_probes() {
-    let (package, mut inputs) = fixture("self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))");
+    let (package, mut inputs) = fixture(
+        "self.balance >= 0 implies (self.balance <= 1000 implies self.balance >= pre(self.balance))",
+    );
     set_counts(&mut inputs[0], &[1, 0, 0]);
     assert_eq!(
         report(&package, &inputs)["clauses"][0]["classification"],
@@ -406,10 +425,12 @@ fn admitted_v2_oracle_is_vacuous_under_real_llvm_when_consequent_is_skipped() {
     let root = scratch.path.join("package");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
+    // cargo-llvm-cov records the resolved manifest path, so the source root is resolved too.
+    let root = fs::canonicalize(root).unwrap();
     fs::write(root.join("src/lib.rs"), inputs[0].source).unwrap();
     fs::write(
         root.join("tests/native.rs"),
-        "use filament_exact as rt;\n#[test] fn skips_consequent() {\n    let limits = rt::ScalarLimits { integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000, work_units: 1000, result_units: 1000 };\n    let mut meter = rt::Meter::new(limits);\n    let value = rt::Integer::from(1i64);\n    assert!(matches!(v2_coverage_native::oracle_clause(&value, projection_bytes: u64::MAX, &mut meter), Ok(rt::Outcome::Completed(true))));\n}\n",
+        "use filament_exact as rt;\n#[test] fn skips_consequent() {\n    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }, rt::Cancel::new());\n    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);\n    let value = rt::Integer::from(1i64);\n    assert!(matches!(v2_coverage_native::oracle_clause(&value, &bounds, &storage), Ok(rt::Outcome::Completed(true))));\n}\n",
     )
     .unwrap();
     super::scratch_crate::write_manifest(

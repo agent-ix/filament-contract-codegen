@@ -9,9 +9,10 @@
 
 use crate::exact_scalar_generation::invokes_panicking_macro;
 use filament_contract_codegen::{
-    generate_exact_function_oracles, generate_function_schedules,
-    generate_function_schedules_with_limits, CallPointKind, ClaimDisposition, ExactFunctionItem,
-    ExactFunctionRefusal, FunctionScheduleDeclaration, FunctionScheduleDisposition,
+    generate_exact_function_oracles as generate_exact_function_oracles_impl,
+    generate_function_schedules, generate_function_schedules_with_limits, CallPointKind,
+    ClaimDisposition, ExactFunctionItem, ExactFunctionRefusal, FunctionScheduleDeclaration,
+    FunctionScheduleDisposition, FunctionScheduleGenerationError as ScheduleError,
     FunctionScheduleItem, FunctionScheduleLimits, FunctionScheduleOperand as ScheduleOperand,
     FunctionScheduleParameter, FunctionScheduleRefusal as ScheduleRefusal,
     FunctionScheduledOperation, GeneratedExactFunctionClaim, UpstreamBlocker,
@@ -19,6 +20,70 @@ use filament_contract_codegen::{
 use filament_contract_model::CheckedPackageV2;
 use ix_trace_rs::trace;
 use std::ops::Deref;
+
+fn schedule_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+    )
+}
+
+fn schedule_request(
+    package: &CheckedPackageV2,
+    declarations: &[FunctionScheduleDeclaration],
+    items: &[FunctionScheduleItem],
+) -> Result<filament_contract_codegen::FunctionScheduleGeneration, ScheduleError> {
+    let (bounds, storage) = schedule_owners();
+    generate_function_schedules(package, declarations, items, &bounds, &storage)
+}
+
+fn schedule_request_with_limits(
+    package: &CheckedPackageV2,
+    declarations: &[FunctionScheduleDeclaration],
+    items: &[FunctionScheduleItem],
+    limits: FunctionScheduleLimits,
+) -> Result<filament_contract_codegen::FunctionScheduleGeneration, ScheduleError> {
+    let (bounds, storage) = schedule_owners();
+    generate_function_schedules_with_limits(package, declarations, items, limits, &bounds, &storage)
+}
+
+fn generate_exact_function_oracles(
+    source: &CheckedPackageV2,
+    package: &filament_contract_model::ContractPackageV1,
+    requested: &[filament_contract_codegen::ContractRequestPosition],
+    function_positions: &[usize],
+    functions: &[filament_contract_codegen::ExactFunctionDeclaration],
+    item_positions: &[usize],
+    items: &[ExactFunctionItem],
+) -> Result<
+    filament_contract_codegen::ExactFunctionOracles,
+    filament_contract_codegen::OracleGenerationError,
+> {
+    let (bounds, storage) = schedule_owners();
+    generate_exact_function_oracles_impl(
+        source,
+        package,
+        requested,
+        function_positions,
+        functions,
+        item_positions,
+        items,
+        &bounds,
+        &storage,
+    )
+}
 
 #[trace(
     "FR-021-AC-28",
@@ -353,13 +418,8 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             function: format!("chain_{terminal}"),
         },
     ];
-    // One source traversal charges 3 node entries + 2 child edges + 3 instructions + 3 locations;
-    // a call also charges its declaration binding once.
-    let required_call_work = 3 + 2 + 3 + 3 + 1;
-    let required_scalar_work = 3 + 2 + 3 + 3;
-    let work_limit = required_call_work.max(required_scalar_work);
-    let generated = generate_function_schedules(&checked, &declarations, &items, work_limit)
-        .expect("caller-raised work limit admits the complete flat schedule");
+    let generated = schedule_request(&checked, &declarations, &items)
+        .expect("the request owners admit the complete flat schedule");
     let mut subjects = generated
         .functions
         .iter()
@@ -383,32 +443,30 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     for artifact in &generated.modules {
         crate::generated_headers::assert_header(&artifact.path, &artifact.contents, &subject_refs);
     }
-    let generated_with_limits = generate_function_schedules_with_limits(
+    let generated_with_limits = schedule_request_with_limits(
         &checked,
         &declarations,
         &items,
         FunctionScheduleLimits {
-            generation_work_units: work_limit,
             source_bytes: generated.source_bytes,
         },
     )
     .expect("the public source limit admits the measured complete source");
     assert_eq!(generated_with_limits, generated);
     assert_eq!(
-        generate_function_schedules_with_limits(
+        schedule_request_with_limits(
             &checked,
             &declarations,
             &items,
             FunctionScheduleLimits {
-                generation_work_units: work_limit,
                 source_bytes: generated.source_bytes - 1,
             },
         ),
-        Err(ScheduleRefusal::SourceTooLarge {
+        Err(ScheduleError::Refused(ScheduleRefusal::SourceTooLarge {
             bytes: generated.source_bytes,
             limit: generated.source_bytes - 1,
             setting: "cg.function.source_bytes",
-        }),
+        })),
         "the public generator refuses one byte below its measured source size"
     );
     assert_eq!(generated.functions.len(), COUNT as usize);
@@ -531,62 +589,13 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
     );
     assert!(generated.source.len() < 1_048_576);
 
-    let one_less = generate_function_schedules(&checked, &declarations, &items, work_limit - 1)
-        .expect("one-less work limit returns per-function refusals");
-    assert_eq!(
-        one_less.functions.len(),
-        1,
-        "the terminal scalar still fits 11 units"
-    );
-    assert_eq!(one_less.refused_functions.len(), 128);
-    assert!(one_less.refused_functions.iter().all(|function| {
-        matches!(
-            function.refusal,
-            filament_contract_codegen::FunctionScheduleRefusal::WorkExhausted {
-                limit: 11,
-                consumed: 12
-            }
-        )
-    }));
-
-    let projection_denied = generate_function_schedules(&checked, &declarations, &items, 4)
-        .expect("projection work exhaustion is reported per function");
-    assert!(projection_denied.functions.is_empty());
-    assert_eq!(projection_denied.refused_functions.len(), COUNT as usize);
-    assert!(projection_denied.refused_functions.iter().all(|function| {
-        matches!(
-            function.refusal,
-            filament_contract_codegen::FunctionScheduleRefusal::WorkExhausted {
-                limit: 4,
-                consumed: 5
-            }
-        )
-    }));
-
     let scalar_declaration = declarations[terminal as usize].clone();
-    let scalar_exact =
-        generate_function_schedules(&checked, std::slice::from_ref(&scalar_declaration), &[], 11)
-            .expect("the exact nested-scalar work budget admits its schedule");
+    let scalar_exact = schedule_request(&checked, std::slice::from_ref(&scalar_declaration), &[])
+        .expect("the request owners admit the nested-scalar schedule");
     assert_eq!(scalar_exact.functions.len(), 1);
-    let scalar_one_less =
-        generate_function_schedules(&checked, std::slice::from_ref(&scalar_declaration), &[], 10)
-            .expect("one-less scalar budget produces a typed refusal");
-    assert!(scalar_one_less.functions.is_empty());
-    assert!(matches!(
-        scalar_one_less
-            .refused_functions
-            .first()
-            .map(|function| &function.refusal),
-        Some(
-            filament_contract_codegen::FunctionScheduleRefusal::WorkExhausted {
-                limit: 10,
-                consumed: 11
-            }
-        )
-    ));
 
     let reversed = items.iter().cloned().rev().collect::<Vec<_>>();
-    let permuted = generate_function_schedules(&checked, &declarations, &reversed, work_limit)
+    let permuted = schedule_request(&checked, &declarations, &reversed)
         .expect("permuted request retains the same schedule");
     assert_eq!(generated.source, permuted.source);
     assert_eq!(generated.claims, permuted.claims);
@@ -622,7 +631,7 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
         };
     reordered_names[lower_index].name = "z_decl".to_owned();
     reordered_names[higher_index].name = "a_decl".to_owned();
-    let claim_order = generate_function_schedules(
+    let claim_order = schedule_request(
         &checked,
         &reordered_names,
         &[
@@ -647,7 +656,6 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
                 function: "zz_unknown".to_owned(),
             },
         ],
-        work_limit,
     )
     .expect("claim ordering and duplicate handling are independent of request order");
     assert_eq!(
@@ -795,7 +803,6 @@ fn tc_031_ac7_admitted_hundred_thousand_call_nodes_generate_on_a_512_kib_stack()
         edges: 300_000,
         occurrences: 500_000,
         diagnostics: 10_000,
-        work: 100_000_000,
     };
     eprintln!("IR-496 AC7 phase=admission-start");
     let (package, ids) = builder.admit_with_resolved(limits);
@@ -834,32 +841,29 @@ fn tc_031_ac7_admitted_hundred_thousand_call_nodes_generate_on_a_512_kib_stack()
         .name("ir496-ac7-public-small-stack".to_owned())
         .stack_size(512 * 1024)
         .spawn(move || {
-            const REQUIRED_WORK: u64 = 500_003;
             eprintln!("IR-496 AC7 phase=public-default-start");
-            let default_result = generate_function_schedules_with_limits(
+            let default_result = schedule_request_with_limits(
                 &package,
                 &declarations,
                 &requested,
                 FunctionScheduleLimits {
-                    generation_work_units: REQUIRED_WORK,
                     source_bytes: 1_048_576,
                 },
             );
             let (raised, source_bytes, exceeded_default) = match default_result {
-                Err(ScheduleRefusal::SourceTooLarge {
+                Err(ScheduleError::Refused(ScheduleRefusal::SourceTooLarge {
                     bytes,
                     limit: 1_048_576,
                     setting: "cg.function.source_bytes",
-                }) => {
+                })) => {
                     assert_eq!(calls, CALLS, "only the 100K case should exceed the default");
                     eprintln!("IR-496 AC7 phase=public-default-complete bytes={bytes}");
                     eprintln!("IR-496 AC7 phase=public-raised-start");
-                    let raised = generate_function_schedules_with_limits(
+                    let raised = schedule_request_with_limits(
                         &package,
                         &declarations,
                         &requested,
                         FunctionScheduleLimits {
-                            generation_work_units: REQUIRED_WORK,
                             source_bytes: bytes,
                         },
                     )
@@ -1355,7 +1359,10 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     // Each lowering alone, under the same ceiling: both fail for bytes, with different `consumed`.
     let package = admit_with(&builder, limits_under(ceiling));
     let consumed_alone = |requested: &[CheckedNodeId]| {
-        let lowered = package.lower(requested, &profile);
+        let (bounds, storage) = schedule_owners();
+        let lowered = package
+            .lower(requested, &profile, &bounds, &storage)
+            .expect("bounded lowering completes");
         assert_eq!(lowered.records.len(), requested.len());
         assert!(lowered.package.canonical_bytes().is_none());
         assert!(lowered.package.wire().is_none());
@@ -1387,7 +1394,11 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     // exact ceiling the producer has a package; the default FR-330 reader's
     // separate one-megabyte limit is outside this producer-ceiling control.
     let exact = admit_with(&builder, limits_under(combined_length));
-    let admitted_lowering = exact.checked.lower(&combined_nodes, &profile);
+    let (bounds, storage) = schedule_owners();
+    let admitted_lowering = exact
+        .checked
+        .lower(&combined_nodes, &profile, &bounds, &storage)
+        .expect("bounded combined lowering completes");
     assert_eq!(admitted_lowering.records.len(), combined_nodes.len());
     assert!(admitted_lowering
         .records
@@ -1451,7 +1462,10 @@ fn tc_031_ac23_small_shared_chain_lowers_with_complete_closures() {
             lowered_length > u64::try_from(wire_length).expect("wire length"),
             "{count} source-backed requests lowered to {lowered_length} bytes from a {wire_length}-byte checked wire"
         );
-        let lowering = package.lower(&requested, &profile);
+        let (bounds, storage) = schedule_owners();
+        let lowering = package
+            .lower(&requested, &profile, &bounds, &storage)
+            .expect("bounded small-chain lowering completes");
         let Some(CompleteLoweringRecordV2::Lowered { node }) = lowering.records.last() else {
             panic!("last small-chain request did not lower");
         };
@@ -2718,25 +2732,21 @@ fn tc_031_ac19_emitted_function_oracle_source_has_no_panicking_path() {
         !invokes_panicking_macro(&lib),
         "main corpus emits a panicking macro"
     );
-    assert!(lib.contains("TypeEnvironment::bounded_with_cancel("));
+    assert!(lib.contains("TypeEnvironment::bounded("));
     assert!(!lib.contains("TypeEnvironment::default()"));
 }
 
 /// In the emitted scalar and equality bodies, the match over the kernel
-/// `Outcome` has exactly the four closed cases and no wildcard.
+/// `Outcome` has exactly the two closed cases and no wildcard. Undefined,
+/// refused and incomplete results travel inside the forwarded `Stop`.
 /// A new kernel variant will fail compilation until it is handled explicitly.
 #[trace("FR-021-AC-20", "TC-031")]
 #[test]
 fn tc_031_ac20_closed_kernel_outcomes_are_exhaustive() {
     let (_, oracles) = super::exact_function_agreement::genuine_corpus();
     let lib = contents(&oracles, "src/lib.rs");
-    for arm in [
-        "Outcome::Undefined(value) => Outcome::Undefined(value)",
-        "Outcome::Refused(value) => Outcome::Refused(value)",
-        "Outcome::Incomplete(value) => Outcome::Incomplete(value)",
-    ] {
-        assert_eq!(lib.matches(arm).count(), 3, "{arm} in scalar and equality");
-    }
+    let arm = "Outcome::Stopped(stop) => Outcome::Stopped(stop),";
+    assert_eq!(lib.matches(arm).count(), 3, "{arm} in scalar and equality");
     assert!(lib.contains("Outcome::Completed(value) => Outcome::Completed(Value::Integer(value))"));
     assert!(lib.contains("Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value))"));
     assert!(!lib.contains("Outcome::_"));
@@ -2857,18 +2867,40 @@ fn tc_031_ac14_manifest_and_source_shape() {
     }
     assert!(!manifest.contains("filament-contract-runtime"));
     assert!(!manifest.contains("filament-contract-codegen"));
-    assert!(!manifest.contains("branch ="));
+    // A Git source is CG's own declared one, branch included, never a second spelling.
+    for (dependency, source) in [
+        (
+            "filament-eval",
+            filament_contract_codegen::EVAL_DEPENDENCY_SOURCE,
+        ),
+        (
+            "filament-exact",
+            filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,
+        ),
+        (
+            "filament-semantic-value",
+            filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+        ),
+    ] {
+        let declared = format!("{dependency} = {{ {source} }}");
+        assert!(manifest.lines().any(|line| line == declared), "{declared}");
+    }
     assert!(manifest.contains("unsafe_code = \"forbid\""));
 
     let lib = contents(&oracles, "src/lib.rs");
     assert!(lib.contains("mod application_support;"));
     assert!(!lib.contains("filament_contract_codegen"));
     assert_eq!(
-        contents(&oracles, "src/application_support.rs"),
+        contents(&oracles, "src/application_support.rs")
+            .split_once("\n\n")
+            .map(|(_, body)| body),
         include_str!("../../crates/oracle/src/oracle/function/application_support.rs")
+            .strip_prefix("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
     );
     assert!(lib.contains("exact::evaluate_integer_arithmetic("));
-    assert!(lib.contains("checked.evaluate(environment, left, right, meter)"));
+    assert!(
+        lib.contains("checked.evaluate(environment, left, right, exec.bounds(), exec.builder())")
+    );
     assert!(lib.contains("apply_checked_function("));
     assert!(!lib.contains("Outcome::Completed(Value::Integer(Integer::from("));
 }
@@ -2958,8 +2990,9 @@ fn tc_031_ac16_no_generated_code_reads_location_or_losses() {
     assert!(reads.0.is_empty(), "invocation field reads: {:?}", reads.0);
     assert_eq!(
         lib.matches("evaluation.location =").count(),
-        1,
-        "the shared prepared boundary adds its statically known declaration location"
+        2,
+        "the shared prepared boundary adds its statically known declaration location where \
+         result admission stops and where it rejects the value"
     );
     assert!(
         lib.contains("Result<Result<eval::Evaluation, eval::CallFailure>, CheckedFunctionError>")

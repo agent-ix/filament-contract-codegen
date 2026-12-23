@@ -5,8 +5,9 @@
 use filament_contract_model::{
     CheckedModelFieldsError, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageV2,
-    CheckedSourceMapEntry, CheckedTraversalBudgetError, ContractPackageV1, TypeInvariantFormRow,
+    CheckedSourceMapEntry, ContractPackageV1, TypeInvariantFormRow,
 };
+use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{Serialize, Serializer};
@@ -39,38 +40,33 @@ pub const MAX_OBLIGATION_ITEMS: usize = 256;
 /// Largest accepted loop unwind bound.
 pub const MAX_OBLIGATION_UNWIND: u32 = 1024;
 
-/// Render the complete structural node path without recursive formatting.
+/// Render the complete structural node path with the caller's output owner.
 #[implements("FR-039-AC-13")]
-pub(super) fn node_label(node: &CheckedNodeId) -> impl std::fmt::Display + '_ {
-    struct Label<'a>(&'a CheckedNodeId);
-
-    impl std::fmt::Display for Label<'_> {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            if let Ok(key) = fsl_package::wire_id::structural_key(self.0) {
-                write!(formatter, "{key}")
-            } else {
-                write!(
-                    formatter,
-                    "{}:[invalid path]:{}",
-                    self.0.package, self.0.ordinal
-                )
-            }
-        }
+pub(super) fn node_label(
+    node: &CheckedNodeId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<String, Stop> {
+    match fsl_package::wire_id::structural_key(node, bounds, storage) {
+        Ok(key) => Ok(key.to_identity_text(bounds, storage)?.as_str().to_owned()),
+        Err(fsl_package::wire_id::WireIdError::Stopped(stop)) => Err(stop),
+        Err(_) => Ok(format!("{}:[invalid path]:{}", node.package, node.ordinal)),
     }
-
-    Label(node)
 }
 
 #[cfg(test)]
 mod structural_label_tests {
     use super::node_label;
     use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_exact::{Bounds, Cancel, StorageBudget, ValueLimits};
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
     #[trace("FR-039-AC-13")]
     #[test]
     fn structural_labels_preserve_keys_and_keep_the_invalid_path_text() {
+        let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, Cancel::new());
+        let storage = StorageBudget::new(filament_exact::StorageClass::Builder, 1_000_000);
         use CheckedNodePathSegment::{Dependency, Index, Name, Node, Operand};
         let id = |path| CheckedNodeId {
             package: "root".into(),
@@ -83,11 +79,16 @@ mod structural_label_tests {
             ordinal: 11,
         });
         assert_eq!(
-            node_label(&id(vec![Name("name".into())])).to_string(),
+            node_label(&id(vec![Name("name".into())]), &bounds, &storage).unwrap(),
             "root:[\"name\",]:7"
         );
         assert_eq!(
-            node_label(&id(vec![Node(Arc::clone(&child)), Node(child)])).to_string(),
+            node_label(
+                &id(vec![Node(Arc::clone(&child)), Node(child)]),
+                &bounds,
+                &storage
+            )
+            .unwrap(),
             "root:[node(child:[\"leaf\",]:11),node(child:[\"leaf\",]:11),]:7"
         );
         for segment in [
@@ -102,7 +103,10 @@ mod structural_label_tests {
                 vec![segment.clone()],
                 vec![Node(Arc::new(id(vec![segment])))],
             ] {
-                assert_eq!(node_label(&id(path)).to_string(), "root:[invalid path]:7");
+                assert_eq!(
+                    node_label(&id(path), &bounds, &storage).unwrap(),
+                    "root:[invalid path]:7"
+                );
             }
         }
     }
@@ -237,7 +241,9 @@ pub struct KaniObligationRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KaniObligationError {
     /// Generation stopped at the caller's original traversal denial or cancellation.
-    Stopped(CheckedTraversalBudgetError),
+    Stopped(Stop),
+    /// The admitted package could not produce its structural graph frame.
+    CheckedGraphRefused,
     /// The exact checked-node comparison could not allocate its traversal stack.
     CheckedSelectionAllocation {
         /// Bytes in the failed allocation request.
@@ -379,9 +385,9 @@ pub enum TypeInvariantRefusal {
     Unavailable,
     /// The caller's original traversal stopped before a complete read.
     Budget {
-        /// Original exhausted charge or cancellation, with its locus and paid prefix.
+        /// The owner's stop: a limit, storage refusal or cancellation.
         #[serde(serialize_with = "serialize_traversal_budget")]
-        source: Box<CheckedTraversalBudgetError>,
+        source: Box<Stop>,
     },
     /// An admitted allocation could not be made.
     Allocation {
@@ -394,56 +400,21 @@ pub enum TypeInvariantRefusal {
     Unsupported(Box<TypeInvariantAttribution>),
 }
 
-/// Serialize the original typed traversal stop without reducing it to a diagnostic string.
+/// Serialize the original typed stop: its code and the owner's typed cause.
 pub fn serialize_traversal_budget<S: Serializer>(
-    error: &CheckedTraversalBudgetError,
+    error: &Stop,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    use CheckedTraversalBudgetError::{Cancelled, Exhausted, ReadStorageExhausted};
     use serde::ser::SerializeStruct;
 
-    let mut held = serializer.serialize_struct("CheckedTraversalBudgetError", 6)?;
-    match error {
-        Exhausted {
-            denied,
-            bound,
-            paid,
-            locus,
-        } => {
-            held.serialize_field("code", "exhausted")?;
-            held.serialize_field("resource", &format!("{:?}", denied.kind))?;
-            held.serialize_field("requested", &denied.amount.to_string())?;
-            held.serialize_field("bound", bound)?;
-            held.serialize_field("paid", &(paid.work, paid.storage))?;
-            held.serialize_field("locus", &format!("{locus:?}"))?;
-        }
-        ReadStorageExhausted {
-            requested,
-            bound,
-            paid,
-            read_storage_paid,
-            locus,
-        } => {
-            held.serialize_field("code", "read_storage_exhausted")?;
-            held.serialize_field("requested", &requested.to_string())?;
-            held.serialize_field("bound", bound)?;
-            held.serialize_field("paid", &(paid.work, paid.storage))?;
-            held.serialize_field("read_storage_paid", read_storage_paid)?;
-            held.serialize_field("locus", &format!("{locus:?}"))?;
-        }
-        Cancelled { cause, paid, locus } => {
-            held.serialize_field("code", "cancelled")?;
-            held.serialize_field("cause", &format!("{cause:?}"))?;
-            held.serialize_field("paid", &(paid.work, paid.storage))?;
-            held.serialize_field("locus", &format!("{locus:?}"))?;
-        }
-    }
+    let mut held = serializer.serialize_struct("Stop", 1)?;
+    held.serialize_field("cause", &format!("{error:?}"))?;
     held.end()
 }
 
 /// Why a well-formed item has no harness.
 #[non_exhaustive]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum UnsupportedObligation {
     /// The selected rule family has no generator for this request.
@@ -499,6 +470,7 @@ pub enum UnsupportedObligation {
     /// An operation clause cannot call the selected Rust implementation.
     RuleFunction {
         /// The failing linkage step and the name of its element.
+        #[serde(serialize_with = "serialize_resolve_error")]
         source: filament_codegen_rule_function::ResolveError,
     },
     /// Type invariants were unavailable or could not be checked for this operation.
@@ -586,9 +558,9 @@ pub enum UnsupportedObligation {
     V2ClauseOperationRead {
         /// Selected postcondition.
         node_id: CheckedNodeId,
-        /// Original typed census refusal with its code, context, work and limit.
-        #[serde(serialize_with = "constrained::serialize_census")]
-        source: filament_contract_model::CheckedOperationReadError,
+        /// Original bounded census result with its typed refusal or stop cause.
+        #[serde(serialize_with = "serialize_bounded_census")]
+        source: filament_contract_model::CheckedOperationReadBoundedError,
     },
     /// The clause's anchor or ordered binders disagree with its effective signature.
     V2ClauseSignatureMismatch {
@@ -929,7 +901,7 @@ pub enum PathGuardRefusal {
 }
 
 /// Why an item is not a valid request.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum InvalidObligationItem {
     /// A selected method or its complete initial/binding provision is invalid.
@@ -1008,7 +980,7 @@ pub enum InvalidObligationItem {
 }
 
 /// Per-item negotiation outcome.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "disposition", rename_all = "snake_case")]
 pub enum ObligationDisposition {
     /// One harness is emitted.
@@ -1204,7 +1176,7 @@ pub enum CollectionUnsupportedReason {
 }
 
 /// Accounting for one requested item.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct ObligationRecord {
     /// Position in the request.
     pub request_index: usize,
@@ -1220,7 +1192,7 @@ pub struct ObligationRecord {
 }
 
 /// The result of one negotiated request.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum KaniObligationOutcome {
     /// No item was invalid; one harness per supported record, in request order.
     Emitted {
@@ -1401,6 +1373,51 @@ fn serialize_node_tag<S: Serializer>(
     serializer.serialize_str(tag.as_wire())
 }
 
+/// Serialize the non-stop portion of a resolver failure. A `Stop` is control flow and must
+/// reach the caller as its original typed value instead of being converted to diagnostic text.
+pub(super) fn serialize_resolve_error<S: Serializer>(
+    error: &filament_codegen_rule_function::ResolveError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    use serde::ser::SerializeStruct;
+
+    if error.stop.is_some() {
+        return Err(S::Error::custom(
+            "stopped resolver errors are not serializable",
+        ));
+    }
+    let mut record = serializer.serialize_struct("ResolveError", 2)?;
+    record.serialize_field("code", &format!("{:?}", error.code))?;
+    record.serialize_field("element", &error.element)?;
+    record.end()
+}
+
+/// Serialize bounded census refusals while rejecting a stop that should have propagated as a
+/// typed result through the owning request.
+pub(super) fn serialize_bounded_census<S: Serializer>(
+    error: &filament_contract_model::CheckedOperationReadBoundedError,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    use serde::ser::SerializeStruct;
+
+    let mut record = serializer.serialize_struct("CheckedOperationReadBoundedError", 3)?;
+    match error {
+        filament_contract_model::CheckedOperationReadBoundedError::Stopped(_) => {
+            return Err(S::Error::custom(
+                "stopped census errors are not serializable",
+            ));
+        }
+        filament_contract_model::CheckedOperationReadBoundedError::Refused { code, context } => {
+            record.serialize_field("outcome", "refused")?;
+            record.serialize_field("context", context)?;
+            record.serialize_field("code", &format!("{:?}", code))?;
+        }
+    }
+    record.end()
+}
+
 /// The snake_case name of a lowering limit. Exhaustive, so a kind IR adds fails to compile here.
 fn serialize_limit_kind<S: Serializer>(
     limit: &CheckedPackageLimit,
@@ -1412,7 +1429,6 @@ fn serialize_limit_kind<S: Serializer>(
         CheckedPackageLimit::Edges => "edges",
         CheckedPackageLimit::Occurrences => "occurrences",
         CheckedPackageLimit::Diagnostics => "diagnostics",
-        CheckedPackageLimit::Work => "work",
     })
 }
 
@@ -1426,6 +1442,7 @@ pub enum StateFrameRefusal {
     /// The FSL link or Rust implementation cannot be used for this frame.
     RuleFunction {
         /// The failing linkage step and the name of its element.
+        #[serde(serialize_with = "serialize_resolve_error")]
         source: filament_codegen_rule_function::ResolveError,
     },
     /// The frame ABI cannot enforce the selected operation's type invariants.
@@ -1634,13 +1651,17 @@ impl std::fmt::Display for StateFrameRefusal {
                 write!(formatter, "clause kind `{clause}` is not a postcondition")
             }
             Self::MalformedClause { at } => {
-                write!(formatter, "malformed clause at {}", node_label(at))
+                write!(
+                    formatter,
+                    "malformed clause at {}:[checked path omitted]:{}",
+                    at.package, at.ordinal
+                )
             }
             Self::ConditionNotSupported { at } => {
                 write!(
                     formatter,
                     "condition is outside the supported shape at {}",
-                    node_label(at)
+                    format_args!("{}:[checked path omitted]:{}", at.package, at.ordinal)
                 )
             }
             Self::ObservationsDiffer { left, right } => {
@@ -1656,7 +1677,7 @@ impl std::fmt::Display for StateFrameRefusal {
                 write!(
                     formatter,
                     "frame {} has unsupported effect {effect:?}",
-                    node_label(frame)
+                    format_args!("{}:[checked path omitted]:{}", frame.package, frame.ordinal)
                 )
             }
             Self::BoundNotResolved { field, cause } => {
@@ -1672,7 +1693,7 @@ impl std::fmt::Display for StateFrameRefusal {
                 write!(
                     formatter,
                     "frame {} grants every state field",
-                    node_label(frame)
+                    format_args!("{}:[checked path omitted]:{}", frame.package, frame.ordinal)
                 )
             }
             Self::ResourceLimitExceeded { bytes } => {
@@ -1832,7 +1853,7 @@ mod tests {
             other => panic!("an empty package is refused by the reader: {other:?}"),
         };
         let incomplete = CheckedPackageIncomplete {
-            limit_kind: CheckedPackageLimit::Work,
+            limit_kind: CheckedPackageLimit::Bytes,
             limit: 10,
             consumed: 11,
             path: None,
@@ -1850,6 +1871,7 @@ mod tests {
                     source: filament_codegen_rule_function::ResolveError {
                         code: filament_codegen_rule_function::ResolveCode::InvalidFunction,
                         element: "Account::deposit".to_owned(),
+                        stop: None,
                     },
                 },
             ),
@@ -1918,7 +1940,7 @@ mod tests {
                 "not lowered: failed",
                 not_lowered(StateFrameLoweringRefusal::Failed {
                     node_id: node(1),
-                    limit_kind: CheckedPackageLimit::Work,
+                    limit_kind: CheckedPackageLimit::Bytes,
                     limit: 10,
                     consumed: 11,
                 }),
@@ -2126,7 +2148,7 @@ mod tests {
         let lowering =
             serde_json::to_value(refused(not_lowered(StateFrameLoweringRefusal::Failed {
                 node_id: node(1),
-                limit_kind: CheckedPackageLimit::Work,
+                limit_kind: CheckedPackageLimit::Bytes,
                 limit: 10,
                 consumed: 11,
             })))
@@ -2138,7 +2160,7 @@ mod tests {
                 "refusal": {
                     "arm": "failed",
                     "node_id": {"package": "state-frame-test", "path": ["node-1"], "ordinal": 0},
-                    "limit_kind": "work",
+                    "limit_kind": "bytes",
                     "limit": 10,
                     "consumed": 11,
                 },

@@ -21,6 +21,7 @@ use std::{
 };
 
 use filament_contract_model::{CheckedNodeId, CheckedTerm, ContractPackageV1, ContractSourceV1};
+use filament_exact::Stop;
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -169,7 +170,7 @@ impl GenerationContexts<'_> {
 }
 
 /// A backend kind's output for one routed item.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[implements("FR-022-AC-39")]
 pub enum KindOutput {
@@ -187,7 +188,7 @@ pub enum KindOutput {
 }
 
 /// The output for one routed item.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[implements("FR-022-AC-39")]
 pub struct RoutedItemOutput {
@@ -203,7 +204,7 @@ pub struct RoutedItemOutput {
 }
 
 /// The output of one call.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq)]
 #[implements("FR-022-AC-39")]
 pub struct RoutedGeneration {
     /// One entry per routed item, in ascending request index.
@@ -343,7 +344,7 @@ impl RoutedGeneration {
     #[implements("FR-022-AC-39")]
     pub fn from_persisted_json(
         record: &str,
-        authority: Option<&Self>,
+        authority: Option<Self>,
         package: &ContractPackageV1,
     ) -> Result<Self, RoutedGenerationReadError> {
         if record.len() > MAX_PERSISTED_ROUTED_GENERATION_BYTES {
@@ -363,7 +364,7 @@ impl RoutedGeneration {
         if record.as_bytes() != expected.as_bytes() {
             return Err(RoutedGenerationReadError::RecordMismatch);
         }
-        authority.restore_authority_clone()
+        authority.restore_authority_owned()
     }
 
     /// Read a bounded persisted record while retaining the source's original I/O error.
@@ -374,7 +375,7 @@ impl RoutedGeneration {
     #[implements("FR-022-AC-39")]
     pub fn read_persisted_json<R: Read>(
         mut reader: R,
-        authority: Option<&Self>,
+        authority: Option<Self>,
         package: &ContractPackageV1,
     ) -> Result<Self, RoutedGenerationSourceError> {
         let mut bytes = Vec::new();
@@ -475,27 +476,20 @@ impl RoutedGeneration {
     }
 
     #[implements("FR-022-AC-39")]
-    fn restore_authority_clone(&self) -> Result<Self, RoutedGenerationReadError> {
+    fn restore_authority_owned(mut self) -> Result<Self, RoutedGenerationReadError> {
         self.validate_restore_authority()?;
-        let mut restored = self.clone();
-        for (original, copied) in self.items.iter().zip(&mut restored.items) {
-            if let (
-                KindOutput::Kani {
-                    harness: Some(original),
-                    ..
-                },
-                KindOutput::Kani {
-                    harness: Some(copied),
-                    ..
-                },
-            ) = (&original.output, &mut copied.output)
+        for item in &mut self.items {
+            if let KindOutput::Kani {
+                harness: Some(harness),
+                ..
+            } = &mut item.output
             {
-                **copied = original
+                **harness = harness
                     .restore_persisted_authority()
                     .ok_or(RoutedGenerationReadError::AuthorityUnavailable)?;
             }
         }
-        Ok(restored)
+        Ok(self)
     }
 }
 
@@ -543,9 +537,11 @@ fn validate_json_depth(bytes: &[u8]) -> Result<(), RoutedGenerationReadError> {
 #[implements("FR-022-AC-39")]
 fn package_context_digest(package: &ContractPackageV1) -> Option<[u8; 32]> {
     let ceiling = u64::try_from(MAX_BUNDLE_BYTES).ok()?;
-    filament_canonical::sha256(package.wire(), filament_canonical::Limits::new(ceiling))
-        .ok()
-        .map(|digest| *digest.as_bytes())
+    filament_codegen_core::core::canonical::content_digest_with_limits(
+        package.wire(),
+        filament_canonical::Limits::new(ceiling),
+    )
+    .ok()
 }
 
 /// Bounded writer used before a persisted record can allocate beyond its byte allowance.
@@ -587,6 +583,8 @@ impl Write for BoundedJsonWriter {
 /// A whole-call refusal; nothing is generated.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RoutedGenerationError {
+    /// The caller's request owner stopped bounded scalar preparation.
+    Stopped(Stop),
     /// A Kani claim needs an operation view that was not authenticated against its V2 source.
     UnauthenticatedOperationView {
         /// The routed driver's request index.
@@ -711,7 +709,7 @@ struct ArmItemOutput {
 // Implements: FR-022
 #[implements("FR-022-AC-39")]
 pub fn generate_routed(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -729,7 +727,7 @@ pub fn generate_routed(
 /// [`generate_routed_native`]) produces it.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_admitted(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -754,7 +752,7 @@ pub fn generate_routed_admitted(
 /// policy. Capacity ineligibility retains a typed unsupported disposition.
 #[implements("FR-022-AC-39")]
 pub fn generate_routed_native(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -768,7 +766,7 @@ pub fn generate_routed_native(
 
 #[implements("FR-022-AC-39")]
 fn generate_routed_with_integer_policy(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -786,8 +784,14 @@ fn generate_routed_with_integer_policy(
         ))
     });
     refuse_inconsistent_routing(&ordered, contexts)?;
-    let package_items =
-        PackageItems::new(source, package, positions).map_err(RoutedGenerationError::Package)?;
+    let package_items = PackageItems::new(
+        source,
+        package,
+        positions,
+        generation.bounds(),
+        generation.storage(),
+    )
+    .map_err(RoutedGenerationError::Package)?;
 
     for item in &ordered {
         if let Some(node_id) = package_items.excluded_node(item.request_index) {
@@ -1130,7 +1134,7 @@ fn refuse_inconsistent_routing(
 
 /// The Kani arm, and the claim map and oracle crate it derived: one `negotiate_kani_obligations` call over `group`, in ascending request index.
 fn generate_kani(
-    generation: &mut GenerationContext<'_>,
+    generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
@@ -1158,6 +1162,8 @@ fn generate_kani(
             .iter()
             .map(|item| item.request_index)
             .collect::<Vec<_>>(),
+        generation.bounds(),
+        generation.storage(),
     )
     .map_err(|error| RoutedGenerationError::ContractScalar(Box::new(error)))?;
     let driver_selections = positions
@@ -1195,7 +1201,9 @@ fn generate_kani(
                 path_condition: item
                     .requirement
                     .as_ref()
-                    .map_or(&[][..], |requirement| requirement.path_condition.as_slice()),
+                    .map_or(Default::default(), |requirement| {
+                        requirement.path_condition.as_slice()
+                    }),
                 requirement_occurrence: item
                     .requirement
                     .as_ref()
@@ -1224,16 +1232,26 @@ fn generate_kani(
             mut scalar_harnesses,
             ..
         } => {
-            settle_float_items(source, context, group, &mut records, &mut scalar_harnesses);
+            settle_float_items(
+                source,
+                context,
+                group,
+                generation.bounds(),
+                generation.storage(),
+                &mut records,
+                &mut scalar_harnesses,
+            )?;
             if let Some(admitted) = admitted_context {
                 settle_enum_items(
                     source,
                     admitted,
                     context,
                     group,
+                    generation.bounds(),
+                    generation.storage(),
                     &mut records,
                     &mut scalar_harnesses,
-                );
+                )?;
             }
             if native {
                 let mut selections = BTreeMap::new();
@@ -1284,9 +1302,11 @@ fn settle_float_items(
     source: &filament_contract_model::CheckedPackageV2,
     context: KaniGenerationContext<'_>,
     group: &[&RoutedGenerationItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
     records: &mut [ObligationRecord],
     harnesses: &mut Vec<KaniScalarObligationHarness>,
-) {
+) -> Result<(), RoutedGenerationError> {
     use crate::kani::generate::{
         float_scalar::{
             generate_float_scalar_harness, is_float_row_identity, FloatScalarOutcome,
@@ -1310,6 +1330,8 @@ fn settle_float_items(
         }
         let outcome = generate_float_scalar_harness(&FloatScalarRequest {
             source,
+            bounds,
+            storage,
             node_id: &item.node_id,
             ceilings: context.ceilings,
             unwind: context.unwind,
@@ -1331,8 +1353,10 @@ fn settle_float_items(
             FloatScalarOutcome::Refused(refusal) => {
                 record.disposition = refusal.into_disposition();
             }
+            FloatScalarOutcome::Stopped(stop) => return Err(RoutedGenerationError::Stopped(stop)),
         }
     }
+    Ok(())
 }
 
 /// Replaces the `OperationNotRendered` record of each enum comparison item with its FR-049
@@ -1343,9 +1367,11 @@ fn settle_enum_items(
     admitted: &crate::replay::AdmittedContext,
     context: KaniGenerationContext<'_>,
     group: &[&RoutedGenerationItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
     records: &mut [ObligationRecord],
     harnesses: &mut Vec<KaniScalarObligationHarness>,
-) {
+) -> Result<(), RoutedGenerationError> {
     use crate::kani::generate::{
         enum_scalar::{generate_enum_scalar_harness, EnumScalarOutcome, EnumScalarRequest},
         outcome::UnsupportedObligation,
@@ -1367,6 +1393,8 @@ fn settle_enum_items(
         let outcome = generate_enum_scalar_harness(&EnumScalarRequest {
             source,
             context: Some(admitted),
+            bounds,
+            storage,
             node_id: &item.node_id,
             ceilings: context.ceilings,
             unwind: context.unwind,
@@ -1390,8 +1418,10 @@ fn settle_enum_items(
                     reason: refusal.into_unsupported(),
                 };
             }
+            EnumScalarOutcome::Stopped(stop) => return Err(RoutedGenerationError::Stopped(stop)),
         }
     }
+    Ok(())
 }
 
 /// Pairs FR-015's records with `group`, rewrites every record's positions into the driver's

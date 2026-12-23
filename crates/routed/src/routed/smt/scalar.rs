@@ -12,7 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use filament_exact::Cancel;
+use filament_exact::{Bounds, Cancel};
+use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::RequestIndex;
 use ix_trace_rs::implements;
@@ -110,7 +111,7 @@ pub fn prepare_scalar_query<'selection, 'request>(
     request_index: RequestIndex,
     limits: &crate::replay::SmtEncodingLimits,
     output_admission: &mut OutputAdmission,
-    cancel: &Cancel,
+    exec: &EvalContext<'_>,
 ) -> Result<
     ScalarInvocationSelection<'selection, 'request>,
     ScalarQueryPreparationError<'selection, 'request>,
@@ -122,7 +123,7 @@ pub fn prepare_scalar_query<'selection, 'request>(
         &provider_selection,
         limits,
         output_admission,
-        cancel,
+        exec,
     )
     .map_err(|refusal| ScalarQueryPreparationError::Encoding {
         selection: provider_selection,
@@ -150,6 +151,8 @@ pub struct ScalarSmtProvider {
     z3: Option<ScalarSmtSolverSelection>,
     process_limits: ProcessLimits,
     encoding_limits: crate::replay::SmtEncodingLimits,
+    bounds: std::sync::Arc<Bounds>,
+    storage: std::sync::Arc<filament_exact::StorageBudget>,
 }
 
 impl ScalarSmtProvider {
@@ -159,12 +162,16 @@ impl ScalarSmtProvider {
         z3: Option<ScalarSmtSolverSelection>,
         process_limits: ProcessLimits,
         encoding_limits: crate::replay::SmtEncodingLimits,
+        bounds: std::sync::Arc<Bounds>,
+        storage: std::sync::Arc<filament_exact::StorageBudget>,
     ) -> Self {
         Self {
             primary,
             z3,
             process_limits,
             encoding_limits,
+            bounds,
+            storage,
         }
     }
 }
@@ -180,6 +187,17 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         Vec<fsl_analyze::provider::ProviderAnswer>,
         fsl_foundation::budget::OutputAdmissionFailure,
     > {
+        let mut exec = EvalContext::route_root(
+            &self.bounds,
+            filament_eval::StorageLimits {
+                builder_bytes: self.storage.bound(),
+                pending_bytes: self.storage.bound(),
+            },
+            StorageSettings {
+                builder: "storage.builder_bytes",
+                pending: "storage.pending_bytes",
+            },
+        );
         let deadline = Instant::now().checked_add(Duration::from_millis(request.deadline_ms()));
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
@@ -189,25 +207,35 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 index,
                 &self.encoding_limits,
                 output_admission,
-                cancel,
+                &exec,
             ) {
                 Ok(selection) => selection,
                 Err(ScalarQueryPreparationError::Selection(refusal)) => {
-                    answers.push(
-                        fsl_analyze::provider::scalar_query_selection_refusal_answer(
-                            index,
-                            refusal,
-                            output_admission,
-                        )?,
-                    );
+                    match fsl_analyze::provider::scalar_query_selection_refusal_answer(
+                        index, refusal, &exec,
+                    ) {
+                        Ok(answer) => answers.push(answer),
+                        Err(_) => return Ok(answers),
+                    }
                     continue;
                 }
                 Err(ScalarQueryPreparationError::Encoding { selection, refusal }) => {
-                    answers.push(fsl_analyze::provider::scalar_smt_encoding_refusal_answer(
-                        &selection,
-                        refusal,
-                        output_admission,
-                    )?);
+                    match fsl_analyze::provider::scalar_smt_encoding_refusal_answer(
+                        &selection, refusal, &exec,
+                    ) {
+                        Ok(answer) => answers.push(answer),
+                        Err(
+                            fsl_analyze::provider::ScalarQueryEncodingRefusal::OutputAdmission(
+                                failure,
+                            ),
+                        ) => return Err(failure),
+                        Err(fsl_analyze::provider::ScalarQueryEncodingRefusal::Stopped(_)) => {
+                            return Ok(answers);
+                        }
+                        Err(fsl_analyze::provider::ScalarQueryEncodingRefusal::Encoding(_)) => {
+                            return Ok(answers);
+                        }
+                    }
                     continue;
                 }
             };
@@ -224,22 +252,22 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             ) {
                 Ok(execution) => execution,
                 Err(ScalarSmtRunError::Association(refusal)) => {
-                    answers.push(
-                        fsl_analyze::provider::scalar_smt_association_refusal_answer(
-                            index,
-                            refusal,
-                            output_admission,
-                        )?,
-                    );
+                    match fsl_analyze::provider::scalar_smt_association_refusal_answer(
+                        index, refusal, &exec,
+                    ) {
+                        Ok(answer) => answers.push(answer),
+                        Err(_) => return Ok(answers),
+                    }
                     continue;
                 }
                 Err(ScalarSmtRunError::Solver(SolverRunError::AttemptExhausted)) => {
-                    answers.push(
-                        fsl_analyze::provider::scalar_smt_attempt_unavailable_answer(
-                            &provider_selection,
-                            output_admission,
-                        )?,
-                    );
+                    match fsl_analyze::provider::scalar_smt_attempt_unavailable_answer(
+                        &provider_selection,
+                        &exec,
+                    ) {
+                        Ok(answer) => answers.push(answer),
+                        Err(_) => return Ok(answers),
+                    }
                     continue;
                 }
                 Err(ScalarSmtRunError::Solver(SolverRunError::Process(_))) => continue,
@@ -261,13 +289,16 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 Some(Err(_)) | None => None,
             };
             let evidence = ScalarSmtExecutionPair::new(primary, z3);
-            answers.push(fsl_analyze::provider::settle_scalar_smt_provider_answer(
+            let answer = match fsl_analyze::provider::settle_scalar_smt_provider_answer(
                 &provider_selection,
                 &query,
                 &evidence,
-                output_admission,
-                cancel,
-            )?);
+                &mut exec,
+            ) {
+                Ok(answer) => answer,
+                Err(_) => return Ok(answers),
+            };
+            answers.push(answer);
         }
         Ok(answers)
     }

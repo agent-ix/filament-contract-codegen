@@ -2,9 +2,9 @@
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    CheckedNativeTraversalBudget, CheckedPackageV2, CheckedTerm, LiteralKind, NativeJoinBudget,
+    CheckedNativeTraversalBudget, CheckedPackageV2, CheckedTerm, LiteralKind,
 };
-use filament_exact::Cancel;
+use filament_exact::{Bounds, StorageBudget};
 use ix_trace_rs::implements;
 
 use super::{
@@ -30,6 +30,17 @@ fn refuse(code: ResolveCode, name: &str) -> UnsupportedObligation {
     }
 }
 
+pub(in crate::kani::generate) enum CollectionLinkError {
+    Stopped(filament_exact::Stop),
+    Refused(UnsupportedObligation),
+}
+
+impl From<UnsupportedObligation> for CollectionLinkError {
+    fn from(value: UnsupportedObligation) -> Self {
+        Self::Refused(value)
+    }
+}
+
 impl LoweredCollectionClaim {
     #[implements("FR-015-AC-174", "FR-015-AC-178")]
     pub(in crate::kani::generate) fn bind_link(
@@ -37,9 +48,9 @@ impl LoweredCollectionClaim {
         package: &CheckedPackageV2,
         claim: &V2ClauseObligationClaim,
         link: Option<RuleFunctionLink<'_>>,
-        budget: &mut NativeJoinBudget,
-        cancel: &Cancel,
-    ) -> Result<(), UnsupportedObligation> {
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(), CollectionLinkError> {
         let Some(operation) = &mut self.operation else {
             return Ok(());
         };
@@ -47,40 +58,49 @@ impl LoweredCollectionClaim {
             return Ok(());
         }
         let identity = &operation.spec.identity;
-        let invalid_anchor = || {
-            refuse(
-                ResolveCode::WrongSelection,
-                &super::super::outcome::node_label(&identity.anchor_id).to_string(),
-            )
-        };
+        let anchor_label = super::super::outcome::node_label(&identity.anchor_id, bounds, storage)
+            .map_err(CollectionLinkError::Stopped)?;
+        let invalid_anchor = || refuse(ResolveCode::WrongSelection, &anchor_label);
         let Some(CheckedTerm::OperationAnchorBody(anchor)) = package.term(&identity.anchor_id)
         else {
-            return Err(invalid_anchor());
+            return Err(invalid_anchor().into());
         };
         let [context, name, _] = bound_members(&anchor.members, ["context", "operation", "frame"])
             .ok_or_else(invalid_anchor)?;
         let name = literal(name, LiteralKind::Text).ok_or_else(invalid_anchor)?;
         let context = reference(context).ok_or_else(invalid_anchor)?;
-        let operations = package
-            .model_operations(context, 65_536)
-            .map_err(|_| invalid_anchor())?;
+        let operations = match package.model_operations_bounded(context, bounds, storage) {
+            Ok(operations) => operations,
+            Err(filament_contract_model::CheckedOperationReadBoundedError::Stopped(stop)) => {
+                return Err(CollectionLinkError::Stopped(stop));
+            }
+            Err(filament_contract_model::CheckedOperationReadBoundedError::Refused { .. }) => {
+                return Err(invalid_anchor().into());
+            }
+        };
         let checked_operation = operations
             .operations()
             .iter()
             .find(|operation| operation.name() == name)
             .ok_or_else(invalid_anchor)?;
         let link = link.ok_or_else(|| refuse(ResolveCode::MissingBinding, name))?;
-        let budget = &mut CheckedNativeTraversalBudget::new(budget, cancel);
-        let invariant_refusal = |reason| UnsupportedObligation::TypeInvariant {
-            operation: name.to_owned(),
-            reason,
+        let budget = &mut CheckedNativeTraversalBudget::new(bounds, storage);
+        let invariant_error = |reason| match reason {
+            crate::kani::generate::outcome::TypeInvariantRefusal::Budget { source } => {
+                CollectionLinkError::Stopped(*source)
+            }
+            reason => CollectionLinkError::Refused(UnsupportedObligation::TypeInvariant {
+                operation: name.to_owned(),
+                reason,
+            }),
         };
-        let invariants =
-            crate::kani::generate::clause::invariant::InvariantFacts::read(package, budget)
-                .map_err(invariant_refusal)?;
+        let invariants = crate::kani::generate::clause::invariant::InvariantFacts::read(
+            package, budget, bounds, storage,
+        )
+        .map_err(invariant_error)?;
         invariants
             .refuse_unrendered_operation(context, checked_operation, budget)
-            .map_err(invariant_refusal)?;
+            .map_err(invariant_error)?;
         let facts = RangeFacts {
             fields: identity
                 .fields
@@ -114,20 +134,23 @@ impl LoweredCollectionClaim {
         };
         let wrap = |source| UnsupportedObligation::RuleFunction { source };
         let resolved = link
-            .resolve_for_occurrence(package, &claim.record.occurrence, &facts)
+            .resolve_for_occurrence(package, &claim.record.occurrence, &facts, bounds, storage)
             .map_err(wrap)?;
-        check_declaring_object(package, checked_operation.declaring_node_id(), &resolved)
-            .map_err(wrap)?;
-        check_receiver_object(package, context, &resolved).map_err(wrap)?;
+        check_declaring_object(
+            package,
+            checked_operation.declaring_node_id(),
+            &resolved,
+            bounds,
+            storage,
+        )
+        .map_err(wrap)?;
+        check_receiver_object(package, context, &resolved, bounds, storage).map_err(wrap)?;
         if resolved.model_operation != name {
-            return Err(refuse(
-                ResolveCode::WrongSelection,
-                &resolved.model_operation,
-            ));
+            return Err(refuse(ResolveCode::WrongSelection, &resolved.model_operation).into());
         }
         let receiver = crate_path(&resolved.receiver);
         if resolved.receiver_field_count != identity.fields.len() {
-            return Err(refuse(ResolveCode::InvalidReceiver, &receiver));
+            return Err(refuse(ResolveCode::InvalidReceiver, &receiver).into());
         }
         let fields = identity
             .fields
@@ -148,7 +171,7 @@ impl LoweredCollectionClaim {
                     {
                         CollectionRustType::Integer(width)
                     }
-                    _ => return Err(refuse(ResolveCode::InvalidDomain, &field.field_name)),
+                    _ => return Err(refuse(ResolveCode::InvalidDomain, &field.field_name).into()),
                 };
                 Ok((rust.rust_name.clone(), kind))
             })
@@ -156,7 +179,7 @@ impl LoweredCollectionClaim {
         let mut ordered = resolved.parameters.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|parameter| parameter.rust_position);
         if ordered.len() != identity.parameters.len() {
-            return Err(refuse(ResolveCode::InvalidFunction, name));
+            return Err(refuse(ResolveCode::InvalidFunction, name).into());
         }
         let parameters = ordered
             .into_iter()
@@ -174,7 +197,7 @@ impl LoweredCollectionClaim {
                         .is_some_and(|(range, width)| fits_width(range, width)),
                 };
                 if !valid {
-                    return Err(refuse(ResolveCode::InvalidDomain, &parameter.name));
+                    return Err(refuse(ResolveCode::InvalidDomain, &parameter.name).into());
                 }
                 Ok((parameter.binding.clone(), rust.rust_width))
             })
@@ -188,7 +211,7 @@ impl LoweredCollectionClaim {
                 Some(CollectionElementIdentity::Integer { .. }),
                 Some("i8" | "i16" | "i32" | "i64" | "i128"),
             ) => {}
-            _ => return Err(refuse(ResolveCode::InvalidFunction, name)),
+            _ => return Err(refuse(ResolveCode::InvalidFunction, name).into()),
         }
         operation.spec.method = Some(CollectionMethod {
             receiver,

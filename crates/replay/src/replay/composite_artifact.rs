@@ -11,8 +11,10 @@ use crate::core::{
     },
 };
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageV2};
-use fsl_foundation::budget::OutputAdmission;
-use fsl_replay::{CompositeParityClaim, ParityPreimage, ReplayRequestWire};
+use fsl_replay::{
+    CompositeEvidence, CompositeIdentity, CompositeParityClaim, ParityPreimage, ReplayRequestWire,
+    VerifiedShadow,
+};
 use fsl_replay_base::{bounds::ReplayLimits, witness::WitnessValue};
 use std::sync::Arc;
 
@@ -43,7 +45,6 @@ impl OriginalCompositeEqContext {
         operator: filament_semantic_value::declaration::EqualityOperator,
         harness_bounds: &[fsl_foundation::bound::ProofBound],
         operands: [WitnessValue; 2],
-        work_limit: u64,
     ) -> Result<OriginalCompositeArtifactBinding, CompositeBuildError> {
         let origin = generated.replay_origin().map_err(|cause| match cause {
             CompositeOriginRefusal::Unavailable => {
@@ -54,15 +55,9 @@ impl OriginalCompositeEqContext {
         if origin.original.as_ref() != self.original_context().original.as_ref() {
             return Err(CompositeBuildError::ContextMismatch);
         }
-        let packet = self.parity_packet(node, occurrence, operator, harness_bounds, work_limit)?;
-        let request = self.request_from_packet(
-            packet,
-            node,
-            occurrence,
-            operator,
-            harness_bounds,
-            work_limit,
-        )?;
+        let packet = self.parity_packet(node, occurrence, operator, harness_bounds)?;
+        let request =
+            self.request_from_packet(packet, node, occurrence, operator, harness_bounds)?;
         let [left, right] = request.operands().operands.as_slice() else {
             return Err(CompositeBuildError::OperandShape);
         };
@@ -94,7 +89,7 @@ impl OriginalCompositeEqContext {
 
 /// Actual driver observation, independently captured after executing the emitted oracle bytes.
 /// Honest execution is the declared driver trust boundary; this is not an unforgeable Kani receipt.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CompositeDriverObservation {
     /// Every original generated path and its actual staged bytes, read back after execution.
     pub staged_entries: Vec<(String, Vec<u8>)>,
@@ -104,8 +99,8 @@ pub struct CompositeDriverObservation {
     pub environment_symbol: String,
     /// Actual two operands, in source position order.
     pub operands: [WitnessValue; 2],
-    /// Actual original meter limits used by the native invocation.
-    pub limits: filament_exact::ScalarLimits,
+    /// Actual original value limits used by the native invocation.
+    pub value_limits: filament_exact::ValueLimits,
     /// Independently held original source bytes and revision reference.
     pub source: LockedSource,
     /// Original admitted package/context used for native preparation.
@@ -135,9 +130,9 @@ impl OriginalCompositeArtifactBinding {
     pub fn operands(&self) -> &[WitnessValue; 2] {
         &self.operands
     }
-    /// Original limits the driver must install.
-    pub fn limits(&self) -> filament_exact::ScalarLimits {
-        self.inputs.accounting_limits
+    /// Original value limits the driver must install.
+    pub fn value_limits(&self) -> filament_exact::ValueLimits {
+        *self.inputs.bounds.limits()
     }
     /// Validate actual native context and staged bytes against the immutable generation/body.
     /// This produces no FSL falsified evidence or terminal settlement. A native Boolean cannot
@@ -166,7 +161,7 @@ impl OriginalCompositeArtifactBinding {
             || observed.oracle_symbol != self.oracle_symbol
             || observed.environment_symbol != self.environment_symbol
             || observed.operands != self.operands
-            || observed.limits != self.inputs.accounting_limits
+            || observed.value_limits != *self.inputs.bounds.limits()
             || observed.source != self.inputs.source
             || observed.package != *self.origin.original
         {
@@ -176,6 +171,8 @@ impl OriginalCompositeArtifactBinding {
             request: self.request,
             operands: self.operands,
             outcome: observed.outcome,
+            bounds: Arc::clone(&self.inputs.bounds),
+            storage: Arc::clone(&self.inputs.storage),
             replay_limits: self.inputs.replay_limits,
         })
     }
@@ -187,6 +184,8 @@ pub struct AuthenticatedCompositeArtifact {
     request: OriginalCompositeEqRequest,
     operands: [WitnessValue; 2],
     outcome: filament_exact::Outcome<bool>,
+    bounds: Arc<filament_exact::Bounds>,
+    storage: Arc<filament_exact::StorageBudget>,
     replay_limits: ReplayLimits,
 }
 impl AuthenticatedCompositeArtifact {
@@ -199,12 +198,40 @@ impl AuthenticatedCompositeArtifact {
         &self.outcome
     }
     /// Original request for a driver's independent genuine facade call.
-    pub fn request(&self) -> (ReplayRequestWire, CompositeParityClaim, ReplayLimits) {
-        (
-            self.request.wire().clone(),
-            self.request.claim().clone(),
-            self.replay_limits,
+    pub fn request(self) -> (ReplayRequestWire, CompositeParityClaim, ReplayLimits) {
+        let (wire, claim) = self.request.into_request();
+        (wire, claim, self.replay_limits)
+    }
+
+    pub(crate) fn matches_request(
+        &self,
+        request: &OriginalCompositeEqRequest,
+    ) -> Result<bool, CompositeBuildError> {
+        let actual_evidence = CompositeEvidence::Verified(VerifiedShadow {
+            success_checks: 0,
+            refinement: fsl_replay::Refinement::NotExhausted,
+        });
+        let actual = CompositeIdentity::new(
+            self.request.wire().obligation_identity.clone(),
+            self.request.claim(),
+            actual_evidence,
+            &self.bounds,
+            &self.storage,
         )
+        .map_err(CompositeBuildError::Stopped)?;
+        let expected_evidence = CompositeEvidence::Verified(VerifiedShadow {
+            success_checks: 0,
+            refinement: fsl_replay::Refinement::NotExhausted,
+        });
+        let expected = CompositeIdentity::new(
+            request.wire().obligation_identity.clone(),
+            request.claim(),
+            expected_evidence,
+            request.value_bounds(),
+            request.storage_budget(),
+        )
+        .map_err(CompositeBuildError::Stopped)?;
+        Ok(actual == expected)
     }
     /// Independently check the actual facade dispatch context. This authenticates no backend
     /// proof and creates no settlement; IR-806 owns the complete falsified conversion pipeline.
@@ -214,13 +241,17 @@ impl AuthenticatedCompositeArtifact {
         &self,
         actual_wire: &ReplayRequestWire,
         actual_limits: ReplayLimits,
-        output_admission: &mut OutputAdmission,
     ) -> Result<(), CompositeBuildError> {
         if actual_limits != self.replay_limits {
             return Err(CompositeBuildError::ContextMismatch);
         }
-        if !super::scalar_builder::same_wire(actual_wire, self.request.wire(), output_admission)
-            .map_err(CompositeBuildError::ContextFunding)?
+        if !super::scalar_builder::same_wire(
+            actual_wire,
+            self.request.wire(),
+            &self.bounds,
+            &self.storage,
+        )
+        .map_err(CompositeBuildError::Stopped)?
         {
             return Err(CompositeBuildError::ContextMismatch);
         }

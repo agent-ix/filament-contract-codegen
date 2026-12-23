@@ -14,14 +14,14 @@ use std::{
 
 use filament_exact::Cancel;
 use filament_process_runner::version::{
-    ToolVersion, ToolVersionSet, VersionCheckError, VersionProbePoint, VersionSelection,
-    confirm_selected_version, select_supported_version,
+    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
+    VersionCheckError, VersionProbePoint, VersionSelection,
 };
 use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{BoundedLaunch, LaunchOutcome, run_bounded_launcher},
+    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
     memory::MemoryObservation,
     tool::KaniInstallation,
 };
@@ -109,29 +109,27 @@ impl KaniToolVersions {
     /// Reads the output of `cargo-kani --version`.
     pub fn parse(text: &str) -> Self {
         match parse_version_set(text) {
-            Some(versions) => Self::from_version_set(versions),
+            Some(versions) => Self::from_version_set(&versions),
             _ => Self::Unreported {
                 reason: KaniToolVersionsAbsence::Unparseable,
             },
         }
     }
 
-    fn from_version_set(versions: ToolVersionSet) -> Self {
-        let kani = versions
-            .versions()
-            .iter()
-            .find(|version| version.component() == "Kani")
-            .expect("Kani probe parser includes Kani")
-            .release()
-            .to_owned();
-        let cbmc = versions
-            .versions()
-            .iter()
-            .find(|version| version.component() == "CBMC")
-            .expect("Kani probe parser includes CBMC")
-            .release()
-            .to_owned();
-        Self::Reported { kani, cbmc }
+    fn from_version_set(versions: &ToolVersionSet) -> Self {
+        let release = |component: &str| {
+            versions
+                .versions()
+                .iter()
+                .find(|version| version.component() == component)
+                .map(|version| version.release().to_owned())
+        };
+        match (release("Kani"), release("CBMC")) {
+            (Some(kani), Some(cbmc)) => Self::Reported { kani, cbmc },
+            _ => Self::Unreported {
+                reason: KaniToolVersionsAbsence::Unparseable,
+            },
+        }
     }
 }
 
@@ -175,7 +173,7 @@ pub(super) fn confirm_version(
     let observed = probe_version(installation, cancel, deadline, PROBE_BUDGET);
     let selected = confirm_selected_version(selection, observed)
         .map_err(|error| map_check_error(error, Some(VersionProbePoint::Final)))?;
-    Ok(KaniToolVersions::from_version_set(selected))
+    Ok(KaniToolVersions::from_version_set(&selected))
 }
 
 #[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
@@ -299,8 +297,7 @@ fn select_probe_deadline(
 #[cfg(test)]
 mod deadline_tests {
     use super::{
-        map_check_error, select_probe_deadline, KaniVersionCheckFailure,
-        KaniVersionProbeFailure,
+        map_check_error, select_probe_deadline, KaniVersionCheckFailure, KaniVersionProbeFailure,
     };
     use filament_process_runner::version::{VersionCheckError, VersionProbePoint};
     use ix_trace_rs::trace;
@@ -404,11 +401,19 @@ fn map_check_error(
 }
 
 fn observation_of(versions: ToolVersionSet) -> KaniToolVersionObservation {
-    let reported = KaniToolVersions::from_version_set(versions);
-    let KaniToolVersions::Reported { kani, cbmc } = reported else {
-        unreachable!("the Kani parser always supplies Kani and CBMC components")
-    };
-    KaniToolVersionObservation::Reported { kani, cbmc }
+    match KaniToolVersions::from_version_set(&versions) {
+        KaniToolVersions::Reported { kani, cbmc } => {
+            KaniToolVersionObservation::Reported { kani, cbmc }
+        }
+        KaniToolVersions::Unreported { .. } => KaniToolVersionObservation::Unrecognized {
+            response: versions
+                .versions()
+                .iter()
+                .map(|version| format!("{} {}", version.component(), version.release()))
+                .collect::<Vec<_>>()
+                .join(", "),
+        },
+    }
 }
 
 #[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]

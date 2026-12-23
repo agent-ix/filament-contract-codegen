@@ -25,16 +25,18 @@ use filament_semantic_value::catalog::Category;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
     call_site, evaluate_clause, object_reference_witness, replay, write_object_environment,
-    ClauseEvaluation, ClauseEvaluationRequest, ClauseIncomplete, ClauseName, ClauseObservation,
+    CallSiteInputs, ClauseEvaluation, ClauseEvaluationRequest, ClauseName, ClauseObservation,
     ClauseRefusal, DeclarationKey, DependencyInput, DomainPackageRef, EnvironmentLabels,
     EnvironmentModel, EnvironmentObject, EnvironmentPopulation, EvaluatedValue, Identifier,
     ModelNormalizationLimits, ObservationLimits, QualifiedName, ReplayLimits, ReplayRequestWire,
-    ReplayResult, ReplaySource, RequestTargetWire, ScalarLimits, SelectedObject, SnapshotValue,
-    SourceIdentity, SpineLimits, StateEnvironment, WitnessValue,
+    ReplayResult, ReplaySource, RequestTargetWire, SelectedObject, SnapshotValue, SourceIdentity,
+    SpineLimits, StateEnvironment, WitnessValue,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, env, fs, path::PathBuf, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap, env, fs, path::PathBuf, process::Command, sync::Arc, time::Duration,
+};
 
 const NODE_ID: &str = "ix://ir268.test/domain/Node";
 const SMALL_ID: &str = "ix://ir268.test/domain/SmallInt";
@@ -620,7 +622,28 @@ fn replay_collection_function(
 ) -> ReplayResult {
     const OBJECT_KEY: &str = "collection-subject";
     let source_identity = SourceIdentity::new("agent-ix", "ir268-symbolic.native");
-    let selection = QualifiedName::new(vec![Identifier::new("inspect").unwrap()]).unwrap();
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let selection = QualifiedName::new(vec![Identifier::construct(
+        "inspect".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("function name is bounded")])
+    .expect("qualified function name");
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.symbolic_domain_call_site"),
+    );
+    let packages =
+        fsl_model_intake::package_input([fixture.model_bytes.as_slice()], &bounds, &storage)
+            .expect("model package input is valid");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         source_identity,
@@ -629,10 +652,13 @@ fn replay_collection_function(
             "ir268-symbolic.native",
             fixture.source.as_bytes(),
         ),
-        &crate::model_packages([fixture.model_bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
         &selection,
+        &exec,
     )
     .expect("the exact source function remains callable by FSL");
 
@@ -643,8 +669,6 @@ fn replay_collection_function(
         package: model.identity.clone(),
         node: NODE_ID.to_owned(),
     };
-    let packages = fsl_model_intake::package_input([fixture.model_bytes.as_slice()])
-        .expect("model package input is valid");
     let model_selections = [DomainPackageRef {
         identity: model.identity.clone(),
     }];
@@ -654,6 +678,8 @@ fn replay_collection_function(
         ModelNormalizationLimits::default(),
         &type_identity,
         OBJECT_KEY,
+        &bounds,
+        &storage,
     )
     .unwrap_or_else(|error| panic!("the admitted object reference is constructible: {error:?}"));
     assert!(matches!(&reference, WitnessValue::Reference { .. }));
@@ -715,16 +741,16 @@ fn replay_collection_function(
         profile_selections: Vec::new(),
         dependencies: Vec::new(),
         replay_target: RequestTargetWire::function(selection, site.site.declaration.clone()),
-        source: ReplaySource::Input(vec![fsl_replay::CanonicalAssignment {
+        source: Arc::new(ReplaySource::Input(vec![fsl_replay::CanonicalAssignment {
             parameter: site.site.parameters[0].1.clone(),
             value: reference,
-        }]),
+        }])),
+        value_limits: replay_scalar_limits(),
         observation: Some(function_observation.identity.clone()),
         certificate: None,
         obligation_identity: ObligationIdentity::new(site.site.function.clone(), None, 0),
         backend: "kani-backend-1".to_owned(),
         state_environment: StateEnvironment::new(Vec::new()),
-        accounting_limits: replay_scalar_limits(),
         stage_limits: BTreeMap::new(),
         supplied_limits: None,
         object_environment: Some(environment.member().clone()),
@@ -743,17 +769,50 @@ fn replay_collection_function(
     };
     let mut output_owner = fsl_foundation::budget::OutputAdmission::new(
         fsl_foundation::budget::OutputAdmissionLimits {
-            work_units: 1_000_000,
-            output_bytes: 1_000_000,
+            projected_nodes: 1_000_000,
+        },
+    );
+    let mut context = fsl_eval::context::EvalContext::route_root(
+        &bounds,
+        filament_eval::StorageLimits::default(),
+        fsl_eval::context::StorageSettings {
+            builder: fsl_foundation::eval_storage::BUILDER_BYTES_SETTING,
+            pending: fsl_foundation::eval_storage::SESSION_BYTES_SETTING,
         },
     );
     replay(fsl_replay::ReplayJob::new(
         fsl_replay_certificate_check::request::decoder::decode(request, ReplayLimits::default()),
         &packages,
         ReplayLimits::default(),
+        &mut context,
         &mut output_owner,
+        &storage,
     ))
     .expect("FSL admits and executes the native replay")
+}
+
+fn settle_collection_falsification(
+    harness: &KaniV2ClauseObligationHarness,
+    playback: &filament_contract_codegen::Playback<'_>,
+    limits: filament_contract_codegen::WitnessDecodeLimits,
+) -> Result<
+    (
+        Vec<(String, WitnessValue)>,
+        filament_contract_codegen::ReplaySettlement<'static>,
+    ),
+    filament_contract_codegen::DecodeFailure,
+> {
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.symbolic_collection_decode"),
+    );
+    settle_v2_collection_precondition_falsification(harness, playback, limits, &exec)
 }
 
 fn assert_native_collection_result(
@@ -815,8 +874,27 @@ fn try_emitted_from_document_and_body(document: Value, body: &str) -> Result<Emi
     let document_bytes = filament_canonical::to_vec(&document, limits)
         .expect("the authored model document has bounded JCS bytes");
     let unit = source_unit_with_body(body);
-    let selection = QualifiedName::new(vec![Identifier::new("inspect").expect("function name")])
-        .expect("qualified function name");
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let selection = QualifiedName::new(vec![Identifier::construct(
+        "inspect".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("function name is bounded")])
+    .expect("qualified function name");
+    let packages = fsl_model_intake::package_input([document_bytes.as_slice()], &bounds, &storage)
+        .expect("model package input is valid");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.symbolic_domain_function"),
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", "ir268-symbolic.native"),
@@ -825,10 +903,13 @@ fn try_emitted_from_document_and_body(document: Value, body: &str) -> Result<Emi
             "ir268-symbolic.native",
             unit.as_bytes(),
         ),
-        &crate::model_packages([document_bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
         &selection,
+        &exec,
     )
     .map_err(|error| format!("{error:?}"))?;
 
@@ -844,6 +925,24 @@ fn try_emitted_from_document_and_clause(
     let document_bytes = filament_canonical::to_vec(&document, limits)
         .expect("the authored model document has bounded JCS bytes");
     let unit = source_unit_with_clause(declaration, body);
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+    let packages = fsl_model_intake::package_input([document_bytes.as_slice()], &bounds, &storage)
+        .expect("model package input is valid");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let selection = ClauseName(
+        Identifier::construct("CollectionReady".to_owned(), &bounds, &storage)
+            .expect("clause name is bounded"),
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.symbolic_domain_clause"),
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("agent-ix", "ir1091-clause.native"),
@@ -852,10 +951,13 @@ fn try_emitted_from_document_and_clause(
             "ir1091-clause.native",
             unit.as_bytes(),
         ),
-        &crate::model_packages([document_bytes.as_slice()]),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new("CollectionReady").expect("clause name")),
+        CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &selection,
+        &exec,
     )
     .map_err(|error| format!("{error:?}"))?;
 
@@ -882,7 +984,7 @@ fn admit_emitted(
         other => {
             return Err(format!(
                 "FSL's emitted symbolic fixture is not admitted: {other:?}"
-            ))
+            ));
         }
     };
     let object_fields: Vec<_> = package
@@ -1390,7 +1492,10 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
             harness.identity.solver,
             filament_contract_codegen::KaniSolver::Cadical
         );
-        assert_eq!(harness.identity.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+        assert_eq!(
+            harness.identity.unwind,
+            filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+        );
         assert_eq!(harness.identity.field_name, "items");
         assert_eq!(harness.identity.minimum_length, 0);
         assert_eq!(harness.identity.maximum_length, 3);
@@ -1866,14 +1971,9 @@ fn collection_identity_tracks_domains_claim_subject_and_unwind() {
         identity,
         collection_identity(&claim, "filament.op.collection.forall", "crate::subject", 8,)
     );
-    assert_ne!(
-        identity,
-        collection_identity(
-            &base,
-            "filament.op.collection.forall",
-            "crate::other_subject",
-            8,
-        )
+    assert!(
+        identity.subject_path.is_empty(),
+        "a direct collection claim calls no customer subject"
     );
     assert_ne!(
         identity,
@@ -1903,7 +2003,10 @@ fn collection_run_evidence_preserves_every_ordered_identity_option() {
     let launcher = scratch.path.join("cargo-kani");
     fs::write(
         &launcher,
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\nprintf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+        format!(
+            "#!/bin/sh\n{}printf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+            crate::kani_obligations::version_answer()
+        ),
     )
     .unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2065,8 +2168,12 @@ fn precondition_collection_harness(fixture: &Emitted) -> KaniV2ClauseObligationH
 fn native_collection_precondition(
     fixture: &Emitted,
     items: &[i64],
-    accounting: ScalarLimits,
+    accounting: filament_exact::ValueLimits,
 ) -> ClauseEvaluation {
+    let cancel = filament_exact::Cancel::new();
+    let bounds = filament_exact::Bounds::new(accounting, cancel.clone());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
     let object = SelectedObject {
         population: fsl_semantics::model::key::PopulationKey::decode(POPULATION_ID.to_owned()),
         key: "collection-subject".to_owned(),
@@ -2087,8 +2194,12 @@ fn native_collection_precondition(
         package_name: fixture.package.name().to_owned(),
         path: "ir1091-clause.native".to_owned(),
         bytes: fixture.source.as_bytes().to_vec(),
-        packages: fsl_model_intake::package_input([fixture.model_bytes.as_slice()])
-            .expect("model package input is valid"),
+        packages: fsl_model_intake::package_input(
+            [fixture.model_bytes.as_slice()],
+            &bounds,
+            &storage,
+        )
+        .expect("model package input is valid"),
         dependencies: DependencyInput::default(),
         clause: "CollectionReady".to_owned(),
         observation: ClauseObservation::PreCall {
@@ -2099,6 +2210,7 @@ fn native_collection_precondition(
         limits: SpineLimits::default(),
         observation_limits: ObservationLimits::default(),
         accounting,
+        cancel,
     })
 }
 
@@ -2173,7 +2285,7 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
         .join(", ");
     let scratch = TemporaryDirectory::new("ir1091-native-clause-equivalence");
     let program = format!(
-        "mod generated {{ {oracle_source}\n pub fn observations() -> [bool; {count}] {{\n  let cases: [([i64; 3], i64); {count}] = [{case_source}];\n  cases.map(|(items, len)| {{\n    let values = items[..usize::try_from(len).expect(\"admitted length\")].iter().copied().map(|item| filament_exact::Value::Integer(filament_exact::Integer::from(item))).collect();\n    let field_0 = match filament_exact::build_typed_prestate(&type_field_0(), values, &mut meter(), Some(&mut admit_field_0)) {{ Ok(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"selected exact prestate\") }};\n    let field_1 = match filament_exact::build_typed_prestate(&type_field_1(), Vec::new(), &mut meter(), Some(&mut admit_field_1)) {{ Ok(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"unread exact prestate\") }};\n    let state = CgObjectState {{ field_0, field_1 }};\n    match oracle_clause(&state, &state) {{ ClauseEvaluation::Completed(value) => value, _ => panic!(\"generated clause did not complete\") }}\n  }})\n }} }}\nfn main() {{ for value in generated::observations() {{ println!(\"{{value}}\"); }} }}\n"
+        "mod generated {{ {oracle_source}\n pub fn observations() -> [bool; {count}] {{\n  let cases: [([i64; 3], i64); {count}] = [{case_source}];\n  cases.map(|(items, len)| {{\n    let values = items[..usize::try_from(len).expect(\"admitted length\")].iter().copied().map(|item| filament_exact::Value::Integer(filament_exact::Integer::from(item))).collect();\n    let execution = Execution {{ bounds: filament_exact::Bounds::new(filament_exact::ValueLimits {{ integer_bits: 64, decimal_digits: 64, scale_expansion: 64, text_input_bytes: 1024, text_scalars: 1024, normalized_scalars: 1024, unit_edges: 16, value_occurrences: 1024 }}, filament_exact::Cancel::new()), storage: filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX), builder: filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, u64::MAX) }};\n    let field_0 = completed(filament_exact::build_typed_prestate(&type_field_0(&execution).expect(\"collection type\"), values, &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"selected exact prestate\");\n    let field_1 = completed(filament_exact::build_typed_prestate(&type_field_1(&execution).expect(\"collection type\"), Vec::new(), &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"unread exact prestate\");\n    let state = CgObjectState {{ field_0, field_1 }};\n    match oracle_clause(&execution, &state, &state) {{ ClauseEvaluation::Completed(value) => value, _ => panic!(\"generated clause did not complete\") }}\n  }})\n }} }}\nfn main() {{ for value in generated::observations() {{ println!(\"{{value}}\"); }} }}\n"
     );
     let source = scratch.path.join("oracle.rs");
     let executable = scratch.path.join("oracle");
@@ -2241,22 +2353,6 @@ fn collection_precondition_generated_oracle_agrees_with_native_clause_evaluation
         ],
     );
 
-    let incomplete = native_collection_precondition(
-        &fixture,
-        &[2, 3],
-        ScalarLimits {
-            work_units: 0,
-            ..replay_scalar_limits()
-        },
-    );
-    assert!(
-        matches!(
-            &incomplete,
-            ClauseEvaluation::Incomplete(cause)
-                if matches!(cause.as_ref(), ClauseIncomplete::Accounting(_))
-        ),
-        "{incomplete:?}"
-    );
     let refused = native_collection_precondition(&fixture, &[3, 3], replay_scalar_limits());
     assert!(
         matches!(
@@ -2362,9 +2458,8 @@ fn collection_totality_playback_binds_the_generated_assertion_in_the_default_lan
         limits.values,
     )
     .expect("synthetic Kani playback parses");
-    let (witness, settlement) =
-        settle_v2_collection_precondition_falsification(&harness, &playback, limits)
-            .expect("the bound assertion and typed receiver settle");
+    let (witness, settlement) = settle_collection_falsification(&harness, &playback, limits)
+        .expect("the bound assertion and typed receiver settle");
     assert_eq!(
         witness,
         vec![
@@ -2391,7 +2486,7 @@ fn collection_totality_playback_binds_the_generated_assertion_in_the_default_lan
         limits.values,
     )
     .expect("the different assertion still parses");
-    let error = settle_v2_collection_precondition_falsification(&harness, &playback, limits)
+    let error = settle_collection_falsification(&harness, &playback, limits)
         .expect_err("a different assertion is no totality witness");
     assert_eq!(error.code, "cg_witness_assertion_mismatch");
     assert!(matches!(
@@ -2457,7 +2552,7 @@ fn precondition_collection_source_is_admitted() {
     assert!(harness
         .rust
         .contents
-        .contains("let outcome = oracle_clause(&pre, &pre);"));
+        .contains("let outcome = oracle_clause(&execution, &pre, &pre);"));
     assert!(harness
         .rust
         .contents
@@ -2519,10 +2614,14 @@ fn precondition_collection_source_is_admitted() {
 fn precondition_collection_source_controls_quantifier_element_and_census() {
     let exists = precondition_collection_fixture("exists(item in self.items: item = 3)");
     let exists_harness = precondition_collection_harness(&exists);
+    // `exists` starts false and stops at the first element that makes it true.
+    assert!(exists_harness.rust.contents.contains(
+        "let mut answer = false; for item in collection(&state.field_0).elements() { execution.bounds.poll()?;"
+    ));
     assert!(exists_harness
         .rust
         .contents
-        .contains(".elements().iter().any(|item|"));
+        .contains("answer = !false; break;"));
     assert_eq!(
         exists_harness
             .identity
@@ -2772,7 +2871,8 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
             &scratch.path,
             &format!(
                 "[package]\nname = \"generated-kani-precondition\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n{}\nfilament-exact = {{ {} }}\n\n[workspace]\n",
-                runtime_dependency(&["exact"]), filament_contract_codegen::EXACT_DEPENDENCY_SOURCE
+                runtime_dependency(&["exact"]),
+                filament_contract_codegen::EXACT_DEPENDENCY_SOURCE
             ),
         );
         fs::write(
@@ -2829,7 +2929,8 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
             &scratch.path,
             &format!(
                 "[package]\nname = \"generated-kani-precondition-mutant\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\n{}\nfilament-exact = {{ {} }}\n\n[workspace]\n",
-                runtime_dependency(&["exact"]), filament_contract_codegen::EXACT_DEPENDENCY_SOURCE
+                runtime_dependency(&["exact"]),
+                filament_contract_codegen::EXACT_DEPENDENCY_SOURCE
             ),
         );
         fs::write(
@@ -2874,7 +2975,7 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
             7,
         )
         .expect("Kani's bound totality assertion has one concrete playback");
-        let (decoded, settlement) = settle_v2_collection_precondition_falsification(
+        let (decoded, settlement) = settle_collection_falsification(
             &harness,
             &playback,
             filament_contract_codegen::WitnessDecodeLimits {
@@ -2924,7 +3025,7 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
             7,
         )
         .expect("mutated assertion text remains a valid playback");
-        let decode_error = settle_v2_collection_precondition_falsification(
+        let decode_error = settle_collection_falsification(
             &harness,
             &wrong_playback,
             filament_contract_codegen::WitnessDecodeLimits {
@@ -3944,7 +4045,10 @@ fn tc_025_real_kani_collection_claim_verifies_and_mutated_claim_falsifies() {
     let healthy_evidence = run_collection_kani(&installation, &healthy_harness, "healthy");
     assert_eq!(healthy_evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(healthy_evidence.exit_code, Some(0));
-    assert_eq!(healthy_evidence.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8));
+    assert_eq!(
+        healthy_evidence.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(8)
+    );
     assert_eq!(healthy_evidence.solver, healthy_harness.identity.solver);
     assert_native_collection_result(&healthy, &[1, 2], CollectionKind::Sequence, true);
 
@@ -4169,9 +4273,9 @@ fn collection_negotiation_accounts_for_each_supported_or_refused_item() {
     ));
 }
 
-/// The replay accounting ceilings: generous, so a bounded collection witness is never refused for budget.
-fn replay_scalar_limits() -> ScalarLimits {
-    ScalarLimits {
+/// Generous semantic value size ceilings for the bounded collection witness.
+fn replay_scalar_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
         integer_bits: 1_000,
         decimal_digits: 1_000,
         scale_expansion: 1_000,
@@ -4180,9 +4284,6 @@ fn replay_scalar_limits() -> ScalarLimits {
         normalized_scalars: 1_000,
         unit_edges: 1_000,
         value_occurrences: 1_000,
-        work_units: 1_000,
-        result_units: 1_000,
-        projection_bytes: u64::MAX,
     }
 }
 
@@ -4307,25 +4408,61 @@ fn collection_element_if_accepts_exactly_the_closed_shape() {
             accepted(2, Element, Literal { value: 2 }, 2),
         ),
         // Refused: the condition.
-        ("forall(item in self.items: (if item <= 2 then item else 2) <= 2)", None),
-        ("forall(item in self.items: (if item > 2 then item else 2) <= 2)", None),
-        ("forall(item in self.items: (if 2 < item then item else 2) <= 2)", None),
-        ("forall(item in self.items: (if 1 < 2 then item else 2) <= 2)", None),
+        (
+            "forall(item in self.items: (if item <= 2 then item else 2) <= 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if item > 2 then item else 2) <= 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if 2 < item then item else 2) <= 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if 1 < 2 then item else 2) <= 2)",
+            None,
+        ),
         // Refused: the branches.
-        ("forall(item in self.items: (if item < 2 then item + 1 else 2) <= 2)", None),
+        (
+            "forall(item in self.items: (if item < 2 then item + 1 else 2) <= 2)",
+            None,
+        ),
         (
             "forall(item in self.items: (if item < 2 then (if item < 1 then item else 1) else 2) <= 2)",
             None,
         ),
         // Refused: the comparison and its operands.
-        ("forall(item in self.items: (if item < 2 then item else 2) >= 2)", None),
-        ("forall(item in self.items: (if item < 2 then item else 2) < 2)", None),
-        ("forall(item in self.items: (if item < 2 then item else 2) <= item)", None),
-        ("forall(item in self.items: 2 >= (if item < 2 then item else 2))", None),
+        (
+            "forall(item in self.items: (if item < 2 then item else 2) >= 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if item < 2 then item else 2) < 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if item < 2 then item else 2) <= item)",
+            None,
+        ),
+        (
+            "forall(item in self.items: 2 >= (if item < 2 then item else 2))",
+            None,
+        ),
         // Refused: a negative literal is a negation, not a literal.
-        ("forall(item in self.items: (if item < -1 then item else 2) <= 2)", None),
-        ("forall(item in self.items: (if item < 2 then -1 else 2) <= 2)", None),
-        ("forall(item in self.items: (if item < 2 then item else 2) <= -1)", None),
+        (
+            "forall(item in self.items: (if item < -1 then item else 2) <= 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if item < 2 then -1 else 2) <= 2)",
+            None,
+        ),
+        (
+            "forall(item in self.items: (if item < 2 then item else 2) <= -1)",
+            None,
+        ),
     ] {
         assert_eq!(if_claim_predicate(body), expected, "{body}");
     }

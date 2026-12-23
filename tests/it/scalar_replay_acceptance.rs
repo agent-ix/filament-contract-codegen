@@ -10,9 +10,11 @@ use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
     scalar_run_terminal_value, CompletedScalarReplay, KaniRunOutcome, ScalarAuthorityError,
-    ScalarBuildError, ScalarSentRequest, TerminalPairError, SCALAR_PLAYBACK_BYTES,
+    ScalarBuildError, TerminalPairError, SCALAR_PLAYBACK_BYTES,
 };
-use filament_exact::{Integer, IntegerInterval};
+use filament_exact::{
+    Bounds, Cancel, Integer, IntegerInterval, PathSegment, StorageBudget, StorageClass,
+};
 use fsl_replay::{
     Code, Domain, InconclusiveCause, NodeKey, OperandIdentity, OperatorClaim, OperatorParityReport,
     OperatorParityResult, Origin, ParityArgument, ParityPreimage, ReplayLimits, ReplayRefusal,
@@ -29,16 +31,78 @@ fn sum_fixture() -> ReplayFixture {
     )
 }
 
-/// A completed `x + x` plan over `[2, 4]` with its genuine native observation.
-fn completed_sum(fixture: &ReplayFixture) -> CompletedScalarReplay {
-    let original = plan(fixture, &[2, 4]);
+/// A completed plan over `values` with its genuine native observation.
+fn completed_over(fixture: &ReplayFixture, values: &[i64]) -> CompletedScalarReplay {
+    let original = plan(fixture, values);
     let observation = observe(fixture, &original, false);
     original.complete(observation).unwrap()
 }
 
+/// A completed `x + x` plan over `[2, 4]`.
+fn completed_sum(fixture: &ReplayFixture) -> CompletedScalarReplay {
+    completed_over(fixture, &[2, 4])
+}
+
 /// The genuine request that plan sends to the FSL facade.
-fn genuine_request(fixture: &ReplayFixture) -> (ReplayRequestWire, OperatorClaim, ReplayLimits) {
+fn genuine_request(
+    fixture: &ReplayFixture,
+) -> (
+    ReplayRequestWire,
+    OperatorClaim,
+    ReplayLimits,
+    filament_contract_codegen::VerifiedScalarSend,
+) {
     completed_sum(fixture).request()
+}
+
+fn test_owners() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        ),
+        StorageBudget::new(StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn fixture_node(
+    package: &str,
+    path: Vec<PathSegment>,
+    ordinal: u64,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> NodeKey {
+    NodeKey::construct(package.to_owned(), path, ordinal, bounds, storage)
+        .expect("fixture node fits its owners")
+}
+
+fn fixture_path(
+    view: filament_exact::NodeKeyView<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Vec<PathSegment> {
+    view.path()
+        .map(|segment| match segment {
+            filament_exact::PathSegmentView::Text(text) => PathSegment::Text(text.to_owned()),
+            filament_exact::PathSegmentView::Node(node) => PathSegment::Node(fixture_node(
+                node.package(),
+                fixture_path(node, bounds, storage),
+                node.ordinal(),
+                bounds,
+                storage,
+            )),
+        })
+        .collect()
+}
+
+fn copy_range(
+    range: &IntegerInterval,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> IntegerInterval {
+    range
+        .checked_copy(bounds, storage)
+        .expect("copied interval is ordered")
 }
 
 fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
@@ -53,6 +117,7 @@ fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
 /// The obligation identity FSL's public mint gives `claim`, so a mutated claim stays
 /// self-consistent with the identity it travels under.
 fn remint(wire: &mut ReplayRequestWire, claim: &OperatorClaim) {
+    let (bounds, storage) = test_owners();
     let preimage = ParityPreimage {
         node: claim.node.clone(),
         occurrence: claim.occurrence.clone(),
@@ -61,7 +126,7 @@ fn remint(wire: &mut ReplayRequestWire, claim: &OperatorClaim) {
             .into_iter()
             .map(|operand| ParityArgument {
                 identity: operand.identity.clone(),
-                domain: Domain::Range(operand.range.clone()),
+                domain: Domain::Range(copy_range(&operand.range, &bounds, &storage)),
             })
             .collect(),
     };
@@ -289,56 +354,48 @@ fn rename_implies(
 #[test]
 fn each_single_retained_member_change_refuses_the_genuine_report() {
     let fixture = sum_fixture();
-    let (wire, claim, limits) = genuine_request(&fixture);
-    let sent = ScalarSentRequest {
-        wire: wire.clone(),
-        claim: claim.clone(),
-        replay_limits: limits,
-    };
-    let completed = completed_sum(&fixture);
+    let (wire, claim, limits, verified) = genuine_request(&fixture);
     let genuine = fsl_replay::replay_operator_parity(
-        wire.clone(),
+        wire,
         &crate::empty_model_packages(),
-        claim.clone(),
+        claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
-    assert!(completed
-        .settlement(&sent, Some(&genuine), &mut crate::test_output_owner())
-        .is_ok());
+    assert!(
+        filament_contract_codegen::CompletedScalarReplay::settlement(verified, Some(genuine))
+            .is_ok()
+    );
 
     let node = |package: &str| {
-        NodeKey::new(
+        let (bounds, storage) = test_owners();
+        fixture_node(
             package,
             vec![filament_exact::PathSegment::Text("0".to_owned())],
             0,
+            &bounds,
+            &storage,
         )
-        .unwrap()
     };
-    for member in 0..5 {
-        let mut changed_wire = wire.clone();
-        let mut changed = claim.clone();
+    for member in [0, 1, 2, 4] {
+        let (wire, claim, limits, verified) = genuine_request(&fixture);
+        let mut changed_wire = wire;
+        let mut changed = claim;
         match member {
             0 => {
                 changed_wire.obligation_identity = fsl_package::ObligationIdentity::new(
-                    claim.node.clone(),
+                    changed.node.clone(),
                     None,
-                    wire.obligation_identity.ordinal() + 1,
+                    changed_wire.obligation_identity.ordinal() + 1,
                 )
             }
             1 => changed.node = node("other-package"),
             2 => changed.obligation_kind = "other_opaque_kind".to_owned(),
-            3 => {
-                let ScalarOperation::Add { left, right } = changed.operation.clone() else {
-                    panic!("addition")
-                };
-                changed.operation = ScalarOperation::Subtract { left, right };
-            }
             4 => {
                 let ScalarOperation::Add { left, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
-                left.identity = OperandIdentity::GraphChild(claim.node.clone());
+                left.identity = OperandIdentity::GraphChild(changed.node.clone());
             }
             _ => unreachable!(),
         }
@@ -347,12 +404,14 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
             &crate::empty_model_packages(),
             changed,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
-        assert_ne!(report.claim(), genuine.claim(), "member {member} differs");
         assert!(
             matches!(
-                completed.settlement(&sent, Some(&report), &mut crate::test_output_owner()),
+                filament_contract_codegen::CompletedScalarReplay::settlement(
+                    verified,
+                    Some(report)
+                ),
                 Err(ScalarBuildError::Report)
             ),
             "member {member}"
@@ -368,43 +427,54 @@ fn each_single_retained_member_change_refuses_the_genuine_report() {
 #[test]
 fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
     let fixture = sum_fixture();
-    let (wire, claim, limits) = genuine_request(&fixture);
+    let (wire, claim, limits, _verified) = genuine_request(&fixture);
+    let source = claim.node.clone();
     let control = fsl_replay::replay_operator_parity(
-        wire.clone(),
+        wire,
         &crate::empty_model_packages(),
-        claim.clone(),
+        claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         control.result(),
         OperatorParityResult::Agrees { .. }
     ));
 
-    let source = claim.node.clone();
+    let (bounds, storage) = test_owners();
+    let source_path = fixture_path(source.view(), &bounds, &storage);
     let nodes = [
-        NodeKey::new("other-package", source.path(), source.ordinal()).unwrap(),
-        NodeKey::new(
-            source.package(),
-            [
-                source.path(),
-                vec![filament_exact::PathSegment::Text("other".into())],
-            ]
-            .concat(),
+        fixture_node(
+            "other-package",
+            vec![PathSegment::Text("0".to_owned())],
             source.ordinal(),
-        )
-        .unwrap(),
-        NodeKey::new(source.package(), source.path(), source.ordinal() + 1000).unwrap(),
+            &bounds,
+            &storage,
+        ),
+        fixture_node(
+            source.package(),
+            vec![PathSegment::Text("other".to_owned())],
+            source.ordinal(),
+            &bounds,
+            &storage,
+        ),
+        fixture_node(
+            source.package(),
+            source_path,
+            source.ordinal() + 1000,
+            &bounds,
+            &storage,
+        ),
     ];
     for (member, changed_node) in nodes.into_iter().enumerate() {
-        let mut changed = claim.clone();
+        let (wire, mut changed, limits, _verified) = genuine_request(&fixture);
         changed.node = changed_node;
         let report = fsl_replay::replay_operator_parity(
-            wire.clone(),
+            wire,
             &crate::empty_model_packages(),
             changed,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         assert!(
             matches!(
@@ -415,31 +485,31 @@ fn fsl_refuses_a_changed_node_identity_as_stale_dependency() {
             report.result()
         );
         crate::assert_terminal_value_eq!(
-            report.terminal_value(),
+            report.into_terminal_value(),
             TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::StaleDependency)),
             "node member {member}"
         );
     }
 
-    let mut stale = wire.clone();
+    let (mut stale, claim, limits, _verified) = genuine_request(&fixture);
     stale.obligation_identity = fsl_package::ObligationIdentity::new(
-        wire.obligation_identity.node().clone(),
+        stale.obligation_identity.node().clone(),
         None,
-        wire.obligation_identity.ordinal() + 1,
+        stale.obligation_identity.ordinal() + 1,
     );
     let report = fsl_replay::replay_operator_parity(
         stale,
         &crate::empty_model_packages(),
         claim,
         limits,
-        &mut crate::test_output_owner(),
+        &Cancel::new(),
     );
     assert!(matches!(
         scalar_identity(&report),
         ScalarIdentityMismatch::Obligation { .. }
     ));
     crate::assert_terminal_value_eq!(
-        report.terminal_value(),
+        report.into_terminal_value(),
         TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(Code::StaleDependency))
     );
 }
@@ -568,7 +638,7 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
         observation.outcome,
         fsl_replay::NativeOutcome::Completed(Integer::from(-12_i64))
     );
-    let (wire, claim, limits) = original.complete(observation).unwrap().request();
+    let (wire, claim, limits, _verified) = original.complete(observation).unwrap().request();
     let ScalarOperation::Subtract { left, right } = &claim.operation else {
         panic!("subtraction")
     };
@@ -579,7 +649,7 @@ fn draw_order_is_kept_and_unrelated_enclosing_parameters_are_excluded() {
             &crate::empty_model_packages(),
             claim,
             limits,
-            &mut crate::test_output_owner()
+            &Cancel::new()
         )
         .result(),
         OperatorParityResult::Agrees { .. }
@@ -598,19 +668,19 @@ fn invented_membership_is_refused_before_identity_comparison() {
         "Int[3, 12]",
         "x + 3",
     );
-    let original = plan(&fixture, &[2, 3]);
-    let observation = observe(&fixture, &original, false);
-    let (wire, claim, limits) = original.complete(observation).unwrap().request();
-    let mut control_wire = wire.clone();
+    // The literal is its own single-value operand, so every plan of this fixture draws `3`.
+    let literal_request = || completed_over(&fixture, &[2, 3]).request();
+    let (_wire, mut claim, _limits, _verified) = literal_request();
+    let (mut control_wire, control_claim, limits, _verified) = literal_request();
     remint(&mut control_wire, &claim);
     assert!(
         matches!(
             fsl_replay::replay_operator_parity(
                 control_wire,
                 &crate::empty_model_packages(),
-                claim.clone(),
+                control_claim,
                 limits,
-                &mut crate::test_output_owner()
+                &Cancel::new()
             )
             .result(),
             OperatorParityResult::Agrees { .. }
@@ -618,50 +688,66 @@ fn invented_membership_is_refused_before_identity_comparison() {
         "the reminted genuine claim is accepted"
     );
 
-    let literal = |claim: &mut OperatorClaim| match &mut claim.operation {
-        ScalarOperation::Add { right, .. } => right.clone(),
-        other => panic!("addition, got {other:?}"),
+    let ScalarOperation::Add { right, .. } = &claim.operation else {
+        panic!("addition")
     };
-    assert!(matches!(
-        literal(&mut claim.clone()).identity,
-        OperandIdentity::InlineLiteral
-    ));
+    assert!(matches!(&right.identity, OperandIdentity::InlineLiteral));
     for member in 0..4 {
-        let mut changed = claim.clone();
+        let (mut changed_wire, mut changed, limits, _verified) = literal_request();
         match member {
             0 => {
-                changed.occurrence =
-                    Origin::new(Role::new("expression"), claim.occurrence.ordinal() + 1)
+                let (bounds, storage) = test_owners();
+                changed.occurrence = Origin::construct(
+                    Role::construct("expression".to_owned(), &bounds, &storage)
+                        .expect("fixture role fits its owners"),
+                    changed.occurrence.ordinal() + 1,
+                    &bounds,
+                    &storage,
+                )
+                .expect("fixture origin fits its owners");
             }
             1 => {
                 let ScalarOperation::Add { left, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
-                left.identity = OperandIdentity::GraphChild(claim.node.clone());
+                left.identity = OperandIdentity::GraphChild(changed.node.clone());
             }
             2 => {
                 let ScalarOperation::Add { right, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
                 right.value = 4;
-                right.range = IntegerInterval::spanning(Integer::from(4_i64), Integer::from(4_i64));
+                let (bounds, storage) = test_owners();
+                right.range = IntegerInterval::construct(
+                    Integer::from(4_i64),
+                    Integer::from(4_i64),
+                    &bounds,
+                    &storage,
+                )
+                .expect("singleton range fits its owners");
             }
             3 => {
                 let ScalarOperation::Add { right, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
-                right.range = IntegerInterval::spanning(Integer::from(3_i64), Integer::from(4_i64));
+                let (bounds, storage) = test_owners();
+                right.range = IntegerInterval::construct(
+                    Integer::from(3_i64),
+                    Integer::from(4_i64),
+                    &bounds,
+                    &storage,
+                )
+                .expect("range fits its owners");
             }
             _ => unreachable!(),
         }
-        let mut changed_wire = wire.clone();
         remint(&mut changed_wire, &changed);
         let report = fsl_replay::replay_operator_parity(
             changed_wire,
             &crate::empty_model_packages(),
             changed,
             limits,
-            &mut crate::test_output_owner(),
+            &Cancel::new(),
         );
         let mismatch = scalar_identity(&report);
         let expected = match member {

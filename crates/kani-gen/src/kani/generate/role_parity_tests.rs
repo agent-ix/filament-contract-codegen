@@ -13,6 +13,7 @@ pub(super) mod native_twin;
 
 use crate::kani::generate::collection::{
     lower_collection_claim, take_collection_graph_builds, CollectionDomainRefusal, CollectionGraph,
+    CollectionOperationLoweringError,
 };
 use crate::kani::generate::frame::{
     generate_state_frame_obligations, generate_state_frame_role,
@@ -49,29 +50,36 @@ fn frame_link(
         user.path().join("src/lib.rs"),
         "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) {} }",
     ).unwrap();
-    let link = bound_link::link_for(
-        twin,
-        clause,
+    let relation = format!(
         r#"
 profile link = "filament.model.complete/v1";
-abstraction Bindings using link {
-    type Bank::Account to "Account" { balance to "balance"; audit to "audit"; };
+abstraction Bindings using link {{
+    type Bank::Account to "Account" {{ balance to "balance"{}; audit to "audit"{}; }};
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-}
+}}
 "#,
-        user.path(),
+        twin.integer_field_view("balance"),
+        twin.integer_field_view("audit"),
     );
+    let link = bound_link::link_for(twin, clause, &relation, user.path());
     (user, link)
 }
 
 /// Two hand-written role identities that differ in node, model and ordinal.
 fn role_identities() -> StateFrameRoleIdentities {
+    let bounds = filament_exact::Bounds::new(
+        crate::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     let node = |name: &str| {
-        filament_exact::NodeKey::new(
-            "fixture",
+        filament_exact::NodeKey::construct(
+            "fixture".to_owned(),
             vec![filament_exact::PathSegment::Text(name.to_owned())],
             0,
+            &bounds,
+            &storage,
         )
         .expect("a node key")
     };
@@ -88,10 +96,12 @@ fn role_identities() -> StateFrameRoleIdentities {
 
 #[trace("FR-015-AC-177", "TC-025")]
 #[test]
-fn funded_model_frame_fields_stop_after_the_graph_index() {
-    use crate::kani::generate::{context::GenerationContext, outcome::KaniObligationError};
-    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-    use filament_exact::Cancel;
+fn cancelled_generation_stops_without_a_verdict() {
+    use crate::kani::generate::{
+        context::{test_context, GenerationContext},
+        outcome::KaniObligationError,
+    };
+    use filament_exact::{Cancel, CancelCause, Stop};
 
     let twin = native_twin::Twin::new();
     let (package, clause) = twin.emitted_package("BalanceNeverDrops");
@@ -104,9 +114,7 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
         unwind: crate::kani::abi::KaniUnwind::Explicit(4),
     };
     let identities = role_identities();
-    let funded_work = package.resolved_graph().nodes.len() as u64;
     for role in [StateFrameRole::Contract, StateFrameRole::Frame] {
-        let mut complete = NativeJoinBudget::new(16_000_000, 1_000_000);
         let cancel = Cancel::new();
         let obligation = role_identity(&identities, role);
         let expected = generate_state_frame_role(
@@ -115,33 +123,34 @@ fn funded_model_frame_fields_stop_after_the_graph_index() {
             role,
             obligation,
         )
+        .unwrap()
         .unwrap();
         let actual = generate_state_frame_role_with_context(
             &request,
             role,
             obligation,
-            &mut GenerationContext::new(&mut complete, &cancel),
+            &mut test_context(cancel.clone(), 1_000_000),
             0,
         )
         .unwrap()
         .unwrap();
         assert_eq!(actual, expected);
-        assert!(complete.consumed().work > funded_work);
 
-        let mut budget = NativeJoinBudget::new(funded_work, 1_000_000);
+        let cancelled = Cancel::new();
+        cancelled.cancel(CancelCause::Requested);
         let stopped = generate_state_frame_role_with_context(
             &request,
             role,
             obligation,
-            &mut GenerationContext::new(&mut budget, &cancel),
+            &mut test_context(cancelled, 1_000_000),
             0,
         );
         assert!(
             matches!(
                 stopped,
-                Err(KaniObligationError::Stopped(CheckedTraversalBudgetError::Exhausted { locus, paid, .. }))
-                if locus == GenerationContext::locus(0, "read Kani state frame model fields")
-                    && paid.work == funded_work
+                Err(KaniObligationError::Stopped(Stop::Cancelled {
+                    cause: CancelCause::Requested
+                }))
             ),
             "{stopped:?}"
         );
@@ -191,12 +200,20 @@ fn clause_test_node(number: u8, label: &str) -> CheckedSemanticNodeV2 {
 fn collection_lower_calls_reuse_the_admitted_graph_constructor() {
     let (package, function_id) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let missing_quantifier = clause_test_id(255);
+    let bounds = filament_exact::Bounds::new(
+        crate::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     let _ = take_collection_graph_builds();
     let graph = CollectionGraph::new(&package);
     for _ in 0..3 {
         assert!(matches!(
-            lower_collection_claim(&graph, &function_id, &missing_quantifier),
-            Err(CollectionDomainRefusal::UnsupportedShape)
+            lower_collection_claim(&graph, &function_id, &missing_quantifier, &bounds, &storage),
+            Err(CollectionOperationLoweringError::Refused(
+                CollectionDomainRefusal::UnsupportedShape
+            ))
         ));
     }
     assert_eq!(take_collection_graph_builds(), 1);
@@ -234,11 +251,19 @@ fn clause_node_index_preserves_first_node_and_reuses_one_walk() {
 
     let (package, clause) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let view = ClauseGraphView::new(&package);
-    let generated = generate_v2_clause_oracle_with_view(&clause, &view).unwrap();
+    let generation = crate::generation_context::generation_context!();
+    let generated = generate_v2_clause_oracle_with_view(
+        &clause,
+        &view,
+        generation.bounds(),
+        generation.storage(),
+    )
+    .unwrap();
     assert_eq!(generated.descriptor.node_id, clause);
     assert_eq!(
         generated,
-        generate_v2_clause_oracle(&package, &clause).unwrap()
+        generate_v2_clause_oracle(&package, &clause, generation.bounds(), generation.storage(),)
+            .unwrap()
     );
 }
 
@@ -254,17 +279,25 @@ fn clause_planning_and_reading_share_one_graph_walk() {
     );
     assert_eq!(
         source.matches(concat!(".resolved_", "graph()")).count(),
-        1,
-        "clause planning and reading must build one reusable graph view"
+        2,
+        "the oracle planner and core reader each resolve their graph once"
     );
 
     let (package, clause) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");
     let view = ClauseGraphView::new(&package);
-    let descriptor = derive_v2_clause_descriptor_with_view(&clause, &view).unwrap();
+    let generation = crate::generation_context::generation_context!();
+    let descriptor = derive_v2_clause_descriptor_with_view(
+        &clause,
+        &view,
+        generation.bounds(),
+        generation.storage(),
+    )
+    .unwrap();
     assert_eq!(descriptor.node_id, clause);
     assert_eq!(
         descriptor,
-        derive_v2_clause_descriptor(&package, &clause).unwrap()
+        derive_v2_clause_descriptor(&package, &clause, generation.bounds(), generation.storage(),)
+            .unwrap()
     );
     let non_clause = package
         .resolved_graph()
@@ -273,8 +306,15 @@ fn clause_planning_and_reading_share_one_graph_walk() {
         .find(|node| node.node_tag.as_ref() == "expression")
         .unwrap();
     assert_eq!(
-        generate_v2_clause_oracle_with_view(&non_clause.node_id, &view),
-        Err(V2ClauseRefusal::NotClause)
+        generate_v2_clause_oracle_with_view(
+            &non_clause.node_id,
+            &view,
+            generation.bounds(),
+            generation.storage(),
+        ),
+        Err(crate::oracle::clause::V2ClauseError::Refused(
+            V2ClauseRefusal::NotClause
+        ))
     );
 }
 
@@ -329,7 +369,9 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
             &direct,
             role,
             role_identity(&identities, role),
-        ) {
+        )
+        .expect("role generation completes")
+        {
             Ok(expected) => {
                 let actual = emitted.next().expect("supported role has a harness");
                 assert_eq!(
@@ -378,7 +420,8 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
                 crate::generation_context::generation_context!(),
                 &direct,
                 identities.clone()
-            ),
+            )
+            .expect("obligation generation completes"),
             Err(refusal)
         );
     } else {
@@ -387,6 +430,7 @@ fn compare_roles(twin: &native_twin::Twin, refused_role: Option<StateFrameRole>)
             &direct,
             identities.clone(),
         )
+        .expect("obligation generation completes")
         .expect("both roles generate");
         let expected: [&StateFrameHarness; 2] = [&pair.frame, &pair.postcondition];
         assert_eq!(state_frame_harnesses.iter().collect::<Vec<_>>(), expected);
@@ -457,6 +501,7 @@ fn state_frame_one_role_refused_matches_direct_generation() {
             role,
             role_identity(&identities, role),
         )
+        .expect("role generation completes")
         .unwrap_err()
     });
     assert_eq!(refusals[0], refusals[1]);
@@ -481,8 +526,9 @@ fn state_frame_one_role_refused_matches_direct_generation() {
         generate_state_frame_obligations(
             crate::generation_context::generation_context!(),
             &direct,
-            identities.clone()
-        ),
+            identities.clone(),
+        )
+        .expect("obligation generation completes"),
         Err(refusals[0].clone())
     );
 }

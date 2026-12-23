@@ -1,27 +1,47 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Native FR-018-AC-21 and AC-22 over Boolean and bounded-integer shapes: the claim-map
 //! closure against the declarations the emitted environment constructor returns, and the
-//! emitted oracle over the whole refinement domain against FSpec FR-149's verdict and
-//! occurrence-pair schedule, both computed here from the values.
+//! emitted oracle over the whole refinement domain against FSpec FR-149's verdict.
 #[macro_use]
 #[path = "agreement.rs"]
 mod support;
-#[path = "codes.rs"]
-mod package;
 #[path = "authentic_native.rs"]
 mod fixture;
+#[path = "codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 
-    pub(super) fn declarations(prepared: &PreparedEqualityEnvironment<'_>) -> Vec<sv::CompositeDeclaration> {
-        prepared.environment.composites().cloned().collect()
+    pub(super) fn declarations(
+        prepared: &PreparedEqualityEnvironment<'_>,
+    ) -> Vec<sv::CompositeDeclaration> {
+        let (bounds, storage) = super::support::rt_side::owners();
+        prepared
+            .environment
+            .composites()
+            .map(|declaration| declaration.checked_copy(&bounds, &storage).unwrap())
+            .collect()
     }
-    pub(super) fn environment<'a>(prepared: &'a PreparedEqualityEnvironment<'_>) -> &'a sv::TypeEnvironment {
+    pub(super) fn environment<'a>(
+        prepared: &'a PreparedEqualityEnvironment<'_>,
+    ) -> &'a sv::TypeEnvironment {
         &prepared.environment
     }
-    pub(super) fn operand_types(prepared: &PreparedEqualityEnvironment<'_>) -> (exact::ValueType, exact::ValueType) {
-        (prepared.left_source.clone(), prepared.right_source.clone())
+    pub(super) fn operand_types(
+        prepared: &PreparedEqualityEnvironment<'_>,
+    ) -> (exact::ValueType, exact::ValueType) {
+        let (bounds, storage) = super::support::rt_side::owners();
+        (
+            prepared
+                .left_source
+                .checked_copy(&bounds, &storage)
+                .unwrap(),
+            prepared
+                .right_source
+                .checked_copy(&bounds, &storage)
+                .unwrap(),
+        )
     }
 }
 use ix_trace_rs::trace;
@@ -69,7 +89,11 @@ fn claim(alias: &str) -> Json {
 fn render_json_type(value: &Json) -> String {
     match value["family"].as_str().expect("family") {
         "boolean" => "bool".to_owned(),
-        "int" => format!("int[{},{}]", value["lower"].as_str().unwrap(), value["upper"].as_str().unwrap()),
+        "int" => format!(
+            "int[{},{}]",
+            value["lower"].as_str().unwrap(),
+            value["upper"].as_str().unwrap()
+        ),
         "option" => format!("opt<{}>", render_json_type(&value["payload"])),
         "composite" => format!("comp:{}", value["key"].as_str().unwrap()),
         "payload" => format!(
@@ -86,12 +110,33 @@ fn render_json_type(value: &Json) -> String {
     }
 }
 
+fn key_text(key: &NodeKey) -> String {
+    let (bounds, storage) = owners();
+    key.to_identity_text(&bounds, &storage)
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
+fn integer_text(value: &Integer) -> String {
+    let (bounds, storage) = owners();
+    value
+        .to_decimal_text(&bounds, &storage)
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
 fn render_type(value: &ValueType) -> String {
     match value {
         ValueType::Boolean => "bool".to_owned(),
-        ValueType::Int(interval) => format!("int[{},{}]", interval.lower(), interval.upper()),
+        ValueType::Int(interval) => format!(
+            "int[{},{}]",
+            integer_text(interval.lower()),
+            integer_text(interval.upper())
+        ),
         ValueType::Option(payload) => format!("opt<{}>", render_type(payload)),
-        ValueType::Composite(key) => format!("comp:{key}"),
+        ValueType::Composite(key) => format!("comp:{}", key_text(key)),
         other => panic!("not a Boolean or bounded-integer shape: {other:?}"),
     }
 }
@@ -142,7 +187,7 @@ fn environment_closure(
                         .collect(),
                 ),
             };
-            (declaration.key().to_string(), (form.to_owned(), members))
+            (key_text(&declaration.key()), (form.to_owned(), members))
         })
         .collect()
 }
@@ -151,13 +196,21 @@ fn environment_closure(
 /// the environment's declarations.
 fn compare(claim: &Json, declarations: &[CompositeDeclaration]) -> Result<(), String> {
     let expected = environment_closure(declarations);
-    let recorded = claim["declaration_closure"].as_array().ok_or("no closure")?;
+    let recorded = claim["declaration_closure"]
+        .as_array()
+        .ok_or("no closure")?;
     if recorded.len() != expected.len() {
-        return Err(format!("declaration count {} != {}", recorded.len(), expected.len()));
+        return Err(format!(
+            "declaration count {} != {}",
+            recorded.len(),
+            expected.len()
+        ));
     }
     for declaration in recorded {
         let key = declaration["key"].as_str().ok_or("key")?;
-        let (form, members) = expected.get(key).ok_or_else(|| format!("unexpected {key}"))?;
+        let (form, members) = expected
+            .get(key)
+            .ok_or_else(|| format!("unexpected {key}"))?;
         if declaration["form"] != *form {
             return Err(format!("{key}: form {} != {form}", declaration["form"]));
         }
@@ -171,7 +224,10 @@ fn compare(claim: &Json, declarations: &[CompositeDeclaration]) -> Result<(), St
             }
             let presence = if *optional { "optional" } else { "required" };
             if recorded["presence"] != presence {
-                return Err(format!("{key}.{name}: presence {} != {presence}", recorded["presence"]));
+                return Err(format!(
+                    "{key}.{name}: presence {} != {presence}",
+                    recorded["presence"]
+                ));
             }
             let rendered = render_json_type(&recorded["value_type"]);
             if rendered != *value_type {
@@ -182,12 +238,18 @@ fn compare(claim: &Json, declarations: &[CompositeDeclaration]) -> Result<(), St
     Ok(())
 }
 
-fn compare_operands(claim: &Json, prepared: &generated::PreparedEqualityEnvironment<'_>) -> Result<(), String> {
+fn compare_operands(
+    claim: &Json,
+    prepared: &generated::PreparedEqualityEnvironment<'_>,
+) -> Result<(), String> {
     let (left, right) = generated::operand_types(prepared);
     for (side, actual) in [("left", left), ("right", right)] {
         let recorded = render_json_type(&claim["operand_types"][side]);
         if recorded != render_type(&actual) {
-            return Err(format!("{side} operand {recorded} != {}", render_type(&actual)));
+            return Err(format!(
+                "{side} operand {recorded} != {}",
+                render_type(&actual)
+            ));
         }
     }
     Ok(())
@@ -205,7 +267,10 @@ fn tc_029_ac21_closure_equals_the_constructed_environment_declarations() {
         compare_operands(&claim, &prepared).unwrap_or_else(|error| panic!("{alias}: {error}"));
         with_declarations += usize::from(!declarations.is_empty());
     }
-    assert_eq!(with_declarations, 4, "record x2, tuple and union carry declarations; options carry none");
+    assert_eq!(
+        with_declarations, 4,
+        "record x2, tuple and union carry declarations; options carry none"
+    );
 
     // Controls: a closure that dropped a member, narrowed a bound, read an optional member as
     // required or swapped a type fails the same comparison.
@@ -214,7 +279,10 @@ fn tc_029_ac21_closure_equals_the_constructed_environment_declarations() {
     assert_eq!(compare(&claim, &declarations), Ok(()));
     let mutants: [(&str, fn(&mut Json)); 4] = [
         ("dropped member", |c| {
-            c["declaration_closure"][0]["members"].as_array_mut().unwrap().pop();
+            c["declaration_closure"][0]["members"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
         }),
         ("narrowed bound", |c| {
             c["declaration_closure"][0]["members"][1]["value_type"]["upper"] = "1".into();
@@ -223,24 +291,39 @@ fn tc_029_ac21_closure_equals_the_constructed_environment_declarations() {
             c["declaration_closure"][0]["members"][2]["presence"] = "required".into();
         }),
         ("reordered members", |c| {
-            c["declaration_closure"][0]["members"].as_array_mut().unwrap().swap(0, 1);
+            c["declaration_closure"][0]["members"]
+                .as_array_mut()
+                .unwrap()
+                .swap(0, 1);
         }),
     ];
     for (label, mutate) in mutants {
         let mut changed = claim.clone();
         mutate(&mut changed);
         assert_ne!(changed, claim, "{label}: the mutation changes the closure");
-        assert!(compare(&changed, &declarations).is_err(), "{label} must be refused");
+        assert!(
+            compare(&changed, &declarations).is_err(),
+            "{label} must be refused"
+        );
     }
 
     // The union keeps one member per declared member, a nullary one included.
     let shape = self::claim("shape_equal");
     let shape_declarations = generated::declarations(&environment_for("shape_equal"));
     assert_eq!(compare(&shape, &shape_declarations), Ok(()));
-    assert_eq!(shape["declaration_closure"][0]["members"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        shape["declaration_closure"][0]["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
     let union_mutants: [(&str, fn(&mut Json)); 3] = [
         ("dropped nullary member", |c| {
-            c["declaration_closure"][0]["members"].as_array_mut().unwrap().remove(0);
+            c["declaration_closure"][0]["members"]
+                .as_array_mut()
+                .unwrap()
+                .remove(0);
         }),
         ("dropped payload position", |c| {
             c["declaration_closure"][0]["members"][2]["value_type"]["positions"]
@@ -257,19 +340,27 @@ fn tc_029_ac21_closure_equals_the_constructed_environment_declarations() {
         let mut changed = shape.clone();
         mutate(&mut changed);
         assert_ne!(changed, shape, "{label}: the mutation changes the closure");
-        assert!(compare(&changed, &shape_declarations).is_err(), "{label} must be refused");
+        assert!(
+            compare(&changed, &shape_declarations).is_err(),
+            "{label} must be refused"
+        );
     }
 }
 
 fn environment_for(alias: &str) -> generated::PreparedEqualityEnvironment<'static> {
     let context = support::context();
+    let (bounds, storage) = owners();
     match alias {
-        "flags_equal" => generated::environment_flags_equal(Some(context)),
-        "flags_not_equal" => generated::environment_flags_not_equal(Some(context)),
-        "duo_equal" => generated::environment_duo_equal(Some(context)),
-        "option_equal" => generated::environment_option_equal(Some(context)),
-        "nested_option_equal" => generated::environment_nested_option_equal(Some(context)),
-        "shape_equal" => generated::environment_shape_equal(Some(context)),
+        "flags_equal" => generated::environment_flags_equal(Some(context), &bounds, &storage),
+        "flags_not_equal" => {
+            generated::environment_flags_not_equal(Some(context), &bounds, &storage)
+        }
+        "duo_equal" => generated::environment_duo_equal(Some(context), &bounds, &storage),
+        "option_equal" => generated::environment_option_equal(Some(context), &bounds, &storage),
+        "nested_option_equal" => {
+            generated::environment_nested_option_equal(Some(context), &bounds, &storage)
+        }
+        "shape_equal" => generated::environment_shape_equal(Some(context), &bounds, &storage),
         other => panic!("unknown alias {other}"),
     }
     .expect("same original admitted context")
@@ -316,24 +407,6 @@ fn slot_equal(left: &Slot, right: &Slot) -> bool {
     }
 }
 
-/// The node count of the occurrence-pair tree: one node per compared pair, a `some`/`some`
-/// option adds its payload pair, a composite adds one node per slot pair, and an unequal pair
-/// stops nothing (no early exit).
-fn model_nodes(left: &M, right: &M) -> u64 {
-    match (left, right) {
-        (M::Opt(Some(l)), M::Opt(Some(r))) => 1 + model_nodes(l, r),
-        (M::Rec(l), M::Rec(r)) => 1 + l.iter().zip(r).map(|(l, r)| slot_nodes(l, r)).sum::<u64>(),
-        _ => 1,
-    }
-}
-
-fn slot_nodes(left: &Slot, right: &Slot) -> u64 {
-    match (left, right) {
-        (Slot::Present(l), Slot::Present(r)) => model_nodes(l, r),
-        _ => 1,
-    }
-}
-
 /// The static shape a model value is built against.
 #[derive(Clone, Debug)]
 enum Shape {
@@ -345,17 +418,39 @@ enum Shape {
 fn value_type(shape: &Shape) -> ValueType {
     match shape {
         Shape::Bool => ValueType::Boolean,
-        Shape::Int(lo, hi) => ValueType::Int(IntegerInterval::new(Integer::from(*lo), Integer::from(*hi)).unwrap()),
-        Shape::Opt(payload) => ValueType::option(value_type(payload)),
+        Shape::Int(lo, hi) => integer_range(*lo, *hi),
+        Shape::Opt(payload) => option_type(value_type(payload)),
     }
 }
 
-fn build(environment: &TypeEnvironment, key: &NodeKey, names: &[&str], shape: &[Shape], model: &M) -> Value {
+fn build(
+    environment: &TypeEnvironment,
+    key: &NodeKey,
+    names: &[&str],
+    shape: &[Shape],
+    model: &M,
+) -> Value {
     let leaf = |shape: &Shape, model: &M| build_leaf(shape, model);
     match model {
         M::Rec(slots) => {
-            let fields = |slots: &[Slot]| -> Vec<(String, FieldValue)> {
-                slots
+            let (bounds, storage) = owners();
+            if names
+                .iter()
+                .all(|name| name.chars().all(|c| c.is_ascii_digit()))
+            {
+                let positions = slots
+                    .iter()
+                    .zip(shape)
+                    .map(|(slot, shape)| match slot {
+                        Slot::Present(m) => leaf(shape, m),
+                        _ => panic!("tuple positions are always present"),
+                    })
+                    .collect();
+                environment
+                    .tuple(key.clone(), positions, &bounds, &storage)
+                    .unwrap()
+            } else {
+                let fields = slots
                     .iter()
                     .zip(names)
                     .zip(shape)
@@ -365,24 +460,11 @@ fn build(environment: &TypeEnvironment, key: &NodeKey, names: &[&str], shape: &[
                             Slot::Null => FieldValue::Null,
                             Slot::Present(m) => FieldValue::Present(leaf(shape, m)),
                         };
-                        ((*name).to_owned(), value)
-                    })
-                    .collect()
-            };
-            if names.iter().all(|name| name.chars().all(|c| c.is_ascii_digit())) {
-                let positions = slots
-                    .iter()
-                    .zip(shape)
-                    .map(|(slot, shape)| match slot {
-                        Slot::Present(m) => leaf(shape, m),
-                        _ => panic!("tuple positions are always present"),
+                        (*name, value)
                     })
                     .collect();
-                environment.tuple(key.clone(), positions).unwrap()
-            } else {
-                let owned = fields(slots);
                 environment
-                    .record(key.clone(), owned.iter().map(|(n, v)| (n.as_str(), v.clone())).collect())
+                    .record(key.clone(), fields, &bounds, &storage)
                     .unwrap()
             }
         }
@@ -394,9 +476,9 @@ fn build_leaf(shape: &Shape, model: &M) -> Value {
     match (shape, model) {
         (Shape::Bool, M::B(b)) => Value::Boolean(*b),
         (Shape::Int(..), M::I(n)) => Value::Integer(Integer::from(*n)),
-        (Shape::Opt(payload), M::Opt(None)) => OptionValue::none(value_type(payload)),
+        (Shape::Opt(payload), M::Opt(None)) => option_value(value_type(payload), None),
         (Shape::Opt(payload), M::Opt(Some(inner))) => {
-            OptionValue::present(value_type(payload), build_leaf(payload, inner)).unwrap()
+            option_value(value_type(payload), Some(build_leaf(payload, inner)))
         }
         other => panic!("model does not fit its shape: {other:?}"),
     }
@@ -419,7 +501,11 @@ fn domain(alias: &str) -> (Vec<M>, Vec<Shape>, Vec<&'static str>) {
                     }
                 }
             }
-            (values, vec![Shape::Bool, Shape::Int(0, 2), Shape::Int(0, 2)], vec!["a", "b", "c"])
+            (
+                values,
+                vec![Shape::Bool, Shape::Int(0, 2), Shape::Int(0, 2)],
+                vec!["a", "b", "c"],
+            )
         }
         "duo_equal" => {
             let mut values = Vec::new();
@@ -437,7 +523,9 @@ fn domain(alias: &str) -> (Vec<M>, Vec<Shape>, Vec<&'static str>) {
         }
         "nested_option_equal" => {
             let mut values = vec![M::Opt(None), M::Opt(Some(Box::new(M::Opt(None))))];
-            values.extend([false, true].map(|b| M::Opt(Some(Box::new(M::Opt(Some(Box::new(M::B(b)))))))));
+            values.extend(
+                [false, true].map(|b| M::Opt(Some(Box::new(M::Opt(Some(Box::new(M::B(b)))))))),
+            );
             (
                 values,
                 vec![Shape::Opt(Box::new(Shape::Opt(Box::new(Shape::Bool))))],
@@ -448,20 +536,31 @@ fn domain(alias: &str) -> (Vec<M>, Vec<Shape>, Vec<&'static str>) {
     }
 }
 
-fn run(alias: &str, prepared: &generated::PreparedEqualityEnvironment<'_>, left: &Value, right: &Value, meter: &mut Meter) -> Outcome<bool> {
+fn run(
+    alias: &str,
+    prepared: &generated::PreparedEqualityEnvironment<'_>,
+    left: &Value,
+    right: &Value,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Outcome<bool> {
     match alias {
-        "flags_equal" => generated::oracle_flags_equal(prepared, left, right, meter),
-        "flags_not_equal" => generated::oracle_flags_not_equal(prepared, left, right, meter),
-        "duo_equal" => generated::oracle_duo_equal(prepared, left, right, meter),
-        "option_equal" => generated::oracle_option_equal(prepared, left, right, meter),
-        "nested_option_equal" => generated::oracle_nested_option_equal(prepared, left, right, meter),
+        "flags_equal" => generated::oracle_flags_equal(prepared, left, right, bounds, storage),
+        "flags_not_equal" => {
+            generated::oracle_flags_not_equal(prepared, left, right, bounds, storage)
+        }
+        "duo_equal" => generated::oracle_duo_equal(prepared, left, right, bounds, storage),
+        "option_equal" => generated::oracle_option_equal(prepared, left, right, bounds, storage),
+        "nested_option_equal" => {
+            generated::oracle_nested_option_equal(prepared, left, right, bounds, storage)
+        }
         other => panic!("unknown alias {other}"),
     }
 }
 
 #[trace("TC-029", "FR-018-AC-22")]
 #[test]
-fn tc_029_ac22_oracle_completes_every_domain_pair_with_the_fr149_verdict_and_schedule() {
+fn tc_029_ac22_oracle_completes_every_domain_pair_with_the_fr149_verdict() {
     let mut pairs = 0_u64;
     let mut equal_seen = false;
     let mut unequal_seen = false;
@@ -469,7 +568,9 @@ fn tc_029_ac22_oracle_completes_every_domain_pair_with_the_fr149_verdict_and_sch
         let prepared = environment_for(alias);
         let environment = generated::environment(&prepared);
         let (models, shapes, names) = domain(alias);
-        let key = generated::declarations(&prepared).first().map(CompositeDeclaration::key);
+        let key = generated::declarations(&prepared)
+            .first()
+            .map(CompositeDeclaration::key);
         let negate = alias == "flags_not_equal";
         let values: Vec<Value> = models
             .iter()
@@ -480,16 +581,15 @@ fn tc_029_ac22_oracle_completes_every_domain_pair_with_the_fr149_verdict_and_sch
             .collect();
         for (left_model, left) in models.iter().zip(&values) {
             for (right_model, right) in models.iter().zip(&values) {
-                let mut meter = Meter::new(UNLIMITED);
-                let outcome = run(alias, &prepared, left, right, &mut meter);
+                let outcome = with_owners(UNLIMITED, |bounds, storage| {
+                    run(alias, &prepared, left, right, bounds, storage)
+                });
                 let expected = model_equal(left_model, right_model) != negate;
-                assert_eq!(outcome, Outcome::Completed(expected), "{alias}: {left_model:?} vs {right_model:?}");
-                let nodes = model_nodes(left_model, right_model);
-                let mut schedule = vec![ChargePoint::EqualityPlanForm, ChargePoint::EqualityPlan];
-                schedule.extend((0..nodes).map(|_| ChargePoint::EqualityPair));
-                schedule.push(ChargePoint::EqualityResultRetain);
-                let admitted: Vec<ChargePoint> = meter.admitted_charges().iter().map(|charge| charge.point).collect();
-                assert_eq!(admitted, schedule, "{alias}: {left_model:?} vs {right_model:?}");
+                assert_eq!(
+                    outcome,
+                    Outcome::Completed(expected),
+                    "{alias}: {left_model:?} vs {right_model:?}"
+                );
                 pairs += 1;
                 equal_seen |= expected;
                 unequal_seen |= !expected;

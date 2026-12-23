@@ -306,7 +306,7 @@ pub fn constrained_terminal_value(
     );
     match replay {
         Some(replay) if replay.method != result.evidence.method() => {
-            return Err(ConstrainedBindingRefusal::Method)
+            return Err(ConstrainedBindingRefusal::Method);
         }
         Some(_) if !needs_replay => return Err(ConstrainedBindingRefusal::UnexpectedReplay),
         None if needs_replay => return Err(ConstrainedBindingRefusal::MissingReplay),

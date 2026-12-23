@@ -3,25 +3,16 @@
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedScalarOperandChild,
 };
-use filament_exact::{Integer, IntegerInterval};
-use fsl_foundation::budget::OutputAdmission;
-use fsl_package::ObligationIdentity;
+use filament_exact::{Bounds, Integer, IntegerInterval, StorageBudget, ValueLimits};
 use fsl_replay::{
-    Domain, NativeOutcome, OperandIdentity, OperatorClaim, OperatorIdentity, OperatorParityReport,
-    ParityArgument, ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
+    Domain, NativeOutcome, OperatorClaim, OperatorIdentity, OperatorParityReport, ParityArgument,
+    ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
 };
-use fsl_replay_base::{
-    bounds::ReplayLimits,
-    result::ReplaySource,
-    target::RequestTargetWire,
-    witness::{QuantityMagnitude, WitnessSlot},
-};
+use fsl_replay_base::{bounds::ReplayLimits, result::ReplaySource, target::RequestTargetWire};
 use ix_trace_rs::implements;
 
 use super::{
-    composite_builder::{
-        origin, wire_node, CompositeBuildError, ContextComparisonRefusal, OriginalReplayContext,
-    },
+    composite_builder::{origin, wire_node, CompositeBuildError, OriginalReplayContext},
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
     witness::DecodeFailure,
@@ -31,9 +22,7 @@ use crate::core::{
     scalar_authority::{ScalarAuthorityError, ScalarReplayBody},
 };
 use crate::kani::identity::{KaniScalarObligationHarness, ScalarObligationIdentity};
-use crate::kani::terminal::ScalarSettlement;
-
-const MAX_CONTEXT_COMPARISON_NESTING: usize = 128;
+use fsl_replay_base::proof_result::TerminalValue;
 
 /// A typed pre-dispatch or report-binding refusal; this never fabricates a FSL settlement.
 #[derive(Debug)]
@@ -63,8 +52,8 @@ pub enum ScalarBuildError {
     Report,
     /// Actual facade wire or replay budget differs from the independently retained context.
     SentContext,
-    /// Owner-funded comparison of actual facade context was refused.
-    ContextFunding(ContextComparisonRefusal),
+    /// The request's caller-owned cancellation or deadline stopped context comparison.
+    Stopped(filament_exact::Stop),
 }
 
 /// Immutable original scalar source/package context, with no function-contract coercion.
@@ -168,21 +157,43 @@ impl OriginalScalarContext {
             .scalar_original_package()
             .map_err(ScalarBuildError::Authority)?;
         let context_error = |cause| ScalarBuildError::Context(Box::new(cause));
-        let node = wire_node(original_package, &body.node).map_err(context_error)?;
-        let occurrence = origin(&body.occurrence);
+        let node = wire_node(
+            original_package,
+            &body.node,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )
+        .map_err(context_error)?;
+        let occurrence = origin(
+            &body.occurrence,
+            &self.context.inputs.bounds,
+            &self.context.inputs.storage,
+        )
+        .map_err(ScalarBuildError::Stopped)?;
         let operands = body
             .operands
             .iter()
             .zip(&values)
             .map(|(operand, value)| {
-                let range = IntegerInterval::spanning(
+                let range = IntegerInterval::construct(
                     Integer::from(operand.range.lower),
                     Integer::from(operand.range.upper),
-                );
-                let identity = match &operand.child {
-                    CheckedScalarOperandChild::GraphChild(child) => OperandIdentity::GraphChild(
-                        wire_node(original_package, child).map_err(context_error)?,
-                    ),
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )
+                .map_err(ScalarBuildError::Stopped)?;
+                let value = *value;
+                Ok(match &operand.child {
+                    CheckedScalarOperandChild::GraphChild(child) => {
+                        let child = wire_node(
+                            original_package,
+                            child,
+                            &self.context.inputs.bounds,
+                            &self.context.inputs.storage,
+                        )
+                        .map_err(context_error)?;
+                        ScalarOperand::graph_child(value, range, child)
+                    }
                     CheckedScalarOperandChild::InlineLiteral {
                         application,
                         occurrence,
@@ -194,31 +205,59 @@ impl OriginalScalarContext {
                         {
                             return Err(ScalarBuildError::BodyMismatch);
                         }
-                        OperandIdentity::InlineLiteral
+                        ScalarOperand::literal(
+                            value,
+                            &self.context.inputs.bounds,
+                            &self.context.inputs.storage,
+                        )
+                        .map_err(ScalarBuildError::Stopped)?
                     }
-                };
-                Ok(ScalarOperand {
-                    value: *value,
-                    range,
-                    identity,
                 })
             })
             .collect::<Result<Vec<_>, ScalarBuildError>>()?;
         let operation = match (identity.operation_identity.as_str(), operands.as_slice()) {
             ("filament.op.integer.add", [left, right]) => ScalarOperation::Add {
-                left: left.clone(),
-                right: right.clone(),
+                left: copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
+                right: copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             ("filament.op.integer.sub", [left, right]) => ScalarOperation::Subtract {
-                left: left.clone(),
-                right: right.clone(),
+                left: copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
+                right: copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             ("filament.op.integer.mul", [left, right]) => ScalarOperation::Multiply {
-                left: left.clone(),
-                right: right.clone(),
+                left: copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
+                right: copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             ("filament.op.integer.negate", [operand]) => ScalarOperation::Negate {
-                operand: operand.clone(),
+                operand: copy_scalar_operand(
+                    operand,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?,
             },
             _ => return Err(ScalarBuildError::Operation),
         };
@@ -228,36 +267,48 @@ impl OriginalScalarContext {
             obligation_kind: body.kind.as_str().to_owned(),
             arguments: operands
                 .iter()
-                .map(|operand| ParityArgument {
-                    identity: operand.identity.clone(),
-                    domain: Domain::Range(operand.range.clone()),
+                .map(|operand| {
+                    let copied = operand
+                        .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+                        .map_err(ScalarBuildError::Stopped)?;
+                    Ok(ParityArgument {
+                        identity: copied.identity,
+                        domain: Domain::Range(copied.range),
+                    })
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, ScalarBuildError>>()?,
         };
         let obligation =
             fsl_replay::parity_obligation(&preimage).map_err(ScalarBuildError::Identity)?;
-        let wire = self.context.inputs.wire(
-            self.context.raw_package.clone(),
-            RequestTargetWire::function(
-                self.context.selection.clone(),
-                filament_semantic_value::provenance::OccurrenceKey::new(
-                    node.clone(),
-                    occurrence.clone(),
-                ),
-            ),
-            ReplaySource::Input(Vec::new()),
-            obligation,
-            &[],
-        );
+        // The decoder consumes a request, so build one for admission and one to retain.
+        let build_wire = || {
+            self.context
+                .inputs
+                .wire(
+                    self.context.raw_package.clone(),
+                    RequestTargetWire::function(
+                        self.context.selection.clone(),
+                        filament_semantic_value::provenance::OccurrenceKey::new(
+                            node.clone(),
+                            occurrence.clone(),
+                        ),
+                    ),
+                    ReplaySource::Input(Vec::new()),
+                    obligation.clone(),
+                    &[],
+                )
+                .map_err(ScalarBuildError::Stopped)
+        };
         self.context
-            .check_recompiled_context(&wire)
+            .check_recompiled_context(build_wire()?)
             .map_err(context_error)?;
+        let wire = build_wire()?;
         let staged_entries = crate::kani::run::scalar::scalar_staged_entries(harness, artifacts)
             .map_err(|_| ScalarBuildError::Staging)?;
-        let limits = harness
+        let value_limits = harness
             .original_scalar_limits()
             .map_err(|_| ScalarBuildError::Observation)?;
-        if self.context.inputs.accounting_limits != limits {
+        if *self.context.inputs.bounds.limits() != value_limits {
             return Err(ScalarBuildError::Observation);
         }
         Ok(ScalarReplayPlan {
@@ -266,11 +317,14 @@ impl OriginalScalarContext {
             occurrence,
             kind: body.kind.as_str().to_owned(),
             operation,
-            result_range: IntegerInterval::spanning(
+            result_range: IntegerInterval::construct(
                 Integer::from(body.result_range.lower),
                 Integer::from(body.result_range.upper),
-            ),
-            limits,
+                &self.context.inputs.bounds,
+                &self.context.inputs.storage,
+            )
+            .map_err(ScalarBuildError::Stopped)?,
+            value_limits,
             replay_limits: self.context.inputs.replay_limits,
             staged_entries,
             identity: harness.identity.clone(),
@@ -283,10 +337,20 @@ impl OriginalScalarContext {
     }
 }
 
+fn copy_scalar_operand(
+    operand: &ScalarOperand,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<ScalarOperand, ScalarBuildError> {
+    operand
+        .checked_copy(bounds, storage)
+        .map_err(ScalarBuildError::Stopped)
+}
+
 /// Driver-owned execution assertion, supplied independently after executing the actual staged
 /// artifact. The driver is trusted to execute honestly: these fields are checked ties, not
 /// cryptographic or language-level proof of execution. This is not a Kani receipt or backend proof.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ScalarDriverObservation {
     /// The complete staged artifact path/byte set actually executed, including harness and record.
     pub staged_entries: Vec<(String, Vec<u8>)>,
@@ -298,8 +362,8 @@ pub struct ScalarDriverObservation {
     pub record: Artifact,
     /// Actual operand vector in symbolic draw order.
     pub operands: Vec<i64>,
-    /// Actual meter limits installed in that invocation.
-    pub limits: filament_exact::ScalarLimits,
+    /// Actual value limits installed in that invocation.
+    pub value_limits: ValueLimits,
     /// Independently retained original source bytes for that invocation.
     pub source: LockedSource,
     /// Admitted original package for the invocation, including its full context.
@@ -316,7 +380,7 @@ pub struct ScalarReplayPlan {
     kind: String,
     operation: ScalarOperation,
     result_range: IntegerInterval,
-    limits: filament_exact::ScalarLimits,
+    value_limits: ValueLimits,
     replay_limits: ReplayLimits,
     staged_entries: Vec<(String, Vec<u8>)>,
     identity: ScalarObligationIdentity,
@@ -337,9 +401,9 @@ impl ScalarReplayPlan {
     pub fn staged_entries(&self) -> &[(String, Vec<u8>)] {
         &self.staged_entries
     }
-    /// Original meter limits, supplied by the renderer rather than a replay budget.
-    pub const fn scalar_limits(&self) -> filament_exact::ScalarLimits {
-        self.limits
+    /// Original value limits, supplied by the renderer and checked against the request owner.
+    pub const fn value_limits(&self) -> ValueLimits {
+        self.value_limits
     }
     /// Check the driver's execution assertion against every original retained tie.
     /// The caller's honest execution assertion is an explicit trust boundary. This method
@@ -360,7 +424,7 @@ impl ScalarReplayPlan {
             || observed.harness != self.harness
             || observed.record != self.record
             || observed.operands != self.operands
-            || observed.limits != self.limits
+            || observed.value_limits != self.value_limits
             || observed.source != self.original_inputs.source
             || observed.package != *self.original_package
         {
@@ -372,14 +436,22 @@ impl ScalarReplayPlan {
             obligation_kind: self.kind,
             operation: self.operation,
             result_range: self.result_range,
-            limits: self.limits,
+            limits: self.value_limits,
             generated: observed.outcome,
         };
-        let sent = claim.identity(self.wire.obligation_identity.clone());
+        let sent = claim
+            .identity(
+                self.wire.obligation_identity.clone(),
+                &self.original_inputs.bounds,
+                &self.original_inputs.storage,
+            )
+            .map_err(ScalarBuildError::Stopped)?;
         Ok(CompletedScalarReplay {
             wire: self.wire,
             claim,
             sent,
+            bounds: std::sync::Arc::clone(&self.original_inputs.bounds),
+            storage: std::sync::Arc::clone(&self.original_inputs.storage),
             replay_limits: self.replay_limits,
         })
     }
@@ -391,41 +463,78 @@ pub struct CompletedScalarReplay {
     wire: ReplayRequestWire,
     claim: OperatorClaim,
     sent: OperatorIdentity,
+    bounds: std::sync::Arc<Bounds>,
+    storage: std::sync::Arc<StorageBudget>,
     replay_limits: ReplayLimits,
 }
 impl CompletedScalarReplay {
     /// Exact operator-level facade request; no call is performed inside CG.
-    pub fn request(&self) -> (ReplayRequestWire, OperatorClaim, ReplayLimits) {
-        (self.wire.clone(), self.claim.clone(), self.replay_limits)
+    pub fn request(
+        self,
+    ) -> (
+        ReplayRequestWire,
+        OperatorClaim,
+        ReplayLimits,
+        VerifiedScalarSend,
+    ) {
+        let verified = VerifiedScalarSend {
+            identity: self.sent,
+        };
+        (self.wire, self.claim, self.replay_limits, verified)
     }
-    /// Compare the entire genuine report claim before reading any terminal outcome, then return
-    /// the report's result as the scalar settlement (FR-032-AC-20).
+    /// Validate the actual facade arguments while their wire is still available.
+    ///
+    /// The returned token retains only the checked identity; it does not keep another copy of
+    /// the potentially large request wire alive while the facade runs.
     /// # Errors
     /// Another actual-sent claim, including different native evidence or context, refuses.
     #[implements("FR-032-AC-20")]
-    pub fn settlement<'r>(
+    pub fn verify_sent(
         &self,
         actual_sent: &ScalarSentRequest,
-        report: Option<&'r OperatorParityReport>,
-        output_admission: &mut OutputAdmission,
-    ) -> Result<ScalarSettlement<'r>, ScalarBuildError> {
+    ) -> Result<VerifiedScalarSend, ScalarBuildError> {
         if actual_sent.replay_limits != self.replay_limits {
             return Err(ScalarBuildError::SentContext);
         }
-        let same_wire = same_wire(&actual_sent.wire, &self.wire, output_admission)
-            .map_err(ScalarBuildError::ContextFunding)?;
+        let same_wire = same_wire(&actual_sent.wire, &self.wire, &self.bounds, &self.storage)
+            .map_err(ScalarBuildError::Stopped)?;
         if !same_wire {
             return Err(ScalarBuildError::SentContext);
         }
         let actual_claim = actual_sent
             .claim
-            .identity(actual_sent.wire.obligation_identity.clone());
-        let report = report.ok_or(ScalarBuildError::Report)?;
-        if actual_claim != self.sent || report.claim() != &actual_claim {
+            .identity(
+                actual_sent.wire.obligation_identity.clone(),
+                &self.bounds,
+                &self.storage,
+            )
+            .map_err(ScalarBuildError::Stopped)?;
+        if actual_claim != self.sent {
             return Err(ScalarBuildError::Report);
         }
-        Ok(ScalarSettlement::Parity(report.result()))
+        Ok(VerifiedScalarSend {
+            identity: actual_claim,
+        })
     }
+
+    /// Consume a previously verified send and its genuine report into the terminal result.
+    /// The token carries no request wire or document storage.
+    #[implements("FR-032-AC-20")]
+    pub fn settlement(
+        verified: VerifiedScalarSend,
+        report: Option<OperatorParityReport>,
+    ) -> Result<TerminalValue, ScalarBuildError> {
+        let report = report.ok_or(ScalarBuildError::Report)?;
+        if report.claim() != &verified.identity {
+            return Err(ScalarBuildError::Report);
+        }
+        Ok(report.into_terminal_value())
+    }
+}
+
+/// Small proof that the actual wire and claim passed `CompletedScalarReplay::verify_sent`.
+pub struct VerifiedScalarSend {
+    identity: OperatorIdentity,
 }
 
 impl ScalarBuildError {
@@ -437,21 +546,19 @@ impl ScalarBuildError {
         clippy::wildcard_enum_match_arm,
         clippy::match_wildcard_for_single_variants
     )]
-    pub fn setup_settlement(&self) -> Option<ScalarSettlement<'static>> {
+    pub fn setup_settlement(&self) -> Option<TerminalValue> {
         match self {
             Self::Authority(cause) => match cause {
                 ScalarAuthorityError::Operation
                 | ScalarAuthorityError::Ranges
-                | ScalarAuthorityError::Record => Some(ScalarSettlement::CgDefect),
+                | ScalarAuthorityError::Record => Some(TerminalValue::Failed),
                 ScalarAuthorityError::Unavailable
                 | ScalarAuthorityError::Occurrence
                 | ScalarAuthorityError::Operands(_)
                 | ScalarAuthorityError::GeneratedArtifactChanged => None,
             },
             Self::UnavailableFamily(_) => None,
-            Self::Playback(_) | Self::Staging | Self::Identity(_) => {
-                Some(ScalarSettlement::CgDefect)
-            }
+            Self::Playback(_) | Self::Staging | Self::Identity(_) => Some(TerminalValue::Failed),
             Self::BodyMismatch
             | Self::Context(_)
             | Self::Artifacts
@@ -459,7 +566,7 @@ impl ScalarBuildError {
             | Self::Observation
             | Self::Report
             | Self::SentContext
-            | Self::ContextFunding(_) => None,
+            | Self::Stopped(_) => None,
         }
     }
 }
@@ -468,7 +575,7 @@ impl std::fmt::Debug for ScalarReplayPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScalarReplayPlan")
             .field("operands", &self.operands)
-            .field("limits", &self.limits)
+            .field("value_limits", &self.value_limits)
             .finish_non_exhaustive()
     }
 }
@@ -492,9 +599,9 @@ impl std::error::Error for ScalarBuildError {}
 /// This record is an honest-driver assertion, not an unforgeable execution receipt.
 pub struct ScalarSentRequest {
     /// Actual wire passed to the public operator facade.
-    pub wire: ReplayRequestWire,
+    pub wire: std::sync::Arc<ReplayRequestWire>,
     /// Actual scalar claim passed to the facade.
-    pub claim: OperatorClaim,
+    pub claim: std::sync::Arc<OperatorClaim>,
     /// Actual final facade replay budget (not part of OperatorIdentity).
     pub replay_limits: ReplayLimits,
 }
@@ -503,18 +610,13 @@ pub struct ScalarSentRequest {
 pub fn same_wire(
     left: &ReplayRequestWire,
     right: &ReplayRequestWire,
-    output_admission: &mut OutputAdmission,
-) -> Result<bool, ContextComparisonRefusal> {
-    // Package bytes are a cheap first binding. Charge and compare them before touching unrelated
-    // caller-owned structures; mismatched package requests stop here.
-    charge(output_admission, left.package.bytes().len())?;
-    charge(output_admission, right.package.bytes().len())?;
+    bounds: &filament_exact::Bounds,
+    _storage: &filament_exact::StorageBudget,
+) -> Result<bool, filament_exact::Stop> {
+    poll_comparison(bounds)?;
     if left.package != right.package {
         return Ok(false);
     }
-    // Charge each remaining actual retained shape incrementally before comparing it.
-    charge_wire(left, output_admission)?;
-    charge_wire(right, output_admission)?;
     // Exhaustive destructuring deliberately makes an upstream wire extension a compile error,
     // requiring its original-context tie to be considered rather than silently omitted.
     let ReplayRequestWire {
@@ -530,7 +632,7 @@ pub fn same_wire(
         obligation_identity,
         backend,
         state_environment,
-        accounting_limits,
+        value_limits,
         stage_limits,
         supplied_limits,
         object_environment,
@@ -538,7 +640,7 @@ pub fn same_wire(
         byte_provision,
         documents,
     } = left;
-    Ok(profile_selections == &right.profile_selections
+    let same = profile_selections == &right.profile_selections
         && dependencies == &right.dependencies
         && replay_target == &right.replay_target
         && same_source(source, &right.source)
@@ -549,474 +651,23 @@ pub fn same_wire(
         && obligation_identity == &right.obligation_identity
         && backend == &right.backend
         && state_environment == &right.state_environment
-        && accounting_limits == &right.accounting_limits
+        && value_limits == &right.value_limits
         && stage_limits == &right.stage_limits
         && supplied_limits == &right.supplied_limits
         && object_environment == &right.object_environment
         && declared_domains == &right.declared_domains
         && byte_provision == &right.byte_provision
-        && documents == &right.documents)
+        && documents == &right.documents;
+    poll_comparison(bounds)?;
+    Ok(same)
 }
 
-#[implements("FR-032-AC-20")]
-fn charge_wire(
-    wire: &ReplayRequestWire,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    charge(owner, std::mem::size_of::<ReplayRequestWire>())?;
-    charge(owner, wire.backend.len())?;
-    charge(owner, wire.profile_selections.len())?;
-    for selection in &wire.profile_selections {
-        charge(owner, selection.profile().len())?;
-        charge(owner, selection.value().len())?;
+fn poll_comparison(bounds: &filament_exact::Bounds) -> Result<(), filament_exact::Stop> {
+    bounds.cancel().poll();
+    match bounds.cancel().cause() {
+        Some(cause) => Err(filament_exact::Stop::Cancelled { cause }),
+        None => Ok(()),
     }
-    charge(owner, wire.dependencies.len())?;
-    for dependency in &wire.dependencies {
-        charge(owner, std::mem::size_of_val(dependency))?;
-        charge(owner, dependency.identity.len())?;
-        charge(owner, dependency.sources.len())?;
-        for (authority, identity) in &dependency.sources {
-            charge(owner, authority.len())?;
-            charge(owner, identity.len())?;
-        }
-        if let Some(rows) = &dependency.refinement_internals {
-            charge(owner, rows.len())?;
-            for row in rows {
-                charge(owner, row.refinement.len())?;
-                charge(owner, row.internal.len())?;
-                for internal in &row.internal {
-                    charge(owner, internal.len())?;
-                }
-            }
-        }
-    }
-    charge(owner, wire.stage_limits.len())?;
-    for (name, _) in &wire.stage_limits {
-        charge(owner, name.len())?;
-    }
-    let environment = wire.state_environment.entries();
-    charge(owner, environment.len())?;
-    for (name, value) in environment {
-        charge(owner, name.len())?;
-        charge(owner, value.len())?;
-    }
-    charge(owner, wire.byte_provision.len())?;
-    for (authority, identity, bytes) in &wire.byte_provision {
-        charge(owner, authority.len())?;
-        charge(owner, identity.len())?;
-        charge(owner, bytes.len())?;
-    }
-    charge(owner, wire.documents.len())?;
-    for document in &wire.documents {
-        charge(owner, document.len())?;
-    }
-    for reference in [&wire.invocation, &wire.source_invocation]
-        .into_iter()
-        .flatten()
-    {
-        charge(owner, reference.authority.len())?;
-        charge(owner, reference.identity.len())?;
-        charge(owner, reference.revision_namespace.len())?;
-        charge(owner, reference.revision.len())?;
-    }
-    if let Some(observation) = &wire.observation {
-        charge(owner, observation.authority.len())?;
-        charge(owner, observation.identity.len())?;
-    }
-    if let Some(environment) = &wire.object_environment {
-        charge(owner, environment.identity().authority.len())?;
-        charge(owner, environment.identity().identity.len())?;
-    }
-    if let Some(certificate) = &wire.certificate {
-        charge_json_value(certificate, owner, 0)?;
-    }
-    charge_replay_source(&wire.source, owner)?;
-    charge_request_target(&wire.replay_target, owner)?;
-    charge_obligation(&wire.obligation_identity, owner)?;
-    charge(owner, std::mem::size_of_val(&wire.accounting_limits))?;
-    charge(owner, std::mem::size_of_val(&wire.supplied_limits))?;
-    charge(owner, wire.declared_domains.len())?;
-    for domain in &wire.declared_domains {
-        charge_domain_key(domain.domain(), owner)?;
-        charge_finite_bound(domain.bound(), owner)?;
-    }
-    Ok(())
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_request_target(
-    target: &fsl_replay_base::target::RequestTargetWire,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    charge(owner, std::mem::size_of_val(target))?;
-    if let Some(function) = &target.members.function {
-        charge_qualified_name(function, owner)?;
-    }
-    if let Some(function_owner) = &target.members.function_owner {
-        charge(owner, function_owner.as_str().len())?;
-    }
-    if let Some(frame) = &target.members.frame_operation {
-        charge_qualified_name(&frame.object, owner)?;
-        charge(owner, frame.operation.as_str().len())?;
-    }
-    if let Some(state_clause) = &target.members.state_clause {
-        charge_qualified_name(state_clause, owner)?;
-    }
-    if let Some(occurrence) = &target.occurrence_key {
-        charge_node_key(occurrence.node(), owner)?;
-        charge(owner, occurrence.origin().role().as_str().len())?;
-    }
-    if let Some(over) = &target.over {
-        charge(owner, over.population.as_str().len())?;
-        charge(owner, over.key.len())?;
-    }
-    Ok(())
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_qualified_name(
-    name: &fsl_foundation::QualifiedName,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    charge(owner, name.segments().len())?;
-    for segment in name.segments() {
-        charge(owner, segment.as_str().len())?;
-    }
-    Ok(())
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_obligation(
-    identity: &ObligationIdentity,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    charge_node_key(identity.node(), owner)?;
-    if let Some(model) = identity.model() {
-        charge(owner, model.as_str().len())?;
-    }
-    if let Some(role) = identity.occurrence_role() {
-        charge(owner, role.as_str().len())?;
-    }
-    if let Some(domains) = identity.declared_domains() {
-        charge(owner, domains.len())?;
-        for bound in domains {
-            charge_domain_key(bound.domain(), owner)?;
-            charge_finite_bound(bound.bound(), owner)?;
-        }
-    }
-    Ok(())
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_domain_key(
-    key: &filament_semantic_value::bound::DomainKey,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    match key {
-        filament_semantic_value::bound::DomainKey::Node { node, path } => {
-            charge_node_key(node, owner)?;
-            charge(owner, path.len())
-        }
-        filament_semantic_value::bound::DomainKey::Population { member_type, .. } => {
-            charge_node_key(member_type, owner)
-        }
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_finite_bound(
-    bound: &fsl_foundation::bound::FiniteBound,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    use fsl_foundation::bound::FiniteBound;
-    charge(owner, std::mem::size_of_val(bound))?;
-    match bound {
-        FiniteBound::Variants { members } => {
-            charge(owner, members.len())?;
-            for member in members {
-                charge(owner, member.len())?;
-            }
-            Ok(())
-        }
-        FiniteBound::IntegerRange(interval) => {
-            charge_integer(interval.lower(), owner)?;
-            charge_integer(interval.upper(), owner)
-        }
-        FiniteBound::Cardinality { .. } | FiniteBound::Depth { .. } => Ok(()),
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_node_key(
-    key: &filament_exact::NodeKey,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    use filament_exact::{NodePathIter, PathSegmentView};
-
-    #[implements("FR-032-AC-20")]
-    fn charge_header(
-        view: filament_exact::NodeKeyView<'_>,
-        owner: &mut OutputAdmission,
-    ) -> Result<(), ContextComparisonRefusal> {
-        charge(owner, 1)?;
-        charge(owner, view.package().len())?;
-        charge(owner, std::mem::size_of::<u64>())
-    }
-
-    // Walk nested node keys iteratively so caller-owned identity depth cannot grow the Rust
-    // stack. The fixed frame array keeps the funding traversal allocation-free.
-    let mut frames: [Option<NodePathIter<'_>>; MAX_CONTEXT_COMPARISON_NESTING + 1] =
-        std::array::from_fn(|_| None);
-    charge_header(key.view(), owner)?;
-    frames[0] = Some(key.view().path());
-    let mut depth = 0;
-    loop {
-        let segment = frames[depth]
-            .as_mut()
-            .expect("the current traversal frame is present")
-            .next();
-        match segment {
-            None => {
-                frames[depth] = None;
-                if depth == 0 {
-                    return Ok(());
-                }
-                depth -= 1;
-            }
-            Some(segment) => {
-                charge(owner, std::mem::size_of::<PathSegmentView<'_>>())?;
-                match segment {
-                    PathSegmentView::Text(text) => charge(owner, text.len())?,
-                    PathSegmentView::Node(child) => {
-                        if depth == MAX_CONTEXT_COMPARISON_NESTING {
-                            return Err(ContextComparisonRefusal::NestingLimit {
-                                maximum: MAX_CONTEXT_COMPARISON_NESTING,
-                            });
-                        }
-                        charge_header(child, owner)?;
-                        depth += 1;
-                        frames[depth] = Some(child.path());
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_integer(
-    integer: &filament_exact::Integer,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    charge(owner, integer.copy_footprint().bytes)
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_replay_source(
-    source: &ReplaySource,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    match source {
-        ReplaySource::Witness(witness) => charge(owner, witness.transcript().len()),
-        ReplaySource::Input(assignments) => {
-            charge(owner, assignments.len())?;
-            for assignment in assignments {
-                charge(owner, std::mem::size_of_val(assignment))?;
-                charge_node_key(&assignment.parameter, owner)?;
-                charge_witness_value(&assignment.value, owner, 0)?;
-            }
-            Ok(())
-        }
-        ReplaySource::ClaimFree | ReplaySource::ModelTrace => charge(owner, 1),
-        ReplaySource::ObservedTemporal(_)
-        | ReplaySource::Hybrid(_)
-        | ReplaySource::ModelGraph(_)
-        | ReplaySource::ProtocolAnalysis(_) => charge(owner, std::mem::size_of_val(source)),
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_witness_value(
-    value: &fsl_replay_base::witness::WitnessValue,
-    owner: &mut OutputAdmission,
-    depth: usize,
-) -> Result<(), ContextComparisonRefusal> {
-    use fsl_replay_base::witness::WitnessValue;
-    if depth >= MAX_CONTEXT_COMPARISON_NESTING {
-        return Err(ContextComparisonRefusal::NestingLimit {
-            maximum: MAX_CONTEXT_COMPARISON_NESTING,
-        });
-    }
-    charge(owner, std::mem::size_of_val(value))?;
-    match value {
-        WitnessValue::Text(text)
-        | WitnessValue::Uuid(text)
-        | WitnessValue::Timestamp(text)
-        | WitnessValue::String(text) => charge(owner, text.len()),
-        WitnessValue::Enum {
-            declaration,
-            member,
-        } => {
-            charge_node_key(declaration, owner)?;
-            charge(owner, member.len())
-        }
-        WitnessValue::Reference {
-            universe,
-            object_type,
-            identity,
-        } => {
-            charge_node_key(universe.root_type(), owner)?;
-            charge(owner, object_type.owner_chain().len())?;
-            for declaration in object_type.owner_chain() {
-                charge(owner, declaration.package().len())?;
-                charge(owner, declaration.node().len())?;
-            }
-            charge(owner, identity.len())
-        }
-        WitnessValue::ExactInteger(integer) => charge_integer(integer, owner),
-        WitnessValue::Rational {
-            numerator,
-            denominator,
-        } => {
-            charge_integer(numerator, owner)?;
-            charge_integer(denominator, owner)
-        }
-        WitnessValue::Decimal { coefficient, scale } => {
-            charge_integer(coefficient, owner)?;
-            charge_integer(scale, owner)
-        }
-        WitnessValue::Quantity { magnitude, unit } => {
-            charge_quantity_magnitude(magnitude, owner)?;
-            match unit {
-                filament_exact::UnitId::Declared(node) => charge_node_key(node, owner),
-                filament_exact::UnitId::Compound(terms) => {
-                    charge(owner, terms.len())?;
-                    for (node, exponent) in terms.iter() {
-                        charge_node_key(node, owner)?;
-                        charge_integer(exponent, owner)?;
-                    }
-                    Ok(())
-                }
-            }
-        }
-        WitnessValue::Option(Some(inner)) => charge_witness_value(inner, owner, depth + 1),
-        WitnessValue::Record {
-            declaration,
-            fields,
-        } => {
-            charge_node_key(declaration, owner)?;
-            charge(owner, fields.len())?;
-            for field in fields {
-                charge(owner, field.name.len())?;
-                if let WitnessSlot::Present(inner) = &field.slot {
-                    charge_witness_value(inner, owner, depth + 1)?;
-                }
-            }
-            Ok(())
-        }
-        WitnessValue::Tuple {
-            declaration,
-            components,
-        } => {
-            charge_node_key(declaration, owner)?;
-            charge(owner, components.len())?;
-            for component in components {
-                charge_witness_value(component, owner, depth + 1)?;
-            }
-            Ok(())
-        }
-        WitnessValue::Sequence(components)
-        | WitnessValue::OrderedSet(components)
-        | WitnessValue::Set(components)
-        | WitnessValue::Bag(components) => {
-            charge(owner, components.len())?;
-            for component in components {
-                charge_witness_value(component, owner, depth + 1)?;
-            }
-            Ok(())
-        }
-        WitnessValue::Union {
-            declaration,
-            member,
-            components,
-        } => {
-            charge_node_key(declaration, owner)?;
-            charge(owner, member.len())?;
-            charge(owner, components.len())?;
-            for component in components {
-                charge_witness_value(component, owner, depth + 1)?;
-            }
-            Ok(())
-        }
-        WitnessValue::Boolean(_)
-        | WitnessValue::Integer(_)
-        | WitnessValue::Float32(_)
-        | WitnessValue::Float64(_)
-        | WitnessValue::Option(None) => Ok(()),
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_quantity_magnitude(
-    magnitude: &QuantityMagnitude,
-    owner: &mut OutputAdmission,
-) -> Result<(), ContextComparisonRefusal> {
-    match magnitude {
-        QuantityMagnitude::Rational {
-            numerator,
-            denominator,
-        } => {
-            charge_integer(numerator, owner)?;
-            charge_integer(denominator, owner)
-        }
-        QuantityMagnitude::Decimal { coefficient, scale } => {
-            charge_integer(coefficient, owner)?;
-            charge_integer(scale, owner)
-        }
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge_json_value(
-    value: &serde_json::Value,
-    owner: &mut OutputAdmission,
-    depth: usize,
-) -> Result<(), ContextComparisonRefusal> {
-    if depth >= MAX_CONTEXT_COMPARISON_NESTING {
-        return Err(ContextComparisonRefusal::NestingLimit {
-            maximum: MAX_CONTEXT_COMPARISON_NESTING,
-        });
-    }
-    charge(owner, 1)?;
-    charge(owner, std::mem::size_of_val(value))?;
-    match value {
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-            Ok(())
-        }
-        serde_json::Value::String(text) => charge(owner, text.len()),
-        serde_json::Value::Array(values) => {
-            charge(owner, values.len())?;
-            for value in values {
-                charge_json_value(value, owner, depth + 1)?;
-            }
-            Ok(())
-        }
-        serde_json::Value::Object(values) => {
-            charge(owner, values.len())?;
-            for (key, value) in values {
-                charge(owner, key.len())?;
-                charge_json_value(value, owner, depth + 1)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-#[implements("FR-032-AC-20")]
-fn charge(owner: &mut OutputAdmission, units: usize) -> Result<(), ContextComparisonRefusal> {
-    owner
-        .admit_work(u64::try_from(units).unwrap_or(u64::MAX))
-        .map_err(Into::into)
 }
 
 #[implements("FR-032-AC-20")]
@@ -1030,74 +681,5 @@ fn same_source(left: &ReplaySource, right: &ReplaySource) -> bool {
         (ReplaySource::ClaimFree, ReplaySource::ClaimFree)
         | (ReplaySource::ModelTrace, ReplaySource::ModelTrace) => true,
         _ => false,
-    }
-}
-
-#[cfg(test)]
-mod context_comparison_tests {
-    use super::{
-        charge_node_key, charge_witness_value, ContextComparisonRefusal,
-        MAX_CONTEXT_COMPARISON_NESTING,
-    };
-    use filament_exact::{NodeKey, PathSegment};
-    use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure, OutputAdmissionLimits};
-    use fsl_replay_base::witness::WitnessValue;
-    use ix_trace_rs::trace;
-
-    fn owner(work_units: u64) -> OutputAdmission {
-        OutputAdmission::new(OutputAdmissionLimits {
-            work_units,
-            output_bytes: 0,
-        })
-    }
-
-    #[trace("FR-032-AC-20")]
-    #[test]
-    fn context_value_traversal_is_bounded_before_recursing() {
-        let mut value = WitnessValue::Integer(0);
-        for _ in 0..=MAX_CONTEXT_COMPARISON_NESTING {
-            value = WitnessValue::Option(Some(Box::new(value)));
-        }
-        let mut owner = owner(100_000);
-        assert_eq!(
-            charge_witness_value(&value, &mut owner, 0),
-            Err(ContextComparisonRefusal::NestingLimit {
-                maximum: MAX_CONTEXT_COMPARISON_NESTING,
-            })
-        );
-    }
-
-    #[trace("FR-032-AC-20")]
-    #[test]
-    fn context_value_tight_owner_refusal_is_preserved() {
-        let mut owner = owner(0);
-        assert_eq!(
-            charge_witness_value(&WitnessValue::Boolean(false), &mut owner, 0),
-            Err(ContextComparisonRefusal::Admission(
-                OutputAdmissionFailure::Work {
-                    limit: 0,
-                    consumed: 0,
-                    requested: std::mem::size_of::<WitnessValue>() as u64,
-                }
-            ))
-        );
-    }
-
-    #[trace("FR-032-AC-20")]
-    #[test]
-    fn context_node_key_traversal_is_bounded_without_recursing() {
-        let mut key = NodeKey::new("fixture", vec![PathSegment::Text("leaf".to_owned())], 0)
-            .expect("base node key");
-        for _ in 0..=MAX_CONTEXT_COMPARISON_NESTING {
-            key =
-                NodeKey::new("fixture", vec![PathSegment::Node(key)], 0).expect("nested node key");
-        }
-        let mut owner = owner(100_000);
-        assert_eq!(
-            charge_node_key(&key, &mut owner),
-            Err(ContextComparisonRefusal::NestingLimit {
-                maximum: MAX_CONTEXT_COMPARISON_NESTING,
-            })
-        );
     }
 }

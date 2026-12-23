@@ -75,7 +75,7 @@ fn main() {
         .unwrap_or_else(|error| panic!("could not write {}: {error}", out.display()));
 }
 
-/// The `git = "...", rev = "..."` (or `tag`) spelling of one git dependency.
+/// The source of one Git dependency, including its revision, tag or integration branch.
 fn source_of(dependencies: &toml::Table, name: &str) -> String {
     let table = dependencies
         .get(name)
@@ -83,9 +83,10 @@ fn source_of(dependencies: &toml::Table, name: &str) -> String {
         .unwrap_or_else(|| panic!("Cargo.toml [dependencies] has no table for {name}"));
     let field = |key: &str| table.get(key).and_then(toml::Value::as_str);
     let git = field("git").unwrap_or_else(|| panic!("{name} is not a git dependency"));
-    match (field("rev"), field("tag")) {
-        (Some(rev), None) => format!("git = \"{git}\", rev = \"{rev}\""),
-        (None, Some(tag)) => format!("git = \"{git}\", tag = \"{tag}\""),
-        _ => panic!("{name} must name exactly one of rev or tag"),
+    match (field("rev"), field("tag"), field("branch")) {
+        (Some(rev), None, None) => format!("git = \"{git}\", rev = \"{rev}\""),
+        (None, Some(tag), None) => format!("git = \"{git}\", tag = \"{tag}\""),
+        (None, None, Some(branch)) => format!("git = \"{git}\", branch = \"{branch}\""),
+        _ => panic!("{name} must name exactly one of rev, tag or branch"),
     }
 }

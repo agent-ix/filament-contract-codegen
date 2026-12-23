@@ -10,8 +10,7 @@
 //! no `proof_category` function exists here.
 
 use filament_codegen_core::core::fsl_replay::{
-    FrameReplayResult, OperatorParityResult, Refinement, ReplayRefusal, StateClauseReplayResult,
-    Std001Code,
+    FrameReplayResult, Refinement, ReplayRefusal, StateClauseReplayResult, Std001Code,
 };
 use filament_contract_ir::kani::{
     KaniCancellationSource, KaniOutcome, KaniOutcomeError, KaniOutcomeKind,
@@ -45,6 +44,8 @@ pub enum ReplaySettlement<'a> {
     /// FSL's `replay`, `replay_frame` or `replay_state_clause` entry returned a refusal. A
     /// fault is `Failed`; any other refusal is `Inconclusive` carrying its catalog code.
     Refused(&'a ReplayRefusal),
+    /// A call-site refusal whose terminal value carries typed stop evidence.
+    Terminal(TerminalValue),
     /// A refusal of the replay setup on data, reached after the run was falsified, that is not a
     /// `ReplayRefusal`: a non-fault `CallSiteRefusal` or a `DependencyLockError::Input`. The code
     /// is the one FSL's refusal value supplied.
@@ -61,10 +62,20 @@ pub enum ReplaySettlement<'a> {
     CgDefect,
 }
 
+impl ReplaySettlement<'_> {
+    /// Consume the classified replay settlement into the terminal value used by Kani and IR maps.
+    pub fn into_terminal_value(self) -> TerminalValue {
+        settled(self)
+    }
+}
+
 impl<'a> From<&'a CallSiteRefusal> for ReplaySettlement<'a> {
     fn from(refusal: &'a CallSiteRefusal) -> Self {
         match refusal {
             CallSiteRefusal::Fault(_) => Self::Fault,
+            CallSiteRefusal::Stopped(_) | CallSiteRefusal::KernelStop(_) => {
+                Self::Terminal(refusal.into())
+            }
             CallSiteRefusal::Compile { .. }
             | CallSiteRefusal::ModelIntake { .. }
             | CallSiteRefusal::DependencyInput(_)
@@ -84,36 +95,34 @@ impl<'a> From<&'a CallSiteRefusal> for ReplaySettlement<'a> {
     }
 }
 
-impl<'a> From<&'a StateClauseReplayResult> for ReplaySettlement<'a> {
+impl<'a> From<StateClauseReplayResult> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-16")]
-    fn from(result: &'a StateClauseReplayResult) -> Self {
-        Self::from(result.result())
+    fn from(result: StateClauseReplayResult) -> Self {
+        Self::from(result.into_result())
     }
 }
 
-impl<'a> From<&'a FrameReplayResult> for ReplaySettlement<'a> {
+impl<'a> From<FrameReplayResult> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-16")]
-    fn from(result: &'a FrameReplayResult) -> Self {
-        Self::from(result.result())
+    fn from(result: FrameReplayResult) -> Self {
+        Self::from(result.into_result())
     }
 }
 
-impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
+impl<'a> From<ReplayResult> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-8", "FR-029-AC-16")]
-    fn from(result: &'a ReplayResult) -> Self {
+    fn from(result: ReplayResult) -> Self {
         match result {
-            ReplayResult::Witness(arm) => {
-                match (arm.settlement(), arm.category(), arm.disagreement()) {
-                    (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation, _) => {
-                        Self::Reproduced
-                    }
-                    (WitnessSettlement::Inconclusive, _, Some(cause)) => {
-                        Self::Disagreement(preserve_disagreement(cause))
-                    }
-                    (WitnessSettlement::Inconclusive, _, None)
-                    | (WitnessSettlement::ReproducedWithEvaluatedWitness, _, _) => Self::CgDefect,
+            ReplayResult::Witness(arm) => match (arm.settlement(), arm.category()) {
+                (WitnessSettlement::ReproducedWithEvaluatedWitness, Category::Violation) => {
+                    Self::Reproduced
                 }
-            }
+                (WitnessSettlement::Inconclusive, _) => arm
+                    .into_disagreement()
+                    .map(Self::Disagreement)
+                    .unwrap_or(Self::CgDefect),
+                (WitnessSettlement::ReproducedWithEvaluatedWitness, _) => Self::CgDefect,
+            },
             ReplayResult::Input(_)
             | ReplayResult::ObservedTemporal(_)
             | ReplayResult::ModelGraph(_)
@@ -123,41 +132,6 @@ impl<'a> From<&'a ReplayResult> for ReplaySettlement<'a> {
     }
 }
 
-fn preserve_disagreement(cause: &DisagreementCause) -> DisagreementCause {
-    match cause {
-        DisagreementCause::Failure {
-            expected,
-            recomputed,
-        } => DisagreementCause::Failure {
-            expected: expected.clone(),
-            recomputed: recomputed.clone(),
-        },
-        DisagreementCause::Verdicts { proved, replayed } => DisagreementCause::Verdicts {
-            proved: *proved,
-            replayed: *replayed,
-        },
-        DisagreementCause::NoValue { proved, replayed } => DisagreementCause::NoValue {
-            proved: *proved,
-            replayed: *replayed,
-        },
-        DisagreementCause::Witness {
-            proved,
-            replayed,
-            given,
-            derived,
-            failure,
-        } => DisagreementCause::Witness {
-            proved: *proved,
-            replayed: *replayed,
-            given: given.clone(),
-            derived: derived.clone(),
-            failure: failure.clone(),
-        },
-        DisagreementCause::HybridTrace(disagreement) => {
-            DisagreementCause::HybridTrace(disagreement.clone())
-        }
-    }
-}
 impl ProofStrength {
     /// The FSL refinement state a bounded-shadow strength is evidence of (FR-029-AC-17), or
     /// `None` for `production_proved`, which keeps the ordinary production map and is never
@@ -381,40 +355,6 @@ pub fn ir_outcome_terminal_value(
     })
 }
 
-/// The settlement of a routed scalar counterexample's operator-level replay (FR-032-AC-20).
-///
-/// A distinct input of the scalar pair functions, not a variant of [`ReplaySettlement`]: the
-/// scalar route proves lowering parity, never a source refutation, so `Reproduced` and
-/// `Inconclusive(ReplayParity)` are unrepresentable here. `replay/` builds the value. Neither
-/// scalar pair function checks that a settlement belongs to the paired obligation: the driver
-/// is the trusted pairing authority.
-#[derive(Debug)]
-pub enum ScalarSettlement<'a> {
-    /// The genuine FSL operator-parity result of the driver's replay.
-    Parity(&'a OperatorParityResult),
-    /// A failure CG raised on a supported scalar family (FR-032-AC-24): read as `Failed`.
-    CgDefect,
-}
-
-/// The value of a scalar settlement: FSL owns every `Parity` value (FR-032-AC-21).
-#[deny(
-    clippy::wildcard_enum_match_arm,
-    clippy::match_wildcard_for_single_variants
-)]
-fn scalar_settled(settlement: ScalarSettlement<'_>) -> TerminalValue {
-    match settlement {
-        ScalarSettlement::Parity(result) => match result {
-            OperatorParityResult::Diverged { .. } => result.terminal_value(),
-            OperatorParityResult::Agrees { .. } => result.terminal_value(),
-            OperatorParityResult::GeneratedFault(_) => result.terminal_value(),
-            OperatorParityResult::RefusedInput(_) => result.terminal_value(),
-            OperatorParityResult::Incomplete(_) => result.terminal_value(),
-            OperatorParityResult::Refused(_) => result.terminal_value(),
-        },
-        ScalarSettlement::CgDefect => TerminalValue::Failed,
-    }
-}
-
 /// [`run_terminal_value`] for a routed scalar run (FR-032-AC-22): a `Falsified` run with a
 /// settlement reads as the settlement's value; any other outcome with a settlement is refused,
 /// and an outcome with none gives the ordinary entry point's value.
@@ -427,12 +367,12 @@ fn scalar_settled(settlement: ScalarSettlement<'_>) -> TerminalValue {
 /// [`TerminalPairError`] when a falsified run has no settlement, or another outcome has one.
 pub fn scalar_run_terminal_value(
     evidence: &KaniExecutionEvidence,
-    settlement: Option<ScalarSettlement<'_>>,
+    settlement: Option<TerminalValue>,
 ) -> Result<TerminalValue, TerminalPairError> {
     match settlement {
         None => run_terminal_value(evidence, None),
         Some(settlement) => match evidence.outcome {
-            KaniRunOutcome::Falsified { .. } => Ok(scalar_settled(settlement)),
+            KaniRunOutcome::Falsified { .. } => Ok(settlement),
             KaniRunOutcome::Verified
             | KaniRunOutcome::CoverUnsatisfied { .. }
             | KaniRunOutcome::Inconclusive { .. }
@@ -453,12 +393,12 @@ pub fn scalar_run_terminal_value(
 /// the ordinary entry point refuses.
 pub fn scalar_ir_outcome_terminal_value(
     outcome: &KaniOutcome,
-    settlement: Option<ScalarSettlement<'_>>,
+    settlement: Option<TerminalValue>,
 ) -> Result<TerminalValue, TerminalPairError> {
     match settlement {
         None => ir_outcome_terminal_value(outcome, None),
         Some(settlement) => match outcome.kind() {
-            KaniOutcomeKind::Counterexample => Ok(scalar_settled(settlement)),
+            KaniOutcomeKind::Counterexample => Ok(settlement),
             KaniOutcomeKind::Proved
             | KaniOutcomeKind::Refused
             | KaniOutcomeKind::InvalidInput
@@ -486,6 +426,7 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
             ) => TerminalValue::Failed,
             _ => TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code())),
         },
+        ReplaySettlement::Terminal(value) => value,
         ReplaySettlement::SetupRefused(code) => {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(code))
         }

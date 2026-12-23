@@ -8,8 +8,9 @@
 use filament_contract_codegen::{
     negotiate_kani_native_obligations, negotiate_kani_obligations, KaniObligationOutcome,
     KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
-    ObligationKind, RequirementOccurrence, UnsupportedObligation, V2ClauseClaimField,
-    V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter, V2ClauseRead,
+    ObligationKind, OwnedRuleFunctionLink, RequirementOccurrence, UnsupportedObligation,
+    V2ClauseClaimField, V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter,
+    V2ClauseRead,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_exact::{NodeKey, PathSegment};
@@ -17,6 +18,7 @@ use fsl_package::{ModelIdentity, ObligationIdentity};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
+use super::kani_obligations_v2_control::result_clause_link;
 
 /// The account object type that declares `balance` and `audit` (range `0..=1000`).
 fn account_declaration(package: &CheckedPackageV2) -> CheckedNodeId {
@@ -67,6 +69,8 @@ struct Fixture {
     kind: ObligationKind,
     /// The claim a correct independent producer states for this clause.
     claim: V2ClauseObligationClaim,
+    /// The bound method a postcondition harness calls; other roles take none.
+    link: Option<OwnedRuleFunctionLink>,
 }
 
 fn claim_of(
@@ -104,11 +108,13 @@ fn fixture(twin: Twin, name: &str, kind: ObligationKind) -> Fixture {
         }
     };
     let claim = claim_of(&package, &clause, kind, parameters, state_reads);
+    let link = (kind == ObligationKind::Postcondition).then(|| result_clause_link(&twin));
     Fixture {
         package,
         clause,
         kind,
         claim,
+        link,
     }
 }
 
@@ -145,7 +151,7 @@ fn generate(
         package: &fixture.package,
         clause: &fixture.clause,
         claim,
-        link: None,
+        link: fixture.link.as_ref().map(OwnedRuleFunctionLink::as_link),
         dependencies: None,
     };
     let request = KaniObligationRequest {
@@ -441,7 +447,14 @@ fn text(value: &str) -> PathSegment {
 }
 
 fn key(package: &str, path: Vec<PathSegment>, ordinal: u64) -> NodeKey {
-    NodeKey::new(package, path, ordinal).expect("hand-written node key")
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    NodeKey::construct(package.to_owned(), path, ordinal, &bounds, &storage)
+        .expect("hand-written node key")
 }
 
 fn twin_key(path: Vec<PathSegment>) -> NodeKey {

@@ -72,6 +72,10 @@ pub const CRATE_NAME_TOO_LONG_CODE: &str = "kani_crate_name_too_long";
 /// Product-wide Kani memory ceiling (16 GiB).
 pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
+/// [`KANI_MEMORY_LIMIT_BYTES`] as a ceiling.
+const KANI_MEMORY_LIMIT: std::num::NonZeroU64 =
+    std::num::NonZeroU64::MIN.saturating_add(KANI_MEMORY_LIMIT_BYTES - 1);
+
 // Kani 0.68's per-harness model path is
 // `base_name.file_stem() + "_" + instance.mangled_name() + artifact_extension`
 // (kani-compiler/src/kani_middle/metadata.rs). The longest writer extension is
@@ -929,10 +933,7 @@ fn start(
 > {
     let identity = request.harness.view().ceilings;
     let applied = crate::kani::identity::ProofCeilings {
-        memory_bytes: std::num::NonZeroU64::new(
-            identity.memory_bytes.get().min(KANI_MEMORY_LIMIT_BYTES),
-        )
-        .expect("the identity memory ceiling is nonzero"),
+        memory_bytes: identity.memory_bytes.min(KANI_MEMORY_LIMIT),
         wall_clock: u32::try_from(harnesses.get())
             .ok()
             .and_then(|members| timeout.checked_div(members))
@@ -1000,7 +1001,11 @@ fn start(
             Err(stop) => Ok((
                 stop.launch,
                 applied,
-                if stop.started { probe_failed_versions() } else { not_probed_versions() },
+                if stop.started {
+                    probe_failed_versions()
+                } else {
+                    not_probed_versions()
+                },
             )),
         };
     }
@@ -1046,9 +1051,20 @@ fn launch_with_policy(
                     error,
                 })
             })?;
+            let mut launch = launch;
+            // A launcher ended by a signal, with its scope torn down and no exhaustion evidence,
+            // is a launch with no verdict and not a failed enforcement (FR-028-AC-24, AC-25).
+            if matches!(
+                launch.outcome,
+                LaunchOutcome::MemoryObservationFailed {
+                    terminating_signal: Some(_),
+                    ..
+                }
+            ) {
+                launch.memory_stop = None;
+            }
             #[cfg(test)]
             let launch = {
-                let mut launch = launch;
                 if let Some(sampled_bytes) = request.installation.forced_memory_stop_for_test() {
                     launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::Exceeded {
                         resident_bytes: sampled_bytes,
@@ -1058,9 +1074,10 @@ fn launch_with_policy(
                     .installation
                     .forced_memory_observation_failure_for_test()
                 {
-                    launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
-                        detail: detail.to_owned(),
-                    });
+                    launch.memory_stop =
+                        Some(crate::kani::run::launch::MemoryStop::ObservationFailed {
+                            detail: detail.to_owned(),
+                        });
                 }
                 launch
             };
@@ -1068,11 +1085,17 @@ fn launch_with_policy(
         },
     )? {
         Ok((launch, versions)) => (launch, versions),
-        Err(stop) => return Ok((
-            stop.launch,
-            applied,
-            if stop.started { probe_failed_versions() } else { not_probed_versions() },
-        )),
+        Err(stop) => {
+            return Ok((
+                stop.launch,
+                applied,
+                if stop.started {
+                    probe_failed_versions()
+                } else {
+                    not_probed_versions()
+                },
+            ))
+        }
     };
     Ok((launch, applied, versions))
 }
@@ -1084,35 +1107,37 @@ fn admit_version_then<T>(
     cancel: &Cancel,
     deadline: Option<Instant>,
     launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
-) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal> {
+) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal>
+{
     match confirm_version(selection, installation, cancel, deadline) {
         Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
-        Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
-            Ok(Err(probe_stop_without_proof_identity(stop)))
-        }
-        Err(failure) => Err(version_check_refusal(failure)),
+        Err(failure) => version_stop_or_refusal(failure).map(Err),
     }
 }
 
+/// A failed version check read as either the bounded stop, which is retained as a launch
+/// outcome, or the refusal it is.
 #[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
-fn version_check_refusal(failure: KaniVersionCheckFailure) -> KaniExecutionRefusal {
+fn version_stop_or_refusal(
+    failure: KaniVersionCheckFailure,
+) -> Result<super::versions::VersionProbeStop, KaniExecutionRefusal> {
     match failure {
-        KaniVersionCheckFailure::Stopped { .. } => {
-            unreachable!("stopped probes are retained as bounded launch outcomes")
+        KaniVersionCheckFailure::Stopped { stop, .. } => {
+            Ok(probe_stop_without_proof_identity(stop))
         }
         KaniVersionCheckFailure::Unavailable {
             expected,
             observed,
             point,
             cause,
-        } => KaniExecutionRefusal::ToolVersionMismatch {
+        } => Err(KaniExecutionRefusal::ToolVersionMismatch {
             expected,
             observed,
             point,
             cause,
-        },
+        }),
         KaniVersionCheckFailure::MemoryEnforcementUnavailable { detail } => {
-            KaniExecutionRefusal::MemoryEnforcementUnavailable { detail }
+            Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })
         }
     }
 }
@@ -1126,10 +1151,7 @@ fn launch_after_selection<T>(
 ) -> Result<Result<T, super::versions::VersionProbeStop>, KaniExecutionRefusal> {
     match selection {
         Ok(selection) => launch(selection).map(Ok),
-        Err(KaniVersionCheckFailure::Stopped { stop, .. }) => {
-            Ok(Err(probe_stop_without_proof_identity(stop)))
-        }
-        Err(failure) => Err(version_check_refusal(failure)),
+        Err(failure) => version_stop_or_refusal(failure).map(Err),
     }
 }
 
@@ -1172,14 +1194,19 @@ fn timed_out_before_launch() -> BoundedLaunch {
     }
 }
 
-/// Reads the report `launch` exported to `report_path` when it completed, then removes that file
-/// whatever the read found: only this run's own file is removed.
+/// Reads the report `launch` exported to `report_path` when it completed or a signal ended it, then
+/// removes that file whatever the read found: only this run's own file is removed. A report that
+/// states `out_of_memory` classifies the run however Kani was killed (FR-028-AC-25).
 fn take_report(
     launch: &LaunchOutcome,
     report_path: &Path,
 ) -> Result<Option<Vec<u8>>, KaniReportRefusal> {
     let report = match launch {
-        LaunchOutcome::Completed { .. } => read_report(report_path),
+        LaunchOutcome::Completed { .. }
+        | LaunchOutcome::MemoryObservationFailed {
+            terminating_signal: Some(_),
+            ..
+        } => read_report(report_path),
         LaunchOutcome::Cancelled { .. }
         | LaunchOutcome::TimedOut
         | LaunchOutcome::MemoryLimitExceeded
@@ -1448,11 +1475,10 @@ fn run_phase_single(
     if let Some(error) = capture_error {
         return Err(capture_collision(error, launch, report, applied, None));
     }
-    let outcome = match launch_memory_stop(&launch.memory_stop)? {
-        Some(Concluded::MemoryExhausted) => LaunchOutcome::MemoryLimitExceeded,
-        Some(_) => unreachable!("memory stop helper returns only a memory outcome"),
-        None => launch.outcome,
-    };
+    // Refuses a memory stop whose teardown or observation failed, so only a confirmed
+    // ceiling stop is left to replace the launch outcome.
+    launch_memory_stop(&launch.memory_stop)?;
+    let outcome = memory_stop_outcome.unwrap_or(launch.outcome);
     finish_single(request, arguments, outcome, report?, totality_line)
         .map(|reported| reported.with_launch(launch.memory, applied, versions))
 }
@@ -1834,42 +1860,6 @@ fn run_group(
             Some((group.len(), first.harness.view().ceilings.wall_clock)),
         ));
     }
-    if matches!(
-        launch_memory_stop(&launch.memory_stop)?,
-        Some(Concluded::MemoryExhausted)
-    ) {
-        let invocation = (group.len() > 1).then(|| KaniBatchInvocation {
-            members: selections.clone(),
-            timeout_seconds: whole_seconds(first.harness.view().ceilings.wall_clock),
-        });
-        return Ok(group
-            .iter()
-            .zip(&views)
-            .map(|((_, request), view)| {
-                ReportedExecution {
-                    symbolic_arguments: request.harness.symbolic_arguments(),
-                    value_clause: request.harness.value_clause_scope().cloned(),
-                    kind: view.kind,
-                    harness_path: view.rust.path.clone(),
-                    launcher_path: request.installation.launcher.display().to_string(),
-                    arguments: arguments.clone(),
-                    unwind: view.unwind,
-                    solver: view.solver,
-                    exit_code: None,
-                    outcome: KaniRunOutcome::Inconclusive {
-                        reason: KaniInconclusiveReason::MemoryExhausted,
-                    },
-                    success_checks: 0,
-                    checks: Vec::new(),
-                    batch: invocation.clone(),
-                    diagnostics: None,
-                    failure_cause: None,
-                    shadow_size: view.shadow_size,
-                }
-                .with_launch(launch.memory.clone(), applied, versions.clone())
-            })
-            .collect());
-    }
     let concluded = match launch_memory_stop(&launch.memory_stop)? {
         Some(concluded) => concluded,
         None => settle(launch.outcome)?,
@@ -1892,7 +1882,43 @@ fn run_group(
                 timeout: first.harness.view().ceilings.wall_clock,
             });
         }
-        Concluded::MemoryExhausted => unreachable!("memory stop was classified above"),
+        Concluded::MemoryExhausted => {
+            let invocation = (group.len() > 1).then(|| KaniBatchInvocation {
+                members: selections.clone(),
+                timeout_seconds: whole_seconds(first.harness.view().ceilings.wall_clock),
+            });
+            return Ok(group
+                .iter()
+                .zip(&views)
+                .map(|((_, request), view)| {
+                    ReportedExecution {
+                        symbolic_arguments: request.harness.symbolic_arguments(),
+                        value_clause: request.harness.value_clause_scope().cloned(),
+                        kind: view.kind,
+                        harness_path: view.rust.path.clone(),
+                        launcher_path: request.installation.launcher.display().to_string(),
+                        arguments: arguments.clone(),
+                        unwind: view.unwind,
+                        solver: view.solver,
+                        exit_code: None,
+                        outcome: KaniRunOutcome::Inconclusive {
+                            reason: KaniInconclusiveReason::MemoryExhausted,
+                        },
+                        success_checks: 0,
+                        checks: Vec::new(),
+                        batch: invocation.clone(),
+                        diagnostics: None,
+                        failure_cause: None,
+                        shadow_size: view.shadow_size,
+                    }
+                    .with_launch(
+                        launch.memory.clone(),
+                        applied,
+                        versions.clone(),
+                    )
+                })
+                .collect());
+        }
     };
     finish_group(
         group,
@@ -2142,7 +2168,16 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
         LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
             Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })
         }
-        LaunchOutcome::MemoryObservationFailed { detail } => {
+        LaunchOutcome::MemoryObservationFailed {
+            terminating_signal: Some(_),
+            streams,
+            ..
+        } => Ok(Concluded::Completed {
+            exited_successfully: false,
+            exit_code: None,
+            streams,
+        }),
+        LaunchOutcome::MemoryObservationFailed { detail, .. } => {
             Err(KaniExecutionRefusal::MemoryEnforcementFailed { detail })
         }
         LaunchOutcome::Cancelled { source } => Ok(Concluded::Cancelled {
@@ -2191,11 +2226,15 @@ fn memory_stop_outcome(memory_stop: &Option<MemoryStop>) -> Option<LaunchOutcome
         Some(MemoryStop::ExceededTeardownUnconfirmed { detail, .. }) => {
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
             })
         }
         Some(MemoryStop::ObservationFailed { detail }) => {
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
             })
         }
         None => None,
@@ -3256,17 +3295,22 @@ mod tests {
         ));
     }
 
-    #[trace("FR-017-AC-71", "FR-028-AC-21", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
+    #[trace(
+        "FR-017-AC-71",
+        "FR-028-AC-21",
+        "FR-028-AC-23",
+        "FR-331-AC-93",
+        "TC-039"
+    )]
     #[test]
     fn version_probe_enforcement_refusal_maps_to_typed_kani_refusal() {
-        let refusal = version_check_refusal(
-            KaniVersionCheckFailure::MemoryEnforcementUnavailable {
+        let outcome =
+            version_stop_or_refusal(KaniVersionCheckFailure::MemoryEnforcementUnavailable {
                 detail: "version probe memory scope unavailable".to_owned(),
-            },
-        );
+            });
         assert!(matches!(
-            refusal,
-            KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail }
+            outcome,
+            Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { ref detail })
                 if detail == "version probe memory scope unavailable"
         ));
     }
@@ -4224,7 +4268,6 @@ exit 0
             calls.retain(|call| !Self::is_probe(call));
             calls
         }
-
     }
 
     impl Drop for StandIn {
@@ -4799,7 +4842,15 @@ exec sleep 45
     }
 
     /// The public pre-spawn path retains the caller's source and starts no backend.
-    #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-040-AC-1", "FR-040-AC-6", "FR-040-AC-7", "FR-331-AC-93", "TC-039")]
+    #[trace(
+        "FR-017-AC-71",
+        "FR-028-AC-23",
+        "FR-040-AC-1",
+        "FR-040-AC-6",
+        "FR-040-AC-7",
+        "FR-331-AC-93",
+        "TC-039"
+    )]
     #[test]
     fn cancellation_before_spawn_has_no_backend_or_report() {
         for (cause, source) in [
@@ -6993,6 +7044,48 @@ printf '%s' "$!" > "$CALLS.child"
                     KaniRunOutcome::Inconclusive {
                         reason: KaniInconclusiveReason::NoVerdict
                     }
+                );
+                assert_eq!(evidence.exit_code, None);
+            }
+
+            /// A launcher killed by a signal keeps what it printed, so the diagnostic record
+            /// names the phase it died in, and a report it exported first still classifies the
+            /// run (FR-028-AC-25).
+            #[trace("FR-028-AC-25", "FR-017-AC-33", "TC-039")]
+            #[test]
+            fn a_signal_end_keeps_its_streams_and_its_exported_report() {
+                let harness = proofs();
+                let solving = format!("{BANNER}{CHECKING}Solving with CaDiCaL 3.0.0\n");
+
+                let killed = StandIn::scaffold("env-kill-in-solver");
+                killed.set_streams(&solving, "");
+                killed.install(&format!(
+                    "cat '{}/stdout'\nkill -9 $$",
+                    killed.directory.display()
+                ));
+                let evidence = run(&killed, &harness);
+                assert_eq!(
+                    evidence.outcome,
+                    KaniRunOutcome::Inconclusive {
+                        reason: KaniInconclusiveReason::NoVerdict
+                    }
+                );
+                let record = diagnostics(&evidence);
+                assert_eq!(record.phase, KaniFailurePhase::Solver);
+                assert!(record.stdout.text.contains("Solving with CaDiCaL 3.0.0"));
+
+                let reported = StandIn::scaffold("env-kill-after-report");
+                let exported = reported.directory.join("report.json");
+                fs::write(&exported, failing_with("out_of_memory")).unwrap();
+                reported.install(&format!(
+                    "cp '{}' \"$last\"\nkill -9 $$",
+                    exported.display()
+                ));
+                let evidence = run(&reported, &harness);
+                assert_eq!(evidence.outcome, NO_COUNTEREXAMPLE);
+                assert_eq!(
+                    wire(&evidence)["failureCause"],
+                    json!({ "kind": "out_of_memory" })
                 );
                 assert_eq!(evidence.exit_code, None);
             }

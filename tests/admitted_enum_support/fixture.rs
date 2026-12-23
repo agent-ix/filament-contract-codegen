@@ -5,6 +5,31 @@ use fsl_replay::{
     SourceIdentity, StageLimits,
 };
 
+fn compile_request(request: fsl_replay::CompileRequest<'_>) -> EmittedUnit<AdmittedContext> {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        filament_exact::Cancel::new(),
+    );
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+            "storage.builder_bytes",
+        ),
+    );
+    compile_admitted(request, &exec)
+        .expect("authentic enum source compiles through the public root facade")
+}
+
 pub const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 profile v = \"filament.value.complete/v1\";\n\
 ordered enum Ordered { READY, DONE, UNUSED }\n\
@@ -16,7 +41,7 @@ function unordered_same using v(a: Unordered,b: Unordered): Boolean pure { a = b
 function other_same using v(a: Other,b: Other): Boolean pure { a = b }\n";
 
 pub fn compile(source: &str) -> EmittedUnit<AdmittedContext> {
-    compile_admitted(fsl_replay::CompileRequest::new(
+    compile_request(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-enums.native"),
             package_name: "admitted-enums".to_owned(),
@@ -28,7 +53,6 @@ pub fn compile(source: &str) -> EmittedUnit<AdmittedContext> {
         StageLimits::default(),
         ReplayLimits::default(),
     ))
-    .expect("authentic enum source compiles through the public root facade")
 }
 
 pub fn imported(
@@ -37,8 +61,7 @@ pub fn imported(
     EmittedUnit<AdmittedContext>,
     Vec<(String, EmittedUnit<AdmittedContext>)>,
 ) {
-    const HEADER: &str =
-        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
+    const HEADER: &str = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
     let library = |identity: &str, name: &str, body: &str| fsl_replay::SuppliedLibrary {
         identity: identity.to_owned(),
         source: SourceIdentity::new("test", name),
@@ -46,7 +69,7 @@ pub fn imported(
         bytes: format!("{HEADER}{body}").into_bytes(),
     };
     let compile_library = |item: &fsl_replay::SuppliedLibrary, dependencies: &DependencyInput| {
-        compile_admitted(fsl_replay::CompileRequest::new(
+        compile_request(fsl_replay::CompileRequest::new(
             CompileUnit {
                 source: item.source.clone(),
                 package_name: item.identity.clone(),
@@ -58,7 +81,6 @@ pub fn imported(
             StageLimits::default(),
             ReplayLimits::default(),
         ))
-        .expect("real library compiles")
     };
     let shades = library("test/shades", "shades", "enum Shade { DARK, LIGHT }\n");
     let shade_compiled = compile_library(&shades, &DependencyInput::default());
@@ -83,7 +105,7 @@ pub fn imported(
         &format!("{import}ordered enum Ordered"),
         1,
     );
-    let compiled = compile_admitted(fsl_replay::CompileRequest::new(
+    let compiled = compile_request(fsl_replay::CompileRequest::new(
         CompileUnit {
             source: SourceIdentity::new("test", "admitted-enums.native"),
             package_name: "admitted-enums".to_owned(),
@@ -94,7 +116,6 @@ pub fn imported(
         &DependencyInput::new(supplied).expect("real dependency provision"),
         StageLimits::default(),
         ReplayLimits::default(),
-    ))
-    .expect("the real root compiles with its original libraries");
+    ));
     (compiled, retained)
 }

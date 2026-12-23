@@ -41,12 +41,13 @@
 //! | `text_bounds` | minimum length, maximum length, profile |
 //!
 //! Generated functions call `filament-exact` scalar operators, `filament-semantic-value`
-//! quantity and enumeration operators, or Runtime Boolean operators with a caller-supplied `Meter`. Each
+//! quantity and enumeration operators, or Runtime Boolean operators with a caller-supplied `Bounds`. Each
 //! operator owns its charges; no amount is copied into the generated source.
 //! An item that fails any check receives a typed
 //! [`ExactScalarRefusal`] and contributes no code; its siblings are unaffected.
 
 use super::operator_catalog::IntegerOperator;
+use crate::core::ir::checked_term::Spelled;
 
 pub mod derive;
 pub mod lower;
@@ -64,8 +65,9 @@ use filament_contract_model::{
     ContractFeatureRecordV1, ContractPackageV1, ContractSourceV1, LiteralKind,
 };
 use filament_exact::{
-    ComparisonOperator, DecimalType, DivisionProfile, IeeeComparison, IeeeWidth, IntegerDomain,
-    OrderingOperator, RationalDomain, RoundingMode, TextType,
+    Bounds, ComparisonOperator, DecimalType, DivisionProfile, IeeeComparison, IeeeWidth,
+    IntegerDomain, OrderingOperator, QuantityCarrier, RationalDomain, RoundingMode, Stop,
+    StorageBudget, TextType,
 };
 use filament_semantic_value::declaration::EqualityOperator;
 use lower::selected_scalar_key;
@@ -117,9 +119,6 @@ impl ClaimDerivationRefusal {
 /// The operation identity of a quantity conversion.
 pub const QUANTITY_CONVERT_IDENTITY: &str = "filament.op.quantity.convert";
 
-/// Work budget for lowering one requested scalar node and its closure.
-pub const SCALAR_LOWERING_WORK_LIMIT: u64 = 65_536;
-
 /// Name of the generated crate.
 pub const EXACT_SCALAR_CRATE_NAME: &str = "filament-exact-scalar-oracles";
 
@@ -150,7 +149,7 @@ pub const SCALAR_LOWERING_SUPPORTED_TAGS: [CheckedNodeTag; 6] = [
 ];
 
 /// One requested oracle: a checked node and the operation it denotes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct ExactScalarItem {
     /// Checked expression node to generate.
     pub node_id: CheckedNodeId,
@@ -237,7 +236,7 @@ pub enum OrderingOperandKind {
 }
 
 /// The closed set of exact scalar operations this generator emits.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum ExactScalarOperation {
     /// Runtime Boolean connective over decided operands or a stopping right oracle.
     Boolean {
@@ -636,14 +635,6 @@ pub enum ExactScalarRefusal {
         /// The stopped node.
         body_node_id: CheckedNodeId,
     },
-    /// Lowering exceeded [`SCALAR_LOWERING_WORK_LIMIT`]; the refusal of the work ceiling and of
-    /// nothing else.
-    LoweringWorkExhausted {
-        /// The ceiling.
-        limit: u64,
-        /// Counter at the failed charge.
-        consumed: u64,
-    },
     /// The package's byte ceiling failed the lowering (Contract IR FR-038-AC-95).
     LoweringByteLimitExceeded {
         /// The ceiling the package was read under.
@@ -755,9 +746,10 @@ impl DivisionClaim {
         Some(Self {
             profile,
             result: match domain {
-                IntegerDomain::Bounded(interval) => {
-                    Some((interval.lower().to_string(), interval.upper().to_string()))
-                }
+                IntegerDomain::Bounded(interval) => Some((
+                    Spelled(interval.lower()).to_string(),
+                    Spelled(interval.upper()).to_string(),
+                )),
                 IntegerDomain::Mathematical => None,
             },
         })
@@ -843,14 +835,14 @@ pub struct ExactScalarOracles {
 /// This is the shared authority for Kani settlement and oracle generation: its claims are
 /// derived by lowering the admitted package and checking each operation descriptor against the
 /// checked node. Rendering is a separate step and cannot change the plan's disposition.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ExactScalarPlan {
     source: ContractSourceV1,
     claims: Vec<ExactScalarClaim>,
     pending: Vec<PendingOraclePlan>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct PendingOraclePlan {
     claim: usize,
     identity: String,
@@ -881,16 +873,23 @@ impl ExactScalarPlan {
 pub fn derive_exact_scalar_items(
     package: &CheckedPackageV2,
     node_ids: &[CheckedNodeId],
-) -> Vec<Result<ExactScalarItem, ExactScalarRefusal>> {
-    derive::derive_exact_scalar_items(package, node_ids)
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<
+    Vec<Result<ExactScalarItem, ExactScalarRefusal>>,
+    crate::oracle::checked_graph::CheckedGraphError,
+> {
+    derive::derive_exact_scalar_items(package, node_ids, bounds, storage)
 }
 
 /// Build the complete checked scalar plan without publishing generated artifacts.
 pub fn plan_exact_scalar_oracles(
     package: &CheckedPackageV2,
     items: &[ExactScalarItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarPlan, OracleGenerationError> {
-    lower::plan_exact_scalar_oracles(package, items)
+    lower::plan_exact_scalar_oracles(package, items, bounds, storage)
 }
 
 /// Render an already checked scalar plan into oracle artifacts.
@@ -910,8 +909,10 @@ pub fn render_exact_scalar_plan(
 pub fn generate_exact_scalar_oracles(
     package: &CheckedPackageV2,
     items: &[ExactScalarItem],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarOracles, OracleGenerationError> {
-    render_exact_scalar_plan(plan_exact_scalar_oracles(package, items)?)
+    render_exact_scalar_plan(plan_exact_scalar_oracles(package, items, bounds, storage)?)
 }
 
 /// A whole-call failure before admitted scalar claims can be published.
@@ -935,12 +936,16 @@ pub fn generate_contract_scalar_oracles(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     positions: &[usize],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(ExactScalarOracles, Vec<usize>), ContractScalarError> {
     render::build_contract_scalar_oracles(
         source,
         package,
         requested,
         positions,
+        bounds,
+        storage,
         render::ScalarBuildMode::Render,
     )
 }
@@ -951,12 +956,16 @@ pub fn preflight_contract_scalar_claim(
     package: &ContractPackageV1,
     requested: &[ContractRequestPosition],
     request_index: usize,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ExactScalarClaim, ContractScalarError> {
     let (oracles, indexes) = render::build_contract_scalar_oracles(
         source,
         package,
         requested,
         &[request_index],
+        bounds,
+        storage,
         render::ScalarBuildMode::Preflight,
     )?;
     indexes
@@ -1042,5 +1051,120 @@ mod tests {
         for key in ["claims", "bounds", "dependencies", "checked_bounds"] {
             assert_eq!(value[key], serde_json::json!([]), "{key}");
         }
+    }
+}
+
+fn copy_domain(
+    domain: &IntegerDomain,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<IntegerDomain, Stop> {
+    Ok(match domain {
+        IntegerDomain::Mathematical => IntegerDomain::Mathematical,
+        IntegerDomain::Bounded(interval) => {
+            IntegerDomain::Bounded(interval.checked_copy(bounds, storage)?)
+        }
+    })
+}
+
+impl ExactScalarOperation {
+    /// An owned copy whose exact payloads are copied under the caller's bounds and storage.
+    pub fn checked_copy(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Self, Stop> {
+        Ok(match self {
+            Self::Boolean {
+                operator,
+                right_may_stop,
+            } => Self::Boolean {
+                operator: *operator,
+                right_may_stop: *right_may_stop,
+            },
+            Self::Equality { operator, operands } => Self::Equality {
+                operator: *operator,
+                operands: *operands,
+            },
+            Self::IntegerArithmetic { operator, domain } => Self::IntegerArithmetic {
+                operator: *operator,
+                domain: copy_domain(domain, bounds, storage)?,
+            },
+            Self::IntegerDivision { profile, domain } => Self::IntegerDivision {
+                profile: *profile,
+                domain: copy_domain(domain, bounds, storage)?,
+            },
+            Self::IntegerRemainder { profile, domain } => Self::IntegerRemainder {
+                profile: *profile,
+                domain: copy_domain(domain, bounds, storage)?,
+            },
+            Self::IntegerModulo { domain } => Self::IntegerModulo {
+                domain: copy_domain(domain, bounds, storage)?,
+            },
+            Self::RationalArithmetic { operator, domain } => Self::RationalArithmetic {
+                operator: *operator,
+                domain: domain
+                    .as_ref()
+                    .map(|domain| domain.checked_copy(bounds, storage))
+                    .transpose()?,
+            },
+            Self::Ordering { operator, operands } => Self::Ordering {
+                operator: *operator,
+                operands: *operands,
+            },
+            Self::DecimalArithmetic { operator, target } => Self::DecimalArithmetic {
+                operator: *operator,
+                target: target.checked_copy(bounds, storage)?,
+            },
+            Self::IeeeArithmetic {
+                operator,
+                width,
+                rounding,
+            } => Self::IeeeArithmetic {
+                operator: *operator,
+                width: *width,
+                rounding: *rounding,
+            },
+            Self::IeeeComparison { comparison, width } => Self::IeeeComparison {
+                comparison: *comparison,
+                width: *width,
+            },
+            Self::IeeeWidthConversion {
+                source,
+                target,
+                rounding,
+            } => Self::IeeeWidthConversion {
+                source: *source,
+                target: *target,
+                rounding: *rounding,
+            },
+            Self::TextAdmission { text_type } => Self::TextAdmission {
+                text_type: *text_type,
+            },
+            Self::TextComparison { operator } => Self::TextComparison {
+                operator: *operator,
+            },
+            Self::EnumComparison { operator } => Self::EnumComparison {
+                operator: *operator,
+            },
+            Self::QuantityConversion => Self::QuantityConversion,
+            Self::CarriedQuantityConversion { unit, carrier } => Self::CarriedQuantityConversion {
+                unit: unit.clone(),
+                carrier: match carrier {
+                    QuantityCarrier::Decimal(decimal) => {
+                        QuantityCarrier::Decimal(decimal.checked_copy(bounds, storage)?)
+                    }
+                    QuantityCarrier::Integer { domain, rounding } => QuantityCarrier::Integer {
+                        domain: domain.checked_copy(bounds, storage)?,
+                        rounding: *rounding,
+                    },
+                    QuantityCarrier::Rational(domain) => {
+                        QuantityCarrier::Rational(domain.checked_copy(bounds, storage)?)
+                    }
+                },
+            },
+            Self::QuantityArithmetic { operator } => Self::QuantityArithmetic {
+                operator: *operator,
+            },
+            Self::QuantityComparison { operator } => Self::QuantityComparison {
+                operator: *operator,
+            },
+        })
     }
 }

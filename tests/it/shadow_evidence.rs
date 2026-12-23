@@ -40,7 +40,12 @@ fn run(harness: &KaniShadowHarness, name: &str) -> KaniExecutionEvidence {
     fs::create_dir_all(directory.join("target")).unwrap();
     fs::write(directory.join("src/lib.rs"), &harness.rust.contents).unwrap();
     let launcher = directory.join("cargo-kani");
-    fs::write(&launcher, LAUNCHER).unwrap();
+    let script = LAUNCHER.replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\n{}", crate::kani_obligations::version_answer()),
+        1,
+    );
+    fs::write(&launcher, script).unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
     let installation = KaniInstallation::new(&launcher);
     let cancel = Cancel::new();

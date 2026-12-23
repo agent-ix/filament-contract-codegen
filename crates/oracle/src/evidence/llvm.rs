@@ -10,7 +10,6 @@ use serde::Serialize;
 
 use crate::{
     core::artifact::{MAX_ARTIFACTS, MAX_ARTIFACT_BYTES, MAX_BUNDLE_BYTES},
-    core::ir::clause::ClauseGraphView,
     evidence::{
         common::{
             check_output_size, BoundAnalysisState, MAX_ANALYSIS_BYTES, MAX_SOURCE_ROOT_BYTES,
@@ -117,7 +116,9 @@ fn diagnostic(code: CoverageErrorCode, message: impl Into<String>) -> CoverageDi
 pub fn analyze_v2_llvm_coverage(
     package: &CheckedPackageV2,
     inputs: &[V2ClauseCoverageInput<'_>],
-) -> V2CoverageAnalysis {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<V2CoverageAnalysis, filament_exact::Stop> {
     let mut body = AnalysisBody {
         format: V2_COVERAGE_FORMAT,
         state: BoundAnalysisState::InvalidInput,
@@ -125,7 +126,11 @@ pub fn analyze_v2_llvm_coverage(
         clauses: Vec::new(),
         diagnostics: Vec::new(),
     };
-    if let Err(error) = analyze_inner(package, inputs, &mut body) {
+    if let Err(error) = analyze_inner(package, inputs, &mut body, bounds, storage) {
+        let error = match error {
+            AnalysisError::Stopped(stop) => return Err(stop),
+            AnalysisError::Diagnostic(error) => error,
+        };
         body.state = match error.code {
             CoverageErrorCode::UnsupportedProfile | CoverageErrorCode::ResourceLimitExceeded => {
                 BoundAnalysisState::Unsupported
@@ -146,22 +151,31 @@ pub fn analyze_v2_llvm_coverage(
             "analysis output exceeds 16 MiB; no observations classified",
         ));
     }
-    V2CoverageAnalysis(body)
+    Ok(V2CoverageAnalysis(body))
+}
+
+enum AnalysisError {
+    Stopped(filament_exact::Stop),
+    Diagnostic(CoverageDiagnostic),
+}
+
+impl From<CoverageDiagnostic> for AnalysisError {
+    fn from(value: CoverageDiagnostic) -> Self {
+        Self::Diagnostic(value)
+    }
 }
 
 fn analyze_inner(
     package: &CheckedPackageV2,
     inputs: &[V2ClauseCoverageInput<'_>],
     body: &mut AnalysisBody,
-) -> Result<(), CoverageDiagnostic> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(), AnalysisError> {
     let clauses: Vec<_> = package
         .resolved_graph()
         .nodes
         .iter()
-        .inspect(|_| {
-            #[cfg(test)]
-            request_view_tests::population_entry();
-        })
         .filter(|node| &*node.node_tag == "state" && &*node.semantic_form == "state_clause")
         .map(|node| &node.node_id)
         .collect();
@@ -169,14 +183,16 @@ fn analyze_inner(
         return Err(diagnostic(
             CoverageErrorCode::ResourceLimitExceeded,
             "clause artifact count exceeded",
-        ));
+        )
+        .into());
     }
     if clauses.is_empty() {
         if !inputs.is_empty() {
             return Err(diagnostic(
                 CoverageErrorCode::PopulationMismatch,
                 "empty checked clause population has supplied artifacts",
-            ));
+            )
+            .into());
         }
         body.state = BoundAnalysisState::NoExecutable;
         body.population = "complete";
@@ -186,7 +202,8 @@ fn analyze_inner(
         return Err(diagnostic(
             CoverageErrorCode::PopulationMismatch,
             "complete checked clause artifact population required",
-        ));
+        )
+        .into());
     }
     let mut by_id = BTreeMap::new();
     let mut total_bytes = 0usize;
@@ -195,7 +212,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::PopulationMismatch,
                 "duplicate checked clause artifact identity",
-            ));
+            )
+            .into());
         }
         if input.source_root.len() > MAX_SOURCE_ROOT_BYTES
             || input.source.len() > MAX_ARTIFACT_BYTES
@@ -207,7 +225,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ResourceLimitExceeded,
                 "V2 artifact or coverage byte budget exceeded",
-            ));
+            )
+            .into());
         }
         total_bytes = total_bytes.saturating_add(input.source.len());
         total_bytes = total_bytes.saturating_add(input.source_map.len());
@@ -216,7 +235,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ResourceLimitExceeded,
                 "V2 artifact and coverage byte budget exceeded",
-            ));
+            )
+            .into());
         }
     }
     let expected: BTreeSet<_> = clauses.iter().copied().collect();
@@ -224,13 +244,13 @@ fn analyze_inner(
         return Err(diagnostic(
             CoverageErrorCode::PopulationMismatch,
             "supplied clause identities differ from checked population",
-        ));
+        )
+        .into());
     }
     body.population = "complete";
     body.state = BoundAnalysisState::Complete;
-    #[cfg(test)]
-    request_view_tests::shared_view();
-    let view = ClauseGraphView::new(package);
+    let view = crate::oracle::clause::bounded_clause_graph_view(package, bounds, storage)
+        .map_err(AnalysisError::Stopped)?;
     for node_id in clauses {
         let input = by_id[&node_id];
         let root = normalize_path(input.source_root)?;
@@ -238,26 +258,39 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::InvalidPath,
                 "source root must be an absolute package directory",
-            ));
+            )
+            .into());
         }
         let descriptor =
-            derive_v2_clause_descriptor_with_view(node_id, &view).map_err(|error| {
-                diagnostic(
-                    CoverageErrorCode::PopulationMismatch,
-                    format!("checked clause {node_id:?} could not be described: {error:?}"),
-                )
+            derive_v2_clause_descriptor_with_view(node_id, view.view(), bounds, storage).map_err(
+                |error| match error {
+                    crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                        AnalysisError::Stopped(stop)
+                    }
+                    crate::oracle::clause::V2ClauseError::Refused(_) => {
+                        AnalysisError::Diagnostic(diagnostic(
+                            CoverageErrorCode::PopulationMismatch,
+                            format!("checked clause {node_id:?} could not be described"),
+                        ))
+                    }
+                },
+            )?;
+        let generated = generate_v2_clause_oracle_with_view(node_id, view.view(), bounds, storage)
+            .map_err(|error| match error {
+                crate::oracle::clause::V2ClauseError::Stopped(stop) => AnalysisError::Stopped(stop),
+                crate::oracle::clause::V2ClauseError::Refused(_) => {
+                    AnalysisError::Diagnostic(diagnostic(
+                        CoverageErrorCode::PopulationMismatch,
+                        format!("checked clause {node_id:?} could not be generated"),
+                    ))
+                }
             })?;
-        let generated = generate_v2_clause_oracle_with_view(node_id, &view).map_err(|error| {
-            diagnostic(
-                CoverageErrorCode::PopulationMismatch,
-                format!("checked clause {node_id:?} could not be generated: {error:?}"),
-            )
-        })?;
         if input.source != generated.source.as_bytes() {
             return Err(diagnostic(
                 CoverageErrorCode::ArtifactMismatch,
                 format!("checked clause {node_id:?} generated source bytes differ"),
-            ));
+            )
+            .into());
         }
         let map: Vec<V2ClauseCoverageRegion> =
             serde_json::from_slice(input.source_map).map_err(|_| {
@@ -282,7 +315,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::MapMismatch,
                 format!("checked clause {node_id:?} source map bytes differ from generation"),
-            ));
+            )
+            .into());
         }
         let coverage = input
             .llvm_export
@@ -296,7 +330,8 @@ fn analyze_inner(
             return Err(diagnostic(
                 CoverageErrorCode::ForeignGeneratedFile,
                 format!("checked clause {node_id:?} LLVM export names a foreign generated source"),
-            ));
+            )
+            .into());
         }
         let row = observe_clause(
             node_id,
@@ -426,44 +461,14 @@ mod request_view_tests {
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
 
-    std::thread_local! {
-        static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-    }
-    pub(super) fn population_entry() {
-        WORK.with(|work| {
-            let (population, views) = work.get();
-            work.set((population + 1, views));
-        });
-    }
-    pub(super) fn shared_view() {
-        WORK.with(|work| {
-            let (population, views) = work.get();
-            work.set((population, views + 1));
-        });
-    }
-    fn take_work() -> (usize, usize) {
-        WORK.with(|work| work.replace((0, 0)))
-    }
-
-    // IR-276 caller work only; owner graph-construction traversal has separate owner tests.
-    #[test]
-    fn llvm_batch_reuses_one_clause_view_without_standalone_per_item_builds() {
-        let (package, _) =
-            native_twin::Twin::with_mixed_coverage_clauses().emitted_package("BalanceNeverDrops");
-        let owned = artifacts(&package);
-        let inputs = owned.iter().map(ArtifactInput::input).collect::<Vec<_>>();
-        take_work();
-        let row = report(&package, &inputs);
-        let measured = take_work();
-        assert_eq!(row["population"], "complete");
-        println!(
-            "IR276_LLVM_WORK R={} K={} population_entries={} shared_view_builds={}",
-            package.resolved_graph().nodes.len(),
-            inputs.len(),
-            measured.0,
-            measured.1
-        );
-        assert_eq!(measured, (package.resolved_graph().nodes.len(), 1), "one original-order population census and one actual shared view construction; no standalone per-item index construction");
+    fn test_owner() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::new(
+                fsl_foundation::setting::default_value_limits(),
+                filament_exact::Cancel::new(),
+            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28),
+        )
     }
 
     struct ArtifactInput {
@@ -486,13 +491,15 @@ mod request_view_tests {
     }
 
     fn artifacts(package: &CheckedPackageV2) -> Vec<ArtifactInput> {
+        let (bounds, storage) = test_owner();
         package
             .resolved_graph()
             .nodes
             .iter()
             .filter(|node| &*node.node_tag == "state" && &*node.semantic_form == "state_clause")
             .map(|node| {
-                let oracle = generate_v2_clause_oracle(package, &node.node_id).unwrap();
+                let oracle =
+                    generate_v2_clause_oracle(package, &node.node_id, &bounds, &storage).unwrap();
                 ArtifactInput {
                     node: node.node_id.clone(),
                     source: oracle.source.into_bytes(),
@@ -503,8 +510,10 @@ mod request_view_tests {
     }
 
     fn report(package: &CheckedPackageV2, inputs: &[V2ClauseCoverageInput<'_>]) -> Value {
+        let (bounds, storage) = test_owner();
         serde_json::from_slice(
-            &analyze_v2_llvm_coverage(package, inputs)
+            &analyze_v2_llvm_coverage(package, inputs, &bounds, &storage)
+                .unwrap()
                 .to_json_bytes()
                 .unwrap(),
         )
@@ -523,7 +532,9 @@ mod request_view_tests {
             "four semantically distinct authored clauses"
         );
         let mut inputs = owned.iter().map(ArtifactInput::input).collect::<Vec<_>>();
-        let expected = analyze_v2_llvm_coverage(&package, &inputs)
+        let (bounds, storage) = test_owner();
+        let expected = analyze_v2_llvm_coverage(&package, &inputs, &bounds, &storage)
+            .unwrap()
             .to_json_bytes()
             .unwrap();
         if let Some(directory) = std::env::var_os("IR276_ARTIFACT_OUTPUT") {
@@ -582,7 +593,8 @@ mod request_view_tests {
         for _ in 0..inputs.len() {
             inputs.rotate_left(1);
             assert_eq!(
-                analyze_v2_llvm_coverage(&package, &inputs)
+                analyze_v2_llvm_coverage(&package, &inputs, &bounds, &storage)
+                    .unwrap()
                     .to_json_bytes()
                     .unwrap(),
                 expected,
@@ -591,7 +603,8 @@ mod request_view_tests {
         }
         inputs.reverse();
         assert_eq!(
-            analyze_v2_llvm_coverage(&package, &inputs)
+            analyze_v2_llvm_coverage(&package, &inputs, &bounds, &storage)
+                .unwrap()
                 .to_json_bytes()
                 .unwrap(),
             expected

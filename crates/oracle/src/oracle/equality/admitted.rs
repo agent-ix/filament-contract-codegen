@@ -1,8 +1,9 @@
 //! Consume the public replay facade's checker-issued nominal identities.
 
 use super::{CompositeEqualityRefusal, ItemCheckError, OracleGenerationError, TypeClosure};
+use crate::core::ir::checked_term::KeySpelled;
 use filament_contract_model::{CheckedNodeId, CheckedSemanticNodeV2, CheckedTerm};
-use filament_exact::{EnumShape, NodeKey, ValueType};
+use filament_exact::{EnumShape, NodeKey, Stop, ValueType};
 use filament_semantic_value::enumeration::EnumDeclaration;
 use fsl_replay_spine::admitted::{AdmittedCompositeForm, AdmittedContext, AdmittedLookupRefusal};
 
@@ -16,7 +17,7 @@ pub(super) struct EnumBinding {
 }
 
 fn admitted_key(
-    closure: &TypeClosure,
+    closure: &TypeClosure<'_>,
     wire: &CheckedNodeId,
 ) -> Result<NodeKey, CompositeEqualityRefusal> {
     closure.node_keys.get(wire).cloned().ok_or_else(|| {
@@ -30,20 +31,20 @@ pub(super) fn lookup_refusal(cause: AdmittedLookupRefusal) -> CompositeEqualityR
     match cause {
         AdmittedLookupRefusal::Unknown { declaration, case } => {
             CompositeEqualityRefusal::UnknownEnum {
-                declaration: declaration.to_string(),
+                declaration: KeySpelled(&declaration).to_string(),
                 case: case.map(|case| case.as_str().to_owned()),
             }
         }
         AdmittedLookupRefusal::WrongKind { declaration } => {
             CompositeEqualityRefusal::WrongAdmittedKind {
-                declaration: declaration.to_string(),
+                declaration: KeySpelled(&declaration).to_string(),
             }
         }
         AdmittedLookupRefusal::Foreign {
             declaration,
             package,
         } => CompositeEqualityRefusal::ForeignEnum {
-            declaration: declaration.to_string(),
+            declaration: KeySpelled(&declaration).to_string(),
             package_name: package.to_string(),
         },
     }
@@ -58,11 +59,13 @@ pub(super) fn require_context<'ctx>(
     })
 }
 
-pub(super) fn resolve_enum<Body>(
-    admitted: &AdmittedContext,
-    closure: &mut TypeClosure,
+pub(super) fn resolve_enum<'ctx, Body>(
+    admitted: &'ctx AdmittedContext,
+    closure: &mut TypeClosure<'ctx>,
     node: &CheckedSemanticNodeV2<Body>,
     term: Option<&CheckedTerm>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<ValueType, ItemCheckError> {
     let mismatch = || CompositeEqualityRefusal::EnumContextMismatch {
         declaration: node.node_id.clone(),
@@ -93,6 +96,7 @@ pub(super) fn resolve_enum<Body>(
     {
         return Err(mismatch().into());
     }
+    let exceeded = |_: Stop| OracleGenerationError::ReaderBoundsExceeded;
     let declaration = EnumDeclaration::new(
         actual.key().clone(),
         actual.is_ordered(),
@@ -101,7 +105,10 @@ pub(super) fn resolve_enum<Body>(
             .iter()
             .map(|case| case.case().as_str().to_owned())
             .collect(),
+        bounds,
+        storage,
     )
+    .map_err(exceeded)?
     .map_err(OracleGenerationError::EnumReconstruction)?;
     let mut variants = Vec::with_capacity(actual.cases().len());
     for case in actual.cases() {
@@ -109,12 +116,22 @@ pub(super) fn resolve_enum<Body>(
             .enum_case(&key, case.case())
             .map_err(lookup_refusal)?;
         let value = declaration
-            .member(selected.case().as_str(), selected.key().clone())
+            .member(
+                selected.case().as_str(),
+                selected.key().clone(),
+                bounds,
+                storage,
+            )
+            .map_err(exceeded)?
             .map_err(OracleGenerationError::EnumReconstruction)?;
         variants.push(value.variant());
-        closure.enum_members.record(value);
+        closure
+            .enum_members
+            .record(value, &bounds, &storage)
+            .map_err(exceeded)?;
     }
-    let shape = EnumShape::new(actual.is_ordered(), variants);
+    let shape =
+        EnumShape::construct(actual.is_ordered(), variants, &bounds, &storage).map_err(exceeded)?;
     if !closure
         .enums
         .iter()
@@ -136,11 +153,11 @@ pub(super) fn resolve_enum<Body>(
 
 /// An authenticated composite lookup recipe, retained for emitted reconstruction.
 #[derive(Clone)]
-pub(super) struct CompositeBinding {
+pub(super) struct CompositeBinding<'ctx> {
     pub node: CheckedNodeId,
     pub qualified: Vec<String>,
     pub form: AdmittedCompositeForm,
-    pub declaration: fsl_replay_spine::admitted::AdmittedComposite,
+    pub declaration: &'ctx fsl_replay_spine::admitted::AdmittedComposite,
 }
 
 pub(super) fn composite_lookup_refusal(cause: AdmittedLookupRefusal) -> CompositeEqualityRefusal {
@@ -149,26 +166,26 @@ pub(super) fn composite_lookup_refusal(cause: AdmittedLookupRefusal) -> Composit
             declaration,
             case: _,
         } => CompositeEqualityRefusal::UnknownComposite {
-            declaration: declaration.to_string(),
+            declaration: KeySpelled(&declaration).to_string(),
         },
         AdmittedLookupRefusal::Foreign {
             declaration,
             package,
         } => CompositeEqualityRefusal::ForeignComposite {
-            declaration: declaration.to_string(),
+            declaration: KeySpelled(&declaration).to_string(),
             package_name: package.to_string(),
         },
         AdmittedLookupRefusal::WrongKind { declaration } => {
             CompositeEqualityRefusal::WrongAdmittedKind {
-                declaration: declaration.to_string(),
+                declaration: KeySpelled(&declaration).to_string(),
             }
         }
     }
 }
 
-pub(super) fn resolve_composite<Body>(
-    admitted: &AdmittedContext,
-    closure: &mut TypeClosure,
+pub(super) fn resolve_composite<'ctx, Body>(
+    admitted: &'ctx AdmittedContext,
+    closure: &mut TypeClosure<'ctx>,
     node: &CheckedSemanticNodeV2<Body>,
 ) -> Result<NodeKey, CompositeEqualityRefusal> {
     let mismatch = || CompositeEqualityRefusal::CompositeContextMismatch {
@@ -205,7 +222,7 @@ pub(super) fn resolve_composite<Body>(
         .or_insert_with(|| CompositeBinding {
             node: node.node_id.clone(),
             form: actual.form(),
-            declaration: actual.clone(),
+            declaration: actual,
             qualified: actual
                 .qualified_name()
                 .iter()
@@ -239,13 +256,16 @@ mod tests {
             assert_eq!(
                 composite_lookup_refusal(cause),
                 CompositeEqualityRefusal::WrongAdmittedKind {
-                    declaration: wrong.to_string(),
+                    declaration: KeySpelled(&wrong).to_string(),
                 }
             );
-            let unknown = NodeKey::new(
-                "test/unknown",
+            let (bounds, storage) = crate::core::ir::checked_term::reader_context();
+            let unknown = NodeKey::construct(
+                "test/unknown".to_owned(),
                 vec![filament_exact::PathSegment::Text("missing".to_owned())],
                 0,
+                &bounds,
+                &storage,
             )
             .expect("structural unknown key");
             let cause = context
@@ -254,7 +274,7 @@ mod tests {
             assert_eq!(
                 composite_lookup_refusal(cause),
                 CompositeEqualityRefusal::UnknownComposite {
-                    declaration: unknown.to_string(),
+                    declaration: KeySpelled(&unknown).to_string(),
                 }
             );
             let leaf = &libraries
@@ -271,7 +291,7 @@ mod tests {
                 assert_eq!(
                     composite_lookup_refusal(cause),
                     CompositeEqualityRefusal::ForeignComposite {
-                        declaration: key.to_string(),
+                        declaration: KeySpelled(&key).to_string(),
                         package_name: owner.clone(),
                     }
                 );
@@ -316,6 +336,8 @@ pub fn owner_enum(
     admitted: Option<&AdmittedContext>,
     graph: &crate::oracle::checked_graph::CheckedGraph<'_, filament_contract_model::CheckedTerm>,
     node: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<OwnerEnum, OwnerEnumRefusal> {
     let context = admitted.ok_or(OwnerEnumRefusal::NoContext)?;
     let declaration = graph.node(node).ok_or_else(|| {
@@ -325,13 +347,20 @@ pub fn owner_enum(
         node_keys: graph.node_keys(),
         ..TypeClosure::default()
     };
-    let resolved =
-        resolve_enum(context, &mut closure, declaration, graph.term(node)).map_err(|error| {
-            OwnerEnumRefusal::NotAdmitted(match error {
-                ItemCheckError::Refusal(refusal) => format!("{refusal:?}"),
-                ItemCheckError::Generation(error) => format!("{error:?}"),
-            })
-        })?;
+    let resolved = resolve_enum(
+        context,
+        &mut closure,
+        declaration,
+        graph.term(node),
+        bounds,
+        storage,
+    )
+    .map_err(|error| {
+        OwnerEnumRefusal::NotAdmitted(match error {
+            ItemCheckError::Refusal(refusal) => format!("{refusal:?}"),
+            ItemCheckError::Generation(error) => format!("{error:?}"),
+        })
+    })?;
     let ValueType::Enum(shape) = &resolved else {
         return Err(OwnerEnumRefusal::NotAdmitted(
             "the declaration did not resolve to an enum".to_owned(),
@@ -343,6 +372,7 @@ pub fn owner_enum(
     let actual = context
         .enum_declaration(&key)
         .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
+    let stopped = |stop: Stop| OwnerEnumRefusal::NotAdmitted(format!("{stop:?}"));
     let owner_declaration = EnumDeclaration::new(
         actual.key().clone(),
         actual.is_ordered(),
@@ -351,7 +381,10 @@ pub fn owner_enum(
             .iter()
             .map(|case| case.case().as_str().to_owned())
             .collect(),
+        bounds,
+        storage,
     )
+    .map_err(stopped)?
     .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
     let mut members = Vec::with_capacity(actual.cases().len());
     for (position, case) in actual.cases().iter().enumerate() {
@@ -359,11 +392,20 @@ pub fn owner_enum(
             .enum_case(&key, case.case())
             .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
         let value = owner_declaration
-            .member(selected.case().as_str(), selected.key().clone())
+            .member(
+                selected.case().as_str(),
+                selected.key().clone(),
+                bounds,
+                storage,
+            )
+            .map_err(stopped)?
             .map_err(|error| OwnerEnumRefusal::NotAdmitted(format!("{error:?}")))?;
         let rank = u32::try_from(position)
             .map_err(|_| OwnerEnumRefusal::NotAdmitted("member rank exceeds u32".to_owned()))?;
-        members.push(filament_exact::EnumMember::new(value.variant(), rank));
+        members.push(
+            filament_exact::EnumMember::construct(value.variant(), rank, &bounds, &storage)
+                .map_err(stopped)?,
+        );
     }
     Ok(OwnerEnum {
         node: node.clone(),

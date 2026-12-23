@@ -5,8 +5,7 @@
 // Implements: FR-033-AC-9, FR-029-AC-28
 
 use fsl_replay::{
-    CompositeIdentity, CompositeParityReport, CompositeParityResult, VerifiedShadowReport,
-    VerifiedShadowResult,
+    CompositeIdentity, CompositeParityReport, VerifiedShadowReport, VerifiedShadowResult,
 };
 use fsl_replay_base::proof_result::TerminalValue;
 
@@ -31,25 +30,6 @@ impl std::fmt::Display for CompositeReportError {
 }
 
 impl std::error::Error for CompositeReportError {}
-
-/// A binding-checked falsified composite result and FSL's terminal value for it.
-#[derive(Debug)]
-pub struct CompositeParitySettlement<'a> {
-    /// FSL's complete F-row result, including native cause or distinct incomplete stage.
-    result: &'a CompositeParityResult,
-}
-
-impl CompositeParitySettlement<'_> {
-    /// FSL's complete result, including native cause or distinct incomplete stage.
-    pub fn result(&self) -> &CompositeParityResult {
-        self.result
-    }
-
-    /// The value FSL assigned to this result, including its own refusal code.
-    pub fn terminal_value(&self) -> TerminalValue {
-        self.result.terminal_value()
-    }
-}
 
 /// A binding-checked verified composite result and FSL's terminal value for it.
 #[derive(Debug)]
@@ -80,17 +60,15 @@ impl VerifiedShadowSettlement<'_> {
 ///
 /// [`CompositeReportError::MissingReport`] if no report was returned, or
 /// [`CompositeReportError::ClaimMismatch`] if any identity member differs. Neither has a value.
-pub fn composite_parity_terminal_value<'a>(
+pub fn composite_parity_terminal_value(
     sent: &CompositeIdentity,
-    report: Option<&'a CompositeParityReport>,
-) -> Result<CompositeParitySettlement<'a>, CompositeReportError> {
+    report: Option<CompositeParityReport>,
+) -> Result<TerminalValue, CompositeReportError> {
     let report = report.ok_or(CompositeReportError::MissingReport)?;
     if report.claim() != sent {
         return Err(CompositeReportError::ClaimMismatch);
     }
-    Ok(CompositeParitySettlement {
-        result: report.result(),
-    })
+    Ok(report.into_terminal_value())
 }
 
 /// Read a verified composite report only if its full identity matches the sent claim.

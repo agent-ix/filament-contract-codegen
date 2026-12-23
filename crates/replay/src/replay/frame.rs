@@ -20,7 +20,9 @@ use std::{collections::BTreeMap, fmt};
 
 use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSourceV1};
 use filament_exact::NodeKey;
+use filament_exact::{Bounds, Stop, StorageBudget};
 use filament_semantic_value::provenance::OccurrenceKey;
+use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
 #[cfg(any(test, feature = "test-support"))]
@@ -36,7 +38,7 @@ use fsl_replay_base::{
         WitnessPacket, WitnessRefusal, WitnessValue,
     },
 };
-use fsl_replay_spine::spine::call_site::OperationSite;
+use fsl_replay_spine::spine::call_site::{CallSiteInputs, OperationSite};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::implements;
 use serde::Deserialize;
@@ -59,7 +61,7 @@ use crate::{
 
 /// Everything one frame replay needs beyond the proved unit. It names no obligation identity or
 /// witness transcript: the former must come from FSL, while the latter uses parsed playback.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct FrameReplayInputs<'a> {
     /// The proving run's lock. A frame replay selects by the operation, so no function is named.
     pub run: ReplayInputs,
@@ -318,6 +320,8 @@ impl fmt::Display for PreStateFault {
 /// Why a frame replay produced no result.
 #[derive(Debug)]
 pub enum FrameReplayError {
+    /// The caller's request owner stopped frame identity reconstruction.
+    Stopped(Stop),
     /// The original emitted package could not be retained for replay.
     RawPackage(filament_canonical::ReadError),
     /// The selected frame target does not bind to the admitted CG item and located FSL site.
@@ -327,7 +331,9 @@ pub enum FrameReplayError {
     /// FSL could not compile the unit or find the operation's frame in it.
     CallSite(Box<CallSiteRefusal>),
     /// FCD package documents were refused before locating or replaying the frame.
-    ModelIntake(Box<fsl_semantics_model::model::normalize::ModelRefusal>),
+    ModelIntake(
+        Box<fsl_model_intake::ReadFailure<fsl_semantics_model::model::normalize::ModelRefusal>>,
+    ),
     /// A qualified name built from the operation's identifiers is not admitted.
     Name(InvalidQualifiedName),
     /// The harness text would change the witness transcript's field boundaries.
@@ -385,6 +391,7 @@ pub enum FrameReplayError {
 impl fmt::Display for FrameReplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped(cause) => write!(f, "the frame request owner stopped: {cause:?}"),
             Self::RawPackage(cause) => cause.fmt(f),
             Self::SelectedTarget(member) => write!(f, "selected frame target: {member}"),
             Self::Dependencies(cause) => cause.fmt(f),
@@ -448,6 +455,7 @@ impl std::error::Error for FrameReplayError {}
 impl<'a> From<&'a FrameReplayError> for ReplaySettlement<'a> {
     fn from(error: &'a FrameReplayError) -> Self {
         match error {
+            FrameReplayError::Stopped(_) => Self::CgDefect,
             FrameReplayError::SelectedTarget(_) => Self::CgDefect,
             FrameReplayError::Dependencies(cause) => cause.into(),
             FrameReplayError::CallSite(refusal) => refusal.as_ref().into(),
@@ -478,6 +486,10 @@ pub struct FrameReplay {
     /// The envelope's members. `clause_node` is the payload's frame node and `occurrence_key`
     /// its frame occurrence.
     pub packet: WitnessPacket<FrameCounterexample>,
+    /// The request's single caller-owned value, deadline and cancellation bounds.
+    bounds: std::sync::Arc<Bounds>,
+    /// The same request's single caller-owned storage budget.
+    storage: std::sync::Arc<StorageBudget>,
     /// FSL's independently selected claim, retained against later packet or request changes.
     selected: SelectedFrameClaim,
     /// The caller's configured replay reader bound.
@@ -582,7 +594,7 @@ fn decoded_state(
                         "kani_witness_unsupported_value",
                         harness.harness_symbol.as_str(),
                         &field,
-                    )))
+                    )));
                 }
             };
             Ok((field, integer))
@@ -720,14 +732,20 @@ fn same_node(
     harness: &filament_contract_model::CheckedNodeId,
     keys: Option<&fsl_package::wire_id::WireGraph>,
     named: &filament_exact::NodeKey,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<(), FrameReplayError> {
-    if keys.and_then(|keys| keys.key(harness).ok()).as_ref() == Some(named) {
+    if keys
+        .and_then(|keys| keys.key(harness, bounds, storage).ok())
+        .as_ref()
+        == Some(named)
+    {
         Ok(())
     } else {
         Err(FrameReplayError::ScopeMismatch {
             member,
             harness: format!("{harness:?}"),
-            named: named.to_string(),
+            named: format!("{named:?}"),
         })
     }
 }
@@ -783,8 +801,13 @@ impl FrameReplay {
         let replay_limits = run.replay_limits;
         let model_packages = crate::replay::intake::package_input(
             packages.iter().map(|package| package.bytes.as_slice()),
+            &run.bounds,
+            &run.storage,
         )
         .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
+        let storage_owner =
+            StorageOwner::new(run.storage.as_ref().clone(), "filament.codegen.frame");
+        let exec = Exec::route_root(&run.bounds, storage_owner);
         let located = crate::call_site_context()
             .call_site::<fsl_package::UseEmissionBudget, _>(
                 run.source.source_identity(),
@@ -793,13 +816,21 @@ impl FrameReplay {
                     &run.source.identity,
                     &run.source.bytes,
                 ),
-                &model_packages,
-                &dependencies,
-                &clocks,
+                CallSiteInputs {
+                    packages: &model_packages,
+                    dependencies: &dependencies,
+                    clocks: &clocks,
+                },
                 &operation,
+                &exec,
             )
             .map_err(FrameReplayError::CallSite)?;
-        let keys = crate::core::ir::node_key::producer_node_keys(&located.package);
+        let keys = crate::core::ir::node_key::producer_node_keys(
+            &located.package,
+            &run.bounds,
+            &run.storage,
+        )
+        .map_err(FrameReplayError::Stopped)?;
         let located_identity: LocatedPackageIdentity = serde_json::from_slice(&located.package)
             .map_err(|_| FrameReplayError::SelectedTarget(SelectedTargetMember::Package))?;
         let raw_package = fsl_replay_base::request::ReplayPackage::read(&located.package, u64::MAX)
@@ -818,12 +849,16 @@ impl FrameReplay {
             &harness.scope.anchor,
             keys.as_ref(),
             &site.anchor,
+            &run.bounds,
+            &run.storage,
         )?;
         same_node(
             ScopeMember::Frame,
             &harness.scope.frame,
             keys.as_ref(),
             &site.frame,
+            &run.bounds,
+            &run.storage,
         )?;
         let obligation = frame_identity(&site, kind).map_err(FrameReplayError::Identity)?;
         if harness.obligation != obligation {
@@ -866,7 +901,7 @@ impl FrameReplay {
         // documents by their declared identities; replay later performs FSL's document checks.
         let unranged = harness.unranged.clone();
         decode_replay_request(
-            request(ReplaySource::Witness(witness.clone())),
+            request(ReplaySource::Witness(witness.clone())).map_err(FrameReplayError::Stopped)?,
             replay_limits,
         )
         .map_err(|refusal| FrameReplayError::Refused {
@@ -875,14 +910,15 @@ impl FrameReplay {
         })?;
         tie_pre_state(&payload.invocation, &state_documents, &values)
             .map_err(FrameReplayError::PreState)?;
-        let wire = request(ReplaySource::Witness(witness.clone()));
+        let wire =
+            request(ReplaySource::Witness(witness.clone())).map_err(FrameReplayError::Stopped)?;
         let packet = WitnessPacket {
             obligation_identity: Some(obligation),
             occurrence_key: Some(payload.occurrence.clone()),
             clause_node: Some(payload.frame.clone()),
             replay_target: ReplayTargetMembers::frame_operation(selected_target.operation),
             profile_selections: Some(Vec::new()),
-            run_limits: Some(run.accounting_limits),
+            run_limits: Some(*run.bounds.limits()),
             declared_domains: Some(Vec::new()),
             backend: Some(wire.backend.clone()),
             trace_position: Some(None),
@@ -892,6 +928,8 @@ impl FrameReplay {
         Ok(Self {
             wire,
             packet,
+            bounds: std::sync::Arc::clone(&run.bounds),
+            storage: std::sync::Arc::clone(&run.storage),
             selected,
             replay_limits,
             unranged,
@@ -910,6 +948,8 @@ impl FrameReplay {
         let Self {
             wire,
             packet,
+            bounds,
+            storage,
             selected,
             replay_limits,
             unranged,
@@ -958,15 +998,20 @@ impl FrameReplay {
                 ));
             }
         }
-        let envelope = WitnessEnvelope::reconstruct(packet, replay_limits)
+        let envelope = WitnessEnvelope::reconstruct(packet, replay_limits, &bounds, &storage)
             .map_err(FrameReplayError::Envelope)?;
-        let model_packages =
-            crate::replay::intake::package_input(wire.documents.iter().map(Vec::as_slice))
-                .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
+        let model_packages = crate::replay::intake::package_input(
+            wire.documents.iter().map(Vec::as_slice),
+            &bounds,
+            &storage,
+        )
+        .map_err(|cause| FrameReplayError::ModelIntake(Box::new(cause)))?;
         Ok(FrameReplayRequest {
             wire,
             model_packages,
             envelope,
+            bounds,
+            storage,
             replay_limits,
             unranged,
         })
@@ -975,14 +1020,21 @@ impl FrameReplay {
     /// Test-only executor retained for integration fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
-        let (wire, model_packages, envelope, replay_limits, unranged) =
+        let (wire, model_packages, envelope, bounds, storage, replay_limits, unranged) =
             self.prepare_e9()?.into_parts();
-        fsl_replay::replay_frame(wire, &model_packages, &envelope, replay_limits).map_err(
-            |refusal| FrameReplayError::Refused {
-                refusal: Box::new(refusal),
-                unranged,
-            },
+        fsl_replay::replay_frame(
+            wire,
+            &model_packages,
+            &envelope,
+            replay_limits,
+            &bounds,
+            &storage,
+            bounds.cancel(),
         )
+        .map_err(|refusal| FrameReplayError::Refused {
+            refusal: Box::new(refusal),
+            unranged,
+        })
     }
 }
 

@@ -72,7 +72,20 @@ fn scalar_with_policy(
     let node_id = ids.resolve(&package::code_id(operation_code));
     let narrow_id = ids.resolve(&package::code_id(narrow_code));
     let roots = [node_id.clone(), narrow_id.clone()];
-    let lowered = package.lower(&roots, &routed_contract_lowering_profile());
+    let bounds = filament_exact::Bounds::new(
+        filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let lowered = package
+        .lower(
+            &roots,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("bounded fixture package lowering completes");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),

@@ -19,24 +19,49 @@ use filament_contract_model::{
 use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 use ix_trace_rs::trace;
 
+fn test_bounds() -> filament_exact::Bounds {
+    filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    )
+}
+
+fn test_exec<'a>(
+    bounds: &'a filament_exact::Bounds,
+    owner: &'static str,
+) -> fsl_foundation::exec::Exec<'a> {
+    fsl_foundation::exec::Exec::route_root(
+        bounds,
+        fsl_foundation::exec::StorageOwner::new(
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+            owner,
+        ),
+    )
+}
+
 fn compiled(parameters: &str, result: &str, expression: &str) -> CheckedPackageV2 {
+    let bounds = test_bounds();
+    let exec = test_exec(&bounds, "test.scalar_literal_operands.compile");
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
          function subject using v({parameters}): {result} pure {{ {expression} }}\n"
     );
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: SourceIdentity::new("test", "scalar-literals.native"),
-            package_name: "scalar-literals".to_owned(),
-            path: "scalar-literals.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "scalar-literals.native"),
+                package_name: "scalar-literals".to_owned(),
+                path: "scalar-literals.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -82,6 +107,8 @@ fn assert_generated(
     node: &CheckedSemanticNodeV2,
     expected_draws: Option<&[(i64, i64)]>,
 ) -> Box<GeneratedScalarClaim> {
+    let bounds = test_bounds();
+    let exec = test_exec(&bounds, "test.scalar_literal_operands.generate");
     let occurrence = |node: &CheckedSemanticNodeV2| {
         let entries = node
             .occurrences
@@ -121,7 +148,14 @@ fn assert_generated(
         .iter()
         .map(|position| position.node_id().clone())
         .collect::<Vec<_>>();
-    let lowered = package.lower(&roots, &routed_contract_lowering_profile());
+    let lowered = package
+        .lower(
+            &roots,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            exec.storage().budget(),
+        )
+        .expect("bounded scalar package lowering completes");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),

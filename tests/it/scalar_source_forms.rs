@@ -11,25 +11,53 @@ use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
     CheckedTerm,
 };
+use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_replay::{
-    compile_package, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity, StageLimits,
+    compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, SourceIdentity,
+    StageLimits,
 };
 use ix_trace_rs::trace;
 
+fn scalar_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: u64::MAX,
+                decimal_digits: u64::MAX,
+                scale_expansion: u64::MAX,
+                text_input_bytes: u64::MAX,
+                text_scalars: u64::MAX,
+                normalized_scalars: u64::MAX,
+                unit_edges: u64::MAX,
+                value_occurrences: u64::MAX,
+            },
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+    )
+}
+
 pub(crate) fn emitted(declarations: &str) -> Vec<u8> {
-    let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}\n");
-    let emitted = compile_package(fsl_replay::CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "scalar-source-forms.native"),
-            package_name: "scalar-source-forms".to_owned(),
-            path: "scalar-source-forms.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}\n"
+    );
+    let (bounds, storage) = scalar_owners();
+    let exec = Exec::route_root(&bounds, StorageOwner::new(storage, "storage.builder_bytes"));
+    let emitted = compile_package(
+        CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "scalar-source-forms.native"),
+                package_name: "scalar-source-forms".to_owned(),
+                path: "scalar-source-forms.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("public FSL facade emits the authored source");
     emitted.package().bytes().to_vec()
 }
@@ -135,12 +163,19 @@ pub(crate) fn generated(
             );
         }
     }
-    let items = derive_exact_scalar_items(package, std::slice::from_ref(&node.node_id))
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("derive genuine source operation");
-    let oracles =
-        generate_exact_scalar_oracles(package, &items).expect("generate genuine source operation");
+    let (bounds, storage) = scalar_owners();
+    let items = derive_exact_scalar_items(
+        package,
+        std::slice::from_ref(&node.node_id),
+        &bounds,
+        &storage,
+    )
+    .expect("derive source operation")
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("derive genuine source operation");
+    let oracles = generate_exact_scalar_oracles(package, &items, &bounds, &storage)
+        .expect("generate genuine source operation");
     let [claim] = oracles.claim_map.items.as_slice() else {
         panic!("one selected source claim");
     };
@@ -168,7 +203,9 @@ fn genuine_ieee_equality_and_intrinsics_generate() {
         ("filament::value::ieee::bitIdentical(a, b)", "bit_identical"),
     ] {
         for width in ["Float32", "Float64"] {
-            let package = compiled(&format!("function subject using v(a: {width}[nearest-even], b: {width}[nearest-even]): Boolean pure {{ {expression} }}"));
+            let package = compiled(&format!(
+                "function subject using v(a: {width}[nearest-even], b: {width}[nearest-even]): Boolean pure {{ {expression} }}"
+            ));
             let identity = format!("filament.op.ieee.{identity}");
             let (oracles, symbol) = generated(&package, &identity);
             manifest = oracles
@@ -193,7 +230,7 @@ fn genuine_ieee_equality_and_intrinsics_generate() {
                 "filament.op.ieee.bit_identical" => "BitIdentical",
                 _ => unreachable!("test cases name only IEEE relations"),
             };
-            calls.push_str(&format!("check(|a, b, meter| crate::case_{ordinal}::{symbol}(a, b, meter).map_err(|stop| format!(\"{{stop:?}}\")), rt::IeeeComparison::{comparison}, {});\n", width == "Float32"));
+            calls.push_str(&format!("check(|a, b, bounds, storage| crate::case_{ordinal}::{symbol}(a, b, bounds, storage).map_err(|stop| format!(\"{{stop:?}}\")), rt::IeeeComparison::{comparison}, {});\n", width == "Float32"));
             ordinal += 1;
         }
     }
@@ -204,7 +241,9 @@ fn genuine_ieee_equality_and_intrinsics_generate() {
 #[trace("TC-024", "FR-014-AC-66", "FR-014-AC-69")]
 #[test]
 fn genuine_carried_quantity_u01_conversion_generates() {
-    let package = compiled("dimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }");
+    let package = compiled(
+        "dimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }",
+    );
     let (oracles, symbol) = generated(&package, "filament.op.quantity.convert");
     let manifest = &oracles
         .artifacts
@@ -221,7 +260,7 @@ fn genuine_carried_quantity_u01_conversion_generates() {
     let native = format!(
         "{source}\n{}",
         native_quantity_checks(
-            &format!("crate::{symbol}(operand, &m, &mut generated_meter)"),
+            &format!("crate::{symbol}(operand, &m, &bounds, &storage)"),
             "assert_eq!(actual.magnitude(), &expected); assert_eq!(actual.unit(), &m.id());",
         )
     );
@@ -229,10 +268,7 @@ fn genuine_carried_quantity_u01_conversion_generates() {
         "quantity-source-forms",
         manifest,
         &native,
-        &format!(
-            "fsl-replay = {{ {} }}\n",
-            filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE
-        ),
+        &quantity_dev_dependencies(),
     );
 }
 
@@ -241,7 +277,10 @@ pub(crate) fn run_native(label: &str, manifest: &str, source: &str, dependencies
     let scratch = crate::scratch_crate::TemporaryDirectory::new(label);
     fs::create_dir_all(scratch.path.join("src")).unwrap();
     let manifest = crate::scratch_crate::per_label_package(manifest, label);
-    let manifest = format!("{manifest}\n[dev-dependencies]\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n{dependencies}", filament_contract_codegen::EXACT_DEPENDENCY_SOURCE);
+    let manifest = format!(
+        "{manifest}\n[dev-dependencies]\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n{dependencies}",
+        filament_contract_codegen::EXACT_DEPENDENCY_SOURCE
+    );
     fs::write(scratch.path.join("Cargo.toml"), manifest).unwrap();
     fs::write(scratch.path.join("src/lib.rs"), source).unwrap();
     crate::scratch_crate::resolve_seeded_lock(&scratch.path);
@@ -274,12 +313,7 @@ fn native_ieee_checks(calls: &str) -> String {
 #[cfg(test)]
 mod native {
 use filament_exact as rt;
-const LIMITS: rt::ScalarLimits = rt::ScalarLimits {
-    integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096,
-    text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096,
-    unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096, projection_bytes: u64::MAX,
-};
-fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &mut rt::Meter) -> Result<rt::Outcome<bool>, String>, comparison: rt::IeeeComparison, narrow: bool) {
+fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &rt::Bounds, &rt::StorageBudget) -> Result<rt::Outcome<bool>, String>, comparison: rt::IeeeComparison, narrow: bool) {
     let bits = if narrow {
         [0, 0x80000000, 0x3f800000, 0x40000000, 0x7f800000, 0xff800000, 0x7fc00001, 0x7fc00002]
     } else {
@@ -294,28 +328,18 @@ fn check(oracle: impl Fn(rt::IeeeValue, rt::IeeeValue, &mut rt::Meter) -> Result
         (6, 7, false, true, false), (7, 6, false, false, false),
     ] {
         let expected = match comparison { rt::IeeeComparison::NumericEqual => equal, rt::IeeeComparison::TotalOrder => ordered, rt::IeeeComparison::BitIdentical => identical, _ => panic!("unexpected owner comparison") };
-        for limits in [LIMITS, rt::ScalarLimits { work_units: 0, ..LIMITS }, rt::ScalarLimits { result_units: 0, projection_bytes: u64::MAX, ..LIMITS }] {
-            let mut direct_meter = rt::Meter::new(limits);
-            let mut generated_meter = rt::Meter::new(limits);
-            let direct = rt::compare_ieee(comparison, value(bits[a]), value(bits[b]), &mut direct_meter).unwrap();
-            let actual = oracle(value(bits[a]), value(bits[b]), &mut generated_meter).unwrap();
-            assert_eq!(actual, direct);
-            assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges());
-            for kind in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(kind), direct_meter.consumed(kind)); }
-            if limits == LIMITS {
-                assert_eq!(actual, rt::Outcome::Completed(expected), "{comparison:?} ({a}, {b})");
-                assert!(!generated_meter.admitted_charges().is_empty());
-            } else { assert!(matches!(actual, rt::Outcome::Incomplete(_))); }
-        }
+        let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
+        let direct = rt::compare_ieee(comparison, value(bits[a]), value(bits[b]), &bounds, &storage).unwrap();
+        let actual = oracle(value(bits[a]), value(bits[b]), &bounds, &storage).unwrap();
+        assert_eq!(actual, direct);
+        assert_eq!(actual, rt::Outcome::Completed(expected), "{comparison:?} ({a}, {b})");
     }
     let other_width = if narrow { rt::IeeeValue::binary64(0) } else { rt::IeeeValue::binary32(0) };
-    let mut direct_meter = rt::Meter::new(LIMITS);
-    let mut generated_meter = rt::Meter::new(LIMITS);
-    assert!(rt::compare_ieee(comparison, value(bits[0]), other_width, &mut direct_meter).is_err());
-    assert!(oracle(value(bits[0]), other_width, &mut generated_meter).is_err());
-    assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges());
-    assert!(generated_meter.admitted_charges().is_empty());
-    for kind in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(kind), direct_meter.consumed(kind)); }
+    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
+    assert!(rt::compare_ieee(comparison, value(bits[0]), other_width, &bounds, &storage).is_err());
+    assert!(oracle(value(bits[0]), other_width, &bounds, &storage).is_err());
 }
 #[test]
 fn values_and_ledgers() {
@@ -331,7 +355,9 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
         ExactScalarItem, ExactScalarOperation, ExactScalarRefusal, ScalarForm,
     };
     use filament_exact::{IeeeComparison, IeeeWidth};
-    let bytes = emitted("function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }\nfunction sibling using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { filament::value::ieee::totalOrder(a, b) }");
+    let bytes = emitted(
+        "function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }\nfunction sibling using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { filament::value::ieee::totalOrder(a, b) }",
+    );
     let original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     for form in ["binary", "unary", "conversion"] {
         let mut wire = original.clone();
@@ -372,7 +398,8 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
                 width: IeeeWidth::Binary64,
             },
         };
-        let output = generate_exact_scalar_oracles(&package, &[item]).unwrap();
+        let (bounds, storage) = scalar_owners();
+        let output = generate_exact_scalar_oracles(&package, &[item], &bounds, &storage).unwrap();
         let [claim] = output.claim_map.items.as_slice() else {
             panic!("one claim");
         };
@@ -435,10 +462,17 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
     let package = admit(&bytes);
     let node = package.resolved_graph().nodes.iter().find(|node| matches!(&node.body, CheckedTerm::Application { operation, .. } if operation.identity() == Some("filament.op.ieee.numeric_equal"))).unwrap();
     let sibling = package.resolved_graph().nodes.iter().find(|node| matches!(&node.body, CheckedTerm::Application { operation, .. } if operation.identity() == Some("filament.op.ieee.total_order"))).unwrap();
-    let good = derive_exact_scalar_items(&package, std::slice::from_ref(&sibling.node_id))
-        .pop()
-        .unwrap()
-        .unwrap();
+    let (bounds, storage) = scalar_owners();
+    let good = derive_exact_scalar_items(
+        &package,
+        std::slice::from_ref(&sibling.node_id),
+        &bounds,
+        &storage,
+    )
+    .unwrap()
+    .pop()
+    .unwrap()
+    .unwrap();
     let output = generate_exact_scalar_oracles(
         &package,
         &[
@@ -451,6 +485,8 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
             },
             good,
         ],
+        &bounds,
+        &storage,
     )
     .unwrap();
     assert!(matches!(
@@ -483,6 +519,16 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
     );
 }
 
+/// What the appended native quantity checks use beyond the crate under test.
+fn quantity_dev_dependencies() -> String {
+    format!(
+        "fsl-replay = {{ {} }}\nfsl-foundation = {{ {} }}\nfilament-canonical = {{ {} }}\n",
+        filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::CANONICAL_DEPENDENCY_SOURCE,
+    )
+}
+
 fn native_quantity_checks(operation_call: &str, completed_assertions: &str) -> String {
     let support = r#"
 #[cfg(test)]
@@ -492,33 +538,41 @@ use filament_semantic_value::quantity as owner;
 #[test]
 fn values_and_ledgers() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ndimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }";
+    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 28);
+    let exec = fsl_foundation::exec::Exec::route_root(&bounds, fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.scalar_source_forms"));
     let admitted = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(fsl_replay::CompileUnit {
         source: fsl_replay::SourceIdentity::new("test", "scalar-source-forms.native"),
         package_name: "scalar-source-forms".to_owned(), path: "scalar-source-forms.native", bytes: source.as_bytes(),
-    }, &crate::empty_model_packages(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default())).unwrap();
+    }, &fsl_replay::ModelPackageInput::new(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()), &exec).unwrap();
     let context = admitted.context();
     let unit = |name: &str| context.units().find(|unit| unit.qualified_name().last().map(|part| part.as_str()) == Some(name)).unwrap();
     let cm = unit("cm");
-    let m = owner::IdentifiedUnit::new(unit("m").quantity_unit().clone()).unwrap();
+    let integer = |value: i64| rt::Integer::from(value);
+    let rational = |numerator: i64, denominator: i64| rt::Rational::from_parts(&integer(numerator), &integer(denominator), &bounds, &storage).unwrap();
+    let m = owner::IdentifiedUnit::new(
+        unit("m").quantity_unit().checked_copy(&bounds, &storage).unwrap(),
+        filament_canonical::Limits::new(1 << 20),
+        &bounds,
+        &storage,
+    ).unwrap().unwrap();
     // The owner represents a carried input by its ValueType together with its Value::Quantity.
     // Admission checks the carrier before the conversion API borrows the unit-resolved view.
     let source_type = rt::ValueType::carried_quantity(rt::CarriedQuantityType::new(
         cm.id(), rt::QuantityCarrier::Integer {
-            domain: rt::IntegerInterval::new(rt::Integer::from(0_i64), rt::Integer::from(1000_i64)).unwrap(),
+            domain: rt::IntegerInterval::construct(integer(0), integer(1000), &bounds, &storage).unwrap(),
             rounding: rt::RoundingMode::Exact,
         },
-    ));
-    let input = rt::Value::Quantity(rt::Quantity::new(
-        rt::Rational::from_integer(rt::Integer::from(250_i64)), cm.id(),
-    ));
+    ), &bounds, &storage).unwrap();
+    let input = rt::Value::Quantity(rt::Quantity::new(rational(250, 1), cm.id()));
     let types = filament_semantic_value::declaration::TypeEnvironment::default();
-    assert!(types.admits(&source_type, &input).unwrap(), "owner admits the bounded carried source");
+    assert!(types.admits(&source_type, &input, &bounds, &storage).unwrap(), "owner admits the bounded carried source");
     for invalid in [
-        rt::Quantity::new(rt::Rational::from_integer(rt::Integer::from(1001_i64)), cm.id()),
-        rt::Quantity::new(rt::Rational::from_integer(rt::Integer::from(250_i64)), m.id()),
-        rt::Quantity::new(rt::Rational::new(rt::Integer::from(1_i64), rt::Integer::from(2_i64)).unwrap(), cm.id()),
+        rt::Quantity::new(rational(1001, 1), cm.id()),
+        rt::Quantity::new(rational(250, 1), m.id()),
+        rt::Quantity::new(rational(1, 2), cm.id()),
     ] {
-        assert!(!types.admits(&source_type, &rt::Value::Quantity(invalid)).unwrap(), "owner rejects wrong carrier domain, unit and grid");
+        assert!(!types.admits(&source_type, &rt::Value::Quantity(invalid), &bounds, &storage).unwrap(), "owner rejects wrong carrier domain, unit and grid");
     }
     let rt::ValueType::CarriedQuantity(carried) = &source_type else { panic!("retained carried source type"); };
     assert_eq!(carried.unit(), &cm.id());
@@ -529,26 +583,18 @@ fn values_and_ledgers() {
     let rt::Value::Quantity(quantity) = &input else { panic!("owner's admitted carried quantity representation"); };
     let operand = context.unit_table().resolve(quantity).unwrap();
     assert_eq!(operand.quantity().unit(), carried.unit());
-    let limits = rt::ScalarLimits { integer_bits: 4096, decimal_digits: 4096, scale_expansion: 4096, text_input_bytes: 4096, text_scalars: 4096, normalized_scalars: 4096, unit_edges: 4096, value_occurrences: 4096, work_units: 4096, result_units: 4096 };
-    for budget in [limits, rt::ScalarLimits { work_units: 0, ..limits }, rt::ScalarLimits { result_units: 0, projection_bytes: u64::MAX, ..limits }] {
-        let mut direct_meter = rt::Meter::new(budget);
-        let mut generated_meter = rt::Meter::new(budget);
-        let direct = owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &mut direct_meter).unwrap();
-        let actual = OPERATION_CALL.unwrap();
-        match (actual, direct) {
-            (rt::Outcome::Completed(actual), rt::Outcome::Completed(direct)) => {
-                let expected = rt::Rational::new(rt::Integer::from(5_i64), rt::Integer::from(2_i64)).unwrap();
-                ACTUAL_COMPLETED_ASSERTIONS
-                assert_eq!(direct.value(), &owner::ConvertedValue::Exact(expected));
-                assert_eq!(direct.source(), quantity);
-                assert_eq!(direct.unit(), m.unit());
-                assert_eq!(budget, limits);
-            }
-            (rt::Outcome::Incomplete(actual), rt::Outcome::Incomplete(direct)) => { assert_eq!(actual, direct); assert_ne!(budget, limits); }
-            other => panic!("generated and owner outcomes must agree: {other:?}"),
+    let direct = owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &bounds, &storage).unwrap();
+    let actual = OPERATION_CALL.unwrap();
+    match (actual, direct) {
+        (rt::Outcome::Completed(actual), rt::Outcome::Completed(direct)) => {
+            let expected = rational(5, 2);
+            ACTUAL_COMPLETED_ASSERTIONS
+            assert_eq!(direct.value(), &owner::ConvertedValue::Exact(expected));
+            assert_eq!(direct.source(), quantity);
+            assert_eq!(direct.unit(), m.unit());
         }
-        assert_eq!(generated_meter.admitted_charges(), direct_meter.admitted_charges());
-        for kind in rt::LimitKind::ALL { assert_eq!(generated_meter.consumed(kind), direct_meter.consumed(kind)); }
+        (rt::Outcome::Stopped(actual), rt::Outcome::Stopped(direct)) => assert_eq!(actual, direct),
+        other => panic!("generated and owner outcomes must agree: {other:?}"),
     }
 }
 }
@@ -586,7 +632,10 @@ fn ieee_call_extension_does_not_admit_integer_calls() {
 fn same_shape_ieee_descriptor_mismatch_retains_caller_declared_generation() {
     use filament_contract_codegen::{ExactScalarItem, ExactScalarOperation};
     use filament_exact::{IeeeComparison, IeeeWidth};
-    let package = compiled("function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }");
+    let (bounds, storage) = scalar_owners();
+    let package = compiled(
+        "function subject using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }",
+    );
     let node = package.resolved_graph().nodes.iter().find(|node| matches!(&node.body, CheckedTerm::Application { operation, .. } if operation.identity() == Some("filament.op.ieee.numeric_equal"))).unwrap();
     let output = generate_exact_scalar_oracles(
         &package,
@@ -597,6 +646,8 @@ fn same_shape_ieee_descriptor_mismatch_retains_caller_declared_generation() {
                 width: IeeeWidth::Binary64,
             },
         }],
+        &bounds,
+        &storage,
     )
     .unwrap();
     let [claim] = output.claim_map.items.as_slice() else {
@@ -630,16 +681,13 @@ fn carried_input_native_harness_component_executes_owner_admission_and_conversio
         filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
     );
     let native = native_quantity_checks(
-        "owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &mut generated_meter)",
+        "owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &bounds, &storage)",
         "assert_eq!(actual, direct);",
     );
     run_native(
         "carried-input-harness-component",
         &manifest,
         &native,
-        &format!(
-            "fsl-replay = {{ {} }}\n",
-            filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE
-        ),
+        &quantity_dev_dependencies(),
     );
 }

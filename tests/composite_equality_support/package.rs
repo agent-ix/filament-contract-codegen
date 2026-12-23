@@ -1825,18 +1825,31 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
     };
 
     let source = include_bytes!("recursive.native");
-    let compiled = compile_package(fsl_replay::CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("a", "u"),
-            package_name: BASE_PACKAGE_NAME.to_owned(),
-            path: "recursive-items.native",
-            bytes: source,
-        },
-        &fsl_model_intake::ModelPackageInput::new(),
-        &DependencyInput::default(),
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.recursive_items"),
+    );
+    let compiled = compile_package(
+        fsl_replay::CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("a", "u"),
+                package_name: BASE_PACKAGE_NAME.to_owned(),
+                path: "recursive-items.native",
+                bytes: source,
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("FSL compiles the recursive item types");
     let read = CheckedPackageV2::read(
         compiled.package().bytes(),
@@ -1847,7 +1860,8 @@ pub fn fsl_recursive_items_package() -> (PackageBuilder, CheckedNodeId, CheckedN
         matches!(read, CheckedPackageV2ReadResult::Admitted(_)),
         "FSL package strict reader: {read:?}"
     );
-    let wire = serde_json::from_slice(compiled.package().bytes()).expect("FSL checked package JSON");
+    let wire =
+        serde_json::from_slice(compiled.package().bytes()).expect("FSL checked package JSON");
     recursive_items_package_from_wire(wire)
 }
 

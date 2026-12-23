@@ -21,18 +21,31 @@ function other_holder_same using v(a: OtherHolder,b: OtherHolder): Boolean pure 
 "#;
 
 pub fn compile(source: &str, dependencies: &DependencyInput) -> EmittedUnit<AdmittedContext> {
-    compile_admitted(fsl_replay::CompileRequest::new(
-        CompileUnit {
-            source: SourceIdentity::new("test", "admitted-composites.native"),
-            package_name: "admitted-composites".to_owned(),
-            path: "admitted-composites.native",
-            bytes: source.as_bytes(),
-        },
-        &fsl_replay::ModelPackageInput::new(),
-        dependencies,
-        StageLimits::default(),
-        ReplayLimits::default(),
-    ))
+    let bounds = filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "test.admitted_composite_compile"),
+    );
+    compile_admitted(
+        fsl_replay::CompileRequest::new(
+            CompileUnit {
+                source: SourceIdentity::new("test", "admitted-composites.native"),
+                package_name: "admitted-composites".to_owned(),
+                path: "admitted-composites.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_replay::ModelPackageInput::new(),
+            dependencies,
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    )
     .expect("authentic composite source compiles")
 }
 
@@ -42,8 +55,7 @@ pub fn imported(
     EmittedUnit<AdmittedContext>,
     Vec<(String, EmittedUnit<AdmittedContext>)>,
 ) {
-    let header =
-        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
+    let header = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n";
     let library = |identity: &str, name: &str, body: &str| SuppliedLibrary {
         identity: identity.to_owned(),
         source: SourceIdentity::new("test", name),
@@ -51,21 +63,38 @@ pub fn imported(
         bytes: format!("{header}{body}").into_bytes(),
     };
     let compile_library = |item: &SuppliedLibrary, dependencies: &DependencyInput| {
-        compile_admitted(fsl_replay::CompileRequest::new(
-            CompileUnit {
-                source: item.source.clone(),
-                package_name: item.identity.clone(),
-                path: &item.path,
-                bytes: &item.bytes,
-            },
-            &fsl_replay::ModelPackageInput::new(),
-            dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ))
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+        let exec = fsl_foundation::exec::Exec::route_root(
+            &bounds,
+            fsl_foundation::exec::StorageOwner::new(storage, "test.admitted_composite_library"),
+        );
+        compile_admitted(
+            fsl_replay::CompileRequest::new(
+                CompileUnit {
+                    source: item.source.clone(),
+                    package_name: item.identity.clone(),
+                    path: &item.path,
+                    bytes: &item.bytes,
+                },
+                &fsl_replay::ModelPackageInput::new(),
+                dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("real library compiles")
     };
-    let leaf = library("test/composites", "composites", "tuple ImportedPair(Boolean, Boolean);\nrecord ImportedHolder { flag: Boolean; pair: ImportedPair; }\n");
+    let leaf = library(
+        "test/composites",
+        "composites",
+        "tuple ImportedPair(Boolean, Boolean);\nrecord ImportedHolder { flag: Boolean; pair: ImportedPair; }\n",
+    );
     let original = compile_library(&leaf, &DependencyInput::default());
     let mut retained = vec![(leaf.identity.clone(), original)];
     let (supplied, import) = if transitive {

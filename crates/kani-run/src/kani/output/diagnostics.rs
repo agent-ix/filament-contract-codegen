@@ -55,13 +55,16 @@ pub struct KaniStreamExcerpt {
 /// Serialize-only evidence for FR-017-AC-35 (TC-027).
 ///
 /// ```compile_fail
-/// let _: filament_contract_codegen::KaniNoVerdictDiagnostics = serde_json::from_str("{}").unwrap();
+/// let _: filament_codegen_kani_run::kani::output::diagnostics::KaniNoVerdictDiagnostics =
+///     serde_json::from_str("{}").unwrap();
 /// ```
 ///
 /// Serializing the same value compiles:
 ///
 /// ```
-/// fn serializes(diagnostics: &filament_contract_codegen::KaniNoVerdictDiagnostics) -> String {
+/// fn serializes(
+///     diagnostics: &filament_codegen_kani_run::kani::output::diagnostics::KaniNoVerdictDiagnostics,
+/// ) -> String {
 ///     serde_json::to_string(diagnostics).unwrap()
 /// }
 /// # let _ = serializes;

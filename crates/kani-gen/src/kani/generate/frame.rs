@@ -27,6 +27,7 @@
 //! the prover; `execute_kani_obligation` does.
 
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::convert::Infallible;
 use std::{num::NonZeroU64, time::Duration};
 
@@ -35,10 +36,10 @@ use filament_contract_model::{
     compare_checked_node_ids, ApplicationOperator, CheckedBorrowedModelObjectFields,
     CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
     CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
-    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CheckedTraversalFootprint,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm,
-    NativeJoinLocus, NativeJoinLocusSource, StateForm, ValueForm,
+    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CompleteLoweringProfileV2,
+    CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm, StateForm, ValueForm,
 };
+use filament_exact::{Bounds, StorageBudget};
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -71,7 +72,6 @@ use crate::{
 };
 
 /// Work budget for lowering one clause and its closure.
-const LOWERING_WORK_LIMIT: u64 = 65_536;
 
 /// Every tag a postcondition clause's dependency closure holds: the clause, its anchor and frame
 /// (`state`), the framed object (`model`), its reference type (`composite_type`), the field and
@@ -240,24 +240,43 @@ enum Side {
 /// A [`StateFrameRefusal`] naming why no harness can be produced; nothing is partially returned.
 #[implements("FR-015-AC-26")]
 pub fn generate_state_frame_obligations(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &StateFrameRequest<'_>,
     identities: StateFrameRoleIdentities,
-) -> Result<StateFrameObligations, StateFrameRefusal> {
-    let prepared = prepare(request)?;
-    prepared.grants.as_ref().map_err(Clone::clone)?;
-    prepared.condition.as_ref().map_err(Clone::clone)?;
-    let fields = model_state_fields(request, &prepared.shape.scope.object)?;
-    first_refusal(&prepared, &fields)?;
-    let implementation = frame_implementation(request, &prepared, &fields)?;
-    require_renderable_invariants(context, request, &prepared)?;
-    let StateFrameRoleIdentities { contract, frame } = identities;
-    let frame = frame_harness(request, &prepared, &fields, &implementation, &frame)?;
-    let postcondition = contract_harness(request, &prepared, &fields, &implementation, &contract)?;
-    Ok(StateFrameObligations {
-        postcondition,
-        frame,
-    })
+) -> Result<Result<StateFrameObligations, StateFrameRefusal>, KaniObligationError> {
+    let prepared = match prepare(request, context.bounds(), context.storage())? {
+        Ok(prepared) => prepared,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let result = (|| {
+        prepared.grants.as_ref().map_err(Clone::clone)?;
+        prepared.condition.as_ref().map_err(Clone::clone)?;
+        let fields = model_state_fields(request, &prepared.shape.scope.object)?;
+        first_refusal(&prepared, &fields)?;
+        let implementation = frame_implementation(
+            request,
+            &prepared,
+            &fields,
+            context.bounds(),
+            context.storage(),
+        )?;
+        require_renderable_invariants(context, request, &prepared)?;
+        let StateFrameRoleIdentities { contract, frame } = identities;
+        let frame = frame_harness(request, &prepared, &fields, &implementation, &frame)?;
+        let postcondition =
+            contract_harness(request, &prepared, &fields, &implementation, &contract)?;
+        Ok(StateFrameObligations {
+            postcondition,
+            frame,
+        })
+    })();
+    match result {
+        Err(StateFrameRefusal::TypeInvariant {
+            reason: TypeInvariantRefusal::Budget { source },
+            ..
+        }) => Err(KaniObligationError::Stopped(*source)),
+        result => Ok(result),
+    }
 }
 
 /// The refusal this entry has always reported first for a clause that both roles refuse, so that
@@ -338,64 +357,87 @@ fn require_bound(
 ///
 /// The role's first [`StateFrameRefusal`]; nothing is partially returned.
 pub fn generate_state_frame_role(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
-) -> Result<StateFrameHarness, StateFrameRefusal> {
-    let prepared = prepare(request)?;
-    let plan = plan_state_frame_role(request, role, &prepared)?;
-    require_renderable_invariants(context, request, &prepared)?;
-    render_role(request, obligation, plan)
+) -> Result<Result<StateFrameHarness, StateFrameRefusal>, KaniObligationError> {
+    let prepared = match prepare(request, context.bounds(), context.storage())? {
+        Ok(prepared) => prepared,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let result = (|| {
+        let plan = plan_state_frame_role(
+            request,
+            role,
+            &prepared,
+            context.bounds(),
+            context.storage(),
+        )?;
+        require_renderable_invariants(context, request, &prepared)?;
+        render_role(request, obligation, plan)
+    })();
+    match result {
+        Err(StateFrameRefusal::TypeInvariant {
+            reason: TypeInvariantRefusal::Budget { source },
+            ..
+        }) => Err(KaniObligationError::Stopped(*source)),
+        result => Ok(result),
+    }
 }
 
 pub(super) fn generate_state_frame_role_with_context(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     obligation: &ObligationIdentity,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<StateFrameHarness, StateFrameRefusal>, KaniObligationError> {
     let graph = ClauseGraphView::try_new(request.package, || {
         context.index_entry(
             index,
             "index Kani state frame node",
-            CheckedTraversalFootprint {
-                logical_units: 2,
-                owned_bytes: (std::mem::size_of::<(
-                    &CheckedNodeId,
-                    &filament_contract_model::CheckedSemanticNodeV2,
-                )>() + std::mem::size_of::<(
-                    &CheckedNodeId,
-                    filament_contract_model::CheckedNodeKind,
-                )>()) as u128,
-            },
+            (std::mem::size_of::<(
+                &CheckedNodeId,
+                &filament_contract_model::CheckedSemanticNodeV2,
+            )>() + std::mem::size_of::<(&CheckedNodeId, filament_contract_model::CheckedNodeKind)>(
+            )) as u128,
         )
     })
     .map_err(KaniObligationError::Stopped)?;
+    if let Err(refusal) = validate_request(request) {
+        return Ok(Err(refusal));
+    }
+    if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
+        return Ok(Err(StateFrameRefusal::ConditionNotSupported {
+            at: request.clause.clone(),
+        }));
+    }
     let mut fields = None;
-    let prepared = match prepare_with_graph(request, graph, |object, declaration, name| {
-        let stored = match &mut fields {
-            Some(stored) => stored,
-            None => fields.insert(read_model_fields(
-                request.package,
-                object,
-                context,
-                index,
-                FRAME_OWNER,
-            )?),
+    let lowering = lower_clause(request, context.bounds(), context.storage())?;
+    let prepared =
+        match prepare_with_graph(request, graph, lowering, |object, declaration, name| {
+            let stored = match &mut fields {
+                Some(stored) => stored,
+                None => fields.insert(read_model_fields(
+                    request.package,
+                    object,
+                    context,
+                    index,
+                    FRAME_OWNER,
+                )?),
+            };
+            let table = match stored {
+                Ok(table) => table,
+                // Without an authenticated owner this is still a foreign grant. A role that
+                // needs the state table reports its retained model-field refusal below.
+                Err(_) => return Ok(false),
+            };
+            inherited_frame_owner(table, name, declaration, context, index)
+        })? {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        let table = match stored {
-            Ok(table) => table,
-            // Without an authenticated owner this is still a foreign grant. A role that
-            // needs the state table reports its retained model-field refusal below.
-            Err(_) => return Ok(false),
-        };
-        inherited_frame_owner(table, name, declaration, context, index)
-    })? {
-        Ok(prepared) => prepared,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
     if let Err(refusal) = prepared.validate_role(role) {
         return Ok(Err(refusal));
     }
@@ -418,9 +460,16 @@ pub(super) fn generate_state_frame_role_with_context(
         Ok(fields) => fields,
         Err(refusal) => return Ok(Err(refusal)),
     };
-    let plan = plan_prepared_state_frame_role(request, role, &prepared, &fields);
+    let plan = plan_prepared_state_frame_role(
+        request,
+        role,
+        &prepared,
+        &fields,
+        context.bounds(),
+        context.storage(),
+    );
     context
-        .work(index, "plan Kani state frame", 0)
+        .poll_cancellation(index, "plan Kani state frame")
         .map_err(KaniObligationError::Stopped)?;
     let plan = match plan {
         Ok(plan) => plan,
@@ -437,12 +486,12 @@ pub(super) fn generate_state_frame_role_with_context(
     let form = "render Kani state frame";
     for _ in &plan.implementation.fields {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(KaniObligationError::Stopped)?;
     }
     let outcome = render_role(request, obligation, plan);
     context
-        .work(index, form, 0)
+        .poll_cancellation(index, form)
         .map_err(KaniObligationError::Stopped)?;
     Ok(outcome)
 }
@@ -466,17 +515,20 @@ fn render_role(
 
 #[implements("FR-015-AC-178")]
 fn require_renderable_invariants(
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
 ) -> Result<(), StateFrameRefusal> {
     let scope = &prepared.shape.scope;
+    let bounds = context.bounds();
+    let storage = context.storage();
     let budget = &mut context.traversal();
     let refused = |reason| StateFrameRefusal::TypeInvariant {
         operation: scope.operation.clone(),
         reason,
     };
-    let invariants = InvariantFacts::read(request.package, budget).map_err(refused)?;
+    let invariants =
+        InvariantFacts::read(request.package, budget, bounds, storage).map_err(refused)?;
     if invariants.is_empty() {
         return Ok(());
     }
@@ -486,12 +538,8 @@ fn require_renderable_invariants(
     invariants
         .for_slot(&scope.object, TypeInvariantSlot::Receiver, None, budget)
         .map_err(refused)?;
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::Package,
-        form: "kani_frame_invariant_slots",
-    };
     for binder in prepared.shape.parameters.iter().skip(1) {
-        invariant::work(budget, locus, 1 + binder.path.len() as u128).map_err(refused)?;
+        invariant::poll_cancellation(budget).map_err(refused)?;
         let ty = &prepared
             .graph
             .node(binder)
@@ -529,9 +577,14 @@ fn require_renderable_invariants(
 pub fn classify_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
-) -> Result<(), StateFrameRefusal> {
-    let prepared = prepare(request)?;
-    plan_state_frame_role(request, role, &prepared).map(drop)
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Result<(), StateFrameRefusal>, KaniObligationError> {
+    let prepared = match prepare(request, bounds, storage)? {
+        Ok(prepared) => prepared,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    Ok(plan_state_frame_role(request, role, &prepared, bounds, storage).map(drop))
 }
 
 struct StateFramePlan {
@@ -547,10 +600,12 @@ fn plan_state_frame_role(
     request: &StateFrameRequest<'_>,
     role: StateFrameRole,
     prepared: &Prepared<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     prepared.validate_role(role)?;
     let fields = model_state_fields(request, &prepared.shape.scope.object)?;
-    plan_prepared_state_frame_role(request, role, prepared, &fields)
+    plan_prepared_state_frame_role(request, role, prepared, &fields, bounds, storage)
 }
 
 fn plan_prepared_state_frame_role(
@@ -558,6 +613,8 @@ fn plan_prepared_state_frame_role(
     role: StateFrameRole,
     prepared: &Prepared<'_>,
     fields: &[ModelStateField],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<StateFramePlan, StateFrameRefusal> {
     match role {
         StateFrameRole::Contract => {
@@ -575,7 +632,7 @@ fn plan_prepared_state_frame_role(
                     left_is_pre: condition.left == Side::Pre,
                 },
                 module: format!("post_{}", short(request.package, request.clause)?),
-                implementation: frame_implementation(request, prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields, bounds, storage)?,
             })
         }
         StateFrameRole::Frame => {
@@ -598,7 +655,7 @@ fn plan_prepared_state_frame_role(
                     short(request.package, &prepared.shape.scope.anchor)?,
                     short(request.package, request.clause)?
                 ),
-                implementation: frame_implementation(request, prepared, fields)?,
+                implementation: frame_implementation(request, prepared, fields, bounds, storage)?,
             })
         }
     }
@@ -625,32 +682,11 @@ impl Prepared<'_> {
     }
 }
 
-fn prepare<'g>(request: &StateFrameRequest<'g>) -> Result<Prepared<'g>, StateFrameRefusal> {
-    let mut fields = None;
-    match prepare_with_graph(
-        request,
-        ClauseGraphView::new(request.package),
-        |object, owner, name| {
-            let table = fields.get_or_insert_with(|| request.package.model_object_fields(object));
-            Ok::<_, Infallible>(
-                table
-                    .as_ref()
-                    .ok()
-                    .and_then(|table| table.field(name))
-                    .is_some_and(|field| field.declaring_node_id() == owner),
-            )
-        },
-    ) {
-        Ok(prepared) => prepared,
-        Err(never) => match never {},
-    }
-}
-
-fn prepare_with_graph<'g, E>(
+fn prepare<'g>(
     request: &StateFrameRequest<'g>,
-    graph: ClauseGraphView<'g>,
-    inherited_owner: impl FnMut(&CheckedNodeId, &CheckedNodeId, &str) -> Result<bool, E>,
-) -> Result<Result<Prepared<'g>, StateFrameRefusal>, E> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Result<Prepared<'g>, StateFrameRefusal>, KaniObligationError> {
     if let Err(refusal) = validate_request(request) {
         return Ok(Err(refusal));
     }
@@ -659,8 +695,47 @@ fn prepare_with_graph<'g, E>(
             at: request.clause.clone(),
         }));
     }
-    let shape = match lower_clause(request).and_then(|_| ClauseShape::read(&graph, request.clause))
-    {
+    let mut fields = None;
+    let lowering = lower_clause(request, bounds, storage)?;
+    prepare_with_graph(
+        request,
+        ClauseGraphView::new(request.package),
+        lowering,
+        |object, owner, name| {
+            let table = fields.get_or_insert_with(|| request.package.model_object_fields(object));
+            Ok::<_, KaniObligationError>(
+                table
+                    .as_ref()
+                    .ok()
+                    .and_then(|table| table.field(name))
+                    .is_some_and(|field| field.declaring_node_id() == owner),
+            )
+        },
+    )
+}
+
+fn prepare_with_graph<'g>(
+    request: &StateFrameRequest<'g>,
+    graph: ClauseGraphView<'g>,
+    lowering: Result<(), StateFrameRefusal>,
+    inherited_owner: impl FnMut(
+        &CheckedNodeId,
+        &CheckedNodeId,
+        &str,
+    ) -> Result<bool, KaniObligationError>,
+) -> Result<Result<Prepared<'g>, StateFrameRefusal>, KaniObligationError> {
+    if let Err(refusal) = validate_request(request) {
+        return Ok(Err(refusal));
+    }
+    if crate::core::ir::frame::is_imported_operation_clause(request.package, request.clause) {
+        return Ok(Err(StateFrameRefusal::ConditionNotSupported {
+            at: request.clause.clone(),
+        }));
+    }
+    if let Err(refusal) = lowering {
+        return Ok(Err(refusal));
+    }
+    let shape = match ClauseShape::read(&graph, request.clause) {
         Ok(shape) => shape,
         Err(refusal) => return Ok(Err(refusal)),
     };
@@ -794,7 +869,11 @@ fn short(package: &CheckedPackageV2, node: &CheckedNodeId) -> Result<String, Sta
         .collect())
 }
 
-fn lower_clause(request: &StateFrameRequest<'_>) -> Result<(), StateFrameRefusal> {
+fn lower_clause(
+    request: &StateFrameRequest<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Result<(), StateFrameRefusal>, KaniObligationError> {
     let profile = CompleteLoweringProfileV2 {
         reference: filament_contract_model::LoweringProfileRef {
             authority: "agent-ix".into(),
@@ -803,21 +882,26 @@ fn lower_clause(request: &StateFrameRequest<'_>) -> Result<(), StateFrameRefusal
         required_source_selections: Vec::new(),
         supported_tags: BTreeSet::from(STATE_FRAME_LOWERING_TAGS),
         require_bounds: true,
-        work_limit: LOWERING_WORK_LIMIT,
     };
     let result = request
         .package
-        .lower(std::slice::from_ref(request.clause), &profile);
+        .lower(
+            std::slice::from_ref(request.clause),
+            &profile,
+            bounds,
+            storage,
+        )
+        .map_err(KaniObligationError::Stopped)?;
     match result.records.into_iter().next() {
         Some(record) => match lowering_refusal(record) {
-            None => Ok(()),
-            Some(refusal) => Err(StateFrameRefusal::NotLowered {
+            None => Ok(Ok(())),
+            Some(refusal) => Ok(Err(StateFrameRefusal::NotLowered {
                 refusal: Box::new(refusal),
-            }),
+            })),
         },
-        None => Err(StateFrameRefusal::MalformedClause {
+        None => Ok(Err(StateFrameRefusal::MalformedClause {
             at: request.clause.clone(),
-        }),
+        })),
     }
 }
 
@@ -1306,16 +1390,12 @@ fn inherited_frame_owner(
     fields: &CheckedBorrowedModelObjectFields<'_>,
     name: &str,
     declaration: &CheckedNodeId,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<bool, KaniObligationError> {
     for field in fields.fields() {
         context
-            .work(
-                index,
-                FRAME_OWNER,
-                1 + name.len().min(field.name().len()) as u128,
-            )
+            .poll_cancellation(index, FRAME_OWNER)
             .map_err(KaniObligationError::Stopped)?;
         if field.name() == name {
             return compare_checked_node_ids(
@@ -1356,7 +1436,7 @@ fn model_state_fields(
 fn read_model_fields<'p>(
     package: &'p CheckedPackageV2,
     object: &CheckedNodeId,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
     form: &'static str,
 ) -> Result<Result<CheckedBorrowedModelObjectFields<'p>, StateFrameRefusal>, KaniObligationError> {
@@ -1367,28 +1447,30 @@ fn read_model_fields<'p>(
             CheckedModelFieldReadError::Budget(stop)
             | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)),
         ) => return Err(KaniObligationError::Stopped(stop)),
-        Err(
-            CheckedModelFieldReadError::Allocation { requested }
-            | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Allocation {
-                requested,
-                ..
-            }),
-        ) => return Err(KaniObligationError::CheckedSelectionAllocation { requested }),
+        Err(CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Allocation {
+            requested,
+            ..
+        })) => return Err(KaniObligationError::CheckedSelectionAllocation { requested }),
         Err(CheckedModelFieldReadError::Object(error)) => {
-            return Ok(Err(model_fields_refusal(object, error)))
+            return Ok(Err(model_fields_refusal(object, error)));
         }
         Err(CheckedModelFieldReadError::Record(_)) => {
             return Ok(Err(model_fields_refusal(
                 object,
                 CheckedModelFieldsError::NotModelObjectType,
-            )))
+            )));
+        }
+        Err(_) => {
+            return Ok(Err(StateFrameRefusal::MalformedClause {
+                at: object.clone(),
+            }));
         }
     }
 }
 
 fn model_state_fields_with_context(
     fields: &CheckedBorrowedModelObjectFields<'_>,
-    context: &mut GenerationContext<'_>,
+    context: &mut GenerationContext,
     index: usize,
 ) -> Result<Result<Vec<ModelStateField>, StateFrameRefusal>, KaniObligationError> {
     let form = FRAME_MODEL_FIELDS;
@@ -1399,11 +1481,7 @@ fn model_state_fields_with_context(
             .index_entry(
                 index,
                 form,
-                CheckedTraversalFootprint {
-                    logical_units: 1,
-                    owned_bytes: (std::mem::size_of::<ModelStateField>() + field.name().len())
-                        as u128,
-                },
+                (std::mem::size_of::<ModelStateField>() + field.name().len()) as u128,
             )
             .map_err(KaniObligationError::Stopped)?;
         let member = field
@@ -1430,6 +1508,8 @@ fn frame_implementation(
     request: &StateFrameRequest<'_>,
     prepared: &Prepared<'_>,
     fields: &[ModelStateField],
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<FrameImplementation, StateFrameRefusal> {
     let object = &prepared.shape.scope.object;
     let mut facts = RangeFacts::default();
@@ -1442,9 +1522,9 @@ fn frame_implementation(
     }
     let resolved = request
         .link
-        .resolve_for_clause(request.package, request.clause, &facts)
+        .resolve_for_clause(request.package, request.clause, &facts, bounds, storage)
         .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
-    check_receiver_object(request.package, object, &resolved)
+    check_receiver_object(request.package, object, &resolved, bounds, storage)
         .map_err(|source| StateFrameRefusal::RuleFunction { source })?;
     let refuse = |code, name| StateFrameRefusal::RuleFunction {
         source: link_error(code, name),

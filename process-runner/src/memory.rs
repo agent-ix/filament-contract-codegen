@@ -769,24 +769,42 @@ fn systemctl_show(unit: &str, property: &str) -> io::Result<std::process::Output
 }
 
 impl ProcessGroupMemorySource for SystemProcessGroupMemory {
-    #[implements("FR-045-AC-3")]
+    // `memory.stat` is flushed lazily and reads zero for a small, short-lived group, so each
+    // member's resident set is read and summed.
+    #[implements("FR-028-AC-21", "FR-045-AC-3")]
     fn resident_bytes(&self, _launcher: u32, scope: &Path) -> io::Result<u64> {
-        let stat = fs::read_to_string(scope.join("memory.stat"))?;
-        let value = |key: &str| -> io::Result<u64> {
-            stat.lines()
-                .find_map(|line| {
-                    let mut fields = line.split_ascii_whitespace();
-                    (fields.next() == Some(key))
-                        .then(|| fields.next()?.parse().ok())
-                        .flatten()
-                })
-                .ok_or_else(|| io::Error::other(format!("memory.stat has no {key} counter")))
-        };
-        // Anonymous and mapped-file pages are resident; this excludes unmapped page cache.
-        value("anon")?
-            .checked_add(value("file_mapped")?)
-            .ok_or_else(|| io::Error::other("cgroup resident-memory sum overflowed"))
+        fs::read_to_string(scope.join("cgroup.procs"))?
+            .lines()
+            .try_fold(0_u64, |total, member| {
+                total
+                    .checked_add(member_resident_bytes(member)?)
+                    .ok_or_else(|| io::Error::other("cgroup resident-memory sum overflowed"))
+            })
     }
+}
+
+/// The resident set of one scope member; zero for one that has exited.
+fn member_resident_bytes(member: &str) -> io::Result<u64> {
+    let status = match fs::read_to_string(Path::new("/proc").join(member).join("status")) {
+        Ok(status) => status,
+        // The member left between the two reads.
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+        {
+            return Ok(0)
+        }
+        Err(error) => return Err(error),
+    };
+    // An exited, unreaped member reports no `VmRSS` line.
+    let Some(line) = status.lines().find_map(|line| line.strip_prefix("VmRSS:")) else {
+        return Ok(0);
+    };
+    line.split_ascii_whitespace()
+        .next()
+        .and_then(|kibibytes| kibibytes.parse::<u64>().ok())
+        .and_then(|kibibytes| kibibytes.checked_mul(1024))
+        .ok_or_else(|| io::Error::other("process status has an unreadable VmRSS"))
 }
 
 /// The unit a [`PeakMemorySource`] reports in.

@@ -72,6 +72,8 @@ pub struct ClaimMap<C> {
 /// result in doubt, not just the one that surfaced it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OracleGenerationError {
+    /// The caller-owned bounds stopped Contract IR lowering.
+    Stopped(filament_exact::Stop),
     /// The supplied owner context belongs to a different original checked package.
     ContextPackageMismatch {
         /// Original checked-package name retained by Contract IR.
@@ -112,7 +114,7 @@ pub enum OracleGenerationError {
         setting: &'static str,
     },
     /// A caller-selected type-resolution limit cannot represent its first denied count.
-    InvalidTypeResolutionWorkLimit,
+    InvalidTypeSearchBound,
     /// One generated artifact exceeds its publication byte ceiling.
     ArtifactTooLarge {
         /// Artifact byte count.
@@ -134,6 +136,9 @@ pub enum OracleGenerationError {
         /// Publication ceiling for a bundle.
         limit: usize,
     },
+    /// An exact payload read, copied or checked during generation exceeded the generation-time
+    /// reader bounds.
+    ReaderBoundsExceeded,
     /// The claim map could not be serialized.
     ClaimMapSerialization,
     /// A location or coverage-probe source map could not be serialized.
@@ -158,10 +163,8 @@ pub enum OracleGenerationError {
     KaniReaderIncomplete(Box<filament_contract_model::CheckedPackageIncomplete>),
     /// The Kani-harness entry's strict reader could not read its operation catalog.
     KaniReaderCatalogUnavailable(Box<filament_contract_model::CatalogReadError>),
-    /// The Kani-harness entry's strict read of the retained package bytes was not judged because the host refused an allocation; a host error, not a package finding.
-    KaniReaderHostAllocationFailed(
-        Box<filament_contract_model::CheckedPackageHostAllocationFailed>,
-    ),
+    /// The Kani-harness entry's strict read of the retained package bytes stopped without a verdict: cancellation, a value limit, a storage bound or an allocation failure.
+    KaniReaderStopped(filament_exact::Stop),
     /// Acquisition, selection, nominal-declaration reading or prepared-function
     /// construction refused on the Kani-harness entry's genuine owner path.
     KaniOwnerPathRefused {

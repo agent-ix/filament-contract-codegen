@@ -3,14 +3,13 @@
 #[macro_use]
 #[path = "../agreement.rs"]
 mod support;
-#[path = "../codes.rs"]
-mod package;
 #[path = "../authentic_native.rs"]
 mod fixture;
+#[path = "../codes.rs"]
+mod package;
 mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
-
 }
 use ix_trace_rs::trace;
 
@@ -31,20 +30,19 @@ fn original_shape_vectors_option_2() {
                 let left = option_int(l);
                 let right = option_int(r);
             },
-            direct: |m| direct_equality(
+            direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
-                operand_typed(ValueType::option(corpus_integer_type())),
-                operand_typed(ValueType::option(corpus_integer_type())),
+                operand_typed(option_type(corpus_integer_type())),
+                operand_typed(option_type(corpus_integer_type())),
                 &left,
                 &right,
-                m,
+                bounds,
+                storage,
             ),
-            generated: |g| generated::oracle_e_option_equal( // E_OPTION Equal
-                &generated::environment_e_option_equal(Some(support::context())).expect("same original admitted context"), &left, &right, g,
+            generated: |bounds, storage| generated::oracle_e_option_equal( // E_OPTION Equal
+                &generated::environment_e_option_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
-
-
 }

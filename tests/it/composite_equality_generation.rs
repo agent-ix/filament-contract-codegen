@@ -18,10 +18,9 @@ use crate::common::panic_scan::{non_test_code, panic_tokens_in};
 use crate::scratch_crate::{runtime_dependency, TemporaryDirectory};
 use filament_contract_codegen::{
     generate_composite_equality_oracles, ClaimDisposition, CompositeEqualityClaim,
-    CompositeEqualityItem, CompositeEqualityLimits, CompositeEqualityOracles,
-    CompositeEqualityRefusal, ContractRequestPosition, EqualityOperandDescriptor,
-    EqualityOperatorKind, OracleGenerationError, RecordedSchedule, UpstreamBlocker,
-    COMPOSITE_EQUALITY_CRATE_NAME,
+    CompositeEqualityItem, CompositeEqualityOracles, CompositeEqualityRefusal,
+    ContractRequestPosition, EqualityOperandDescriptor, EqualityOperatorKind, RecordedSchedule,
+    UpstreamBlocker, COMPOSITE_EQUALITY_CRATE_NAME,
 };
 use filament_contract_model::{
     CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause,
@@ -85,14 +84,24 @@ fn tc_029_ac50_a_top_level_float_pair_is_reader_ineligible_and_records_the_float
     );
 
     let float = || ValueType::Float(filament_exact::FloatType::exact(IeeeWidth::Binary64));
-    let environment =
-        TypeEnvironment::new(Vec::new(), core::iter::empty::<ObjectTypeDeclaration>()).unwrap();
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let environment = TypeEnvironment::bounded(
+        Vec::new(),
+        core::iter::empty::<ObjectTypeDeclaration>(),
+        Default::default(),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded empty type environment");
     let checked = environment
         .check_equality(
             EqualityOperator::Equal,
             EqualityOperand::typed(float()),
             EqualityOperand::typed(float()),
             &EnumMemberIndex::default(),
+            &bounds,
+            &storage,
         )
         .expect("the owner admits a same-width float pair");
     assert_eq!(checked.schedule(), EqualitySchedule::Float);
@@ -309,7 +318,12 @@ fn generate_with_context(
         .chain(&context_roots)
         .cloned()
         .collect::<Vec<_>>();
-    let lowered = package.checked.lower(&lowering_roots, &admitted_profile());
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let lowered = package
+        .checked
+        .lower(&lowering_roots, &admitted_profile(), &bounds, &storage)
+        .expect("bounded composite lowering");
     let admitted = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -359,6 +373,8 @@ fn generate_with_context(
         &positions,
         &items,
         Default::default(),
+        &bounds,
+        &storage,
     )
     .expect("generation succeeds");
     FixtureOracles {
@@ -443,40 +459,18 @@ fn admitted_profile() -> CompleteLoweringProfileV2 {
         ]
         .into(),
         require_bounds: false,
-        work_limit: 65_536,
     }
 }
 
-#[trace("FR-018-AC-31", "TC-029")]
-#[test]
-fn invalid_type_resolution_work_limit_refuses_before_lowering() {
-    let package = admit(corpus_package());
-    let lowered = package.checked.lower(&[], &admitted_profile());
-    let admitted = match ContractPackageWireV1::read(
-        lowered.package.canonical_bytes().expect("FR-330 bytes"),
-        CheckedPackageReadLimits::bounded(),
-        &ContractDependencies::new(),
-    ) {
-        ContractPackageReadResult::Admitted(package) => package,
-        other => panic!("IR must admit its package: {other:?}"),
-    };
-    // The invalid setting precedes traversal and needs no identity capability.
-    let result = generate_composite_equality_oracles(
-        &admitted,
-        Some(&package.checked),
-        None,
-        &[],
-        &[],
-        &[],
-        CompositeEqualityLimits {
-            type_resolution_work_units: u64::MAX,
-            ..CompositeEqualityLimits::default()
-        },
-    );
-    assert_eq!(
-        result,
-        Err(OracleGenerationError::InvalidTypeResolutionWorkLimit)
-    );
+fn composite_bounds() -> filament_exact::Bounds {
+    filament_exact::Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        filament_exact::Cancel::new(),
+    )
+}
+
+fn composite_storage() -> filament_exact::StorageBudget {
+    filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24)
 }
 
 /// The direct case keeps its claim identity and typed cause, schedules no source/location, and leaves a healthy equality sibling byte-identical.
@@ -495,12 +489,19 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
             .expect("read authoritative FSpec fixture"),
     )
     .expect("FSpec fixture JSON");
-    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire)
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let frame = fsl_package::wire_id::WireGraph::of_package_value(&wire, &bounds, &storage)
         .expect("FSpec wire context");
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
     let document_id = |position: usize| {
         frame
-            .document_value(&nodes[position]["node_id"])
+            .document_value_with_identity_bounds(
+                &nodes[position]["node_id"],
+                filament_semantic_value::identity_limits::IdentityLimits::default(),
+                &bounds,
+                &storage,
+            )
             .expect("document-held identity from the original holding row")
     };
     let case_position = nodes
@@ -520,7 +521,15 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
         .filter(|(_position, node)| {
             node["node_tag"] == "value"
                 && node["semantic_form"] == "literal"
-                && frame.document_value(&node["semantic_type"]).unwrap() == integer_type
+                && frame
+                    .document_value_with_identity_bounds(
+                        &node["semantic_type"],
+                        filament_semantic_value::identity_limits::IdentityLimits::default(),
+                        &bounds,
+                        &storage,
+                    )
+                    .unwrap()
+                    == integer_type
         })
         .take(2)
         .map(|(position, _)| document_id(position))
@@ -572,27 +581,32 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
     let case_id = ids.resolve(&case_id);
     let equality_id = ids.resolve(&code_id(EQUALITY));
     let integer_id = ids.resolve(&serde_json::from_value(integer_type).expect("integer type id"));
-    let lowered = package.lower(
-        &[case_id.clone(), equality_id.clone()],
-        &CompleteLoweringProfileV2 {
-            reference: LoweringProfileRef {
-                authority: "agent-ix".into(),
-                identity: "filament.codegen.composite-equality/v1".into(),
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let lowered = package
+        .lower(
+            &[case_id.clone(), equality_id.clone()],
+            &CompleteLoweringProfileV2 {
+                reference: LoweringProfileRef {
+                    authority: "agent-ix".into(),
+                    identity: "filament.codegen.composite-equality/v1".into(),
+                },
+                required_source_selections: Vec::new(),
+                supported_tags: BTreeSet::from([
+                    CheckedNodeTag::ScalarType,
+                    CheckedNodeTag::CompositeType,
+                    CheckedNodeTag::BoundedDomain,
+                    CheckedNodeTag::Value,
+                    CheckedNodeTag::Expression,
+                    CheckedNodeTag::Claim,
+                    CheckedNodeTag::Correspondence,
+                ]),
+                require_bounds: false,
             },
-            required_source_selections: Vec::new(),
-            supported_tags: BTreeSet::from([
-                CheckedNodeTag::ScalarType,
-                CheckedNodeTag::CompositeType,
-                CheckedNodeTag::BoundedDomain,
-                CheckedNodeTag::Value,
-                CheckedNodeTag::Expression,
-                CheckedNodeTag::Claim,
-                CheckedNodeTag::Correspondence,
-            ]),
-            require_bounds: false,
-            work_limit: 65_536,
-        },
-    );
+            &bounds,
+            &storage,
+        )
+        .expect("bounded fixture lowering");
     let contract = match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),
@@ -627,6 +641,8 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
         &[0, 1],
         &[case_item, equality_item.clone()],
         Default::default(),
+        &bounds,
+        &storage,
     )
     .unwrap();
     let equality_only = generate_composite_equality_oracles(
@@ -637,6 +653,8 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
         &[1],
         &[equality_item],
         Default::default(),
+        &bounds,
+        &storage,
     )
     .unwrap();
 
@@ -736,7 +754,9 @@ fn tc_029_ac24_recursive_list_and_tree_items_emit_one_oracle_each() {
         ("record SelfRecord { next: SelfRecord?; }\n", "SelfRecord"),
         ("record Tree { children: Sequence<Tree>[0, 2]; }\n", "Tree"),
     ] {
-        let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {name},b: {name}): Boolean pure {{ a = b }}\n");
+        let source = format!(
+            "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{declarations}function f using v(a: {name},b: {name}): Boolean pure {{ a = b }}\n"
+        );
         let compiled = genuine_fixture::compile_source(&source);
         let package = super::admitted_enum_equality::checked(&compiled, &[]);
         let item = super::composite_equality_agreement::original_item(&package, false);
@@ -763,7 +783,12 @@ fn tc_029_ac24_recursive_list_and_tree_items_emit_one_oracle_each() {
             .unwrap();
         assert_eq!(
             claim.declaration_runtime_keys,
-            vec![actual.key().to_string()]
+            vec![actual
+                .key()
+                .to_identity_text(&composite_bounds(), &composite_storage())
+                .expect("bounded declaration identity")
+                .as_str()
+                .to_owned()]
         );
         let lib = contents(&oracles, "src/lib.rs");
         assert_eq!(lib.matches("pub fn oracle_").count(), 1);
@@ -870,7 +895,9 @@ fn tc_029_authoritative_fspec_recursive_items_generate_through_reader() {
     const FIXTURE: &str = "proposals/checked-package-v2/fixtures/positive-recursive-records.json";
     let Some(repo) = std::env::var_os("FSPEC_REPO").or_else(|| std::env::var_os("FSPEC_DIR"))
     else {
-        println!("UNAVAILABLE FSpec reader/shape conformance: neither FSPEC_REPO nor FSPEC_DIR is set; no conformance or public-generation credit");
+        println!(
+            "UNAVAILABLE FSpec reader/shape conformance: neither FSPEC_REPO nor FSPEC_DIR is set; no conformance or public-generation credit"
+        );
         return;
     };
     let output = Command::new("git")
@@ -972,7 +999,12 @@ fn tc_029_ac20_byte_ceiling_has_failed_records_and_no_contract_package() {
     }));
 
     let under = admit_with(&builder, limits_under(ceiling));
-    let failed = under.checked.lower(&requested, &admitted_profile());
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let failed = under
+        .checked
+        .lower(&requested, &admitted_profile(), &bounds, &storage)
+        .expect("bounded lowering reports its per-item refusal records");
     assert_eq!(failed.records.len(), items.len());
     let mut consumed_seen = BTreeSet::new();
     for (record, expected_node) in failed.records.iter().zip(&requested) {
@@ -1203,8 +1235,11 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nrecord FloatRecord { f: Float64; }\nrecord IntegerRecord { f: Integer; }\n";
     let compiled =
         super::admitted_composite_fixture::compile(source, &fsl_replay::DependencyInput::default());
+    let package = super::admitted_enum_equality::checked(&compiled, &[]);
+    let bounds = composite_bounds();
+    let storage = composite_storage();
     let owner_key = |name: &str| {
-        compiled
+        let actual = compiled
             .context()
             .composites()
             .find(|actual| {
@@ -1215,7 +1250,20 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
                     .eq([name])
             })
             .expect("real source declaration")
-            .key()
+            .node();
+        package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find_map(|node| {
+                let key = compiled
+                    .context()
+                    .wire_graph()
+                    .key(&node.node_id, &bounds, &storage)
+                    .ok()?;
+                key.eq(actual).then_some(key)
+            })
+            .expect("actual declaration has an owner-authenticated wire identity")
     };
     // Reconstruct SEQ_R_FLOAT (a sequence of R_FLOAT { f: Float64 }) exactly
     // as the runtime environment sees it, and confirm the reader refusal
@@ -1224,9 +1272,11 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     // reconstructed type at both its depths (the record field, and the
     // sequence wrapping it) rather than merely riding on the same code path.
     let float_record_key = owner_key("FloatRecord");
-    let environment = TypeEnvironment::new(
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let environment = TypeEnvironment::bounded(
         vec![CompositeDeclaration::new(
-            float_record_key.clone(),
+            float_record_key,
             "FloatRecord",
             CompositeShape::Record(vec![FieldDeclaration::new(
                 "f",
@@ -1235,21 +1285,29 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
             )]),
         )],
         core::iter::empty::<ObjectTypeDeclaration>(),
+        Default::default(),
+        &bounds,
+        &storage,
     )
-    .unwrap();
-    let record_type = ValueType::Composite(float_record_key.clone());
-    let sequence_type = ValueType::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        record_type.clone(),
-        Some(CardinalityBound::new(0, 8).unwrap()),
-    ));
+    .expect("bounded float record environment");
+    let record_type = ValueType::Composite(owner_key("FloatRecord"));
+    let sequence_type = ValueType::collection(
+        CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Composite(owner_key("FloatRecord")),
+            Some(CardinalityBound::new(0, 8).unwrap()),
+        ),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded float sequence type");
     // The leaf itself: `ValueType::Float(_) => return true` is `contains_ieee`'s
     // base case, unasserted by the record/sequence checks above (both of those
     // pass by *reaching* an IEEE leaf through a composite, never by naming the
     // leaf type directly).
     assert!(
         environment.contains_ieee(&ValueType::Float(filament_exact::FloatType::exact(
-            IeeeWidth::Binary64
+            IeeeWidth::Binary64,
         )))
     );
     assert!(environment.contains_ieee(&record_type));
@@ -1260,9 +1318,9 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
     // record and sequence, but with an `Integer` field instead of `Float64`,
     // must report `false` at both depths.
     let not_float_record_key = owner_key("IntegerRecord");
-    let not_ieee_environment = TypeEnvironment::new(
+    let not_ieee_environment = TypeEnvironment::bounded(
         vec![CompositeDeclaration::new(
-            not_float_record_key.clone(),
+            not_float_record_key,
             "IntegerRecord",
             CompositeShape::Record(vec![FieldDeclaration::new(
                 "f",
@@ -1271,14 +1329,22 @@ fn tc_029_ac6_ieee_at_any_depth_is_operator_ineligible() {
             )]),
         )],
         core::iter::empty::<ObjectTypeDeclaration>(),
+        Default::default(),
+        &bounds,
+        &storage,
     )
-    .unwrap();
-    let not_float_record_type = ValueType::Composite(not_float_record_key.clone());
-    let not_float_sequence_type = ValueType::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        not_float_record_type.clone(),
-        Some(CardinalityBound::new(0, 8).unwrap()),
-    ));
+    .expect("bounded integer record environment");
+    let not_float_record_type = ValueType::Composite(owner_key("IntegerRecord"));
+    let not_float_sequence_type = ValueType::collection(
+        CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Composite(owner_key("IntegerRecord")),
+            Some(CardinalityBound::new(0, 8).unwrap()),
+        ),
+        &bounds,
+        &storage,
+    )
+    .expect("bounded integer sequence type");
     assert!(!not_ieee_environment.contains_ieee(&ValueType::Integer));
     assert!(!not_ieee_environment.contains_ieee(&not_float_record_type));
     assert!(!not_ieee_environment.contains_ieee(&not_float_sequence_type));
@@ -1528,18 +1594,27 @@ fn tc_029_ac8_a_duplicate_field_is_refused_with_its_declaration_cause() {
         "record Point { x: Integer; x: Integer; }\n",
         "function f using v(a: Point,b: Point): Boolean pure { a = b }\n",
     );
-    let result = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-        fsl_replay::CompileUnit {
-            source: fsl_replay::SourceIdentity::new("test", "duplicate-field.native"),
-            package_name: "duplicate-field".to_owned(),
-            path: "duplicate-field.native",
-            bytes: source.as_bytes(),
-        },
-        &crate::empty_model_packages(),
-        &fsl_replay::DependencyInput::default(),
-        fsl_replay::StageLimits::default(),
-        fsl_replay::ReplayLimits::default(),
-    ));
+    let bounds = composite_bounds();
+    let storage = composite_storage();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
+    let result = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "duplicate-field.native"),
+                package_name: "duplicate-field".to_owned(),
+                path: "duplicate-field.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    );
     let fsl_replay::AdmittedRefusal::Package(refusal) =
         result.expect_err("duplicate source produces no admitted context")
     else {
@@ -1761,27 +1836,30 @@ fn tc_029_ac12_manifest_is_unpublished_and_charge_free() {
     assert!(manifest.contains(&format!("name = \"{COMPOSITE_EQUALITY_CRATE_NAME}\"")));
     assert!(manifest.contains("publish = false"));
     assert!(manifest.contains(&runtime_dependency(&["exact"])));
-    // No first-party crate resolves from a branch: each names the release tag or the commit
-    // revision this crate's own manifest names (read from Cargo.toml by build.rs, QSL-2939).
-    assert!(!manifest.contains("branch ="), "{manifest}");
+    // Each first-party crate resolves from the source CG's own manifest names, byte for byte
+    // (read from Cargo.toml by build.rs, QSL-2939), so none resolves from a second source.
+    let declared = [
+        filament_codegen_core::core::profile::CANONICAL_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE,
+        filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,
+        filament_contract_codegen::FSL_PACKAGE_DEPENDENCY_SOURCE,
+        filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
+        filament_contract_codegen::MODEL_DEPENDENCY_SOURCE,
+        filament_contract_codegen::RUNTIME_DEPENDENCY_SOURCE,
+        filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+    ];
     for line in manifest
         .lines()
         .filter(|line| line.contains("github.com/agent-ix/"))
     {
         assert!(
-            line.contains("tag = \"") || line.contains("rev = \""),
+            declared.iter().any(|source| line.contains(source)),
             "{line}"
         );
     }
 
     let lib = contents(&oracles, "src/lib.rs");
-    for forbidden in [
-        "ChargePoint",
-        "charge(",
-        "pair_events",
-        "EqualityPlan",
-        "WorkLimits",
-    ] {
+    for forbidden in ["charge(", "pair_events", "EqualityPlan", "WorkLimits"] {
         assert!(
             !lib.contains(forbidden),
             "generated source contains `{forbidden}`"
@@ -1877,6 +1955,8 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
             })
             .collect::<Vec<_>>();
         assert_eq!(declarations.len(), names.len());
+        let identity_bounds = composite_bounds();
+        let identity_storage = composite_storage();
         let mut wire = declarations
             .iter()
             .map(|actual| {
@@ -1888,7 +1968,7 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
                         compiled
                             .context()
                             .wire_graph()
-                            .key(&node.node_id)
+                            .key(&node.node_id, &identity_bounds, &identity_storage)
                             .ok()
                             .as_ref()
                             == Some(actual.node())
@@ -1905,11 +1985,20 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
                 declarations
                     .iter()
                     .find(|actual| {
-                        compiled.context().wire_graph().key(id).ok().as_ref() == Some(actual.node())
+                        compiled
+                            .context()
+                            .wire_graph()
+                            .key(id, &identity_bounds, &identity_storage)
+                            .ok()
+                            .as_ref()
+                            == Some(actual.node())
                     })
                     .expect("actual wire-to-kernel pairing")
                     .key()
-                    .to_string()
+                    .to_identity_text(&composite_bounds(), &composite_storage())
+                    .expect("bounded declaration identity")
+                    .as_str()
+                    .to_owned()
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -1936,9 +2025,17 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
             required_source_selections: Vec::new(),
             supported_tags: CheckedNodeTag::ALL.iter().copied().collect::<BTreeSet<_>>(),
             require_bounds: false,
-            work_limit: 10_000,
         };
-        let lowered = package.lower(std::slice::from_ref(&item.node_id), &profile);
+        let bounds = composite_bounds();
+        let storage = composite_storage();
+        let lowered = package
+            .lower(
+                std::slice::from_ref(&item.node_id),
+                &profile,
+                &bounds,
+                &storage,
+            )
+            .expect("bounded independent lowering");
         assert_eq!(lowered.package.source_package_name(), package.name());
         match &lowered.records[..] {
             [CompleteLoweringRecordV2::Lowered { node }] => {
@@ -1953,7 +2050,9 @@ fn tc_029_ac13_declaration_keys_are_the_reached_v2_node_ids() {
 /// Generate an unchanged genuine tuple source; extra declarations remain original context,
 /// never synthetic nodes or a context borrowed from an unrelated source.
 fn genuine_tuple_source(members: &str, extras: &str) -> (CompositeEqualityOracles, String) {
-    let source = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ntuple Pair({members});\n{extras}function f using v(a: Pair,b: Pair): Boolean pure {{ a = b }}\n");
+    let source = format!(
+        "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ntuple Pair({members});\n{extras}function f using v(a: Pair,b: Pair): Boolean pure {{ a = b }}\n"
+    );
     let compiled = genuine_fixture::compile_source(&source);
     let package = super::admitted_enum_equality::checked(&compiled, &[]);
     let item = super::composite_equality_agreement::original_item(&package, false);
@@ -1978,7 +2077,7 @@ fn genuine_tuple_source(members: &str, extras: &str) -> (CompositeEqualityOracle
 fn tc_029_ac16_a_text_bounds_member_reconstructs_its_own_text_type() {
     let (oracles, lib) = genuine_tuple_source("Int[-100, 100], Text[0, 16; nfc]", "");
     let _ = generated(&oracles.claim_map.items[0]);
-    let int = "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)";
+    let int = "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\", bounds, storage)?)";
     let text = "exact::ValueType::Text(rebuild_text(0, 16, exact::TextProfile::Nfc)?)";
     let tuple = lib
         .find("sv::CompositeShape::Tuple(vec![")
@@ -1998,13 +2097,19 @@ fn tc_029_ac16_a_text_bounds_member_reconstructs_its_own_text_type() {
 #[test]
 fn tc_029_ac16_numeric_bounded_domain_members_read_as_their_bounded_scalars() {
     let (_, lib) = genuine_tuple_source(
-        "Int[-100, 100], Text[0, 16; nfc], Decimal[-100, 100; 0, 0; nearest-even], Rational[-10, 10; 1, 1]", "",
+        "Int[-100, 100], Text[0, 16; nfc], Decimal[-100, 100; 0, 0; nearest-even], Rational[-10, 10; 1, 1]",
+        "",
     );
     for reconstruction in [
-        "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)",
-        "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven)?)",
-        "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\")?, rebuild_interval(\"1\", \"1\")?)?)",
-    ] { assert!(lib.contains(reconstruction), "actual public member: {reconstruction}"); }
+        "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\", bounds, storage)?)",
+        "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven, bounds, storage)?)",
+        "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\", bounds, storage)?, rebuild_interval(\"1\", \"1\", bounds, storage)?, bounds, storage)?)",
+    ] {
+        assert!(
+            lib.contains(reconstruction),
+            "actual public member: {reconstruction}"
+        );
+    }
     let tuple = lib
         .find("sv::CompositeShape::Tuple(vec![")
         .expect("public tuple declaration");
@@ -2228,17 +2333,30 @@ const REBUILD_HELPERS: [&str; 6] = [
     "rebuild_cardinality",
 ];
 
-/// The `ReconstructionError` variant each helper fails with, and nothing else.
-const HELPER_VARIANTS: [(&str, &str); 6] = [
-    ("rebuild_integer", "Integer"),
-    ("rebuild_interval", "Interval"),
-    ("rebuild_rational", "Rational"),
-    ("rebuild_decimal", "Decimal"),
-    ("rebuild_text", "Text"),
-    ("rebuild_cardinality", "Cardinality"),
+/// The helpers whose only failure is the owner's `exact::Stop`, which they propagate unmapped.
+const STOP_HELPERS: [&str; 3] = ["rebuild_integer", "rebuild_interval", "rebuild_rational"];
+
+/// The helpers that map a domain refusal: the `ReconstructionError` variant each fails with,
+/// and the one `map_err` that names it.
+const HELPER_VARIANTS: [(&str, &str, &str); 3] = [
+    (
+        "rebuild_decimal",
+        "Decimal",
+        ".map_err(|_|ReconstructionError::Decimal.into())",
+    ),
+    (
+        "rebuild_text",
+        "Text",
+        ".map_err(|_|ReconstructionError::Text)",
+    ),
+    (
+        "rebuild_cardinality",
+        "Cardinality",
+        ".map_err(|_|ReconstructionError::Cardinality)",
+    ),
 ];
 
-/// Numeric reconstruction keeps its original payload-free errors. Context/descriptor helpers
+/// Bounded numeric reconstruction keeps the owner's stop typed. Context/descriptor helpers
 /// additionally preserve genuine lookup and environment failures through EnvironmentError.
 fn returns_reconstruction(name: &str) -> bool {
     [
@@ -2268,7 +2386,9 @@ fn structural_violations(lib: &str) -> Vec<String> {
             .signature
             .rsplit_once("->")
             .map(|(_, ret)| ret.trim());
-        let error = if REBUILD_HELPERS.contains(&function.name) {
+        let error = if STOP_HELPERS.contains(&function.name) {
+            "exact::Stop"
+        } else if matches!(function.name, "rebuild_text" | "rebuild_cardinality") {
             "ReconstructionError"
         } else {
             "EnvironmentError"
@@ -2323,10 +2443,14 @@ fn structural_violations(lib: &str) -> Vec<String> {
     }
     for constructor in [
         "IntegerInterval::new",
+        "IntegerInterval::construct",
         "RationalDomain::new",
+        "RationalDomain::construct",
         "TextType::new",
         "CardinalityBound::new",
         "DecimalType::new",
+        "DecimalType::from_bounds",
+        "Integer::parse_canonical",
         ".parse(",
     ] {
         for (at, _) in lib.match_indices(constructor) {
@@ -2337,27 +2461,31 @@ fn structural_violations(lib: &str) -> Vec<String> {
         }
     }
     for function in &fns {
-        let Some((_, variant)) = HELPER_VARIANTS
-            .iter()
-            .find(|(helper, _)| *helper == function.name)
-        else {
+        if !REBUILD_HELPERS.contains(&function.name) {
             continue;
-        };
+        }
         let body: String = function
             .body
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect();
-        if body
-            .matches(&format!(".map_err(|_|ReconstructionError::{variant})"))
-            .count()
-            != 1
-            || body.matches("ReconstructionError::").count() != 1
+        if STOP_HELPERS.contains(&function.name)
+            && (body.contains("map_err") || body.contains("ReconstructionError"))
         {
-            violations.push(format!(
-                "`{}` does not fail with exactly ReconstructionError::{variant}",
-                function.name
-            ));
+            violations.push(format!("`{}` maps its stop", function.name));
+        }
+        if let Some((_, variant, mapping)) = HELPER_VARIANTS
+            .iter()
+            .find(|(helper, _, _)| *helper == function.name)
+        {
+            if body.matches(mapping).count() != 1
+                || body.matches("ReconstructionError::").count() != 1
+            {
+                violations.push(format!(
+                    "`{}` does not fail with exactly ReconstructionError::{variant}",
+                    function.name
+                ));
+            }
         }
         for combinator in [
             "or_else",
@@ -2447,7 +2575,7 @@ fn tc_029_nominal_owner_lookups_use_only_structural_wire_identities() {
         .filter(|artifact| artifact.path.starts_with("src/"))
         .map(|artifact| artifact.contents.as_str())
         .collect::<String>();
-    assert!(lib.contains("composite_declaration(&context.wire_graph().key(&key)"));
+    assert!(lib.contains("composite_declaration(&context.wire_graph().key(&key, bounds, storage)"));
     assert!(generated.contains("filament_contract_model::CheckedNodeId {"));
     for forbidden in ["NodeKey::new(", "node_key_of_wire(", "checked_node_key("] {
         assert!(
@@ -2458,8 +2586,8 @@ fn tc_029_nominal_owner_lookups_use_only_structural_wire_identities() {
     assert!(contents(&oracles, "Cargo.toml").contains("filament-contract-model ="));
 }
 
-/// Numeric reconstruction retains its exact errors; context preparation preserves lookup and
-/// environment causes. Every failure propagates or refuses, with no hidden constructor/parse,
+/// Numeric reconstruction keeps stops and domain refusals typed; context preparation preserves
+/// lookup and environment causes. Every failure propagates or refuses, with no hidden constructor/parse,
 /// and both error enums retain the exact merged ABI variants.
 #[trace("FR-018-AC-17", "TC-029")]
 #[test]
@@ -2491,11 +2619,17 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             assert!(function
                 .body
                 .contains("EnvironmentError::ContextPackageMismatch"));
-            assert!(function
-                .body
-                .contains(".map_err(EnvironmentError::Declaration)?"));
+            // The owner's refusal and its stop stay distinct: `?` carries both through the
+            // emitted `From<sv::EnvironmentError>`.
             assert!(function.body.contains(
-                "comparison_type_refusal(&environment, left_comparison, right_comparison)?"
+                "sv::TypeEnvironment::bounded(composites, core::iter::empty::<sv::ObjectTypeDeclaration>(), sv::TypeEnvironmentLimits::default(), bounds, storage)?;"
+            ));
+            assert!(
+                lib.contains("sv::EnvironmentError::Failure(cause) => Self::Declaration(cause),")
+            );
+            assert!(lib.contains("sv::EnvironmentError::Stopped(stop) => Self::Stopped(stop),"));
+            assert!(function.body.contains(
+                "comparison_type_refusal(&environment, left_comparison, right_comparison, bounds, storage)?"
             ));
         }
         for function in fns
@@ -2511,7 +2645,7 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
                 "&prepared.enum_members",
                 "GeneratedTypeCheckRejected",
                 "GeneratedEqualityCheckRejected",
-                "checked.evaluate(environment, left, right, meter)",
+                "checked.evaluate(environment, left, right, bounds, storage)",
             ] {
                 assert!(
                     function.body.contains(required),
@@ -2521,7 +2655,7 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             }
             assert!(
                 !function.body.contains("rebuild_"),
-                "preparation must precede metered execution"
+                "preparation must precede bounded evaluation"
             );
         }
         let environment_error = emitted_enum(lib, "EnvironmentError");
@@ -2530,6 +2664,7 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             "ContextPackageMismatch {",
             "Lookup(fsl_replay::AdmittedLookupRefusal),",
             "Declaration(sv::EnvironmentFailure),",
+            "Stopped(exact::Stop),",
             "TypeCheck(sv::TypeCheckError),",
             "Reconstruction(ReconstructionError),",
         ] {
@@ -2538,6 +2673,10 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
                 "missing typed variant {variant}"
             );
         }
+        assert!(
+            lib.contains("fn from(stop: exact::Stop) -> Self { Self::Stopped(stop) }"),
+            "a stop must reach EnvironmentError as Stopped"
+        );
         let variants: Vec<&str> = emitted_enum(lib, "ReconstructionError")
             .lines()
             .map(str::trim)
@@ -2601,6 +2740,11 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
         .iter()
         .any(|violation| violation.contains(".parse(")));
 
+    let mapped_stop = "fn rebuild_integer(a: &str) -> Result<exact::Integer, exact::Stop> {\n    exact::Integer::parse_canonical(a).map_err(|_| ReconstructionError::Integer)\n}\n";
+    assert!(structural_violations(mapped_stop)
+        .iter()
+        .any(|violation| violation.contains("maps its stop")));
+
     let helper = |name: &str, body: &str| {
         format!("fn {name}(a: u64) -> Result<rt::X, ReconstructionError> {{\n    {body}\n}}\n")
     };
@@ -2643,7 +2787,8 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
 #[trace("FR-018-AC-19", "TC-029")]
 #[test]
 fn tc_029_ac19_the_equality_generator_source_holds_no_panic_token() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/oracle/equality/mod.rs");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/oracle/src/oracle/equality/mod.rs");
     let source = fs::read_to_string(path).expect("read the generator source");
     let code = non_test_code(&source);
     // The scan must have removed the test module and nothing before it: the last generator
@@ -2653,6 +2798,6 @@ fn tc_029_ac19_the_equality_generator_source_holds_no_panic_token() {
     assert_eq!(
         panic_tokens_in(&code),
         Vec::<String>::new(),
-        "src/oracle/equality/mod.rs"
+        "crates/oracle/src/oracle/equality/mod.rs"
     );
 }

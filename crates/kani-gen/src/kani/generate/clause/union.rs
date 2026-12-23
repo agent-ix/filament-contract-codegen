@@ -9,6 +9,7 @@ use super::{
     V2ClauseArgumentGroup, V2ClauseObligationIdentity, V2ClauseUnionPayloadMember,
 };
 use crate::kani::abi::i64_literal;
+use crate::kani::generate::render::{draw_statement, is_draw_statement};
 use crate::kani::generate::rule_function::{crate_path, fits_width};
 
 pub(super) fn slots(
@@ -128,7 +129,9 @@ pub(super) fn draw_argument(
             } else {
                 let lower = i64_literal(minimum);
                 let upper = i64_literal(maximum);
-                format!("(({active}) && {name} >= {lower} && {name} <= {upper}) || (!({active}) && {name} == 0)")
+                format!(
+                    "(({active}) && {name} >= {lower} && {name} <= {upper}) || (!({active}) && {name} == 0)"
+                )
             };
             body.push(Statement::Assume {
                 condition: expression(condition)?,
@@ -397,8 +400,8 @@ fn source_draws_match<'a>(
     let rendered = source
         .lines()
         .map(str::trim)
-        .filter(|line| line.contains("kani::any"));
-    rendered.eq(schema.map(|(name, ty)| format!("let {name}: {} = kani::any();", ty.source_name())))
+        .filter(|line| is_draw_statement(line));
+    rendered.eq(schema.map(|(name, ty)| draw_statement(name, ty)))
 }
 
 #[cfg(test)]

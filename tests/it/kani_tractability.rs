@@ -8,12 +8,12 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    derive_v2_clause_operation_widths, generate_v2_clause_native_oracle, interval_bits,
-    negotiate_kani_obligations, negotiate_kani_obligations_with_options, ClauseFeatures, Decision,
-    GenerationOptions, InputBound, IntegerDivisionProfile, IntegerRoute, KaniObligationError,
-    KaniObligationOutcome, KaniObligationRequest, NotTractable, ObligationDisposition,
-    ObligationItem, OperationWidth, TractabilityDecider, TractabilityLoadError, TractabilityRow,
-    TractabilityTable, UnsupportedObligation, WallSeconds, GENERATOR_VERSION, KERNEL_VERSION,
+    interval_bits, negotiate_kani_obligations, negotiate_kani_obligations_with_options,
+    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerDivisionProfile, IntegerRoute,
+    KaniObligationError, KaniObligationOutcome, KaniObligationRequest, NotTractable,
+    ObligationDisposition, ObligationItem, OperationWidth, TractabilityDecider,
+    TractabilityLoadError, TractabilityRow, TractabilityTable, UnsupportedObligation, WallSeconds,
+    GENERATOR_VERSION, KERNEL_VERSION,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use ix_trace_rs::trace;
@@ -26,6 +26,32 @@ use crate::scratch_crate::TemporaryDirectory;
 
 const MUL: &str = "filament.op.integer.mul";
 const ADD: &str = "filament.op.integer.add";
+
+fn test_owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        ),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
+
+fn derive_v2_clause_operation_widths(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+) -> Result<Vec<(String, Option<u32>)>, impl std::fmt::Debug> {
+    let (bounds, storage) = test_owner_pair();
+    filament_contract_codegen::derive_v2_clause_operation_widths(package, clause, &bounds, &storage)
+}
+
+fn generate_v2_clause_native_oracle(
+    package: &CheckedPackageV2,
+    clause: &CheckedNodeId,
+) -> Result<filament_contract_codegen::V2ClauseOracle, impl std::fmt::Debug> {
+    let (bounds, storage) = test_owner_pair();
+    filament_contract_codegen::generate_v2_clause_native_oracle(package, clause, &bounds, &storage)
+}
 
 fn op_width(operation_id: &str, bits: u32) -> OperationWidth {
     OperationWidth {
@@ -731,7 +757,7 @@ fn tc_070_the_runner_does_not_consult_the_decider() {
     }
     let mut found = Vec::new();
     scan(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kani/run"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/kani-run/src/kani/run"),
         &mut found,
     );
     assert!(
@@ -2155,15 +2181,6 @@ fn tc_070_the_verus_verdicts_sit_on_exactly_the_rows_the_kernel_proves() {
             theorems,
         );
         let proof = row.verus_proof.as_ref().unwrap();
-        assert!(proof.assumes.contains("Meter::charge_units"), "{context}");
-        if matches!(index, 70..=73) {
-            assert!(
-                proof
-                    .not_proved
-                    .contains("Which requests a given Meter admits"),
-                "{context}"
-            );
-        }
         // Equality: the production function is not proved in Verus; the Kani harness completes it.
         assert_eq!(
             proof.proved.contains("NOT proved in Verus"),

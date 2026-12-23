@@ -7,9 +7,10 @@
 //! run the generated body, so the proof never links the reader or the FSL compiler.
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    ApplicationOperator, CheckedNodeId, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    CheckedTerm,
 };
-use filament_exact::Presence;
+use filament_exact::{Bounds, Presence, StorageBudget, ValueLimits};
 use fsl_replay_engine::application::NominalDeclaration;
 use ix_trace_rs::implements;
 
@@ -17,7 +18,7 @@ mod inputs;
 pub use inputs::{
     KaniBodyResources, KaniFunctionRequest, KaniFunctionSource, KaniHarnessInputRefusal,
     KaniLibraryDivision, KaniLibraryInput, KaniReaderDependency, KaniReaderEvidence,
-    KaniSourceUnit,
+    KaniSourceUnit, BODY_STORAGE_BYTES, BODY_VALUE_LIMITS,
 };
 
 use super::kani_descriptor::{node_key, value_type};
@@ -91,7 +92,7 @@ fn contains_composite_value_type(value_type: &filament_exact::ValueType) -> bool
     while let Some(value_type) = pending.pop() {
         match value_type {
             filament_exact::ValueType::Composite(_) => return true,
-            filament_exact::ValueType::Option(payload) => pending.push(payload),
+            filament_exact::ValueType::Option(payload) => pending.push(payload.payload()),
             filament_exact::ValueType::Collection(collection) => pending.push(collection.element()),
             filament_exact::ValueType::Map(map) => {
                 pending.push(map.key());
@@ -125,8 +126,11 @@ fn contains_composite_value_type(value_type: &filament_exact::ValueType) -> bool
 fn classify_selected_body(
     package: &CheckedPackageV2,
     function: &CheckedNodeId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<SelectedBody, OracleGenerationError> {
-    let graph = Graph::from_checked(package);
+    let graph =
+        Graph::from_checked(package, bounds, storage).map_err(super::checked_graph_error)?;
     let body = graph
         .term(function)
         .and_then(|term| binding_value(term, "body"))
@@ -247,6 +251,23 @@ fn body_index(
         .ok_or(unsupported(KaniUnsupportedReason::SourceIndex))
 }
 
+/// The value limits of a rebuilt body as the field initializers of a `ValueLimits` literal.
+pub(in crate::oracle::function) fn body_limit_fields() -> String {
+    let ValueLimits {
+        integer_bits,
+        decimal_digits,
+        scale_expansion,
+        text_input_bytes,
+        text_scalars,
+        normalized_scalars,
+        unit_edges,
+        value_occurrences,
+    } = BODY_VALUE_LIMITS;
+    format!(
+        "integer_bits: {integer_bits}, decimal_digits: {decimal_digits}, scale_expansion: {scale_expansion}, text_input_bytes: {text_input_bytes}, text_scalars: {text_scalars}, normalized_scalars: {normalized_scalars}, unit_edges: {unit_edges}, value_occurrences: {value_occurrences}"
+    )
+}
+
 /// Render the generation-time `Cancel` as a fresh `Cancel::new()`, cancelled with the same cause
 /// when it already is. A `Cancel::observing` link to a caller's cancel cannot be recovered from
 /// the value and is not rendered: the emitted source is then an uncancelled `Cancel::new()`, so
@@ -266,22 +287,22 @@ fn cancel_source(cancel: Option<filament_exact::CancelCause>) -> String {
 
 /// Proceed only on the reader's `Admitted` result; each other result is its own typed refusal.
 fn admitted_package(
-    result: CheckedPackageV2ReadResult,
+    result: CheckedPackageV2BudgetedReadResult,
 ) -> Result<Box<CheckedPackageV2>, OracleGenerationError> {
     match result {
-        CheckedPackageV2ReadResult::Admitted(package) => Ok(package),
-        CheckedPackageV2ReadResult::Refused(refusal) => {
+        CheckedPackageV2BudgetedReadResult::Admitted(package) => Ok(package),
+        CheckedPackageV2BudgetedReadResult::Refused(refusal) => {
             Err(OracleGenerationError::KaniReaderRefused(Box::new(refusal)))
         }
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => Err(
+        CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) => Err(
             OracleGenerationError::KaniReaderIncomplete(Box::new(incomplete)),
         ),
-        CheckedPackageV2ReadResult::CatalogUnavailable(error) => Err(
+        CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error) => Err(
             OracleGenerationError::KaniReaderCatalogUnavailable(Box::new(error)),
         ),
-        CheckedPackageV2ReadResult::HostAllocationFailed(error) => Err(
-            OracleGenerationError::KaniReaderHostAllocationFailed(Box::new(error)),
-        ),
+        CheckedPackageV2BudgetedReadResult::Stopped(stop) => {
+            Err(OracleGenerationError::KaniReaderStopped(stop))
+        }
     }
 }
 
@@ -316,23 +337,46 @@ fn host_payload(request: &KaniFunctionRequest) -> Result<String, OracleGeneratio
 #[implements("FR-021-AC-45", "FR-021-AC-46")]
 pub fn generate_kani_function_harness(
     request: &KaniFunctionRequest,
+    bounds: &Bounds,
+    storage: &StorageBudget,
 ) -> Result<KaniFunctionHarness, OracleGenerationError> {
     let payload = host_payload(request)?;
     let input_refusal = |cause| OracleGenerationError::KaniInputRefused(Box::new(cause));
-    let package = admitted_package(request.read().map_err(input_refusal)?)?;
+    let package = admitted_package(request.read(bounds, storage).map_err(input_refusal)?)?;
     let package: &CheckedPackageV2 = &package;
-    let owner_path = |error: super::owner_path::CheckedFunctionError| {
-        OracleGenerationError::KaniOwnerPathRefused { code: error.code() }
+    let owner_path = |error: super::owner_path::CheckedFunctionError| match error {
+        super::owner_path::CheckedFunctionError::Stopped(stop)
+        | super::owner_path::CheckedFunctionError::FacadeLookup(
+            fsl_replay_engine::application::CallableLookupRefusal::Stopped(stop),
+        )
+        | super::owner_path::CheckedFunctionError::NominalDeclaration(
+            fsl_replay_engine::application::NominalDeclarationRefusal::Stopped(stop),
+        )
+        | super::owner_path::CheckedFunctionError::NestedCallSiteRefused(
+            fsl_replay_engine::application::NestedCallSiteRefusal::Stopped(stop),
+        ) => OracleGenerationError::Stopped(stop),
+        error => OracleGenerationError::KaniOwnerPathRefused { code: error.code() },
     };
+    // A retained cancel cause is the state the proof runs the body under. Generation itself is
+    // stopped by the caller's handle only.
+    let mut acquisition = request.source.body_resources.rebuild();
+    acquisition.bounds = Bounds::new(BODY_VALUE_LIMITS, bounds.cancel().clone());
     let acquired = request
         .source
-        .with_checked(request.source.body_resources.rebuild(), |source| {
+        .with_checked(acquisition, |source| {
             acquire_checked_source(package, &source).map_err(owner_path)
         })
         .map_err(input_refusal)??;
-    let selection = select_checked_callable(package, package, &request.function, &acquired)
-        .map_err(owner_path)?;
-    let body = classify_selected_body(package, &request.function)?;
+    let selection = select_checked_callable(
+        package,
+        package,
+        &request.function,
+        &acquired,
+        bounds,
+        storage,
+    )
+    .map_err(owner_path)?;
+    let body = classify_selected_body(package, &request.function, bounds, storage)?;
     if matches!(body, SelectedBody::Call) {
         return Err(OracleGenerationError::KaniNestedCallBody {
             function: request.function.clone(),
@@ -343,17 +387,21 @@ pub fn generate_kani_function_harness(
             KaniUnsupportedReason::CompositeEqualityProofUnavailable,
         ));
     }
-    let owner =
-        checked_function_declarations(package, &acquired, &selection).map_err(owner_path)?;
-    checked_composite_declarations(&owner).map_err(owner_path)?;
+    let owner = checked_function_declarations(package, &acquired, &selection, bounds, storage)
+        .map_err(owner_path)?;
+    checked_composite_declarations(&owner, bounds, storage).map_err(owner_path)?;
 
-    let graph = Graph::from_checked(package);
+    let graph =
+        Graph::from_checked(package, bounds, storage).map_err(super::checked_graph_error)?;
     let name = graph
         .node(&request.function)
         .and_then(|node| node.declaration.as_ref())
         .and_then(|declaration| single_segment_name(&declaration.qualified_name))
         .ok_or(unsupported(KaniUnsupportedReason::QualifiedName))?;
-    let index = body_index(&source_body_indices(package), &request.function)?;
+    let index = body_index(
+        &source_body_indices(package, bounds, storage)?,
+        &request.function,
+    )?;
     let json_name =
         serde_json::to_string(&name).map_err(|_| OracleGenerationError::InvalidPlanState)?;
     let origin = format!(
@@ -383,23 +431,26 @@ pub fn generate_kani_function_harness(
     let resources = request.source.body_resources;
     let factory = format!(
         r#"
-#[cfg(any(kani, test))]
+#[cfg(kani)]
 fn descriptor_resources() -> CheckedFunctionResources {{
     CheckedFunctionResources {{
-        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps}, work_units: {work_units} }},
-        cancel: {cancel},
+        environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps} }},
+        bounds: exact::Bounds::new(exact::ValueLimits {{ {limits} }}, {cancel}),
+        storage: exact::StorageBudget::new(exact::StorageClass::Workspace, {storage_bytes}),
     }}
 }}
 
-#[cfg(any(kani, test))]
+#[cfg(kani)]
 fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
+    let (bounds, storage) = (&resources.bounds, &resources.storage);
     PreparedFunction::from_descriptors(
         vec![{declarations}],
         vec![{parameters}],
         {result},
         sv::location::ExpressionLocation::root({origin}),
         resources.environment_limits,
-        resources.cancel.clone(),
+        bounds,
+        storage,
     )
 }}
 
@@ -412,8 +463,9 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
         parameters = types(selection.signature().parameters())?,
         result = value_type(selection.signature().result())?,
         ancestor_steps = resources.ancestor_steps,
-        work_units = resources.work_units,
         cancel = cancel_source(resources.cancelled),
+        limits = body_limit_fields(),
+        storage_bytes = BODY_STORAGE_BYTES,
     );
 
     let subject = crate::core::provenance::node_subject(&request.function);
@@ -450,16 +502,31 @@ pub fn kani_factory_{symbol}() -> body_{symbol}::Factory {{
 pub fn admitted_body_location(
     package: &CheckedPackageV2,
     function: &CheckedNodeId,
-) -> Option<filament_semantic_value::location::ExpressionLocation> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<filament_semantic_value::location::ExpressionLocation>, OracleGenerationError> {
     use filament_semantic_value::location::{ExpressionLocation, ExpressionOwner};
-    let graph = Graph::from_checked(package);
-    let declaration = graph.node(function)?.declaration.as_ref()?;
-    let function_name = single_segment_name(&declaration.qualified_name)?;
-    let index = source_body_indices(package).get(function).copied()?;
-    Some(ExpressionLocation::root(ExpressionOwner::Body {
+    let graph =
+        Graph::from_checked(package, bounds, storage).map_err(super::checked_graph_error)?;
+    let Some(declaration) = graph
+        .node(function)
+        .and_then(|node| node.declaration.as_ref())
+    else {
+        return Ok(None);
+    };
+    let Some(function_name) = single_segment_name(&declaration.qualified_name) else {
+        return Ok(None);
+    };
+    let Some(index) = source_body_indices(package, bounds, storage)?
+        .get(function)
+        .copied()
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ExpressionLocation::root(ExpressionOwner::Body {
         function: function_name,
         index,
-    }))
+    })))
 }
 
 #[cfg(test)]

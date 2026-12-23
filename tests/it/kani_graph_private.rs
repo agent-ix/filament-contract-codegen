@@ -46,7 +46,7 @@ use filament_contract_model::{
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
     call_site, AnchorKind, ClauseName, DependencyInput, DisagreementCause, Identifier,
-    ReplayLimits, ReplayResult, ScalarLimits, SelectedAnchor, SourceIdentity, WitnessSettlement,
+    ReplayLimits, ReplayResult, SelectedAnchor, SourceIdentity, WitnessSettlement,
     DEFAULT_REPLAY_INPUT_BYTES,
 };
 use ix_trace_rs::trace;
@@ -155,15 +155,35 @@ pub(crate) fn authored_over(
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.model.complete/v1\";\nmodel M = \"{DOMAIN}\";\nbound Nodes on M::CollectionNodes [{maximum}]\npredicate inspect using v (input: M::Node): Boolean {{ true }}\n{invariants}"
     );
+    let bounds = filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let packages = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
+        .expect("the graph domain is a valid package input");
+    let dependencies = DependencyInput::default();
+    let clocks = fsl_replay::RequestClocks::default();
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.graph_private"),
+    );
+    let clause_name = ClauseName(
+        Identifier::construct(names[0].to_owned(), &bounds, &storage)
+            .expect("clause name is bounded"),
+    );
     let site = call_site(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new(AUTHORITY, UNIT),
         fsl_replay::CallSiteUnit::new("graph".to_owned(), UNIT, source.as_bytes()),
-        &fsl_model_intake::package_input([domain.as_slice()])
-            .expect("the graph domain is a valid package input"),
-        &DependencyInput::default(),
-        &fsl_replay::RequestClocks::default(),
-        &ClauseName(Identifier::new(names[0]).unwrap()),
+        fsl_replay::CallSiteInputs {
+            packages: &packages,
+            dependencies: &dependencies,
+            clocks: &clocks,
+        },
+        &clause_name,
+        &exec,
     )
     .unwrap_or_else(|error| panic!("FSL emits the authored clause: {error:?}"));
     let mut evidence = CheckedPackageEvidence::new();
@@ -330,23 +350,6 @@ pub(crate) fn run_outcome(harness: &KaniGraphObligationHarness, label: &str) -> 
     evidence.outcome
 }
 
-pub(crate) fn scalar_limits() -> ScalarLimits {
-    let seed = 1_000_000;
-    ScalarLimits {
-        integer_bits: seed,
-        decimal_digits: seed,
-        scale_expansion: seed,
-        text_input_bytes: seed,
-        text_scalars: seed,
-        normalized_scalars: seed,
-        unit_edges: seed,
-        value_occurrences: seed,
-        work_units: seed,
-        result_units: seed,
-        projection_bytes: u64::MAX,
-    }
-}
-
 pub(crate) const UNBOUNDED: WitnessDecodeLimits = WitnessDecodeLimits {
     bytes: usize::MAX,
     values: usize::MAX,
@@ -364,6 +367,18 @@ fn graph_inputs_for<'a>(
     relationship: &str,
     clause_name: &str,
 ) -> GraphReplayInputs<'a> {
+    let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    ));
+    let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        1_000_000,
+    ));
+    let selected_clause = ClauseName(
+        Identifier::construct(clause_name.to_owned(), &bounds, &storage)
+            .expect("clause name is bounded"),
+    );
     GraphReplayInputs::new(
         ReplayInputs {
             clocks: Default::default(),
@@ -383,7 +398,8 @@ fn graph_inputs_for<'a>(
                 bytes: authored.source.clone().into_bytes(),
             },
             dependencies: Vec::new(),
-            accounting_limits: scalar_limits(),
+            bounds,
+            storage,
             stage_limits: std::collections::BTreeMap::from([(
                 "s1.input_bytes".to_owned(),
                 DEFAULT_REPLAY_INPUT_BYTES,
@@ -397,7 +413,7 @@ fn graph_inputs_for<'a>(
         }],
         &authored.package,
         &authored.clause,
-        ClauseName(Identifier::new(clause_name).unwrap()),
+        selected_clause,
         GraphReplayAddress {
             population: POPULATION.to_owned(),
             object_type: NODE.to_owned(),
@@ -825,7 +841,9 @@ fn real_kani_healthy_controls_verify_on_the_slice_b_fixture() {
 /// on every graph, whatever the edge draw, so `Verified` evidences the harness closure and the
 /// claim's lowering, not the `{0,3}` degree and target draws.
 pub(crate) fn transitivity(end: &str) -> String {
-    format!("forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(a, c, {end}))))")
+    format!(
+        "forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(a, c, {end}))))"
+    )
 }
 
 /// `reaches(a, c)`: the conclusion application, by argument path through the three binders.
@@ -833,7 +851,9 @@ pub(crate) const CONCLUSION: [usize; 4] = [1, 1, 1, 1];
 
 /// The conclusion reversed, `reaches(c, a)`: a claim mutant that a chain graph violates.
 pub(crate) fn reversed(end: &str) -> String {
-    format!("forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(c, a, {end}))))")
+    format!(
+        "forall(a in M::CollectionNodes : forall(b in M::CollectionNodes : forall(c in M::CollectionNodes : (reaches(a, b, {end}) and reaches(b, c, {end})) implies reaches(c, a, {end}))))"
+    )
 }
 
 pub(crate) const CLOSURE_STEP: &str =

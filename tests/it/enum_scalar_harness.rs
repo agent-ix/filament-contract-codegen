@@ -8,17 +8,23 @@ use filament_contract_codegen::{
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use ix_trace_rs::trace;
 
-fn output_owner() -> fsl_foundation::budget::OutputAdmission {
-    fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
-        work_units: 1_000_000,
-        output_bytes: 1_000_000,
-    })
-}
-
 use super::admitted_enum_equality::application;
 use super::admitted_enum_equality::checked;
 use super::admitted_enum_fixture::compile;
 use super::routed_generation::{admitted_routing_input_with_context_roots, kani_parts, route};
+
+fn scalar_value_limits() -> filament_exact::ValueLimits {
+    filament_exact::ValueLimits {
+        integer_bits: u64::MAX,
+        decimal_digits: u64::MAX,
+        scale_expansion: u64::MAX,
+        text_input_bytes: u64::MAX,
+        text_scalars: u64::MAX,
+        normalized_scalars: u64::MAX,
+        unit_edges: u64::MAX,
+        value_occurrences: u64::MAX,
+    }
+}
 
 const SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
 profile v = \"filament.value.complete/v1\";\n\
@@ -43,12 +49,22 @@ function seq_eq using v(a: Sequence<Int[0, 9]>[0, 3], b: Sequence<Int[0, 9]>[0, 
 struct Corpus {
     compiled: fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
     package: CheckedPackageV2,
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
 }
 
 fn corpus() -> Corpus {
     let compiled = compile(SOURCE);
     let package = checked(&compiled, &[]);
-    Corpus { compiled, package }
+    Corpus {
+        compiled,
+        package,
+        bounds: filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new()),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
+    }
 }
 
 impl Corpus {
@@ -71,6 +87,8 @@ impl Corpus {
         ceilings: filament_contract_codegen::ProofCeilings,
     ) -> EnumScalarOutcome {
         generate_enum_scalar_harness(&EnumScalarRequest {
+            bounds: &self.bounds,
+            storage: &self.storage,
             source: &self.package,
             context: with_context.then(|| self.compiled.context()),
             node_id: &self.node(function),
@@ -265,6 +283,7 @@ impl Corpus {
         match self.outcome(function, true) {
             EnumScalarOutcome::Supported(harness) => *harness,
             EnumScalarOutcome::Refused(refusal) => panic!("{function} refused: {refusal:?}"),
+            EnumScalarOutcome::Stopped(stop) => panic!("{function} stopped: {stop:?}"),
         }
     }
 }
@@ -284,6 +303,13 @@ fn sibling_corpus(with_division: bool) -> Corpus {
     );
     let packages = crate::empty_model_packages();
     let dependencies = fsl_replay::DependencyInput::default();
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
+    let exec = fsl_foundation::exec::Exec::route_root(
+        &bounds,
+        fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
+    );
     let unit = fsl_replay::CompileUnit {
         source: fsl_replay::SourceIdentity::new("test", "ir854-sibling-identity.native"),
         package_name: "ir854-sibling-identity".to_owned(),
@@ -296,29 +322,43 @@ fn sibling_corpus(with_division: bool) -> Corpus {
             None,
         )
         .expect("FSL admits the floor division law");
-        fsl_replay::compile_admitted(fsl_replay::CompileRequest {
-            unit,
-            packages: &packages,
-            dependencies: &dependencies,
-            execution_points: None,
-            temporal_selections: &[],
-            integer_division: Some(&selection),
-            limits: fsl_replay::StageLimits::default(),
-            replay_limits: fsl_replay::ReplayLimits::default(),
-        })
+        fsl_replay::compile_admitted(
+            fsl_replay::CompileRequest {
+                unit,
+                packages: &packages,
+                dependencies: &dependencies,
+                execution_points: None,
+                temporal_selections: &[],
+                integer_division: Some(&selection),
+                limits: fsl_replay::StageLimits::default(),
+                replay_limits: fsl_replay::ReplayLimits::default(),
+            },
+            &exec,
+        )
         .expect("FSL compiles the comparison siblings and division claim")
     } else {
-        fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-            unit,
-            &packages,
-            &dependencies,
-            fsl_replay::StageLimits::default(),
-            fsl_replay::ReplayLimits::default(),
-        ))
+        fsl_replay::compile_admitted(
+            fsl_replay::CompileRequest::new(
+                unit,
+                &packages,
+                &dependencies,
+                fsl_replay::StageLimits::default(),
+                fsl_replay::ReplayLimits::default(),
+            ),
+            &exec,
+        )
         .expect("FSL compiles the comparison siblings without division")
     };
     let package = checked(&compiled, &[]);
-    Corpus { compiled, package }
+    Corpus {
+        compiled,
+        package,
+        bounds: filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new()),
+        storage: filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            1 << 24,
+        ),
+    }
 }
 
 /// A division claim does not change the routed harness bytes of the other scalar comparison
@@ -341,9 +381,11 @@ fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_ident
     let mut with_division = siblings.to_vec();
     with_division.push("division_sibling");
     let mixed = corpus.routed(&with_division, true);
+    let without_claim = corpus.routed(&siblings, true);
     for (index, function) in siblings.iter().enumerate() {
         let (mixed_record, mixed_harness) = kani_parts(&mixed.items[index].output);
-        let (alone_record, alone_harness) = kani_parts(&before.items[index].output);
+        let (alone_record, _) = kani_parts(&before.items[index].output);
+        let (_, without_claim_harness) = kani_parts(&without_claim.items[index].output);
         // FSL's division law changes internal node-path indexes even where the authored source
         // range is unchanged; retain and compare the source-backed subject identity here.
         let filament_contract_codegen::ObligationSubject::CheckedNode {
@@ -371,9 +413,11 @@ fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_ident
             mixed_record.disposition, alone_record.disposition,
             "{function} disposition"
         );
+        // The header names the node identity, a path that an added source function renumbers, so
+        // the bytes are compared over one source with and without the division claim.
         assert_eq!(
             mixed_harness.map(|harness| harness.rust.contents.as_str()),
-            alone_harness.map(|harness| harness.rust.contents.as_str()),
+            without_claim_harness.map(|harness| harness.rust.contents.as_str()),
             "{function} harness bytes are unchanged"
         );
         if !matches!(*function, "not_enum" | "int_eq") {
@@ -511,6 +555,39 @@ fn domain_corresponds(proof: &str, count: i64) -> bool {
         })
 }
 
+/// The owner and host rank relation agree for every enum comparison under bounded execution.
+#[trace("TC-063", "FR-049-AC-5")]
+#[test]
+fn bounded_owner_enum_comparisons_match_rank_semantics() {
+    use filament_exact::{ComparisonOperator, NativeEnum, Outcome};
+
+    let bounds = filament_exact::Bounds::new(scalar_value_limits(), filament_exact::Cancel::new());
+    for ordered in [false, true] {
+        for left_rank in 0..3 {
+            for right_rank in 0..3 {
+                for operator in ComparisonOperator::ALL {
+                    if !ordered && operator.is_ordering() {
+                        continue;
+                    }
+                    let left = NativeEnum::from_index(7, ordered, left_rank, 3).unwrap();
+                    let right = NativeEnum::from_index(7, ordered, right_rank, 3).unwrap();
+                    let expected = operator.holds(left_rank.cmp(&right_rank));
+                    let actual =
+                        filament_exact::compare_native_enum(operator, &left, &right, &bounds)
+                            .expect("same declared enum");
+                    assert_eq!(actual, Outcome::Completed(expected));
+                }
+            }
+        }
+    }
+    let less = ComparisonOperator::Less;
+    assert!(less.holds(0_u32.cmp(&1)));
+    assert!(
+        !less.holds(1_u32.cmp(&0)),
+        "reversed ordering is distinguished"
+    );
+}
+
 /// The harness assumes nothing about the comparison outcome and requires `Completed`.
 #[trace("TC-063", "FR-049-AC-4")]
 #[test]
@@ -599,10 +676,7 @@ fn the_record_retains_declaration_operator_encoding_unwind_and_options() {
         identity["enumScalar"]["declaration"]["path"],
         serde_json::json!(["Level"])
     );
-    assert_eq!(
-        identity["unwind"],
-        serde_json::json!({"kind": "explicit", "bound": 1})
-    );
+    assert_eq!(identity["unwind"], serde_json::json!(1));
     assert_eq!(identity["solver"], "cadical");
     assert_eq!(
         identity["options"].as_array().unwrap().len(),
@@ -718,140 +792,6 @@ fn an_enum_schema_with_bounds_off_the_member_list_is_refused() {
     let error = decode(&generated, &enum_transcript(&generated, &[0, 1]))
         .expect_err("a widened bound must refuse");
     assert_eq!(error.code, "cg_scalar_witness_schema_enum_mismatch");
-}
-
-// ---- owner replay (FR-049-AC-5, FR-049-AC-10) ----
-
-/// The selected corpus function recompiled by FSL's replay facade, as the owner route holds it.
-fn owner_package(function: &str) -> filament_contract_codegen::ReplayPackage {
-    let unlimited = fsl_replay::ScalarLimits {
-        integer_bits: u64::MAX,
-        decimal_digits: u64::MAX,
-        scale_expansion: u64::MAX,
-        text_input_bytes: u64::MAX,
-        text_scalars: u64::MAX,
-        normalized_scalars: u64::MAX,
-        unit_edges: u64::MAX,
-        value_occurrences: u64::MAX,
-        work_units: u64::MAX,
-        result_units: u64::MAX,
-        projection_bytes: u64::MAX,
-    };
-    filament_contract_codegen::ReplayPackage::new(
-        filament_contract_codegen::ReplayInputs {
-            clocks: Default::default(),
-            decode_limits: filament_contract_codegen::WitnessDecodeLimits {
-                bytes: 1 << 20,
-                values: 16,
-            },
-            package_name: "admitted-enums".to_owned(),
-            invocation: crate::test_invocation_ref(),
-            function_observation: Some(crate::function_source_observation(
-                &crate::test_invocation_ref(),
-                filament_semantic_value::value_path::ObservationIdentity {
-                    authority: "agent-ix".to_owned(),
-                    identity: "test:pre-snapshot".to_owned(),
-                },
-            )),
-            source: filament_contract_codegen::LockedSource {
-                authority: "test".to_owned(),
-                identity: "admitted-enums.native".to_owned(),
-                bytes: SOURCE.as_bytes().to_vec(),
-            },
-            dependencies: Vec::new(),
-            accounting_limits: unlimited,
-            stage_limits: std::collections::BTreeMap::from([(
-                "s1.input_bytes".to_owned(),
-                fsl_replay::DEFAULT_REPLAY_INPUT_BYTES,
-            )]),
-            supplied_limits: None,
-            declared_domains: Vec::new(),
-            replay_limits: fsl_replay::ReplayLimits::default(),
-        },
-        function,
-    )
-    .expect("the owner package recompiles the corpus source")
-}
-
-/// The owner's key for the declaration an enum harness's operands are declared with.
-fn owner_declaration(corpus: &Corpus, generated: &EnumScalarHarness) -> fsl_replay::NodeKey {
-    let wanted = &generated
-        .harness
-        .identity
-        .enum_scalar
-        .as_ref()
-        .expect("an enum identity")
-        .qualified_name;
-    corpus
-        .compiled
-        .context()
-        .enums()
-        .find(|item| {
-            item.qualified_name()
-                .iter()
-                .map(|part| part.as_str())
-                .eq(wanted.iter().map(String::as_str))
-        })
-        .expect("the owner declares the enum")
-        .key()
-        .clone()
-}
-
-/// Decodes `draws` against `function`'s enum harness and replays the members through the owner.
-fn owner_result(function: &str, draws: &[i64]) -> (filament_contract_codegen::EnumWitness, bool) {
-    let corpus = corpus();
-    let generated = corpus.harness(function);
-    let witness = decode(&generated, &enum_transcript(&generated, draws)).expect("decodes");
-    let owner = filament_contract_codegen::replay_enum_witness(
-        &owner_package(function),
-        &owner_declaration(&corpus, &generated),
-        &witness,
-        &mut output_owner(),
-    )
-    .expect("the owner route evaluates the members");
-    (witness, owner)
-}
-
-/// A decoded counterexample is replayed through `fsl_replay` over the declaration's members, and
-/// the owner's result is the native operator over the ranks, whichever the operator and order.
-#[trace("TC-063", "FR-049-AC-5")]
-#[trace("TC-063", "FR-049-AC-10")]
-#[test]
-fn a_decoded_witness_replays_through_the_owner_route_as_the_declared_members() {
-    for (function, native) in [
-        ("lt", (|l, r| l < r) as fn(i64, i64) -> bool),
-        ("le", |l, r| l <= r),
-        ("gt", |l, r| l > r),
-        ("ge", |l, r| l >= r),
-        ("eq", |l, r| l == r),
-        ("ne", |l, r| l != r),
-    ] {
-        for (left, right) in [(0, 2), (2, 0), (1, 1)] {
-            let (witness, owner) = owner_result(function, &[left, right]);
-            assert_eq!((witness.left_index, witness.right_index), (left, right));
-            assert_eq!(owner, native(left, right), "{function}({left}, {right})");
-        }
-    }
-    let (witness, owner) = owner_result("color_eq", &[0, 0]);
-    assert_eq!(witness.left_member, witness.right_member);
-    assert!(owner, "the unordered enum's equal members compare equal");
-}
-
-/// A member the owner does not declare is refused by the owner route and yields no result.
-#[trace("TC-063", "FR-049-AC-10")]
-#[test]
-fn a_member_the_owner_does_not_declare_is_refused_by_the_owner_route() {
-    let corpus = corpus();
-    let generated = corpus.harness("lt");
-    let mut witness = decode(&generated, &enum_transcript(&generated, &[0, 1])).expect("decodes");
-    witness.left_member = "NOT_A_MEMBER".to_owned();
-    let refusal = filament_contract_codegen::replay_enum_witness(
-        &owner_package("lt"),
-        &owner_declaration(&corpus, &generated),
-        &witness,
-        &mut output_owner(),
-    );
-    assert!(refusal.is_err(), "{refusal:?}");
 }
 
 // ---- installed Kani lane ----
@@ -1020,26 +960,6 @@ fn kani_reversed_ordering_is_falsified_for_ge() {
     falsified("ge", "enum-mut-rev-ge", "left >= right", "right >= left");
 }
 
-/// A comparison that stops (`Incomplete`) is never `Verified`, and the failing check names the
-/// `Incomplete` outcome rather than a disagreement with the native result.
-#[trace("TC-063", "FR-049-AC-4")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn kani_an_incomplete_comparison_is_not_verified() {
-    let evidence = run(
-        "enum-incomplete",
-        "lt",
-        Some(("work_units: u64::MAX,", "work_units: 0,")),
-    );
-    let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
-        panic!("an Incomplete comparison must not verify: {evidence:?}");
-    };
-    assert!(
-        counterexample.contains("stopped Incomplete"),
-        "the Incomplete type is the failing check: {counterexample}"
-    );
-}
-
 /// A run-time `Err(IllTyped)` is never `Verified` and the failing check names its cause.
 #[trace("TC-063", "FR-049-AC-4")]
 #[test]
@@ -1196,45 +1116,6 @@ fn a_refused_enum_sibling_in_one_request_leaves_the_supported_enum_nodes_unchang
     );
 }
 
-/// The counterexample of a falsified mutant is decoded to declared members and replayed through
-/// the owner route: the owner's result is the native one, so the mutant's disagreement with the
-/// native operator is reproduced against the declared semantics.
-#[trace("TC-063", "FR-049-AC-5")]
-#[trace("TC-063", "FR-049-AC-10")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn kani_a_falsifying_counterexample_replays_through_the_owner_route() {
-    let corpus = corpus();
-    let generated = corpus.harness("lt");
-    let evidence = run(
-        "enum-replay",
-        "lt",
-        Some((
-            "rt::ComparisonOperator::Less",
-            "rt::ComparisonOperator::LessOrEqual",
-        )),
-    );
-    let KaniRunOutcome::Falsified { counterexample } = evidence.outcome else {
-        panic!("the mutant must falsify: {evidence:?}");
-    };
-    let witness = decode(&generated, &counterexample).expect("the counterexample decodes");
-    assert_eq!(
-        witness.left_index, witness.right_index,
-        "only equal members distinguish < from <="
-    );
-    let owner = filament_contract_codegen::replay_enum_witness(
-        &owner_package("lt"),
-        &owner_declaration(&corpus, &generated),
-        &witness,
-        &mut output_owner(),
-    )
-    .expect("the owner route evaluates the members");
-    assert!(
-        !owner,
-        "the owner says lt(m, m) is false; the mutant claimed true"
-    );
-}
-
 // ---- runner classification bound to the enum harness (FR-049-AC-7, FR-049-AC-11) ----
 
 /// Runs the enum harness through the runner against a stand-in launcher running `body`.
@@ -1260,7 +1141,10 @@ fn run_with_launcher(
     let launcher = directory.join("cargo-kani");
     std::fs::write(
         &launcher,
-        format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{}{body}",
+            crate::kani_obligations::version_answer()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1389,7 +1273,10 @@ fn a_timeout_and_a_missing_verdict_settle_the_enum_harness_inconclusive() {
         run_terminal_value(&silent, None).unwrap(),
         fsl_replay::TerminalValue::Failed
     );
-    assert_eq!(silent.unwind, filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1));
+    assert_eq!(
+        silent.unwind,
+        filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1)
+    );
     assert_eq!(
         silent.solver,
         filament_contract_codegen::KaniSolver::Cadical

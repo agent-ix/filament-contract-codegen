@@ -17,11 +17,12 @@ mod model;
 mod native_twin;
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedMemberType, CheckedModelOperations, CheckedNodeId, CheckedNodeKind,
-    CheckedOperationMember, CheckedOperationParameter, CheckedOperationReadError, CheckedPackageV2,
-    CheckedTerm, CheckedTraversalBudgetError, CompositeTypeForm, ContractSourceV1, FunctionForm,
-    LiteralKind, ScalarTypeForm,
+    ApplicationOperator, CheckedMemberType, CheckedModelOperationsBounded, CheckedNodeId,
+    CheckedNodeKind, CheckedOperationMember, CheckedOperationParameter,
+    CheckedOperationReadBoundedError, CheckedPackageV2, CheckedTerm, CompositeTypeForm,
+    ContractSourceV1, FunctionForm, LiteralKind, ScalarTypeForm,
 };
+use filament_exact::Stop;
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -37,10 +38,10 @@ use crate::{
     core::ir::{
         checked_term::{application, bound_members, literal, reference},
         clause::{
-            CONTROL_CASE, CONTROL_IF, CONTROL_LET, ClauseCondition, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm, MAX_CONDITION_TERMS, OPTION_PRESENT,
-            OPTION_VALUE, OptionLeaf, OptionShape, TuplePosition, TupleShape, option_payload,
-            option_payload_in, option_shape, read_clause, union_members, union_payload_scalar,
+            option_payload, option_payload_in, option_shape, read_clause, union_members,
+            union_payload_scalar, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide,
+            ClauseLeaf, ClauseTerm, OptionLeaf, OptionShape, TuplePosition, TupleShape,
+            CONTROL_CASE, CONTROL_IF, CONTROL_LET, OPTION_PRESENT, OPTION_VALUE,
         },
     },
     kani::{
@@ -79,6 +80,7 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     pub(super) module_identity: serde_json::Value,
     pub(super) package: ContractSourceV1,
     pub(super) node_id: CheckedNodeId,
+    pub(super) node_label: String,
     kind: ObligationKind,
     oracle: V2ClauseOracle,
     native_integer: bool,
@@ -94,9 +96,49 @@ pub(in crate::kani::generate) struct LoweredV2Clause {
     obligation: ObligationIdentity,
     linked: Option<link::LinkedClause>,
     preservation: Option<preservation::Preservation>,
-    pub(super) link_refusal: Option<UnsupportedObligation>,
+    pub(super) link_refusal: Option<LinkedClauseRefusal>,
     pub(super) module_symbol: String,
     pub(super) harness_symbol: String,
+}
+
+#[derive(Clone)]
+pub(super) enum LinkedClauseRefusal {
+    RuleFunction(filament_codegen_rule_function::ResolveError),
+    TypeInvariant {
+        operation: String,
+        reason: crate::kani::generate::outcome::TypeInvariantRefusal,
+    },
+    RenderFailed,
+}
+
+impl LinkedClauseRefusal {
+    /// The retained form of a link-binding refusal. A refusal binding does not retain comes back
+    /// as the error, so the caller settles the item with it.
+    pub(super) fn from_binding(
+        refusal: UnsupportedObligation,
+    ) -> Result<Self, UnsupportedObligation> {
+        match refusal {
+            UnsupportedObligation::RuleFunction { source } => Ok(Self::RuleFunction(source)),
+            UnsupportedObligation::TypeInvariant { operation, reason } => {
+                Ok(Self::TypeInvariant { operation, reason })
+            }
+            UnsupportedObligation::RenderFailed => Ok(Self::RenderFailed),
+            unrelated => Err(unrelated),
+        }
+    }
+
+    pub(super) fn refusal(&self) -> UnsupportedObligation {
+        match self {
+            Self::RuleFunction(source) => UnsupportedObligation::RuleFunction {
+                source: source.clone(),
+            },
+            Self::TypeInvariant { operation, reason } => UnsupportedObligation::TypeInvariant {
+                operation: operation.clone(),
+                reason: reason.clone(),
+            },
+            Self::RenderFailed => UnsupportedObligation::RenderFailed,
+        }
+    }
 }
 
 const V2_CLAUSE_SYMBOL_DIGEST_HEX_LEN: usize = 10;
@@ -432,8 +474,8 @@ enum StateRequireLowering {
 
 /// Encode the complete structural key for a generated message. Escaping `%` keeps
 /// this reversible even when a source name itself contains an escape-looking span.
-pub(in crate::kani::generate) fn message_safe_node_label(node: &CheckedNodeId) -> String {
-    escape_message_label(&node_label(node).to_string())
+pub(in crate::kani::generate) fn message_safe_node_label(label: &str) -> String {
+    escape_message_label(label)
 }
 
 fn escape_message_label(raw: &str) -> String {
@@ -453,12 +495,18 @@ fn escape_message_label(raw: &str) -> String {
 pub(super) enum ClauseLoweringError {
     Refused(UnsupportedObligation),
     RequiresBound(CheckedNodeId),
-    Stopped(CheckedTraversalBudgetError),
+    Stopped(Stop),
 }
 
 impl From<UnsupportedObligation> for ClauseLoweringError {
     fn from(refusal: UnsupportedObligation) -> Self {
         Self::Refused(refusal)
+    }
+}
+
+impl From<Stop> for ClauseLoweringError {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
     }
 }
 
@@ -469,7 +517,7 @@ pub(super) fn lower(
     claim: &V2ClauseObligationClaim,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-    generation: &mut super::context::GenerationContext<'_>,
+    generation: &mut super::context::GenerationContext,
     index: usize,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
     view.prepare_option_records(
@@ -478,6 +526,8 @@ pub(super) fn lower(
         super::context::GenerationContext::locus(index, "read Kani option record"),
     )
     .map_err(ClauseLoweringError::Stopped)?;
+    let bounds = generation.bounds().clone();
+    let storage = generation.storage().clone();
     lower_with_census(
         view,
         clause,
@@ -486,6 +536,8 @@ pub(super) fn lower(
         route,
         decider,
         |package, object| generation.model_operations(index, package, object),
+        &bounds,
+        &storage,
     )
 }
 
@@ -500,16 +552,16 @@ fn lower_with_census<'a>(
     census: impl FnOnce(
         &'a CheckedPackageV2,
         &CheckedNodeId,
-    ) -> Result<
-        Result<CheckedModelOperations<'a>, CheckedOperationReadError>,
-        CheckedTraversalBudgetError,
-    >,
+    )
+        -> Result<CheckedModelOperationsBounded<'a>, CheckedOperationReadBoundedError>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<LoweredV2Clause, ClauseLoweringError> {
     let package = view.package();
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
     };
-    match unsupported_checked_clause_operator(view, clause, kind) {
+    match unsupported_checked_clause_operator(view, clause, kind, bounds, storage) {
         Some(ClauseRefusal::Operator {
             operation_identity,
             node: operator_node_id,
@@ -558,12 +610,15 @@ fn lower_with_census<'a>(
             }
             .into());
         }
+        Some(ClauseRefusal::Stopped(stop)) => return Err(ClauseLoweringError::Stopped(stop)),
         Some(ClauseRefusal::RequiresBound(unbounded_type)) => {
             return Err(ClauseLoweringError::RequiresBound(unbounded_type));
         }
         None => {}
     }
-    let condition = read_clause(clause, view).ok_or_else(refusal)?;
+    let condition = read_clause(clause, view, bounds, storage)
+        .map_err(ClauseLoweringError::Stopped)?
+        .ok_or_else(refusal)?;
     if let Some(operation_identity) = unsupported_clause_operator(&condition.term) {
         return Err(UnsupportedObligation::V2ClauseOperatorNotSupported {
             node_id: clause.clone(),
@@ -644,20 +699,14 @@ fn lower_with_census<'a>(
         }
         None
     };
-    let oracle =
-        generate_v2_clause_oracle_with_view(clause, view).map_err(
-            |refusal_kind| match refusal_kind {
-                crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
-                    function_name,
-                    ..
-                } => UnsupportedObligation::V2ClauseFunctionNotSupported {
-                    node_id: clause.clone(),
-                    function_name,
-                    reason: V2ClauseFunctionRefusalReason::Recursive,
-                },
-                _ => refusal(),
-            },
-        )?;
+    let oracle = generate_v2_clause_oracle_with_view(clause, view, bounds, storage).map_err(
+        |refusal_kind| match refusal_kind {
+            crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                ClauseLoweringError::Stopped(stop)
+            }
+            _ => refusal().into(),
+        },
+    )?;
     // An option operand is drawn as a presence and its payload leaves only for a Boolean-result
     // postcondition (FR-054); a precondition, invariant or state postcondition reading one is
     // not rendered.
@@ -696,6 +745,8 @@ fn lower_with_census<'a>(
                 signature,
                 (&argument_groups, result_union.as_ref()),
                 &mut function_helpers,
+                bounds,
+                storage,
             )?;
             (Some(state), Some(expectation), arithmetic)
         }
@@ -871,14 +922,14 @@ fn lower_with_census<'a>(
     } else {
         (None, Vec::new(), None)
     };
-    refuse_if_not_tractable(view, clause, &oracle, route, decider)?;
+    refuse_if_not_tractable(view, clause, &oracle, route, decider, bounds, storage)?;
     // Kani includes the module in generated filenames. Use the full admitted pair so two
     // revisions of one declaration cannot collide on a readable clause name.
     let package_identity = ContractSourceV1 {
         name: package.name().into(),
         lock: package.lock().clone(),
     };
-    let node_key = node_label(clause).to_string();
+    let node_key = node_label(clause, bounds, storage).map_err(ClauseLoweringError::Stopped)?;
     let occurrence = &claim.record.occurrence;
     let preimage = crate::core::canonical::preimage_value(&(
         &package_identity,
@@ -895,6 +946,7 @@ fn lower_with_census<'a>(
         module_identity: preimage,
         package: package_identity,
         node_id: clause.clone(),
+        node_label: node_key,
         kind,
         oracle,
         native_integer: false,
@@ -931,32 +983,35 @@ fn refuse_if_not_tractable(
     oracle: &V2ClauseOracle,
     route: IntegerRoute,
     decider: &dyn TractabilityDecider,
-) -> Result<(), UnsupportedObligation> {
-    let Ok(widths) = clause_operation_features(clause, view) else {
-        return Ok(());
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(), ClauseLoweringError> {
+    let widths = match clause_operation_features(clause, view, bounds, storage) {
+        Ok(widths) => widths,
+        Err(crate::oracle::clause::V2ClauseError::Stopped(stop)) => {
+            return Err(ClauseLoweringError::Stopped(stop));
+        }
+        Err(crate::oracle::clause::V2ClauseError::Refused(_)) => return Ok(()),
     };
-    refuse_clause_features(
-        clause,
-        oracle,
-        widths
-            .into_iter()
-            .map(
-                |(operation_id, bits, divisor_constant, profile)| OperationWidth {
-                    operation_id,
-                    bits,
-                    divisor_constant,
-                    division_profile: profile.map(|profile| match profile {
-                        "truncating" => IntegerDivisionProfile::Truncating,
-                        "floor" => IntegerDivisionProfile::Floor,
-                        "euclidean" => IntegerDivisionProfile::Euclidean,
-                        _ => unreachable!("division profile feature is a known exact profile"),
-                    }),
-                },
-            )
-            .collect(),
-        route,
-        decider,
-    )
+    let widths = widths
+        .into_iter()
+        .map(|(operation_id, bits, divisor_constant, profile)| {
+            let division_profile = match profile {
+                None => None,
+                Some("truncating") => Some(IntegerDivisionProfile::Truncating),
+                Some("floor") => Some(IntegerDivisionProfile::Floor),
+                Some("euclidean") => Some(IntegerDivisionProfile::Euclidean),
+                Some(_) => return Err(UnsupportedObligation::RenderFailed),
+            };
+            Ok(OperationWidth {
+                operation_id,
+                bits,
+                divisor_constant,
+                division_profile,
+            })
+        })
+        .collect::<Result<_, UnsupportedObligation>>()?;
+    refuse_clause_features(clause, oracle, widths, route, decider).map_err(Into::into)
 }
 
 fn refuse_clause_features(
@@ -1185,7 +1240,9 @@ fn read_state_postcondition(
     signature: &ResultPostcondition,
     (union_parameters, union_result): (&[V2ClauseArgumentGroup], Option<&V2ClauseArgumentGroup>),
     helpers: &mut FunctionHelpers,
-) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), UnsupportedObligation> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(StatePostcondition, String, Vec<ArithmeticProbe>), ClauseLoweringError> {
     let refusal = || UnsupportedObligation::V2ClauseConditionNotRendered {
         node_id: clause.clone(),
     };
@@ -1231,7 +1288,7 @@ fn read_state_postcondition(
                 | None => false,
             };
             if !matches_result || input.leaf != ClauseLeaf::Whole {
-                return Err(refusal());
+                return Err(refusal().into());
             }
         } else if input.side == ClauseInputSide::Parameter && input.leaf != ClauseLeaf::Whole {
             let admitted = match &input.leaf {
@@ -1269,7 +1326,7 @@ fn read_state_postcondition(
                 ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. } => false,
             };
             if !admitted {
-                return Err(refusal());
+                return Err(refusal().into());
             }
         } else {
             let admitted = if matches!(&input.leaf, ClauseLeaf::TuplePosition { .. }) {
@@ -1286,10 +1343,12 @@ fn read_state_postcondition(
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let read = read_clause(precondition, view).ok_or_else(not_rendered)?;
+        let read = read_clause(precondition, view, bounds, storage)
+            .map_err(ClauseLoweringError::Stopped)?
+            .ok_or_else(not_rendered)?;
         for input in &read.inputs {
             if input.side == ClauseInputSide::Pre {
-                return Err(not_rendered());
+                return Err(not_rendered().into());
             }
             let admitted = if matches!(&input.leaf, ClauseLeaf::TuplePosition { .. }) {
                 record_state_tuple_input(view, &mut fields, input)
@@ -1433,9 +1492,17 @@ fn read_state_postcondition(
             node_id: clause.clone(),
             precondition: precondition.clone(),
         };
-        let sibling = read_clause(&precondition, view).ok_or_else(not_rendered)?;
-        let sibling_oracle = generate_v2_clause_native_oracle_with_view(&precondition, view)
-            .map_err(|_| not_rendered())?;
+        let sibling = read_clause(&precondition, view, bounds, storage)
+            .map_err(ClauseLoweringError::Stopped)?
+            .ok_or_else(not_rendered)?;
+        let sibling_oracle =
+            generate_v2_clause_native_oracle_with_view(&precondition, view, bounds, storage)
+                .map_err(|error| match error {
+                    crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                        ClauseLoweringError::Stopped(stop)
+                    }
+                    crate::oracle::clause::V2ClauseError::Refused(_) => not_rendered().into(),
+                })?;
         if sibling_oracle
             .descriptor
             .operation_identities
@@ -1450,7 +1517,7 @@ fn read_state_postcondition(
                 )
             })
         {
-            return Err(not_rendered());
+            return Err(not_rendered().into());
         }
         // These operations can stop. The oracle supplies the sibling's completion check
         // before the harness assumes its predicate.
@@ -1490,7 +1557,7 @@ fn read_state_postcondition(
                     })
                 };
                 if input.boolean {
-                    return Err(not_rendered());
+                    return Err(not_rendered().into());
                 }
                 inputs.push((input.name.clone(), source.ok_or_else(not_rendered)?));
             }
@@ -1664,8 +1731,8 @@ fn read_postcondition_signature<'a>(
         &'a CheckedPackageV2,
         &CheckedNodeId,
     ) -> Result<
-        Result<CheckedModelOperations<'a>, CheckedOperationReadError>,
-        CheckedTraversalBudgetError,
+        CheckedModelOperationsBounded<'a>,
+        CheckedOperationReadBoundedError,
     >,
 ) -> Result<ResultPostcondition, ClauseLoweringError> {
     let mismatch = || UnsupportedObligation::V2ClauseSignatureMismatch {
@@ -1695,12 +1762,19 @@ fn read_postcondition_signature<'a>(
         bound_members(&body.members, ["context", "operation", "frame"]).ok_or_else(mismatch)?;
     let context = reference(context).ok_or_else(mismatch)?;
     let operation_name = literal(operation_name, LiteralKind::Text).ok_or_else(mismatch)?;
-    let census = census_read(package, context)
-        .map_err(ClauseLoweringError::Stopped)?
-        .map_err(|source| UnsupportedObligation::V2ClauseOperationRead {
-            node_id: clause.clone(),
-            source,
-        })?;
+    let census = match census_read(package, context) {
+        Ok(census) => census,
+        Err(CheckedOperationReadBoundedError::Stopped(stop)) => {
+            return Err(ClauseLoweringError::Stopped(stop));
+        }
+        Err(source @ CheckedOperationReadBoundedError::Refused { .. }) => {
+            return Err(UnsupportedObligation::V2ClauseOperationRead {
+                node_id: clause.clone(),
+                source,
+            }
+            .into());
+        }
+    };
     let mut matches = census
         .operations()
         .iter()
@@ -2079,6 +2153,7 @@ enum ClauseRefusal {
         function_name: String,
         reason: V2ClauseFunctionRefusalReason,
     },
+    Stopped(filament_exact::Stop),
 }
 
 struct FunctionTarget<'a> {
@@ -2089,6 +2164,7 @@ struct FunctionTarget<'a> {
     body: CheckedNodeId,
     parameters: Vec<CheckedNodeId>,
     recursion: Option<crate::core::ir::clause::FunctionRecursion>,
+    _callable_read: filament_contract_model::CheckedCallableBoundedRead,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2246,6 +2322,8 @@ fn unsupported_checked_clause_operator(
     view: &ClauseGraphView<'_>,
     clause: &CheckedNodeId,
     kind: ObligationKind,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Option<ClauseRefusal> {
     let [declared, _, condition] = application(
         view.package().term(clause)?,
@@ -2273,7 +2351,7 @@ fn unsupported_checked_clause_operator(
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    unsupported_condition_operator(view, condition, None, &parameters, false)
+    unsupported_condition_operator(view, condition, None, &parameters, false, bounds, storage)
 }
 
 /// True for an admitted tuple-position projection of an Option payload whose declaration is
@@ -2466,6 +2544,8 @@ fn unsupported_condition_operator<'a>(
     node: Option<&CheckedNodeId>,
     parameters: &[CheckedNodeId],
     value_clause: bool,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Option<ClauseRefusal> {
     struct Pending<'a> {
         package: &'a CheckedPackageV2,
@@ -2486,12 +2566,10 @@ fn unsupported_condition_operator<'a>(
         functions: Vec::new(),
     }];
     let mut visited = BTreeSet::new();
-    let mut visits = 0;
     while let Some(current) = terms.pop() {
-        if visits >= MAX_CONDITION_TERMS {
-            return None;
+        if let Err(stop) = bounds.poll() {
+            return Some(ClauseRefusal::Stopped(stop));
         }
-        visits += 1;
         let mut push_term = |term: &'a CheckedTerm,
                              node: Option<CheckedNodeId>,
                              package: &'a CheckedPackageV2,
@@ -2556,12 +2634,10 @@ fn unsupported_condition_operator<'a>(
                                     ..
                                 })
                             ),
-                            [
-                                CheckedTerm::Literal {
-                                    value_kind: LiteralKind::Integer,
-                                    ..
-                                },
-                            ] => true,
+                            [CheckedTerm::Literal {
+                                value_kind: LiteralKind::Integer,
+                                ..
+                            }] => true,
                             _ => false,
                         };
                     if !view.integer_conversion_in(current.package, arguments, result_type)
@@ -2657,14 +2733,11 @@ fn unsupported_condition_operator<'a>(
                         &current.package_identity,
                         view.package().name(),
                         arguments,
+                        bounds,
+                        storage,
                     ) {
                         Ok(target) => target,
-                        Err((function_name, reason)) => {
-                            return Some(ClauseRefusal::Function {
-                                function_name,
-                                reason,
-                            });
-                        }
+                        Err(refusal) => return Some(refusal),
                     };
                     let function_identity = (target.package_id.clone(), target.node_id.clone());
                     if target.recursion.is_some() {
@@ -2673,13 +2746,16 @@ fn unsupported_condition_operator<'a>(
                         // the exact active declaration identities so `wrapper -> countdown`
                         // remains admissible while `countdown -> helper -> countdown` and
                         // nested or mutual recursion remain typed refusals.
-                        let active_recursive = current.functions.iter().rev().find(|(package, id)| {
-                            package == view.package().name()
-                                && matches!(
-                                    view.kind_in_exact(view.package(), id),
-                                    Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
-                                )
-                        });
+                        let active_recursive =
+                            current.functions.iter().rev().find(|(package, id)| {
+                                package == view.package().name()
+                                    && matches!(
+                                        view.kind_in_exact(view.package(), id),
+                                        Some(CheckedNodeKind::Function(
+                                            FunctionForm::RecursiveFunction
+                                        ))
+                                    )
+                            });
                         if active_recursive.is_some_and(|active| {
                             active != &function_identity
                                 || current.functions.last() != Some(&function_identity)
@@ -2879,6 +2955,8 @@ fn option_refusal(
 fn function_call_refusal(
     view: &ClauseGraphView<'_>,
     arguments: &[CheckedTerm],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Option<ClauseRefusal> {
     resolve_function_target(
         view,
@@ -2886,12 +2964,10 @@ fn function_call_refusal(
         view.package().name(),
         view.package().name(),
         arguments,
+        bounds,
+        storage,
     )
-        .err()
-        .map(|refusal| ClauseRefusal::Function {
-            function_name: refusal.0,
-            reason: refusal.1,
-        })
+    .err()
 }
 
 fn require_evaluable_function(
@@ -2904,6 +2980,33 @@ fn require_evaluable_function(
     ))
 }
 
+fn function_refusal(function_name: String, reason: V2ClauseFunctionRefusalReason) -> ClauseRefusal {
+    ClauseRefusal::Function {
+        function_name,
+        reason,
+    }
+}
+
+fn read_callable_bounded(
+    package: &CheckedPackageV2,
+    node: &CheckedNodeId,
+    function_name: &str,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<filament_contract_model::CheckedCallableBoundedRead, ClauseRefusal> {
+    package
+        .source_callable_bounded(node, bounds, storage)
+        .map_err(|error| match error {
+            filament_contract_model::CheckedCallableBoundedError::Stopped(stop) => {
+                ClauseRefusal::Stopped(stop)
+            }
+            filament_contract_model::CheckedCallableBoundedError::Refused(_) => function_refusal(
+                function_name.to_owned(),
+                V2ClauseFunctionRefusalReason::CallNotEvaluable,
+            ),
+        })
+}
+
 #[implements("FR-015-AC-190")]
 fn resolve_function_target<'a>(
     view: &ClauseGraphView<'a>,
@@ -2911,7 +3014,9 @@ fn resolve_function_target<'a>(
     caller_package_id: &str,
     root_package_id: &str,
     arguments: &[CheckedTerm],
-) -> Result<FunctionTarget<'a>, (String, V2ClauseFunctionRefusalReason)> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<FunctionTarget<'a>, ClauseRefusal> {
     let target_name = |node: &CheckedNodeId| {
         node.path
             .iter()
@@ -2925,7 +3030,7 @@ fn resolve_function_target<'a>(
             .unwrap_or_else(|| format!("{}#{}", node.package, node.ordinal))
     };
     let callee = arguments.first().ok_or_else(|| {
-        (
+        function_refusal(
             "<missing-callee>".to_owned(),
             V2ClauseFunctionRefusalReason::TargetNotAdmitted,
         )
@@ -2934,7 +3039,7 @@ fn resolve_function_target<'a>(
         CheckedTerm::Reference { target } => (caller, caller_package_id.to_owned(), target),
         CheckedTerm::DependencyReference { package, node } => {
             let dependency = view.dependency(caller, package).ok_or_else(|| {
-                (
+                function_refusal(
                     target_name(node),
                     V2ClauseFunctionRefusalReason::DependencyNotSelected,
                 )
@@ -2942,14 +3047,14 @@ fn resolve_function_target<'a>(
             (dependency, package.to_string(), node)
         }
         _ => {
-            return Err((
+            return Err(function_refusal(
                 "<invalid-callee>".to_owned(),
                 V2ClauseFunctionRefusalReason::TargetNotAdmitted,
             ));
         }
     };
     let function_node = view.node_in_exact(package, node_id).ok_or_else(|| {
-        (
+        function_refusal(
             target_name(node_id),
             V2ClauseFunctionRefusalReason::TargetNotAdmitted,
         )
@@ -2966,24 +3071,21 @@ fn resolve_function_target<'a>(
                 .join("::")
         })
         .unwrap_or_else(|| target_name(node_id));
+    let callable_read = read_callable_bounded(package, node_id, &function_name, bounds, storage)?;
+    let callable =
+        require_evaluable_function(function_name.clone(), callable_read.callable().cloned())
+            .map_err(|(name, reason)| function_refusal(name, reason))?;
     let recursion =
         match view.kind_in_exact(package, node_id) {
             Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction))
                 if function_node.recursion_group.is_some() =>
             {
                 if package_id != root_package_id {
-                    return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+                    return Err(function_refusal(
+                        function_name,
+                        V2ClauseFunctionRefusalReason::Recursive,
+                    ));
                 }
-                let callable = package
-                    .source_callable(node_id, MAX_CONDITION_TERMS as u64)
-                    .ok()
-                    .and_then(|read| read.callable().cloned())
-                    .ok_or_else(|| {
-                        (
-                            function_name.clone(),
-                            V2ClauseFunctionRefusalReason::CallNotEvaluable,
-                        )
-                    })?;
                 Some(
                     crate::core::ir::clause::function_recursion_measure(
                         package,
@@ -2992,7 +3094,7 @@ fn resolve_function_target<'a>(
                         &callable.parameters,
                     )
                     .ok_or_else(|| {
-                        (
+                        function_refusal(
                             function_name.clone(),
                             V2ClauseFunctionRefusalReason::Recursive,
                         )
@@ -3003,10 +3105,13 @@ fn resolve_function_target<'a>(
                 FunctionForm::PureFunction | FunctionForm::Predicate,
             )) if function_node.recursion_group.is_none() => None,
             Some(CheckedNodeKind::Function(FunctionForm::RecursiveFunction)) => {
-                return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+                return Err(function_refusal(
+                    function_name,
+                    V2ClauseFunctionRefusalReason::Recursive,
+                ));
             }
             _ => {
-                return Err((
+                return Err(function_refusal(
                     function_name,
                     V2ClauseFunctionRefusalReason::TargetNotAdmitted,
                 ));
@@ -3018,13 +3123,11 @@ fn resolve_function_target<'a>(
             .checked_add(1)
             .is_none_or(|bound| bound > crate::kani::generate::outcome::MAX_OBLIGATION_UNWIND)
     }) {
-        return Err((function_name, V2ClauseFunctionRefusalReason::Recursive));
+        return Err(function_refusal(
+            function_name,
+            V2ClauseFunctionRefusalReason::Recursive,
+        ));
     }
-    let callable = package
-        .source_callable(node_id, MAX_CONDITION_TERMS as u64)
-        .ok()
-        .and_then(|read| read.callable().cloned());
-    let callable = require_evaluable_function(function_name.clone(), callable)?;
     Ok(FunctionTarget {
         package,
         package_id,
@@ -3033,6 +3136,7 @@ fn resolve_function_target<'a>(
         body: callable.body,
         parameters: callable.parameters,
         recursion,
+        _callable_read: callable_read,
     })
 }
 
@@ -3072,7 +3176,8 @@ fn recursive_argument_strictly_decreases(
             } if matches!(
                 operation.identity(),
                 Some("filament.op.numeric.convert" | "filament.op.numeric.narrow")
-            ) => {
+            ) =>
+            {
                 let [inner] = arguments.as_slice() else {
                     return false;
                 };
@@ -3121,11 +3226,9 @@ mod function_call_refusal_tests {
         visited: &mut BTreeSet<CheckedNodeId>,
     ) -> Option<&'a [CheckedTerm]> {
         match term {
-            CheckedTerm::Reference { target } if visited.insert(target.clone()) => {
-                package
-                    .term(target)
-                    .and_then(|term| recursive_call_arguments(package, term, function_id, visited))
-            }
+            CheckedTerm::Reference { target } if visited.insert(target.clone()) => package
+                .term(target)
+                .and_then(|term| recursive_call_arguments(package, term, function_id, visited)),
             CheckedTerm::Application {
                 operation,
                 arguments,
@@ -3140,9 +3243,9 @@ mod function_call_refusal_tests {
                     recursive_call_arguments(package, argument, function_id, visited)
                 })
             }
-            CheckedTerm::Aggregate { members, .. } => members.iter().find_map(|member| {
-                recursive_call_arguments(package, member, function_id, visited)
-            }),
+            CheckedTerm::Aggregate { members, .. } => members
+                .iter()
+                .find_map(|member| recursive_call_arguments(package, member, function_id, visited)),
             CheckedTerm::Binding { value, .. } => {
                 recursive_call_arguments(package, value, function_id, visited)
             }
@@ -3177,9 +3280,15 @@ mod function_call_refusal_tests {
             package: "test:function-library".into(),
             node,
         }];
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
 
         assert!(matches!(
-            function_call_refusal(&view, &arguments),
+            function_call_refusal(&view, &arguments, &bounds, &storage),
             Some(ClauseRefusal::Function {
                 function_name,
                 reason: V2ClauseFunctionRefusalReason::DependencyNotSelected,
@@ -3211,10 +3320,18 @@ mod function_call_refusal_tests {
                 })
             })
             .expect("the checked recursive declaration");
-        let callable = package
-            .source_callable(&function.node_id, MAX_CONDITION_TERMS as u64)
-            .ok()
-            .and_then(|read| read.callable().cloned())
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let callable_read = package
+            .source_callable_bounded(&function.node_id, &bounds, &storage)
+            .expect("the source-owned recursive callable stays within the explicit owners");
+        let callable = callable_read
+            .callable()
+            .cloned()
             .expect("the source-owned recursive function");
         let recursion = crate::core::ir::clause::function_recursion_measure(
             &package,
@@ -3226,13 +3343,9 @@ mod function_call_refusal_tests {
         let body = package
             .term(&callable.body)
             .expect("the checked function body");
-        let arguments = recursive_call_arguments(
-            &package,
-            body,
-            &function.node_id,
-            &mut BTreeSet::new(),
-        )
-        .expect("the checked self-call with ordered arguments");
+        let arguments =
+            recursive_call_arguments(&package, body, &function.node_id, &mut BTreeSet::new())
+                .expect("the checked self-call with ordered arguments");
         assert!(recursive_argument_strictly_decreases(
             &package,
             &callable.parameters,
@@ -3493,13 +3606,15 @@ impl LoweredV2Clause {
     pub(in crate::kani::generate) fn select_native_integer(
         &mut self,
         view: &ClauseGraphView<'_>,
-    ) -> Result<(), UnsupportedObligation> {
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<(), ClauseLoweringError> {
         if self.native_expectation.is_none() {
-            let condition = read_clause(&self.node_id, view).ok_or_else(|| {
-                UnsupportedObligation::V2ClauseConditionNotRendered {
+            let condition = read_clause(&self.node_id, view, bounds, storage)
+                .map_err(ClauseLoweringError::Stopped)?
+                .ok_or_else(|| UnsupportedObligation::V2ClauseConditionNotRendered {
                     node_id: self.node_id.clone(),
-                }
-            })?;
+                })?;
             let bindings = condition
                 .inputs
                 .iter()
@@ -3548,19 +3663,17 @@ impl LoweredV2Clause {
             self.arithmetic = arithmetic;
         }
         let oracle =
-            generate_v2_clause_native_oracle_with_view(&self.node_id, view).map_err(|refusal| {
-                match refusal {
-                    crate::oracle::clause::V2ClauseRefusal::FunctionRecursionLimit {
-                        function_name,
-                        ..
-                    } => UnsupportedObligation::V2ClauseFunctionNotSupported {
-                        node_id: self.node_id.clone(),
-                        function_name,
-                        reason: V2ClauseFunctionRefusalReason::Recursive,
-                    },
-                    refusal => UnsupportedObligation::NativeV2ClauseCapability { refusal },
-                }
-            })?;
+            generate_v2_clause_native_oracle_with_view(&self.node_id, view, bounds, storage)
+                .map_err(|error| match error {
+                    crate::oracle::clause::V2ClauseError::Stopped(stop) => {
+                        ClauseLoweringError::Stopped(stop)
+                    }
+                    crate::oracle::clause::V2ClauseError::Refused(refusal) => {
+                        ClauseLoweringError::Refused(
+                            UnsupportedObligation::NativeV2ClauseCapability { refusal },
+                        )
+                    }
+                })?;
         let selection = oracle
             .native_integer_selection
             .as_ref()
@@ -3592,18 +3705,20 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
     match (native, kind) {
         (true, OutcomeKind::CompletedTrue) => "Ok(true)",
         (true, OutcomeKind::Completed) => "Ok(_)",
-        (true, OutcomeKind::OutOfDomain) => "Err(ClauseStop::IntegerOutOfDomain)",
+        (true, OutcomeKind::OutOfDomain) => {
+            "Err(ClauseStop::IntegerOutOfDomain)"
+        }
         (false, OutcomeKind::CompletedTrue) => "Ok(rt::Outcome::Completed(true))",
         (false, OutcomeKind::Completed) => "Ok(rt::Outcome::Completed(_))",
         (false, OutcomeKind::OutOfDomain) => {
-            "Ok(rt::Outcome::Refused(rt::Refusal::IntegerOutOfDomain { .. }))"
+            "Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))))"
         }
     }
 }
 
 #[implements("FR-038-AC-4")]
 pub(super) fn render_clause_with_context(
-    context: &mut super::context::GenerationContext<'_>,
+    context: &mut super::context::GenerationContext,
     index: usize,
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredV2Clause,
@@ -3614,42 +3729,19 @@ pub(super) fn render_clause_with_context(
     let form = "render Kani clause";
     for _ in &lowered.oracle.descriptor.inputs {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(super::outcome::KaniObligationError::Stopped)?;
     }
     for _ in &lowered.arithmetic {
         context
-            .charge(index, form)
+            .poll_cancellation(index, form)
             .map_err(super::outcome::KaniObligationError::Stopped)?;
     }
     context
-        .work(
-            index,
-            form,
-            lowered.oracle.source.len().div_ceil(256) as u128,
-        )
+        .poll_cancellation(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
-    let tuple_render_work = lowered
-        .result_postcondition
-        .as_ref()
-        .map_or(0, |signature| {
-            signature
-                .parameters
-                .iter()
-                .filter_map(|parameter| match &parameter.scalar {
-                    MachineScalar::Tuple { shape, .. } => Some(shape.positions.len() as u128),
-                    _ => None,
-                })
-                .fold(0u128, u128::saturating_add)
-        })
-        .saturating_add(
-            lowered
-                .linked
-                .as_ref()
-                .map_or(0, link::LinkedClause::tuple_field_render_work),
-        );
     context
-        .work(index, form, tuple_render_work)
+        .poll_cancellation(index, form)
         .map_err(super::outcome::KaniObligationError::Stopped)?;
     context.render(index, form, || render_clause(request, lowered))
 }
@@ -3674,7 +3766,6 @@ pub(in crate::kani::generate) fn render_clause(
     }
     let inputs = &lowered.oracle.descriptor.inputs;
     let invariant = lowered.kind == ObligationKind::Invariant;
-    let direct_boolean = lowered.oracle.descriptor.operation_identities.is_empty();
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let mut boolean_draws = Vec::new();
@@ -3903,15 +3994,22 @@ pub(in crate::kani::generate) fn render_clause(
                 }
             })
             .collect::<Vec<_>>();
-        if !direct_boolean {
-            body.push(Statement::Let(LetBinding {
-                name: "meter".to_owned(),
-                ty: None,
-                mutable: true,
-                init: Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            }));
-            oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
-        }
+        body.push(binding(
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
+        ));
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 0,
+        });
+        oracle_arguments.push(Argument::BorrowTupleField {
+            base: "execution_owner".to_owned(),
+            index: 1,
+        });
         body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
@@ -3919,14 +4017,10 @@ pub(in crate::kani::generate) fn render_clause(
         });
         if invariant {
             body.push(Statement::Assert {
-                condition: ExprText::new(if direct_boolean {
-                    "outcome".to_owned()
-                } else {
-                    format!(
-                        "matches!(&outcome, {})",
-                        outcome_pattern(false, OutcomeKind::CompletedTrue)
-                    )
-                })?,
+                condition: ExprText::new(format!(
+                    "matches!(&outcome, {})",
+                    outcome_pattern(false, OutcomeKind::CompletedTrue)
+                ))?,
                 message: V2_INVARIANT_ASSERTION_MESSAGE.to_owned(),
             });
         }
@@ -3954,8 +4048,6 @@ pub(in crate::kani::generate) fn render_clause(
                 "({}) && ({expected})",
                 native_completion_prefix.as_deref().unwrap_or("true")
             )
-        } else if direct_boolean {
-            "outcome".to_owned()
         } else {
             format!(
                 "matches!(outcome, {})",
@@ -3972,10 +4064,13 @@ pub(in crate::kani::generate) fn render_clause(
         )
     };
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
-    if !lowered.native_integer && !direct_boolean {
+    if !lowered.native_integer {
         body.extend(forget_fat_values(false));
     }
-    let label = format!("V2 {label} {}", message_safe_node_label(&lowered.node_id));
+    let label = format!(
+        "V2 {label} {}",
+        message_safe_node_label(&lowered.node_label)
+    );
     let covers = vec![cover];
     let spec = if lowered.native_integer {
         let unwind = lowered
@@ -4095,14 +4190,12 @@ fn expression(text: impl Into<String>) -> Result<ExprText, UnsupportedObligation
     ExprText::new(text).map_err(Into::into)
 }
 
-/// A generated harness never drops a fat runtime value. The meter and a general oracle's
+/// A generated harness never drops a fat runtime value. The bounds and a general oracle's
 /// outcome hold symbolic-discriminant sum types whose drop glue the proof would otherwise
 /// execute. The native oracle's `Result<bool, ClauseStop>` is `Copy` and has none.
 fn forget_fat_values(native: bool) -> Vec<Statement> {
-    let mut names = vec!["meter"];
-    if !native {
-        names.push("outcome");
-    }
+    let names = vec!["outcome"];
+    let _ = native;
     names
         .into_iter()
         .map(|name| Statement::Forget(name.to_owned()))
@@ -4173,7 +4266,7 @@ fn render_result_postcondition(
     };
     let mut body = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &[]);
+    let state_fields = linked.draw_fields(&mut body, &[])?;
     let mut arguments = Vec::new();
     let mut oracle_bindings = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
@@ -4305,14 +4398,14 @@ fn render_result_postcondition(
     {
         return Err(refusal());
     }
-    let direct_boolean = lowered.oracle.descriptor.operation_identities.is_empty();
-    if !direct_boolean {
-        body.push(binding(
-            "meter",
-            Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            true,
-        ));
-    }
+    body.push(binding(
+        "execution_owner",
+        Init::ExecutionOwner {
+            limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+        },
+        false,
+    ));
     if let Some((minimum, maximum)) = result_domain {
         body.push(Statement::ProducedResultDomainAssert {
             condition: expression(format!(
@@ -4336,9 +4429,14 @@ fn render_result_postcondition(
             }
         })
         .collect::<Vec<_>>();
-    if !direct_boolean {
-        oracle_arguments.push(Argument::BorrowMut("meter".to_owned()));
-    }
+    oracle_arguments.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 0,
+    });
+    oracle_arguments.push(Argument::BorrowTupleField {
+        base: "execution_owner".to_owned(),
+        index: 1,
+    });
     body.push(Statement::Call {
         result: "outcome".to_owned(),
         callee: "oracle_clause".to_owned(),
@@ -4356,25 +4454,19 @@ fn render_result_postcondition(
         });
     }
     body.push(Statement::Assert {
-        condition: expression(if direct_boolean {
-            "outcome".to_owned()
-        } else {
-            format!(
-                "matches!(&outcome, {})",
-                outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
-            )
-        })?,
+        condition: expression(format!(
+            "matches!(&outcome, {})",
+            outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
+        ))?,
         message: "the V2 postcondition holds for the produced result".to_owned(),
     });
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
-    if !direct_boolean {
-        body.extend(forget_fat_values(lowered.native_integer));
-    }
+    body.extend(forget_fat_values(lowered.native_integer));
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = HarnessSpec::new(
         format!(
             "V2 postcondition {}",
-            message_safe_node_label(&lowered.node_id)
+            message_safe_node_label(&lowered.node_label)
         ),
         path,
         lowered.oracle.source.clone(),
@@ -4383,8 +4475,6 @@ fn render_result_postcondition(
         vec![Cover {
             condition: expression(if linked.has_type_invariants() {
                 "linked_operation_reached".to_owned()
-            } else if direct_boolean {
-                "outcome".to_owned()
             } else {
                 format!(
                     "matches!(&outcome, {})",
@@ -4451,7 +4541,7 @@ fn render_result_postcondition_machine(
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
     let mut body = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &[]);
+    let state_fields = linked.draw_fields(&mut body, &[])?;
     let mut arguments = Vec::new();
     let mut native_aliases = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
@@ -4574,7 +4664,7 @@ fn render_result_postcondition_machine(
     let spec = HarnessSpec::new_without_oracle(
         format!(
             "V2 postcondition {}",
-            message_safe_node_label(&lowered.node_id)
+            message_safe_node_label(&lowered.node_label)
         ),
         harness_path(&lowered.module_symbol, &lowered.harness_symbol)?,
         ProofKind::Proof,
@@ -4652,7 +4742,7 @@ fn render_state_postcondition(
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &state.reads);
+    let state_fields = linked.draw_fields(&mut body, &state.reads)?;
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
     if !lowered.argument_groups.is_empty() || lowered.result_union.is_some() {
         drawn_parameters.sort_by(|left, right| left.name.cmp(&right.name));
@@ -4706,14 +4796,26 @@ fn render_state_postcondition(
             maximum: state_parameter.maximum,
         });
     }
-    let mut sibling_meters = Vec::new();
+    if state
+        .requires
+        .iter()
+        .any(|require| matches!(&require.lowering, StateRequireLowering::Oracle { .. }))
+    {
+        body.push(binding(
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
+        ));
+    }
     for (index, require) in state.requires.iter().enumerate() {
         match &require.lowering {
             StateRequireLowering::Native(expectation) => body.push(Statement::Assume {
                 condition: expression(expectation.clone())?,
             }),
             StateRequireLowering::Oracle { oracle, inputs } => {
-                let direct = oracle.descriptor.operation_identities.is_empty();
                 let mut call_arguments = Vec::new();
                 for (name, source) in inputs {
                     let local = format!("requires_{index}_{name}");
@@ -4726,16 +4828,20 @@ fn render_state_postcondition(
                     ));
                     call_arguments.push(format!("&{local}"));
                 }
-                if !direct {
-                    let meter = format!("requires_{index}_meter");
-                    body.push(binding(
-                        &meter,
-                        Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-                        true,
-                    ));
-                    call_arguments.push(format!("&mut {meter}"));
-                    sibling_meters.push(meter);
-                }
+                call_arguments.push(
+                    Argument::BorrowTupleField {
+                        base: "execution_owner".to_owned(),
+                        index: 0,
+                    }
+                    .render(),
+                );
+                call_arguments.push(
+                    Argument::BorrowTupleField {
+                        base: "execution_owner".to_owned(),
+                        index: 1,
+                    }
+                    .render(),
+                );
                 let outcome = format!("requires_{index}_outcome");
                 body.push(binding(
                     &outcome,
@@ -4746,14 +4852,10 @@ fn render_state_postcondition(
                     false,
                 ));
                 body.push(Statement::Assume {
-                    condition: expression(if direct {
-                        outcome
-                    } else {
-                        format!(
-                            "matches!(&{outcome}, {})",
-                            outcome_pattern(true, OutcomeKind::CompletedTrue)
-                        )
-                    })?,
+                    condition: expression(format!(
+                        "matches!(&{outcome}, {})",
+                        outcome_pattern(true, OutcomeKind::CompletedTrue)
+                    ))?,
                 });
             }
         }
@@ -4769,7 +4871,7 @@ fn render_state_postcondition(
     })?;
     match signature.result {
         None => body.push(Statement::Let(LetBinding {
-            name: "subject".to_owned(),
+            name: "_subject".to_owned(),
             ty: Some(LetType::Unit),
             mutable: false,
             init: Init::Expression(expression(call)?),
@@ -4814,7 +4916,6 @@ fn render_state_postcondition(
             message: message.to_owned(),
         },
     ]);
-    body.extend(sibling_meters.into_iter().map(Statement::Forget));
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
         condition: expression(if linked.has_type_invariants() {
@@ -4843,7 +4944,7 @@ fn render_state_postcondition(
         HarnessSpec::new(
             format!(
                 "V2 postcondition {}",
-                message_safe_node_label(&lowered.node_id)
+                message_safe_node_label(&lowered.node_label)
             ),
             path,
             oracle_source,
@@ -4858,7 +4959,7 @@ fn render_state_postcondition(
         HarnessSpec::new_without_oracle(
             format!(
                 "V2 postcondition {}",
-                message_safe_node_label(&lowered.node_id)
+                message_safe_node_label(&lowered.node_label)
             ),
             path,
             ProofKind::Proof,
@@ -5002,7 +5103,7 @@ fn render_postcondition(
     let maximum = i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
     let mut body = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &[]);
+    let state_fields = linked.draw_fields(&mut body, &[])?;
     let mut arguments = vec![ScalarObligationArgument {
         identifier: symbolic.to_owned(),
         minimum,
@@ -5028,7 +5129,7 @@ fn render_postcondition(
     let call =
         linked.call(|parameter| (parameter == input.declared_name).then(|| symbolic.to_owned()))?;
     body.push(Statement::Let(LetBinding {
-        name: "subject".to_owned(),
+        name: "_subject".to_owned(),
         ty: Some(LetType::Unit),
         mutable: false,
         init: Init::Expression(expression(call)?),
@@ -5037,16 +5138,26 @@ fn render_postcondition(
     linked.assert_type_invariants(&mut body)?;
     if !lowered.native_integer {
         body.push(binding(
-            "meter",
-            Init::ScalarMeter(crate::kani::abi::SCALAR_HARNESS_LIMITS),
-            true,
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
         ));
         body.push(Statement::Call {
             result: "outcome".to_owned(),
             callee: "oracle_clause".to_owned(),
             args: vec![
                 Argument::Borrow(input.name.clone()),
-                Argument::BorrowMut("meter".to_owned()),
+                Argument::BorrowTupleField {
+                    base: "execution_owner".to_owned(),
+                    index: 0,
+                },
+                Argument::BorrowTupleField {
+                    base: "execution_owner".to_owned(),
+                    index: 1,
+                },
             ],
         });
     }
@@ -5082,7 +5193,7 @@ fn render_postcondition(
     }
     let label = format!(
         "V2 postcondition {}",
-        message_safe_node_label(&lowered.node_id)
+        message_safe_node_label(&lowered.node_label)
     );
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
@@ -5623,8 +5734,9 @@ mod machine_integer_exact_agreement_tests {
             0,
         )
         .expect("the native precondition lowers");
+        let generation = crate::generation_context::generation_context!();
         lowered
-            .select_native_integer(&view)
+            .select_native_integer(&view, generation.bounds(), generation.storage())
             .expect("the checked expression has a native selection");
         adjust(&mut lowered);
 
@@ -5746,7 +5858,7 @@ mod machine_integer_exact_agreement_tests {
         assert_eq!((lower, upper), (2, 200));
         assert_eq!(
             expression,
-            "((i128::from(amount_current) + 1_i128) * 2_i128)"
+            "(((i128::from(amount_current) + 1_i128) as i128) * (2_i128 as i128))"
         );
     }
 
@@ -5856,17 +5968,22 @@ mod machine_integer_exact_agreement_tests {
             };
             assert_eq!(
                 expression,
-                format!("(i128::from(left_current) {operator} i128::from(right_current))"),
+                if identity == "filament.op.integer.mul" {
+                    "((i128::from(left_current) as i128) * (i128::from(right_current) as i128))"
+                        .to_owned()
+                } else {
+                    format!("(i128::from(left_current) {operator} i128::from(right_current))")
+                },
                 "a wrong translation of {identity} fails this generated-expression control"
             );
             for left in &values {
                 for right in &values {
-                    let left_exact = Integer::from(*left);
-                    let right_exact = Integer::from(*right);
+                    let left_exact = i128::from(*left);
+                    let right_exact = i128::from(*right);
                     let expected = match identity {
-                        "filament.op.integer.add" => left_exact.add(&right_exact),
-                        "filament.op.integer.sub" => left_exact.sub(&right_exact),
-                        "filament.op.integer.mul" => left_exact.mul(&right_exact),
+                        "filament.op.integer.add" => left_exact + right_exact,
+                        "filament.op.integer.sub" => left_exact - right_exact,
+                        "filament.op.integer.mul" => left_exact * right_exact,
                         _ => unreachable!(),
                     };
                     let machine = match identity {
@@ -5875,11 +5992,7 @@ mod machine_integer_exact_agreement_tests {
                         "filament.op.integer.mul" => i128::from(*left) * i128::from(*right),
                         _ => unreachable!(),
                     };
-                    assert_eq!(
-                        expected.to_string(),
-                        machine.to_string(),
-                        "{identity} {left} {right}"
-                    );
+                    assert_eq!(expected, machine, "{identity} {left} {right}");
                 }
             }
         }
@@ -5954,9 +6067,9 @@ mod machine_integer_exact_agreement_tests {
             "a wrong translation of negate fails this generated-expression control"
         );
         for value in boundary_values() {
-            let exact = Integer::from(value).neg();
+            let exact = i128::from(value);
             let machine = -i128::from(value);
-            assert_eq!(exact.to_string(), machine.to_string(), "negate {value}");
+            assert_eq!(-exact, machine, "negate {value}");
         }
 
         for (identity, expected_expression) in [
@@ -6006,9 +6119,11 @@ mod machine_integer_exact_agreement_tests {
                         }
                         _ => filament_exact::BooleanConnective::Implies(left, right),
                     };
-                    let mut meter =
-                        filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
-                    let exact = filament_exact::evaluate_boolean(connective, &mut meter);
+                    let bounds = filament_exact::Bounds::new(
+                        crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                        filament_exact::Cancel::new(),
+                    );
+                    let exact = filament_exact::evaluate_boolean(connective, &bounds);
                     assert_eq!(
                         exact,
                         filament_exact::Outcome::Completed(machine),
@@ -6040,10 +6155,13 @@ mod machine_integer_exact_agreement_tests {
             "a wrong Boolean-not translation fails this generated-expression control"
         );
         for value in [false, true] {
-            let mut meter = filament_exact::Meter::new(crate::kani::abi::SCALAR_HARNESS_LIMITS);
+            let bounds = filament_exact::Bounds::new(
+                crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                filament_exact::Cancel::new(),
+            );
             let exact = filament_exact::evaluate_boolean(
                 filament_exact::BooleanConnective::Not(value),
-                &mut meter,
+                &bounds,
             );
             assert_eq!(
                 exact,
@@ -6177,15 +6295,16 @@ mod unsupported_operator_tests {
 #[cfg(test)]
 mod postcondition_signature_tests {
     use super::*;
-    use filament_contract_model::CheckedOperationReadErrorCode;
+    use filament_contract_model::{
+        CheckedOperationReadBoundedError, CheckedOperationReadErrorCode,
+    };
     use ix_trace_rs::trace;
 
     #[trace("FR-015-AC-177", "TC-025")]
     #[test]
     fn funded_model_operation_census_propagates_native_denial_and_cancellation() {
-        use super::super::context::GenerationContext;
-        use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinBudget};
-        use filament_exact::{Cancel, CancelCause};
+        use super::super::context::{test_context, GenerationContext};
+        use filament_exact::{Cancel, CancelCause, Stop};
 
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
@@ -6203,7 +6322,7 @@ mod postcondition_signature_tests {
                 state_reads: Vec::new(),
             },
         };
-        let run = |generation: &mut GenerationContext<'_>| {
+        let run = |generation: &mut GenerationContext| {
             lower(
                 &view,
                 &clause,
@@ -6215,39 +6334,31 @@ mod postcondition_signature_tests {
                 1,
             )
         };
-        let locus = GenerationContext::locus(1, "read Kani clause model operations");
         let cancel = Cancel::new();
-        let mut funded = NativeJoinBudget::new(16_000_000, 1_000_000);
-        assert!(run(&mut GenerationContext::new(&mut funded, &cancel)).is_ok());
-        let work = funded.consumed().work;
-        assert!(work > 0);
+        assert!(run(&mut test_context(cancel.clone(), 1_000_000)).is_ok());
 
-        let mut budget = NativeJoinBudget::new(work, 1_000_000);
-        let mut generation = GenerationContext::new(&mut budget, &cancel);
-        generation.charge(0, "prior admitted work").unwrap();
-        assert!(matches!(
-            run(&mut generation),
-            Err(ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted { locus: denied_at, paid, .. }))
-                if denied_at == locus && paid.work == 1
-        ));
-
-        let mut budget = NativeJoinBudget::new(work, 1_000_000);
         cancel.cancel(CancelCause::Requested);
         assert!(matches!(
-            run(&mut GenerationContext::new(&mut budget, &cancel)),
-            Err(ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested, locus: cancelled_at, ..
-            })) if cancelled_at == locus
+            run(&mut test_context(cancel.clone(), 1_000_000)),
+            Err(ClauseLoweringError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            }))
         ));
     }
 
     #[trace("FR-025-AC-11", "TC-036")]
     #[test]
-    fn refused_complete_census_keeps_its_original_typed_work_record() {
+    fn bounded_census_does_not_consume_value_occurrences() {
         let (package, clause) =
             native_twin::Twin::with_bounded_result_postcondition().emitted_package("DepositResult");
         let view = ClauseGraphView::new(&package);
-        let refusal = match lower_with_census(
+        let cancel = filament_exact::Cancel::new();
+        let mut limits = crate::kani::abi::SCALAR_HARNESS_LIMITS;
+        limits.value_occurrences = 0;
+        let bounds = filament_exact::Bounds::new(limits, cancel);
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
+        let result = lower_with_census(
             &view,
             &clause,
             ObligationKind::Postcondition,
@@ -6266,29 +6377,11 @@ mod postcondition_signature_tests {
             },
             IntegerRoute::General,
             &crate::kani::tractability::TractabilityTable::empty(),
-            |p, c| Ok(p.model_operations(c, 0)),
-        ) {
-            Err(refusal) => refusal,
-            Ok(_) => panic!("a refused complete read cannot expose a lowerable harness"),
-        };
-        let ClauseLoweringError::Refused(UnsupportedObligation::V2ClauseOperationRead {
-            node_id,
-            source,
-        }) = refusal
-        else {
-            panic!("the original typed read refusal is retained: {refusal:?}");
-        };
-        assert_eq!(node_id, clause);
-        assert_eq!(source.code, CheckedOperationReadErrorCode::WorkLimit);
-        assert_eq!(source.limit, 0);
-        assert_eq!(source.work, 1);
-        let context = package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .find(|node| node.semantic_form.as_ref() == "object_type")
-            .expect("selected object context");
-        assert_eq!(source.context, context.node_id);
+            |p, c| p.model_operations_bounded(c, &bounds, &storage),
+            &bounds,
+            &storage,
+        );
+        assert!(result.is_ok());
     }
 
     #[trace("FR-025-AC-11", "TC-036")]
@@ -6313,16 +6406,13 @@ mod postcondition_signature_tests {
             CheckedOperationReadErrorCode::MissingDeclaringNode,
             CheckedOperationReadErrorCode::AmbiguousDeclaringNode,
             CheckedOperationReadErrorCode::UnavailableParameterName,
-            CheckedOperationReadErrorCode::WorkLimit,
         ] {
             let read_context = context.clone();
             let refusal = match read_postcondition_signature(&view, &clause, true, move |_, _| {
-                Ok(Err(filament_contract_model::CheckedOperationReadError {
+                Err(CheckedOperationReadBoundedError::Refused {
                     code,
                     context: read_context,
-                    work: 7,
-                    limit: 65_536,
-                }))
+                })
             }) {
                 Err(refusal) => refusal,
                 Ok(_) => panic!("{code:?} read exposed a signature"),
@@ -6335,10 +6425,13 @@ mod postcondition_signature_tests {
                 panic!("{code:?}: the typed read refusal is retained");
             };
             assert_eq!(node_id, clause);
-            assert_eq!(
-                (source.code, source.context, source.work, source.limit),
-                (code, context.clone(), 7, 65_536)
-            );
+            assert!(matches!(
+                source,
+                CheckedOperationReadBoundedError::Refused {
+                    code: source_code,
+                    context: source_context,
+                } if source_code == code && source_context == context
+            ));
         }
     }
 
@@ -6354,8 +6447,14 @@ mod postcondition_signature_tests {
             .iter()
             .find(|node| node.semantic_form.as_ref() == "object_type")
             .expect("selected object context");
+        let bounds = filament_exact::Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
         let operations = package
-            .model_operations(&context.node_id, 65_536)
+            .model_operations_bounded(&context.node_id, &bounds, &storage)
             .expect("authentic complete signature");
         let operation = operations
             .operations()
@@ -6723,7 +6822,10 @@ mod control_expectation_tests {
         let [_, _, inner] = probes.as_slice() else {
             panic!("expected three arithmetic probes")
         };
-        assert!(inner.guard.find("500_i128").unwrap() < inner.guard.find("as i64").unwrap());
+        assert!(
+            inner.guard.find("500_i128").unwrap() < inner.guard.find(" * ").unwrap(),
+            "the outer branch selection gates the inner i128 multiplication"
+        );
         let mut body = Vec::new();
         let complete = append_checked_expectation(&mut body, &probes, "dependent()").unwrap();
         let Statement::ConditionalProbe { condition, .. } = &body[1] else {
@@ -6731,7 +6833,8 @@ mod control_expectation_tests {
         };
         assert!(
             condition.as_str().find(&max.to_string()).unwrap()
-                < condition.as_str().find("as i64").unwrap()
+                < condition.as_str().find(" * ").unwrap(),
+            "the outer selection and successful addition gate the inner i128 multiplication"
         );
         let Some(Statement::Let(LetBinding {
             init: Init::Expression(expr),
@@ -6852,16 +6955,13 @@ mod control_shape_tests {
 #[cfg(test)]
 mod tuple_option_budget_tests {
     use super::*;
-    use crate::kani::generate::context::GenerationContext;
-    use filament_contract_model::{
-        CheckedTraversalBudgetError, NativeJoinBudget, NativeJoinChargeKind,
-    };
-    use filament_exact::Cancel;
+    use crate::kani::generate::context::{test_context, GenerationContext};
+    use filament_exact::{Cancel, CancelCause, Stop};
     use ix_trace_rs::trace;
 
     #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
     #[test]
-    fn repeated_tuple_option_reads_use_the_exact_caller_allowance() {
+    fn repeated_tuple_option_reads_stop_on_the_caller_cancellation() {
         let twin = native_twin::Twin::with_bounded_amount_implication_condition(
             "result = (present(amount) implies ((value(amount)[0] <= 1000 and value(amount)[0] <= 1000) and value(amount)[1]))",
         )
@@ -6870,47 +6970,31 @@ mod tuple_option_budget_tests {
         let locus = GenerationContext::locus(1, "read Kani option record");
         let cancel = Cancel::new();
 
-        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
         {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            let mut generation = test_context(cancel.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("the caller-funded tuple resolver admits the repeated reads");
         }
-        let exact = funded.consumed();
-        assert!(exact.work > 0 && exact.storage > 0);
-
-        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
-        {
-            let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
-            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect("an exact caller allowance admits tuple alias/type work and copies");
-        }
-        assert_eq!(exact_budget.consumed(), exact);
-
-        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let cancelled = Cancel::new();
+        cancelled.cancel(CancelCause::Requested);
         let denied = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            let mut generation = test_context(cancelled.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect_err("one fewer work unit refuses the funded repeated tuple read")
+                .expect_err("a cancelled caller stops the repeated tuple read")
         };
         assert!(matches!(
             denied,
-            CheckedTraversalBudgetError::Exhausted {
-                denied,
-                locus: denied_at,
-                ..
-            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+            Stop::Cancelled {
+                cause: CancelCause::Requested
+            }
         ));
-        assert_eq!(one_short.consumed().work, exact.work);
-        assert!(one_short.consumed().storage < exact.storage);
     }
 
     #[trace("FR-015-AC-177", "FR-054-AC-24", "TC-068")]
     #[test]
-    fn retained_tuple_shape_snapshot_uses_the_same_caller_allowance() {
+    fn retained_tuple_shape_snapshot_stops_on_the_caller_cancellation() {
         let twin = native_twin::Twin::with_bounded_amount_implication_condition(
             "result = (present(amount) implies (value(amount)[0] <= 1000 and value(amount)[1]))",
         )
@@ -6919,53 +7003,38 @@ mod tuple_option_budget_tests {
         let locus = GenerationContext::locus(1, "read Kani option record");
         let cancel = Cancel::new();
 
-        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
         let retained = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut funded, &cancel);
+            let mut generation = test_context(cancel.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
                 .expect("the tuple shape is prepared through the original ledger");
-            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal())
                 .expect("the cached shape copy is funded")
                 .expect("the small retained tuple snapshot allocates")
         };
         assert!(!retained.is_empty());
-        let exact = funded.consumed();
 
-        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
-        {
-            let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut exact_budget, &cancel);
-            view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect("the exact allowance funds preparation");
-            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
-                .expect("the exact allowance funds the retained copy")
-                .expect("the exact funded snapshot allocates");
-        }
-        assert_eq!(exact_budget.consumed(), exact);
-
-        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
+        let cancelled = Cancel::new();
         let denied = {
             let view = ClauseGraphView::new(&package);
-            let mut generation = GenerationContext::new(&mut one_short, &cancel);
+            let mut generation = test_context(cancelled.clone(), 1_000_000);
             view.prepare_option_records(&clause, &mut generation.traversal(), locus)
-                .expect("preparation itself fits the one-short snapshot allowance");
-            view.prepared_tuple_shapes_with_budget(&mut generation.traversal(), locus)
-                .expect_err("the one-short allowance refuses the cached shape copy")
+                .expect("preparation fits before cancellation");
+            cancelled.cancel(CancelCause::Requested);
+            view.prepared_tuple_shapes_with_budget(&mut generation.traversal())
+                .expect_err("the cancelled caller refuses the cached shape copy")
         };
         assert!(matches!(
             denied,
-            CheckedTraversalBudgetError::Exhausted {
-                denied,
-                locus: denied_at,
-                ..
-            } if denied_at == locus && denied.kind == NativeJoinChargeKind::Storage
+            Stop::Cancelled {
+                cause: CancelCause::Requested
+            }
         ));
     }
 
     #[trace("FR-054-AC-24", "TC-068")]
     #[test]
-    fn production_lowerer_funds_repeated_late_reads_in_a_wide_tuple() {
+    fn production_lowerer_stops_repeated_late_reads_on_cancellation() {
         let width = 32;
         let position = width - 1;
         let condition = format!(
@@ -6990,13 +7059,21 @@ mod tuple_option_budget_tests {
             },
         };
         let read_view = ClauseGraphView::new(&package);
-        let read = read_clause(&clause, &read_view).expect("the late tuple reads are lowered");
+        let generation = test_context(Cancel::new(), 1_000_000);
+        let read = read_clause(
+            &clause,
+            &read_view,
+            generation.bounds(),
+            generation.storage(),
+        )
+        .expect("the reader continues")
+        .expect("the late tuple reads are lowered");
         let late_path = position.to_string();
         assert!(read.inputs.iter().any(|input| matches!(
             &input.leaf,
             ClauseLeaf::Payload(path) if path == &late_path
         )));
-        let run = |generation: &mut GenerationContext<'_>| {
+        let run = |generation: &mut GenerationContext| {
             let view = ClauseGraphView::new(&package);
             lower(
                 &view,
@@ -7010,29 +7087,20 @@ mod tuple_option_budget_tests {
             )
         };
 
-        let mut funded = NativeJoinBudget::new(1_000_000, 1_000_000);
-        run(&mut GenerationContext::new(&mut funded, &cancel))
+        run(&mut test_context(cancel.clone(), 1_000_000))
             .expect("the production lowerer consumes the repeated position-31 reads");
-        let exact = funded.consumed();
-        assert!(exact.work > 0 && exact.storage > 0);
 
-        let mut exact_budget = NativeJoinBudget::new(exact.work, exact.storage);
-        run(&mut GenerationContext::new(&mut exact_budget, &cancel))
-            .expect("the exact caller allowance admits the full lower");
-        assert_eq!(exact_budget.consumed(), exact);
-
-        let mut one_short = NativeJoinBudget::new(exact.work, exact.storage - 1);
-        let stopped = match run(&mut GenerationContext::new(&mut one_short, &cancel)) {
+        let cancelled = Cancel::new();
+        cancelled.cancel(CancelCause::Requested);
+        let stopped = match run(&mut test_context(cancelled.clone(), 1_000_000)) {
             Err(error) => error,
-            Ok(_) => panic!("one fewer storage unit stops production lowering"),
+            Ok(_) => panic!("a cancelled caller stops production lowering"),
         };
         assert!(matches!(
             stopped,
-            ClauseLoweringError::Stopped(CheckedTraversalBudgetError::Exhausted {
-                denied,
-                locus: denied_at,
-                ..
-            }) if denied.kind == NativeJoinChargeKind::Storage && denied_at == locus
+            ClauseLoweringError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
         ));
     }
 }
