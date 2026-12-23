@@ -11,7 +11,7 @@ use super::native_twin::Twin;
 
 /// `relation` may name `BALANCE_VIEW`, `AUDIT_VIEW`, `DEPOSIT_VIEW`, `TRANSFER_VIEW` and
 /// `WITHDRAW_VIEW`; each takes the `means` clause of that field or operation parameter in
-/// `twin`'s domain.
+/// `twin`'s domain. `TRANSFER_RESULT` takes the `result means` clause of `transfer`.
 pub fn link_for(
     twin: &Twin,
     clause: &str,
@@ -42,6 +42,10 @@ pub fn link_for(
             abstraction =
                 abstraction.replace(placeholder, &twin.operation_parameter_view(operation));
         }
+    }
+    if abstraction.contains("TRANSFER_RESULT") {
+        abstraction =
+            abstraction.replace("TRANSFER_RESULT", &twin.operation_result_view("transfer"));
     }
     let source = format!("{language}\n{profile}\n{body}\n{abstraction}");
     let link = export_from_source(identity, name, &source, domain, &[clause], user_crate)

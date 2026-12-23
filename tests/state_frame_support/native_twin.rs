@@ -468,6 +468,21 @@ fn document(bytes: &[u8]) -> ProvidedDocument {
     }
 }
 
+/// The `Int[min, max]` view of the bounded integer value type `type_ref` names.
+fn integer_range_view(types: &[Value], type_ref: &Value) -> Option<String> {
+    let declaration = types.iter().find(|ty| &ty["identity"] == type_ref)?;
+    let bound = |keyword: &str| {
+        declaration["constraints"]
+            .as_array()?
+            .iter()
+            .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+            .as_str()?
+            .parse::<i64>()
+            .ok()
+    };
+    Some(format!("Int[{}, {}]", bound("min")?, bound("max")?))
+}
+
 impl Twin {
     /// Builds the twin.
     pub fn new() -> Self {
@@ -1683,31 +1698,39 @@ impl Twin {
         let Some(types) = document["types"].as_array() else {
             return String::new();
         };
-        let account = types
-            .iter()
-            .find(|ty| ty["identity"] == account_type())
-            .expect("account");
-        let field = account["fields"]
-            .as_array()
-            .and_then(|fields| fields.iter().find(|field| field["name"] == name));
-        let Some(declaration) =
-            field.and_then(|field| types.iter().find(|ty| ty["identity"] == field["typeRef"]))
-        else {
+        // The nearest declaration wins: an inherited field is declared on a supertype.
+        let mut declaring = types.iter().find(|ty| ty["identity"] == account_type());
+        let mut field = None;
+        while let Some(ty) = declaring {
+            field = ty["fields"]
+                .as_array()
+                .and_then(|fields| fields.iter().find(|field| field["name"] == name));
+            if field.is_some() {
+                break;
+            }
+            let parent = &ty["supertypes"][0];
+            declaring = types.iter().find(|ty| &ty["identity"] == parent);
+        }
+        field
+            .and_then(|field| integer_range_view(types, &field["typeRef"]))
+            .map_or_else(String::new, |view| format!(" means {view}"))
+    }
+
+    /// The `result means` clause an abstraction writes after the parameters of `operation`, or
+    /// nothing when the operation declares no bounded integer result.
+    #[allow(dead_code)]
+    pub fn operation_result_view(&self, operation: &str) -> String {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let Some(types) = document["types"].as_array() else {
             return String::new();
         };
-        let bound = |keyword: &str| {
-            declaration["constraints"]
-                .as_array()?
-                .iter()
-                .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
-                .as_str()?
-                .parse::<i64>()
-                .ok()
-        };
-        match (bound("min"), bound("max")) {
-            (Some(lower), Some(upper)) => format!(" means Int[{lower}, {upper}]"),
-            _ => String::new(),
-        }
+        types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .and_then(|account| account["operations"].as_array())
+            .and_then(|operations| operations.iter().find(|op| op["name"] == operation))
+            .and_then(|found| integer_range_view(types, &found["returns"]["typeRef"]))
+            .map_or_else(String::new, |view| format!(" result means {view}"))
     }
 
     /// Whether FSL requires `means` on the first operation parameter: a scalar value type, or an

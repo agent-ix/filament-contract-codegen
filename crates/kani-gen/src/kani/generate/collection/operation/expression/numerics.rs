@@ -359,7 +359,7 @@ pub(super) fn literal(
             };
             let coefficient = parse_integer(&format!("{whole}{fraction}"), bounds, storage)?;
             Some(format!(
-                "filament_exact::Value::Decimal(filament_exact::Decimal::new({}, {scale}))",
+                "filament_exact::Value::Decimal(filament_exact::Decimal::from_coefficient({}, {scale}, &execution.bounds, &execution.storage)?)",
                 integer(&coefficient, bounds, storage)?
             ))
         }

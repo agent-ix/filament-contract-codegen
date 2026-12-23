@@ -980,6 +980,41 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
     }
 }
 
+/// FR-033: the configured encoded-input-byte limit admits the original request before anything is
+/// recompiled, so a limit below the request's size refuses with the decoder's refusal. The limit
+/// here still admits the witness packet; the request also carries the whole package.
+#[trace("TC-048", "FR-033-AC-4")]
+#[test]
+fn tc_048_an_original_request_over_the_input_byte_limit_is_refused() {
+    let package_bytes = fixture::compile(fixture::BOUNDED_CASE)
+        .package()
+        .bytes()
+        .len();
+    let limit = u64::try_from(package_bytes).expect("fixture package size");
+    let fx = fixture_in(
+        ReplayLimits::default().with_input_bytes(limit),
+        BTreeMap::new(),
+    );
+    let packet = fx
+        .context
+        .parity_packet(&fx.node, &fx.occurrence, EqualityOperator::Equal, &[])
+        .unwrap();
+    let refusal = fx
+        .context
+        .request_from_packet(
+            packet,
+            &fx.node,
+            &fx.occurrence,
+            EqualityOperator::Equal,
+            &[],
+        )
+        .err();
+    assert!(
+        matches!(refusal, Some(CompositeBuildError::RequestDecode(_))),
+        "{refusal:?}"
+    );
+}
+
 /// FR-033-AC-19 and FR-029-AC-27: an artifact authenticated for other bounds, another stage limit
 /// or other replay limits is not this claim's: each refuses with no value.
 #[trace("TC-048", "FR-033-AC-19")]

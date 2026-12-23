@@ -4892,7 +4892,7 @@ fn render_state_postcondition(
     })?;
     match signature.result {
         None => body.push(Statement::Let(LetBinding {
-            name: "subject".to_owned(),
+            name: "_subject".to_owned(),
             ty: Some(LetType::Unit),
             mutable: false,
             init: Init::Expression(expression(call)?),
@@ -5150,7 +5150,7 @@ fn render_postcondition(
     let call =
         linked.call(|parameter| (parameter == input.declared_name).then(|| symbolic.to_owned()))?;
     body.push(Statement::Let(LetBinding {
-        name: "subject".to_owned(),
+        name: "_subject".to_owned(),
         ty: Some(LetType::Unit),
         mutable: false,
         init: Init::Expression(expression(call)?),
