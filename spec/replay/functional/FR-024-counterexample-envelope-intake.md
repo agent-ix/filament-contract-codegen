@@ -556,6 +556,12 @@ The reader checks E against that selection, admits budgets and invokes the exist
 frame executor once. Supplied-input failures remain distinct from producer defects. The full
 native result, including claimed and found changes, is returned without another frame checker.
 
+The reader holds its retained request and its replay working values in one
+workspace storage grant of 1 GiB (2^30 bytes). The grant is fixed and
+independent of the caller's `input_bytes` limit, which bounds only the encoded
+input. Work needing more than the grant stops with the owner's typed workspace
+limit.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |

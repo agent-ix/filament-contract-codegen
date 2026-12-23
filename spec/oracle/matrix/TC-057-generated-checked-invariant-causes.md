@@ -77,12 +77,10 @@ authentic duplicate-declaration controls reach the unchanged shipped guards.
 Required and optional owner field presence survives native assembly. Genuine
 constructor `WorkspaceLimit` and `Cancelled` stops retain their typed payloads;
 Allocation/Capacity stops have inspection evidence.
-Primitive result membership has inspection evidence and explicitly no storage
-failure execution credit; the first genuinely allocating membership result
-family activates the retained IR-1235 obligation above.
+Primitive result membership's storage denial is executed and retains its typed
+`WorkspaceLimit` stop.
 
 ## Status
 
 Native controls implement the current-family obligations under IR-709.
-Result-membership storage execution credit is conditional as stated above,
-not claimed for the allocation-free Boolean/Integer path.
+The Boolean/Integer result-membership storage denial is among them.
