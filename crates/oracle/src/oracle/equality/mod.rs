@@ -3237,9 +3237,9 @@ mod tests {
                 && through_scalars.contains("exact::ValueType::Rational(")
         );
         for reconstruction in [
-            "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)",
-            "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven)?)",
-            "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\")?, rebuild_interval(\"1\", \"1\")?)?)",
+            "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\", bounds, storage)?)",
+            "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven, bounds, storage)?)",
+            "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\", bounds, storage)?, rebuild_interval(\"1\", \"1\", bounds, storage)?, bounds, storage)?)",
         ] {
             assert!(
                 through_scalars.contains(reconstruction),
