@@ -204,13 +204,13 @@ fn kani_item_violations(kani: &str) -> Vec<&'static str> {
     }
     if kani.matches("TypeEnvironment::").count()
         != kani
-            .matches("TypeEnvironment::bounded_with_cancel(")
+            .matches("TypeEnvironment::bounded(")
             .count()
     {
-        violations.push("a TypeEnvironment built other than by bounded_with_cancel");
+        violations.push("a TypeEnvironment built other than by bounded");
     }
     for required in [
-        "bounded_with_cancel(",
+        "TypeEnvironment::bounded(",
         "seal_union_verified(",
         "from_descriptors(",
     ] {
@@ -248,7 +248,7 @@ fn kani_items_rebuild_from_descriptors_through_genuine_constructors() {
     );
     assert!(kani_item_violations(&reader).contains(&"CheckedPackageV2"));
     let prebuilt = kani.replace(
-        "TypeEnvironment::bounded_with_cancel(",
+        "TypeEnvironment::bounded(",
         "TypeEnvironment::new(",
     );
     assert!(!kani_item_violations(&prebuilt).is_empty());
@@ -380,11 +380,11 @@ fn each_reader_result_maps_to_its_own_variant() {
         ("Stopped(stop)", "KaniReaderStopped(stop)"),
     ] {
         let arm = function
-            .split(&format!("CheckedPackageV2ReadResult::{result} =>"))
+            .split(&format!("CheckedPackageV2BudgetedReadResult::{result} =>"))
             .nth(1)
             .unwrap_or_else(|| panic!("{result} has an arm"));
         let arm = arm
-            .split("CheckedPackageV2ReadResult::")
+            .split("CheckedPackageV2BudgetedReadResult::")
             .next()
             .unwrap_or(arm);
         assert!(arm.contains(&format!("OracleGenerationError::{refusal}")));

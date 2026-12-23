@@ -438,8 +438,8 @@ mod tests {
         ));
         assert!(matches!(
             incomplete,
-            EnvelopeRefusal::ContractPackageReadIncomplete { .. }
-        ));
+            EnvelopeRefusal::ContractPackageReadStopped { .. }
+        ), "second reader outcome: {incomplete:?}");
         assert_eq!(
             negotiate_backend_provider(&envelope(vec![
                 copy_empty_bound_item(&valid),
@@ -1282,7 +1282,6 @@ mod tests {
             requirements: Default::default(),
         };
         assert!(crate::routed::capability::take_package_classifier_indices().is_empty());
-        assert!(crate::oracle::function::take_function_preflight_indices().is_empty());
         assert_eq!(crate::oracle::function::take_function_preflight_reads(), 0);
         let checked = match &envelope.items[1].kani_input {
             Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
@@ -1306,10 +1305,7 @@ mod tests {
             crate::routed::capability::take_package_classifier_indices(),
             vec![2]
         );
-        assert_eq!(
-            crate::oracle::function::take_function_preflight_indices(),
-            vec![2]
-        );
+        assert!(crate::oracle::function::take_function_preflight_indices().is_empty());
         assert_eq!(crate::oracle::function::take_function_preflight_reads(), 0);
     }
 
