@@ -169,7 +169,7 @@ use exact::{{Integer, IntegerInterval, Value, ValueType, CollectionType, Collect
 fn main() {{
  let source=include_bytes!("original.native");
  let compiled=fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(fsl_replay::CompileUnit {{ source:fsl_replay::SourceIdentity::new("test", "composite-agreement.native"),package_name:"composite-agreement".to_owned(),path:"composite-agreement.native",bytes:source }},&fsl_replay::ModelPackageInput::new(),&fsl_replay::DependencyInput::default(),fsl_replay::StageLimits::default(),fsl_replay::ReplayLimits::default())).expect("same actual original context");
- let limits={:?};
+ let limits=exact::{:?};
  let bounds=exact::Bounds::new(limits, exact::Cancel::new());
  let storage=exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 28);
  let environment=generated::{}(Some(compiled.context()), &bounds, &storage).expect("original generated environment");

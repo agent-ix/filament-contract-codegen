@@ -2064,7 +2064,7 @@ fn genuine_tuple_source(members: &str, extras: &str) -> (CompositeEqualityOracle
 fn tc_029_ac16_a_text_bounds_member_reconstructs_its_own_text_type() {
     let (oracles, lib) = genuine_tuple_source("Int[-100, 100], Text[0, 16; nfc]", "");
     let _ = generated(&oracles.claim_map.items[0]);
-    let int = "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)";
+    let int = "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\", bounds, storage)?)";
     let text = "exact::ValueType::Text(rebuild_text(0, 16, exact::TextProfile::Nfc)?)";
     let tuple = lib
         .find("sv::CompositeShape::Tuple(vec![")
@@ -2088,9 +2088,9 @@ fn tc_029_ac16_numeric_bounded_domain_members_read_as_their_bounded_scalars() {
         "",
     );
     for reconstruction in [
-        "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\")?)",
-        "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven)?)",
-        "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\")?, rebuild_interval(\"1\", \"1\")?)?)",
+        "exact::ValueType::Int(rebuild_interval(\"-100\", \"100\", bounds, storage)?)",
+        "exact::ValueType::Decimal(rebuild_decimal(\"-100\", \"100\", 0, 0, exact::RoundingMode::NearestEven, bounds, storage)?)",
+        "exact::ValueType::Rational(rebuild_rational(rebuild_interval(\"-10\", \"10\", bounds, storage)?, rebuild_interval(\"1\", \"1\", bounds, storage)?, bounds, storage)?)",
     ] {
         assert!(
             lib.contains(reconstruction),
@@ -2589,13 +2589,17 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
                     .body
                     .contains("EnvironmentError::ContextPackageMismatch")
             );
-            assert!(
-                function
-                    .body
-                    .contains(".map_err(EnvironmentError::Declaration)?")
-            );
+            // The owner's refusal and its stop stay distinct: `?` carries both through the
+            // emitted `From<sv::EnvironmentError>`.
             assert!(function.body.contains(
-                "comparison_type_refusal(&environment, left_comparison, right_comparison)?"
+                "sv::TypeEnvironment::bounded(composites, core::iter::empty::<sv::ObjectTypeDeclaration>(), sv::TypeEnvironmentLimits::default(), bounds, storage)?;"
+            ));
+            assert!(
+                lib.contains("sv::EnvironmentError::Failure(cause) => Self::Declaration(cause),")
+            );
+            assert!(lib.contains("sv::EnvironmentError::Stopped(stop) => Self::Stopped(stop),"));
+            assert!(function.body.contains(
+                "comparison_type_refusal(&environment, left_comparison, right_comparison, bounds, storage)?"
             ));
         }
         for function in fns
@@ -2759,7 +2763,7 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
 #[trace("FR-018-AC-19", "TC-029")]
 #[test]
 fn tc_029_ac19_the_equality_generator_source_holds_no_panic_token() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/oracle/equality/mod.rs");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/oracle/src/oracle/equality/mod.rs");
     let source = fs::read_to_string(path).expect("read the generator source");
     let code = non_test_code(&source);
     // The scan must have removed the test module and nothing before it: the last generator
@@ -2769,6 +2773,6 @@ fn tc_029_ac19_the_equality_generator_source_holds_no_panic_token() {
     assert_eq!(
         panic_tokens_in(&code),
         Vec::<String>::new(),
-        "src/oracle/equality/mod.rs"
+        "crates/oracle/src/oracle/equality/mod.rs"
     );
 }
