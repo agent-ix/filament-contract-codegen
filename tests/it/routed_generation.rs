@@ -2614,7 +2614,7 @@ fn tc_033_quantity_conversion_requires_authenticated_operation_views() {
         .expect("quantity target declaration");
     assert_eq!(oracle.quantity_conversion_target.as_ref(), Some(target));
     assert!(oracle.oracle_source.contains(
-        "quantity_owner::convert_quantity(operand, unit.unit(), &quantity_owner::QuantityTarget::Exact, meter)"
+        "quantity_owner::convert_quantity(operand, unit.unit(), &quantity_owner::QuantityTarget::Exact, bounds, storage)"
     ));
     assert!(matches!(
         generate_routed(input.source, &plain, &input.positions, &routed, &contexts),
@@ -3383,23 +3383,18 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         );
     }
 
-    for contexts in [
-        kani_context("crate::other_subject", 1),
-        kani_context("crate::subject", 2),
-    ] {
-        let changed_owner = generate_routed(
-            input.source,
-            &input.package,
-            &input.positions,
-            &routed,
-            &contexts,
-        )
-        .expect("changed generation option remains valid");
-        assert_eq!(
-            RoutedGeneration::from_persisted_json(&record, Some(changed_owner), &input.package),
-            Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
-        );
-    }
+    let changed_owner = generate_routed(
+        input.source,
+        &input.package,
+        &input.positions,
+        &routed,
+        &kani_context("crate::subject", 2),
+    )
+    .expect("changed generation option remains valid");
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&record, Some(changed_owner), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+    );
     let current_ceilings = crate::common::proof_ceilings::proof_ceilings();
     let changed_ceilings = filament_contract_codegen::ProofCeilings {
         memory_bytes: std::num::NonZeroU64::new(

@@ -1166,7 +1166,7 @@ impl PlaybackStandIn {
         fs::write(
             &launcher,
             format!(
-                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'cargo-kani 0.68.0'; exit 0; fi\necho \"$@\" >> '{}'\ncat '{}'\n",
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'Kani Rust Verifier 0.68.0 (cargo plugin)\\nCBMC 6.11.0\\n'; exit 0; fi\necho \"$@\" >> '{}'\ncat '{}'\n",
                 calls.display(),
                 printed.display()
             ),

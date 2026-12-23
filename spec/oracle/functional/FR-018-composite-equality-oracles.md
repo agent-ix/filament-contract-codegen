@@ -221,8 +221,8 @@ qualification through the actual owning capability.
 - A generated crate: `Cargo.toml` (`publish = false`, direct exact/FSV
   dependencies, and root `fsl-replay` for admitted-context lookup) and
   `src/lib.rs`. The single `core/profile` manifest authority supplies normal
-  Git dependencies on the sources (release tag or commit revision) CG's own
-  `Cargo.toml` names, which `build.rs` reads from that manifest at build time, so no first-party crate resolves from a branch or twice.
+  Git dependencies on the sources (release tag, commit revision or integration branch) CG's own
+  `Cargo.toml` names, which `build.rs` reads from that manifest at build time, so no first-party crate resolves from a second source.
 - One public opaque `PreparedEqualityEnvironment<'ctx>` type whose private
   fields retain `Option<&'ctx fsl_replay::AdmittedContext>`, expected
   original package and item/descriptor binding, admitted FSV `TypeEnvironment`,

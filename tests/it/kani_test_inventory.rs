@@ -29,6 +29,7 @@ const CURRENT_KANI_FILTERS: &[&str] = &[
     "bounded_kani_corpus",
     "kani_generation",
     "kani_batching",
+    "kani_collection_operation",
     "enum_scalar_harness",
     "float_scalar_harness",
     "shadow_kani",
@@ -55,6 +56,8 @@ const MEASUREMENT_FILTERS: &[&str] = &[
     "general_route_symbolic_divisor_4_bit_euclidean_rem_times_out",
     "general_route_symbolic_divisor_4_bit_euclidean_mod_times_out",
     "general_route_zero_completing_mutant_times_out",
+    "generated_i128_div",
+    "generated_variable8_emitted_crate",
 ];
 
 /// A file-level lane assignment. Functions are still discovered from Rust source and the lane
@@ -788,6 +791,13 @@ fn lane_for(
     }
     if path == "tests/it/integer_division_harness.rs" && function.contains("times_out") {
         return Some((MEASUREMENT_TARGET, ResultKind::ExpectedTimeout));
+    }
+    // The generated plain-i128 forms run one at a time on a measurement host (FR-057).
+    if path == "tests/it/integer_division_harness.rs"
+        && (function.starts_with("generated_i128_div")
+            || function.starts_with("generated_variable8_emitted_crate"))
+    {
+        return Some((MEASUREMENT_TARGET, ResultKind::Measurement));
     }
     if path.starts_with("tests/it/")
         && (function.starts_with("ir1526_probe_")

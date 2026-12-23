@@ -59,23 +59,19 @@ pub(crate) fn negotiate_twin(
     negotiate_package_with_link(&package, &clause, link.as_link())
 }
 
-fn result_clause_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
+pub(crate) fn result_clause_link(twin: &Twin) -> filament_contract_codegen::OwnedRuleFunctionLink {
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means Int[0, 1000]);
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount"DEPOSIT_VIEW);
 }
-"#
-    .replace(
-        "amount to \"amount\" means Int[0, 1000]",
-        &format!("amount to \"amount\" means {}", twin.amount_parameter_view()),
-    );
+"#;
     super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
         twin,
         "BalanceNeverDrops",
-        &relation,
+        relation,
         std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/state_frame_support"
@@ -173,7 +169,9 @@ pub(crate) fn negotiate_condition(
 /// The clause of `twin` with every integer addition node typed by the `amount` range, the shape of
 /// FR-015-AC-168, FR-015-AC-169 and FR-015-AC-172. FSL types its arithmetic as mathematical
 /// integers, so a bounded node is a constructed package, admitted through Contract IR.
-fn bounded_addition(twin: &Twin) -> (CheckedPackageV2, CheckedNodeId) {
+fn bounded_addition(twin: &Twin, maximum: i64) -> (CheckedPackageV2, CheckedNodeId) {
+    // The package holds one integer range per typed field; only the amount's ends at `maximum`.
+    let maximum = maximum.to_string();
     let mut changed = 0;
     let package = rewrite_nodes(
         twin,
@@ -185,7 +183,14 @@ fn bounded_addition(twin: &Twin) -> (CheckedPackageV2, CheckedNodeId) {
             let bound_position = nodes
                 .iter()
                 .position(|node| {
-                    node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
+                    node["node_tag"] == "bounded_domain"
+                        && node["semantic_form"] == "integer_range"
+                        && node["body"]["members"].as_array().is_some_and(|members| {
+                            members.iter().any(|member| {
+                                member["name"] == "max"
+                                    && member["value"]["value"].as_str() == Some(maximum.as_str())
+                            })
+                        })
                 })
                 .expect("the amount range");
             let bound = frame
@@ -355,7 +360,7 @@ fn tc_025_a_constructed_let_shadows_its_enclosing_let() {
 fn constructed_harness(condition: &str, maximum: i64) -> KaniV2ClauseObligationHarness {
     let twin =
         Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(maximum);
-    let (package, clause) = bounded_addition(&twin);
+    let (package, clause) = bounded_addition(&twin, maximum);
     let link = result_clause_link(&twin);
     negotiate_package_with_link(&package, &clause, link.as_link())
         .expect("the constructed clause lowers")
@@ -364,7 +369,7 @@ fn constructed_harness(condition: &str, maximum: i64) -> KaniV2ClauseObligationH
 fn constructed_native_source(condition: &str, maximum: i64) -> String {
     let twin =
         Twin::with_bounded_amount_implication_condition(condition).with_amount_maximum(maximum);
-    let (package, clause) = bounded_addition(&twin);
+    let (package, clause) = bounded_addition(&twin, maximum);
     native_oracle_source(&package, &clause)
 }
 

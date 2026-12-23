@@ -834,13 +834,6 @@ fn every_identity_component_changes_the_harness_and_equal_inputs_regenerate_it()
         &[0],
     );
     let KaniObligationOutcome::Emitted {
-        graph_harnesses: other_subject,
-        ..
-    } = outcome_with(&base.package, &[&[0]], 8, "crate::other_subject")
-    else {
-        panic!("valid")
-    };
-    let KaniObligationOutcome::Emitted {
         graph_harnesses: other_unwind,
         ..
     } = outcome_with(&base.package, &[&[0]], 9, "crate::graph_subject")
@@ -864,7 +857,6 @@ fn every_identity_component_changes_the_harness_and_equal_inputs_regenerate_it()
         &other_extent,
         &other_multiplicity,
         &other_condition,
-        &other_subject[0],
         &other_unwind[0],
         &other_path[0],
     ] {
@@ -889,7 +881,10 @@ fn every_identity_component_changes_the_harness_and_equal_inputs_regenerate_it()
         first.identity.edge.declaration
     );
     assert_ne!(components(&other_edge).1.unique, first.identity.edge.unique);
-    assert_ne!(components(&other_subject[0]).2, components(&first).2);
+    assert!(
+        first.identity.subject_path.is_empty(),
+        "a graph claim calls no customer subject"
+    );
     assert_ne!(components(&other_unwind[0]).3, components(&first).3);
     assert_ne!(
         other_path[0].identity.argument_path,

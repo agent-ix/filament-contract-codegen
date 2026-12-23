@@ -465,18 +465,24 @@ fn blank_extent(text: &[char], index: usize) -> Option<usize> {
 }
 
 /// The string literals of `source`, as written between their delimiters' extent, outside every
-/// `#[cfg(test)]` item. It reads with the same lexer as [`code_only`], so a literal inside a
+/// `#[cfg(test)]` or `test-support` item. It reads with the same lexer as [`code_only`], so a literal inside a
 /// comment or a character literal is not one, and a `#[cfg(test)]` spelled in a literal or a
 /// comment gates nothing. The gated item ends at its first `;` or at the `}` closing its first
 /// `{`, which holds for the `mod tests` blocks and test functions of `src/`.
 pub(crate) fn non_test_string_literals(source: &str) -> Vec<String> {
-    const GATE: &str = "#[cfg(test)]";
+    const GATES: [&str; 2] = [
+        "#[cfg(test)]",
+        "#[cfg(any(test, feature = \"test-support\"))]",
+    ];
     let text: Vec<char> = source.chars().collect();
-    let gate: Vec<char> = GATE.chars().collect();
+    let gates: Vec<Vec<char>> = GATES.iter().map(|gate| gate.chars().collect()).collect();
     let mut literals = Vec::new();
     let mut index = 0;
     while index < text.len() {
-        if text.get(index..index + gate.len()) == Some(&gate[..]) {
+        let gate = gates
+            .iter()
+            .find(|gate| text.get(index..index + gate.len()) == Some(&gate[..]));
+        if let Some(gate) = gate {
             index = gated_item_end(&text, index + gate.len());
             continue;
         }

@@ -1304,20 +1304,20 @@ fn the_identity_records_the_operation_bindings_options_and_dependency_cohort() {
     );
 }
 
-/// The five general-route float arithmetic rows of the shipped tractability table are a record the decider does
-/// not select (a float clause has no integer operand width), they carry no tool versions, and
-/// each carries the peak measured for the row's non-Verified harnesses.
+/// The five general-route float arithmetic rows of the shipped tractability table are a record the
+/// decider does not select (a float clause has no integer operand width). No general-route float
+/// harness exists, so each row aggregates the measured native-route harnesses of its operations: it
+/// carries their maximum peak and the tool versions they ran under.
 #[trace("TC-067", "FR-053-AC-6")]
 #[test]
-fn the_shipped_float_rows_are_a_version_free_record_with_measured_peaks() {
+fn the_shipped_float_rows_are_an_aggregate_record_with_measured_peaks() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("docs/qualification/ir1530-general-route-scalar-table.json");
     let table: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).expect("the shipped table is readable"))
             .expect("the shipped table is JSON");
-    let float_rows = table
-        .as_array()
-        .expect("rows")
+    let rows = table.as_array().expect("rows");
+    let float_rows = rows
         .iter()
         .filter(|row| {
             row["route"] == "general"
@@ -1328,20 +1328,23 @@ fn the_shipped_float_rows_are_a_version_free_record_with_measured_peaks() {
         .collect::<Vec<_>>();
     assert_eq!(float_rows.len(), 5);
     for row in float_rows {
-        assert!(
-            row["peak_bytes"]
-                .as_u64()
-                .is_some_and(|peak| peak > 20_000_000_000),
-            "{row}"
-        );
-        for field in ["kani_version", "cbmc_version", "solver_version"] {
-            assert!(row.get(field).is_none(), "{field} in {row}");
-        }
-        assert_eq!(row["verdict"], "not_tractable");
+        let operations = row["operation_ids"].as_array().expect("operation ids");
+        let measured_peak = rows
+            .iter()
+            .filter(|native| {
+                native["route"] == "native" && operations.contains(&native["operation_ids"][0])
+            })
+            .filter_map(|native| native["peak_bytes"].as_u64())
+            .max()
+            .expect("measured native harnesses");
+        assert_eq!(row["peak_bytes"].as_u64(), Some(measured_peak), "{row}");
+        assert_eq!(row["kani_version"], "0.68.0", "{row}");
+        assert_eq!(row["cbmc_version"], "6.11.0", "{row}");
+        assert_eq!(row["solver_version"], "cadical-3.0.0", "{row}");
+        assert_eq!(row["verdict"], "not_tractable", "{row}");
     }
-    // The loader accepts a row that records no tool version.
     filament_contract_codegen::TractabilityTable::shipped_general_route_scalar()
-        .expect("the shipped table loads with float rows that record no tool version");
+        .expect("the shipped table loads");
 }
 
 // ---- installed Kani lane ----

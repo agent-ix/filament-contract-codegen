@@ -626,8 +626,13 @@ fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_it
         ),
         Some(ProofStrength::ShadowProvedRefinementInconclusive)
     );
-    assert_eq!(stopped.memory.source.as_deref(), Some("test_peak_source"));
-    assert_eq!(stopped.memory.peak_resident_bytes, Some(2 * 1024 * 1024));
+    // Under a memory ceiling the recorded peak is the sampled process group, never the
+    // installation's peak source (FR-028-AC-21, FR-028-AC-24).
+    assert_eq!(stopped.memory.source.as_deref(), Some("process_group_rss"));
+    assert!(stopped
+        .memory
+        .peak_resident_bytes
+        .is_some_and(|peak| peak > 0));
 
     // The aborting subject ends itself at once, so its wall ceiling is one it cannot reach even
     // when a loaded machine delays the process start; the 2 s ceiling belongs to the slow case.
@@ -657,15 +662,17 @@ fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_it
         })
     ));
     // The agreeing run records the peak beside its class and count.
-    let agreed = refine_with(
-        "peak",
-        &patient,
-        &subject(BUILD_OK, COMPARE_OK),
-        budget(1000),
-        &installation,
-    )
-    .unwrap();
-    assert_eq!(agreed.memory.peak_resident_bytes, Some(2 * 1024 * 1024));
+    // Each case waits, so the run lives long enough to be sampled.
+    let sampled = subject(
+        BUILD_OK,
+        &format!("{{ std::thread::sleep(std::time::Duration::from_millis(10)); {COMPARE_OK} }}"),
+    );
+    let agreed = refine_with("peak", &patient, &sampled, budget(1000), &installation).unwrap();
+    assert_eq!(agreed.memory.source.as_deref(), Some("process_group_rss"));
+    assert!(agreed
+        .memory
+        .peak_resident_bytes
+        .is_some_and(|peak| peak > 0));
     assert_eq!(agreed.case_count, CaseCount::Exact(49));
 }
 

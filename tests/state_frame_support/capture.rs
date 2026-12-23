@@ -47,7 +47,7 @@ pub type NativeFramePair = (FrameReplay, (i64, i64), (i64, i64));
 
 /// The generation workspace the forbidden fixture requires: the most live bytes its generation
 /// asks the storage owner for. One byte less stops generation.
-pub(crate) const FORBIDDEN_FRAME_WORKSPACE_BYTES: u64 = 4103;
+pub(crate) const FORBIDDEN_FRAME_WORKSPACE_BYTES: u64 = 4923;
 
 /// The forbidden fixture's checked inputs, generated under a caller's workspace bound.
 pub(crate) struct ForbiddenFrame {

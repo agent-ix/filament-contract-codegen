@@ -343,7 +343,8 @@ fn push_string_type(wire: &mut Value, integer_type: &Value) -> Value {
     node["node_id"] = id.clone();
     node["semantic_type"] = id.clone();
     node["semantic_form"] = serde_json::json!("string");
-    node["occurrences"] = serde_json::json!([{"role": "declaration", "ordinal": 0}]);
+    // The cloned occurrence role decides whether the reader wants a declaration.
+    let role = node["occurrences"][0]["role"].clone();
     node["dependencies"] = serde_json::json!([]);
     node["body"] = serde_json::json!({"term": "aggregate", "members": []});
     if node.get("declaration").is_some() {
@@ -352,7 +353,7 @@ fn push_string_type(wire: &mut Value, integer_type: &Value) -> Value {
     }
     let start = wire["source_map"].as_array().map_or(0, Vec::len);
     let source = serde_json::json!({
-        "node_id": id, "role": "declaration", "ordinal": 0,
+        "node_id": id, "role": role, "ordinal": 0,
         "regions": [{"source": wire["lock"]["sources"][0], "start": start, "end": start + 1}],
     });
     push_node(wire, node, serde_json::json!([]), source);

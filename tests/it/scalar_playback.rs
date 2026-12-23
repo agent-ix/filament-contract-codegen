@@ -795,21 +795,12 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
         .expect("generation retained its actual value limits");
     assert_eq!(
         limits,
-        filament_exact::ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS
     );
     assert!(harness
         .rust
         .contents
-        .contains("let bounds = rt::Bounds::new(rt::ValueLimits {"));
+        .contains("let execution_owner = (rt::Bounds::new(rt::ValueLimits {"));
     assert!(harness
         .rust
         .contents
@@ -839,8 +830,8 @@ fn original_limits_refuse_changed_retained_identity_source_or_record() {
         "x - y",
     );
     assert_eq!(
-        harness.original_scalar_limits().unwrap().integer_bits,
-        u64::MAX
+        harness.original_scalar_limits().unwrap(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS
     );
     let mut identity_changed = harness.clone();
     identity_changed.identity.arguments[0].maximum = 8;
@@ -858,8 +849,8 @@ fn original_limits_refuse_changed_retained_identity_source_or_record() {
         );
     }
     assert_eq!(
-        harness.original_scalar_limits().unwrap().integer_bits,
-        u64::MAX
+        harness.original_scalar_limits().unwrap(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS
     );
 }
 

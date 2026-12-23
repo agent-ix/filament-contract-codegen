@@ -695,7 +695,11 @@ impl HarnessSpec {
                     message(text)?;
                 }
                 Statement::ProducedResultDomainAssert { message: text, .. } => {
-                    if called || !(names.contains("subject_result") || names.contains("subject")) {
+                    // A linked operation returning unit binds its call to `_subject`.
+                    let produced = ["subject_result", "subject", "_subject"]
+                        .iter()
+                        .any(|name| names.contains(*name));
+                    if called || !produced {
                         return Err(HarnessSpecError::AssertBeforeCall);
                     }
                     message(text)?;

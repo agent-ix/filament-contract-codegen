@@ -15,7 +15,7 @@ use std::{
 use syn::{visit::Visit, Expr, Item, Lit, Meta};
 
 static NEXT_SANDBOX: AtomicU64 = AtomicU64::new(0);
-const EXPECTED_KANI_FILTERS: [&str; 13] = [
+const EXPECTED_KANI_FILTERS: [&str; 14] = [
     "kani_obligations",
     "kani_obligations_symbolic_domains",
     "skeleton_spine",
@@ -23,6 +23,7 @@ const EXPECTED_KANI_FILTERS: [&str; 13] = [
     "bounded_kani_corpus",
     "kani_generation",
     "kani_batching",
+    "kani_collection_operation",
     "enum_scalar_harness",
     "float_scalar_harness",
     "shadow_kani",
@@ -388,10 +389,13 @@ fn gate_waits_for_the_existing_lock_holder() {
         .stdout(Stdio::piped())
         .spawn()
         .expect("start waiting gate");
+    // The gate re-launches itself by its resolved path, which differs from the Cargo-provided one
+    // when the checkout is reached through a symlink.
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_cg_gates")).expect("gate executable");
     let needle = format!(
         "flock -x {} {} kani-gate --held",
         lock.display(),
-        env!("CARGO_BIN_EXE_cg_gates")
+        executable.display()
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

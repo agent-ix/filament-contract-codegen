@@ -514,7 +514,7 @@ fn tc_025_boolean_implication_with_lazy_right_calls_its_oracle_with_an_outcome()
         package::fixture_ids_for(&package).resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
     let (harness, _, _) = boolean_implies_scalar_from(package, node);
     assert!(harness.rust.contents.contains(&format!(
-        "{}(left, |_| rt::Outcome::Completed(right), &bounds, &storage)",
+        "{}(left, |_| rt::Outcome::Completed(right), &execution_owner.0, &execution_owner.1)",
         harness.identity.oracle_symbol
     )));
 }
@@ -963,37 +963,16 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         .unwrap(),
     );
     let source = &scalar_harnesses[0].rust.contents;
-    let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
-    );
-    let graph = fsl_package::wire_id::WireGraph::new(
-        scalar
-            .resolved_graph()
-            .nodes
-            .iter()
-            .map(|node| &node.node_id),
-        &bounds,
-        &storage,
-    )
-    .expect("admitted graph has structural keys");
-    let node_key = graph
-        .key(&node_1001, &bounds, &storage)
-        .expect("scalar fixture node belongs to graph");
     crate::generated_headers::assert_header(
         &scalar_harnesses[0].rust.path,
         source,
         &[&format!(
             "// Obligation: exact-scalar {} `filament.op.integer.add`",
-            message_safe_label(&format!("{node_key:?}"))
+            message_safe_label(&format!("{node_1001:?}"))
         )],
     );
     assert!(
-        source.contains("let exact: i128 = (i128::from(left_native) + i128::from(right_native));"),
+        source.contains("let exact: i128 = i128::from(left_native) + i128::from(right_native);"),
         "the expected result must be the native i128 evaluation of the clause's operation over \
          the raw operands, not a value read back from the oracle: {source}"
     );
@@ -1010,7 +989,9 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         "a completed value must equal the native result, not merely lie in the domain: {source}"
     );
     assert!(
-        source.contains("Ok(rt::Outcome::Refused(_)) => !admitted,"),
+        source.contains(
+            "Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. })))) => !admitted,"
+        ),
         "a refusal is correct exactly when the native result leaves the domain: {source}"
     );
     assert!(
@@ -1068,19 +1049,19 @@ fn tc_025_every_rendered_operation_states_its_own_native_relation() {
     const EXACT: [(&str, &str); 4] = [
         (
             "filament.op.integer.add",
-            "let exact: i128 = (i128::from(left_native) + i128::from(right_native));",
+            "let exact: i128 = i128::from(left_native) + i128::from(right_native);",
         ),
         (
             "filament.op.integer.sub",
-            "let exact: i128 = (i128::from(left_native) - i128::from(right_native));",
+            "let exact: i128 = i128::from(left_native) - i128::from(right_native);",
         ),
         (
             "filament.op.integer.mul",
-            "let exact: i128 = i128::from(((i128::from(left_native)) as i64) * ((i128::from(right_native)) as i64));",
+            "let exact: i128 = (i128::from(left_native) as i128) * (i128::from(right_native) as i128);",
         ),
         (
             "filament.op.integer.negate",
-            "let exact: i128 = (-i128::from(operand_native));",
+            "let exact: i128 = -i128::from(operand_native);",
         ),
     ];
     let (scalar, claim_map, _) = scalar_package();
@@ -3348,7 +3329,7 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
         matches!(a.outcome, KaniRunOutcome::Falsified { .. }),
         "{a:?}"
     );
-    let exact = "(i128::from(left_native) + i128::from(right_native));";
+    let exact = "i128::from(left_native) + i128::from(right_native);";
     let b = run_ac35_native(
         "ac35-mut-b",
         ">",

@@ -744,12 +744,14 @@ fn exact_division_in_domain(
         _ => unreachable!(),
     };
     match result {
-        Outcome::Completed(value) => {
-            let result = (-1000_i64..=1000)
-                .find(|candidate| value == Integer::from(*candidate))
-                .expect("small test result");
-            Some(i128::from(result))
-        }
+        Outcome::Completed(value) => Some(
+            value
+                .to_decimal_text(&bounds_owner, &storage_owner)
+                .expect("bounded integer output")
+                .as_str()
+                .parse::<i128>()
+                .expect("an i64 quotient or remainder fits i128"),
+        ),
         Outcome::Stopped(_) => None,
     }
 }
@@ -2026,7 +2028,7 @@ mod replay {
             &storage,
         );
         assert_eq!(routed, exact, "the routed scalar replay matches filament-exact");
-        let exact_outcome = Ok::<_, OracleStop>(exact.clone());
+        let exact_outcome = Ok::<_, OracleStop>(exact);
         assert!(
             outcome_agrees(@DIVIDEND@_i64, @DIVISOR@_i64, &exact_outcome),
             "the healthy outcome mapping accepts the exact routed outcome"

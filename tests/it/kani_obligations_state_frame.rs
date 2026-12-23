@@ -379,12 +379,14 @@ fn admitted_inline_clause_keeps_the_clause_identity() {
     assert!(generated.descriptor.inputs.is_empty());
     assert_eq!(generated.source_map[0].expected_consequents, Some(0));
     assert!(generated.descriptor.operation_identities.is_empty());
-    assert!(generated.source.contains("pub fn oracle_clause() -> bool"));
+    assert!(generated.source.contains(
+        "pub fn oracle_clause(bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Outcome<bool>, ClauseStop>"
+    ));
     let scratch = super::scratch_crate::TemporaryDirectory::new("filament-v2-inline-clause");
     fs::write(
         scratch.path.join("src/lib.rs"),
         format!(
-            "{}\n#[test]\nfn inline_condition() {{\n    assert!(oracle_clause());\n}}\n",
+            "{}\n#[test]\nfn inline_condition() {{\n    let limits = rt::ValueLimits {{ integer_bits: 64, decimal_digits: 64, scale_expansion: 64, text_input_bytes: 64, text_scalars: 64, normalized_scalars: 64, unit_edges: 16, value_occurrences: 64 }};\n    let bounds = rt::Bounds::new(limits, rt::Cancel::new());\n    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);\n    assert!(matches!(oracle_clause(&bounds, &storage), Ok(rt::Outcome::Completed(true))));\n}}\n",
             generated.source
         ),
     )
@@ -813,7 +815,7 @@ fn fsl_precondition_draws_selected_own_field_domain() {
     assert!(harness
         .rust
         .contents
-        .contains("oracle_clause(&current_balance, &bounds, &storage)"));
+        .contains("oracle_clause(&current_balance, &execution_owner.0, &execution_owner.1)"));
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert!(harness.rust.contents.contains(&oracle.source));
 }
@@ -879,7 +881,9 @@ fn fsl_two_parameter_precondition_draws_each_declared_domain() {
     assert!(harness
         .rust
         .contents
-        .contains("oracle_clause(&parameter_offset, &parameter_other, &bounds, &storage)"));
+        .contains(
+            "oracle_clause(&parameter_offset, &parameter_other, &execution_owner.0, &execution_owner.1)"
+        ));
     assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
     assert!(harness.rust.contents.contains(&oracle.source));
 }
@@ -1030,13 +1034,11 @@ fn inline_v2_precondition_embeds_exact_clause_oracle() {
     assert_eq!(harness.identity.clause, admitted.clause);
     assert_eq!(harness.identity.kind, ObligationKind::Precondition);
     assert!(
-        harness.rust.contents.contains("kani::cover!(outcome,"),
-        "the direct Boolean oracle must be the cover condition"
+        harness.rust.contents.contains(
+            "let cover_reached: bool = matches!(outcome, Ok(rt::Outcome::Completed(true)));"
+        ),
+        "the completed Boolean outcome must be the cover condition"
     );
-    assert!(!harness
-        .rust
-        .contents
-        .contains("kani::cover!(matches!(outcome,"));
     assert_eq!(
         harness
             .rust
@@ -1349,7 +1351,10 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
         harness.identity.native_integer_selection,
         native.native_integer_selection
     );
-    assert!(harness.rust.contents.contains(&native.source));
+    assert!(!harness.rust.contents.contains("oracle_clause"));
+    assert!(!harness.rust.contents.contains("filament_exact"));
+    assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
+    assert!(!harness.rust.contents.contains("assert!("));
     syn::parse_file(&harness.rust.contents)
         .expect("the native clause harness is valid Rust syntax");
 }
@@ -2850,8 +2855,9 @@ fn skipped_consequent() {{
         String::from_utf8_lossy(&output.stderr)
     );
     let coverage = fs::read(scratch.path.join("coverage.json")).unwrap();
+    let source_root = fs::canonicalize(&scratch.path).unwrap();
     let measured =
-        filament_contract_codegen::parse_llvm_coverage(&coverage, scratch.path.to_str().unwrap())
+        filament_contract_codegen::parse_llvm_coverage(&coverage, source_root.to_str().unwrap())
             .unwrap();
     assert_eq!(
         measured
@@ -4849,10 +4855,10 @@ fn emitted_state_frame(
 }
 
 /// One record per item in request order, `postcondition` for the contract role and `frame` for
-/// the frame role, whatever an earlier item's refusal: a request of three refused items has three
+/// the frame role, whatever an earlier item's refusal: a request of two refused items has two
 /// records, and each later item's record is the record it has alone. An implementation that
 /// returns at the first refusal reads one record, and fails the counts here.
-#[trace("FR-015-AC-59", "TC-025")]
+#[trace("FR-015-AC-28", "FR-015-AC-59", "TC-025")]
 #[test]
 fn tc_025_every_state_frame_item_has_a_record_whatever_an_earlier_item_refused() {
     use StateFrameRole::{Contract, Frame};
@@ -4891,25 +4897,23 @@ fn tc_025_every_state_frame_item_has_a_record_whatever_an_earlier_item_refused()
         ObligationDisposition::RequiresBound { .. }
     ));
     let supported = records.iter().map(is_supported).collect::<Vec<_>>();
-    assert_eq!(supported, [false, true, true, false, false]);
-    assert!(matches!(
-        refusal_of(&records[3]),
-        StateFrameRefusal::NothingForbidden { .. }
-    ));
+    // `BalanceAlso` shares the operation's frame: its narrower caller list leaves `audit`
+    // checked.
+    assert_eq!(supported, [false, true, true, true, false]);
     assert!(matches!(
         records[4].disposition,
         ObligationDisposition::RequiresBound { .. }
     ));
-    assert_eq!(harnesses.len(), 2, "one harness per supported record");
+    assert_eq!(harnesses.len(), 3, "one harness per supported record");
     // Each later item's record is the record it has alone.
     for (index, item) in items.iter().enumerate().skip(1) {
         assert_eq!(records[index], alone(*item, index), "item {index}");
     }
 
-    // Three refused items are three records.
-    let refused = [items[0], items[3], items[4]];
+    // Two refused items are two records.
+    let refused = [items[0], items[4]];
     let outcome = negotiate(&refused);
-    assert_eq!(outcome.records().len(), 3);
+    assert_eq!(outcome.records().len(), 2);
     assert!(outcome.records().iter().all(|record| !is_supported(record)));
 
     // A later invalid item is a record too, and the request is rejected with every record.
@@ -6822,20 +6826,18 @@ fn selected_model_variant_field_is_unranged_in_generated_frame_identity() {
 }
 
 /// The playback is decoded against the harness's draw order, not the order of its ranges or its
-/// grants: a harness that draws `audit` first reads the first playback value as `audit`, and the
+/// grants: an identity that draws `audit` first reads the first playback value as `audit`, and the
 /// pre snapshot tie sees that.
 #[trace("FR-024-AC-23", "FR-024-AC-25", "TC-035")]
 #[test]
 fn tc_035_the_playback_is_decoded_in_the_harnesss_draw_order() {
     let twin = Twin::new();
-    let harness = generated_from_twin(
-        &twin,
-        "BalanceNeverDrops",
-        &["audit", "balance"],
-        SUBJECT_PATH,
-    )
-    .frame
-    .identity;
+    let mut harness = generated_from_twin(&twin, "BalanceNeverDrops", &STATE_FIELDS, SUBJECT_PATH)
+        .frame
+        .identity;
+    // Generation draws in model order; only the identity's draw list is reversed here.
+    assert_eq!(harness.state_fields, ["balance", "audit"]);
+    harness.state_fields.reverse();
     // Draw order `audit`, `balance`: the playback `[0, 5]` is the pre state `balance = 5`,
     // `audit = 0` the invocation holds.
     let run = run_of(&harness, [0, 5]);
@@ -8087,7 +8089,20 @@ fn tc_035_forbidden_frame_workspace_bound_is_the_generation_requirement() {
                 assert!(requested > required);
                 required = requested;
             }
-            other => panic!("generation under {required} bytes: {:?}", other.err()),
+            // Rule-function resolution reports the same stop inside its typed refusal.
+            Ok(Err(StateFrameRefusal::RuleFunction { source })) => {
+                let Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                    requested: Needed::Exact(requested),
+                    ..
+                })) = source.stop
+                else {
+                    panic!("generation under {required} bytes: {source:?}");
+                };
+                assert!(requested > required);
+                required = requested;
+            }
+            Ok(Err(refusal)) => panic!("generation under {required} bytes: {refusal:?}"),
+            Err(error) => panic!("generation under {required} bytes: {error:?}"),
         }
     }
     assert_eq!(required, capture_recipe::FORBIDDEN_FRAME_WORKSPACE_BYTES);
@@ -8490,7 +8505,9 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     assert_eq!(first.rust.contents, repeated.rust.contents);
     assert_eq!(first.record.contents, repeated.record.contents);
     assert_ne!(first.record.contents, generate(4).record.contents);
-    assert!(first.rust.contents.contains(&oracle.source));
+    assert!(!first.rust.contents.contains("oracle_clause"));
+    assert!(!first.rust.contents.contains("filament_exact"));
+    assert!(first.rust.contents.contains("let expected ="));
     assert_eq!(
         first.identity.native_integer_selection,
         oracle.native_integer_selection
@@ -8506,10 +8523,7 @@ fn fsl_native_invariant_preserves_oracle_selection_and_deterministic_identity() 
     assert!(first.identity.arguments.is_empty());
     assert_eq!(first.identity.state_fields[0].minimum, 0);
     assert_eq!(first.identity.state_fields[0].maximum, 1000);
-    assert!(first
-        .rust
-        .contents
-        .contains("nx::NativeInteger::new(i128::from(current_balance))"));
+    assert!(first.rust.contents.contains("assert!(expected,"));
     assert!(!first.rust.contents.contains(REQUEST_SUBJECT));
 }
 
@@ -8833,26 +8847,22 @@ fn fsl_constant_invariants_need_no_symbolic_input_or_subject() {
         assert!(!harness.rust.contents.contains(REQUEST_SUBJECT));
         assert_eq!(harness.rust.contents.matches("assert!(").count(), 1);
         assert_eq!(harness.rust.contents.matches("kani::cover!(").count(), 1);
-        if oracle.descriptor.operation_identities.is_empty() {
-            assert!(harness
+        assert!(harness
+            .rust
+            .contents
+            .contains("let outcome = oracle_clause(&execution_owner.0, &execution_owner.1);"));
+        assert!(harness
+            .rust
+            .contents
+            .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))"));
+        // The cover condition is read before the outcome is forgotten.
+        assert!(
+            harness
                 .rust
                 .contents
-                .contains("let outcome = oracle_clause();"));
-            assert!(harness.rust.contents.contains("assert!(outcome,"));
-            assert!(!harness.rust.contents.contains("let bounds ="));
-        } else {
-            assert!(harness
-                .rust
-                .contents
-                .contains("assert!(matches!(&outcome, Ok(rt::Outcome::Completed(true)))"));
-        }
-        // A harness without a runtime owner reads its cover condition and ends with the cover.
-        let cover = if oracle.descriptor.operation_identities.is_empty() {
-            "kani::cover!(matches!(invariant_domain, ()),"
-        } else {
-            "let cover_reached: bool = matches!(invariant_domain, ());"
-        };
-        assert!(harness.rust.contents.contains(cover), "{condition}");
+                .contains("let cover_reached: bool = matches!(invariant_domain, ());"),
+            "{condition}"
+        );
     }
 }
 
@@ -8914,11 +8924,15 @@ fn limits(value_occurrences: u64) -> rt::ValueLimits {
 }
 fn typed(op: sv::EqualityOperator, l: bool, r: bool, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<bool> {
     let env = sv::TypeEnvironment::default();
+    let check_bounds = rt::Bounds::new(limits(u64::MAX), rt::Cancel::new());
+    let check_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
     let Ok(checked) = env.check_equality(
         op,
         sv::EqualityOperand::typed(rt::ValueType::Boolean),
         sv::EqualityOperand::typed(rt::ValueType::Boolean),
         &filament_semantic_value::enumeration::EnumMemberIndex::default(),
+        &check_bounds,
+        &check_storage,
     ) else { panic!("well typed") };
     checked.evaluate(&env, &rt::Value::Boolean(l), &rt::Value::Boolean(r), bounds, storage)
 }

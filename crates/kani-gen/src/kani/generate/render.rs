@@ -19,6 +19,16 @@ use crate::{
     },
 };
 
+/// The statement that draws one symbolic primitive.
+pub(super) fn draw_statement(name: &str, ty: KaniPrimitiveType) -> String {
+    format!("let {name}: {} = kani::any();", ty.source_name())
+}
+
+/// Whether a line of emitted source draws a symbolic value.
+pub(super) fn is_draw_statement(line: &str) -> bool {
+    line.contains("kani::any")
+}
+
 fn line(source: &mut String, text: &str) {
     for part in text.split('\n') {
         source.push_str(part);
@@ -238,10 +248,7 @@ fn render_statements(
                 domain: (minimum, maximum),
                 then,
             } => {
-                line(
-                    &mut source,
-                    &format!("        let {name}: {} = kani::any();", ty.source_name()),
-                );
+                line(&mut source, &format!("        {}", draw_statement(name, *ty)));
                 line(
                     &mut source,
                     &format!(

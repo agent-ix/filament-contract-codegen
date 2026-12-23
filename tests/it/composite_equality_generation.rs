@@ -1836,15 +1836,24 @@ fn tc_029_ac12_manifest_is_unpublished_and_charge_free() {
     assert!(manifest.contains(&format!("name = \"{COMPOSITE_EQUALITY_CRATE_NAME}\"")));
     assert!(manifest.contains("publish = false"));
     assert!(manifest.contains(&runtime_dependency(&["exact"])));
-    // No first-party crate resolves from a branch: each names the release tag or the commit
-    // revision this crate's own manifest names (read from Cargo.toml by build.rs, QSL-2939).
-    assert!(!manifest.contains("branch ="), "{manifest}");
+    // Each first-party crate resolves from the source CG's own manifest names, byte for byte
+    // (read from Cargo.toml by build.rs, QSL-2939), so none resolves from a second source.
+    let declared = [
+        filament_codegen_core::core::profile::CANONICAL_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE,
+        filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,
+        filament_contract_codegen::FSL_PACKAGE_DEPENDENCY_SOURCE,
+        filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
+        filament_contract_codegen::MODEL_DEPENDENCY_SOURCE,
+        filament_contract_codegen::RUNTIME_DEPENDENCY_SOURCE,
+        filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+    ];
     for line in manifest
         .lines()
         .filter(|line| line.contains("github.com/agent-ix/"))
     {
         assert!(
-            line.contains("tag = \"") || line.contains("rev = \""),
+            declared.iter().any(|source| line.contains(source)),
             "{line}"
         );
     }

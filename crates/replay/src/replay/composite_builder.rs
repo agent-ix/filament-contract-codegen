@@ -351,8 +351,8 @@ impl OriginalCompositeEqContext {
                     fsl_replay_engine::execute::ParityIdentityError::Stopped(stop) => {
                         CompositeBuildError::Stopped(stop)
                     }
-                    fsl_replay_engine::execute::ParityIdentityError::Encode(_) => {
-                        CompositeBuildError::OperandShape
+                    fsl_replay_engine::execute::ParityIdentityError::Encode(cause) => {
+                        CompositeBuildError::Identity(cause)
                     }
                 })?),
             })

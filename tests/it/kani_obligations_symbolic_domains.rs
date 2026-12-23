@@ -1971,14 +1971,9 @@ fn collection_identity_tracks_domains_claim_subject_and_unwind() {
         identity,
         collection_identity(&claim, "filament.op.collection.forall", "crate::subject", 8,)
     );
-    assert_ne!(
-        identity,
-        collection_identity(
-            &base,
-            "filament.op.collection.forall",
-            "crate::other_subject",
-            8,
-        )
+    assert!(
+        identity.subject_path.is_empty(),
+        "a direct collection claim calls no customer subject"
     );
     assert_ne!(
         identity,
@@ -2290,7 +2285,7 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
         .join(", ");
     let scratch = TemporaryDirectory::new("ir1091-native-clause-equivalence");
     let program = format!(
-        "mod generated {{ {oracle_source}\n pub fn observations() -> [bool; {count}] {{\n  let cases: [([i64; 3], i64); {count}] = [{case_source}];\n  cases.map(|(items, len)| {{\n    let values = items[..usize::try_from(len).expect(\"admitted length\")].iter().copied().map(|item| filament_exact::Value::Integer(filament_exact::Integer::from(item))).collect();\n    let field_0 = match filament_exact::build_typed_prestate(&type_field_0(), values, &mut meter(), Some(&mut admit_field_0)) {{ Ok(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"selected exact prestate\") }};\n    let field_1 = match filament_exact::build_typed_prestate(&type_field_1(), Vec::new(), &mut meter(), Some(&mut admit_field_1)) {{ Ok(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"unread exact prestate\") }};\n    let state = CgObjectState {{ field_0, field_1 }};\n    match oracle_clause(&state, &state) {{ ClauseEvaluation::Completed(value) => value, _ => panic!(\"generated clause did not complete\") }}\n  }})\n }} }}\nfn main() {{ for value in generated::observations() {{ println!(\"{{value}}\"); }} }}\n"
+        "mod generated {{ {oracle_source}\n pub fn observations() -> [bool; {count}] {{\n  let cases: [([i64; 3], i64); {count}] = [{case_source}];\n  cases.map(|(items, len)| {{\n    let values = items[..usize::try_from(len).expect(\"admitted length\")].iter().copied().map(|item| filament_exact::Value::Integer(filament_exact::Integer::from(item))).collect();\n    let execution = Execution {{ bounds: filament_exact::Bounds::new(filament_exact::ValueLimits {{ integer_bits: 64, decimal_digits: 64, scale_expansion: 64, text_input_bytes: 1024, text_scalars: 1024, normalized_scalars: 1024, unit_edges: 16, value_occurrences: 1024 }}, filament_exact::Cancel::new()), storage: filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX), builder: filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, u64::MAX) }};\n    let field_0 = completed(filament_exact::build_typed_prestate(&type_field_0(&execution).expect(\"collection type\"), values, &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"selected exact prestate\");\n    let field_1 = completed(filament_exact::build_typed_prestate(&type_field_1(&execution).expect(\"collection type\"), Vec::new(), &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"unread exact prestate\");\n    let state = CgObjectState {{ field_0, field_1 }};\n    match oracle_clause(&execution, &state, &state) {{ ClauseEvaluation::Completed(value) => value, _ => panic!(\"generated clause did not complete\") }}\n  }})\n }} }}\nfn main() {{ for value in generated::observations() {{ println!(\"{{value}}\"); }} }}\n"
     );
     let source = scratch.path.join("oracle.rs");
     let executable = scratch.path.join("oracle");
@@ -2557,7 +2552,7 @@ fn precondition_collection_source_is_admitted() {
     assert!(harness
         .rust
         .contents
-        .contains("let outcome = oracle_clause(&pre, &pre);"));
+        .contains("let outcome = oracle_clause(&execution, &pre, &pre);"));
     assert!(harness
         .rust
         .contents
@@ -2619,10 +2614,14 @@ fn precondition_collection_source_is_admitted() {
 fn precondition_collection_source_controls_quantifier_element_and_census() {
     let exists = precondition_collection_fixture("exists(item in self.items: item = 3)");
     let exists_harness = precondition_collection_harness(&exists);
+    // `exists` starts false and stops at the first element that makes it true.
+    assert!(exists_harness.rust.contents.contains(
+        "let mut answer = false; for item in collection(&state.field_0).elements() { execution.bounds.poll()?;"
+    ));
     assert!(exists_harness
         .rust
         .contents
-        .contains(".elements().iter().any(|item|"));
+        .contains("answer = !false; break;"));
     assert_eq!(
         exists_harness
             .identity

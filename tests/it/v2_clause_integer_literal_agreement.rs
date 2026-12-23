@@ -35,7 +35,7 @@ fn public_integer_literals_keep_their_source_operator_and_literal_shape() {
         (
             "self.balance < 9223372036854775808",
             "filament.op.integer.lt",
-            "\"9223372036854775808\".parse().map_err(|_| ClauseStop::InvalidConstant)",
+            "rt::Integer::parse_canonical(\"9223372036854775808\", bounds, storage)",
         ),
         (
             "self.balance >= -9223372036854775808",

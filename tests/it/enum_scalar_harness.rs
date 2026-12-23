@@ -381,9 +381,11 @@ fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_ident
     let mut with_division = siblings.to_vec();
     with_division.push("division_sibling");
     let mixed = corpus.routed(&with_division, true);
+    let without_claim = corpus.routed(&siblings, true);
     for (index, function) in siblings.iter().enumerate() {
         let (mixed_record, mixed_harness) = kani_parts(&mixed.items[index].output);
-        let (alone_record, alone_harness) = kani_parts(&before.items[index].output);
+        let (alone_record, _) = kani_parts(&before.items[index].output);
+        let (_, without_claim_harness) = kani_parts(&without_claim.items[index].output);
         // FSL's division law changes internal node-path indexes even where the authored source
         // range is unchanged; retain and compare the source-backed subject identity here.
         let filament_contract_codegen::ObligationSubject::CheckedNode {
@@ -411,9 +413,11 @@ fn a_division_claim_leaves_comparison_boolean_enum_and_float_siblings_byte_ident
             mixed_record.disposition, alone_record.disposition,
             "{function} disposition"
         );
+        // The header names the node identity, a path that an added source function renumbers, so
+        // the bytes are compared over one source with and without the division claim.
         assert_eq!(
             mixed_harness.map(|harness| harness.rust.contents.as_str()),
-            alone_harness.map(|harness| harness.rust.contents.as_str()),
+            without_claim_harness.map(|harness| harness.rust.contents.as_str()),
             "{function} harness bytes are unchanged"
         );
         if !matches!(*function, "not_enum" | "int_eq") {

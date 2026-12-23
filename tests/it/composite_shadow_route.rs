@@ -880,7 +880,7 @@ fn tc_048_the_evidence_of_another_harness_refuses_with_no_value() {
     };
     crate::assert_terminal_value_eq!(
         run(&|_| {}).unwrap().terminal,
-        proved(5),
+        uncertified_proved(5),
         "the own run settles"
     );
     let cases: [(&str, Edit); 5] = [

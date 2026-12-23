@@ -549,10 +549,20 @@ impl LoweredScalarClaim {
         }
     }
 
+    /// The native expression as the right side of a `let` binding: the parentheses that let it
+    /// nest inside a larger expression are dropped, which the generated crate rejects there.
     fn plain_expression(&self) -> Result<String, UnsupportedObligation> {
-        self.operation
+        let expression = self
+            .operation
             .native_expression(&self.operands)
-            .ok_or_else(|| self.unproved_operation())
+            .ok_or_else(|| self.unproved_operation())?;
+        Ok(match syn::parse_str::<syn::Expr>(&expression) {
+            Ok(syn::Expr::Paren(_)) => expression
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .map_or_else(|| expression.clone(), str::to_owned),
+            _ => expression,
+        })
     }
 
     fn unproved_operation(&self) -> UnsupportedObligation {

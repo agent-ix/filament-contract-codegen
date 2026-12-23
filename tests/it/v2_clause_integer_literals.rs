@@ -420,7 +420,13 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
     assert!(source.contains(
         "rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), bounds, storage"
     ));
-    assert_eq!(source.matches(": u64::MAX,").count(), 10);
+    let limits = filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS;
+    assert!(source.contains(&format!("integer_bits: {},", limits.integer_bits)));
+    assert!(source.contains(&format!("value_occurrences: {},", limits.value_occurrences)));
+    assert!(
+        !source.contains(": u64::MAX,"),
+        "every value limit is finite"
+    );
     eprintln!("PUBLIC_PARAMETER_PROOF_BEGIN\n{source}PUBLIC_PARAMETER_PROOF_END");
     eprintln!(
         "PUBLIC_PARAMETER_RECORD_BEGIN\n{}\nPUBLIC_PARAMETER_RECORD_END",
@@ -438,7 +444,11 @@ fn coherent_bounded_arithmetic_control_is_decided_by_the_owner_reader() {
     let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
     assert!(generated.source.contains("Some(&domain)"));
     assert!(generated.source.contains("IntegerArithmetic::Add"));
-    assert!(generated.source.contains("ClauseStop::IntegerOutOfDomain"));
+    // The general oracle keeps the whole runtime refusal (FR-015-AC-145), so an out-of-domain
+    // result reaches the caller as a stopped outcome, not as a thin stop kind.
+    assert!(generated
+        .source
+        .contains("Err(ClauseStop::Runtime(stop)) => Ok(rt::Outcome::Stopped(stop))"));
     assert_eq!(generated.descriptor.inputs.len(), 1);
     assert_eq!(
         (

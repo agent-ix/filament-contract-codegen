@@ -425,6 +425,8 @@ fn admitted_v2_oracle_is_vacuous_under_real_llvm_when_consequent_is_skipped() {
     let root = scratch.path.join("package");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
+    // cargo-llvm-cov records the resolved manifest path, so the source root is resolved too.
+    let root = fs::canonicalize(root).unwrap();
     fs::write(root.join("src/lib.rs"), inputs[0].source).unwrap();
     fs::write(
         root.join("tests/native.rs"),

@@ -3766,7 +3766,6 @@ pub(in crate::kani::generate) fn render_clause(
     }
     let inputs = &lowered.oracle.descriptor.inputs;
     let invariant = lowered.kind == ObligationKind::Invariant;
-    let direct_boolean = lowered.oracle.descriptor.operation_identities.is_empty();
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let mut boolean_draws = Vec::new();
@@ -4018,14 +4017,10 @@ pub(in crate::kani::generate) fn render_clause(
         });
         if invariant {
             body.push(Statement::Assert {
-                condition: ExprText::new(if direct_boolean {
-                    "outcome".to_owned()
-                } else {
-                    format!(
-                        "matches!(&outcome, {})",
-                        outcome_pattern(false, OutcomeKind::CompletedTrue)
-                    )
-                })?,
+                condition: ExprText::new(format!(
+                    "matches!(&outcome, {})",
+                    outcome_pattern(false, OutcomeKind::CompletedTrue)
+                ))?,
                 message: V2_INVARIANT_ASSERTION_MESSAGE.to_owned(),
             });
         }
@@ -4053,8 +4048,6 @@ pub(in crate::kani::generate) fn render_clause(
                 "({}) && ({expected})",
                 native_completion_prefix.as_deref().unwrap_or("true")
             )
-        } else if direct_boolean {
-            "outcome".to_owned()
         } else {
             format!(
                 "matches!(outcome, {})",
@@ -4071,7 +4064,7 @@ pub(in crate::kani::generate) fn render_clause(
         )
     };
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
-    if !lowered.native_integer && !direct_boolean {
+    if !lowered.native_integer {
         body.extend(forget_fat_values(false));
     }
     let label = format!(
@@ -4405,7 +4398,6 @@ fn render_result_postcondition(
     {
         return Err(refusal());
     }
-    let direct_boolean = lowered.oracle.descriptor.operation_identities.is_empty();
     body.push(binding(
         "execution_owner",
         Init::ExecutionOwner {
@@ -4462,20 +4454,14 @@ fn render_result_postcondition(
         });
     }
     body.push(Statement::Assert {
-        condition: expression(if direct_boolean {
-            "outcome".to_owned()
-        } else {
-            format!(
-                "matches!(&outcome, {})",
-                outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
-            )
-        })?,
+        condition: expression(format!(
+            "matches!(&outcome, {})",
+            outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
+        ))?,
         message: "the V2 postcondition holds for the produced result".to_owned(),
     });
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
-    if !direct_boolean {
-        body.extend(forget_fat_values(lowered.native_integer));
-    }
+    body.extend(forget_fat_values(lowered.native_integer));
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = HarnessSpec::new(
         format!(
@@ -4489,8 +4475,6 @@ fn render_result_postcondition(
         vec![Cover {
             condition: expression(if linked.has_type_invariants() {
                 "linked_operation_reached".to_owned()
-            } else if direct_boolean {
-                "outcome".to_owned()
             } else {
                 format!(
                     "matches!(&outcome, {})",
@@ -4752,7 +4736,6 @@ fn render_state_postcondition(
     };
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
     let signature = lowered.result_postcondition.as_ref().ok_or_else(refusal)?;
-    let direct = lowered.oracle.descriptor.operation_identities.is_empty();
     if !lowered.native_integer {
         return Err(refusal());
     }
@@ -4869,14 +4852,10 @@ fn render_state_postcondition(
                     false,
                 ));
                 body.push(Statement::Assume {
-                    condition: expression(if direct {
-                        outcome
-                    } else {
-                        format!(
-                            "matches!(&{outcome}, {})",
-                            outcome_pattern(true, OutcomeKind::CompletedTrue)
-                        )
-                    })?,
+                    condition: expression(format!(
+                        "matches!(&{outcome}, {})",
+                        outcome_pattern(true, OutcomeKind::CompletedTrue)
+                    ))?,
                 });
             }
         }

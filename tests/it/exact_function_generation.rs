@@ -2867,7 +2867,24 @@ fn tc_031_ac14_manifest_and_source_shape() {
     }
     assert!(!manifest.contains("filament-contract-runtime"));
     assert!(!manifest.contains("filament-contract-codegen"));
-    assert!(!manifest.contains("branch ="));
+    // A Git source is CG's own declared one, branch included, never a second spelling.
+    for (dependency, source) in [
+        (
+            "filament-eval",
+            filament_contract_codegen::EVAL_DEPENDENCY_SOURCE,
+        ),
+        (
+            "filament-exact",
+            filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,
+        ),
+        (
+            "filament-semantic-value",
+            filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+        ),
+    ] {
+        let declared = format!("{dependency} = {{ {source} }}");
+        assert!(manifest.lines().any(|line| line == declared), "{declared}");
+    }
     assert!(manifest.contains("unsafe_code = \"forbid\""));
 
     let lib = contents(&oracles, "src/lib.rs");

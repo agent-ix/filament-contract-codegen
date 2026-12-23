@@ -570,7 +570,7 @@ fn boolean_and_partial_conditions_use_the_owner_oracle_and_unbounded_domains_ref
             assert!(method
                 .rust()
                 .contents
-                .contains("undefined constraint evaluation"));
+                .contains("panic!(\"stopped constraint evaluation: {:?}\", stop)"));
         }
         // FSL's owner evaluator at `n = 1`, `aux = 2`: `1 mod 2 = 0` is false, so a constant-true
         // owner would fail here. A zero `aux` is outside the `Positive` type, so the owner's
