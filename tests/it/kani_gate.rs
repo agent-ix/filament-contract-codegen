@@ -15,7 +15,7 @@ use std::{
 use syn::{visit::Visit, Expr, Item, Lit, Meta};
 
 static NEXT_SANDBOX: AtomicU64 = AtomicU64::new(0);
-const EXPECTED_KANI_FILTERS: [&str; 12] = [
+const EXPECTED_KANI_FILTERS: [&str; 13] = [
     "kani_obligations",
     "kani_obligations_symbolic_domains",
     "skeleton_spine",

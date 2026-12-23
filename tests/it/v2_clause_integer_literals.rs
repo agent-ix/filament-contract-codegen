@@ -14,7 +14,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, ContractSourceV1,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 
@@ -47,13 +47,11 @@ fn public_canonical_i64_literals_choose_the_primitive_constructor() {
             generated,
             generate_v2_clause_oracle(&package, &clause).unwrap()
         );
-        assert!(
-            generated
-                .descriptor
-                .operation_identities
-                .iter()
-                .any(|id| id == "filament.op.integer.ge")
-        );
+        assert!(generated
+            .descriptor
+            .operation_identities
+            .iter()
+            .any(|id| id == "filament.op.integer.ge"));
         if !generated
             .source
             .contains(&format!("Ok(rt::Integer::from({spelling}_i64))"))
@@ -92,19 +90,15 @@ fn public_negated_positive_two_to_63_keeps_its_child_and_owner_call() {
     let (package, clause) = Twin::with_balance_condition("self.balance >= -9223372036854775808")
         .emitted_package("BalanceNeverDrops");
     let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
-    assert!(
-        generated
-            .source
-            .contains("rt::Integer::parse_canonical(\"9223372036854775808\", bounds, storage)")
-    );
+    assert!(generated
+        .source
+        .contains("rt::Integer::parse_canonical(\"9223372036854775808\", bounds, storage)"));
     assert!(!generated.source.contains("Integer::from(i64::MIN)"));
-    assert!(
-        generated
-            .descriptor
-            .operation_identities
-            .iter()
-            .any(|id| id == "filament.op.integer.negate")
-    );
+    assert!(generated
+        .descriptor
+        .operation_identities
+        .iter()
+        .any(|id| id == "filament.op.integer.negate"));
     assert!(generated.source.contains("IntegerArithmetic::Negate"));
 }
 
@@ -285,20 +279,23 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
             .iter()
             .position(|node| {
                 node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
+            })
+            .expect("original declared range");
+        let bound = frame
             .document_value_with_identity_bounds(
                 &nodes[bound_position]["node_id"],
                 filament_semantic_value::identity_limits::IdentityLimits::default(),
                 bounds,
                 storage,
             )
-            .expect("original declared range");
-        let bound = frame
-            .document_value_with_identity_bounds(&nodes[bound_position]["node_id"], filament_semantic_value::identity_limits::IdentityLimits::default(), bounds, storage)
             .unwrap();
         let authored = nodes
             .iter()
             .enumerate()
             .filter(|(_, node)| node["body"]["operation"]["identity"] == "filament.op.integer.add")
+            .map(|(position, node)| {
+                (
+                    position,
                     frame
                         .document_value_with_identity_bounds(
                             node,
@@ -307,9 +304,6 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
                             storage,
                         )
                         .unwrap(),
-                (
-                    position,
-                    frame.document_value_with_identity_bounds(node, filament_semantic_value::identity_limits::IdentityLimits::default(), bounds, storage).unwrap(),
                 )
             })
             .collect::<Vec<_>>();
@@ -355,8 +349,8 @@ fn incoherent_arithmetic_result_types_keep_the_owner_type_refusal() {
 #[test]
 fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() {
     use filament_contract_codegen::{
-        KaniObligationOutcome, KaniObligationRequest, KaniSolver, ObligationItem,
-        negotiate_kani_obligations,
+        negotiate_kani_obligations, KaniObligationOutcome, KaniObligationRequest, KaniSolver,
+        ObligationItem,
     };
     let (package, clause) =
         Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");

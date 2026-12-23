@@ -496,7 +496,7 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
     let document_id = |position: usize| {
         frame
-            .document_value_bounded(&nodes[position]["node_id"], &bounds, &storage)
+            .document_value_with_identity_bounds(&nodes[position]["node_id"], filament_semantic_value::identity_limits::IdentityLimits::default(), &bounds, &storage)
             .expect("document-held identity from the original holding row")
     };
     let case_position = nodes
@@ -517,7 +517,7 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
             node["node_tag"] == "value"
                 && node["semantic_form"] == "literal"
                 && frame
-                    .document_value_bounded(&node["semantic_type"], &bounds, &storage)
+                    .document_value_with_identity_bounds(&node["semantic_type"], filament_semantic_value::identity_limits::IdentityLimits::default(), &bounds, &storage)
                     .unwrap()
                     == integer_type
         })
