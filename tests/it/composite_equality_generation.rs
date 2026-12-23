@@ -2333,17 +2333,30 @@ const REBUILD_HELPERS: [&str; 6] = [
     "rebuild_cardinality",
 ];
 
-/// The `ReconstructionError` variant each helper fails with, and nothing else.
-const HELPER_VARIANTS: [(&str, &str); 6] = [
-    ("rebuild_integer", "Integer"),
-    ("rebuild_interval", "Interval"),
-    ("rebuild_rational", "Rational"),
-    ("rebuild_decimal", "Decimal"),
-    ("rebuild_text", "Text"),
-    ("rebuild_cardinality", "Cardinality"),
+/// The helpers whose only failure is the owner's `exact::Stop`, which they propagate unmapped.
+const STOP_HELPERS: [&str; 3] = ["rebuild_integer", "rebuild_interval", "rebuild_rational"];
+
+/// The helpers that map a domain refusal: the `ReconstructionError` variant each fails with,
+/// and the one `map_err` that names it.
+const HELPER_VARIANTS: [(&str, &str, &str); 3] = [
+    (
+        "rebuild_decimal",
+        "Decimal",
+        ".map_err(|_|ReconstructionError::Decimal.into())",
+    ),
+    (
+        "rebuild_text",
+        "Text",
+        ".map_err(|_|ReconstructionError::Text)",
+    ),
+    (
+        "rebuild_cardinality",
+        "Cardinality",
+        ".map_err(|_|ReconstructionError::Cardinality)",
+    ),
 ];
 
-/// Numeric reconstruction keeps its original payload-free errors. Context/descriptor helpers
+/// Bounded numeric reconstruction keeps the owner's stop typed. Context/descriptor helpers
 /// additionally preserve genuine lookup and environment failures through EnvironmentError.
 fn returns_reconstruction(name: &str) -> bool {
     [
@@ -2373,7 +2386,9 @@ fn structural_violations(lib: &str) -> Vec<String> {
             .signature
             .rsplit_once("->")
             .map(|(_, ret)| ret.trim());
-        let error = if REBUILD_HELPERS.contains(&function.name) {
+        let error = if STOP_HELPERS.contains(&function.name) {
+            "exact::Stop"
+        } else if matches!(function.name, "rebuild_text" | "rebuild_cardinality") {
             "ReconstructionError"
         } else {
             "EnvironmentError"
@@ -2428,10 +2443,14 @@ fn structural_violations(lib: &str) -> Vec<String> {
     }
     for constructor in [
         "IntegerInterval::new",
+        "IntegerInterval::construct",
         "RationalDomain::new",
+        "RationalDomain::construct",
         "TextType::new",
         "CardinalityBound::new",
         "DecimalType::new",
+        "DecimalType::from_bounds",
+        "Integer::parse_canonical",
         ".parse(",
     ] {
         for (at, _) in lib.match_indices(constructor) {
@@ -2442,27 +2461,31 @@ fn structural_violations(lib: &str) -> Vec<String> {
         }
     }
     for function in &fns {
-        let Some((_, variant)) = HELPER_VARIANTS
-            .iter()
-            .find(|(helper, _)| *helper == function.name)
-        else {
+        if !REBUILD_HELPERS.contains(&function.name) {
             continue;
-        };
+        }
         let body: String = function
             .body
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect();
-        if body
-            .matches(&format!(".map_err(|_|ReconstructionError::{variant})"))
-            .count()
-            != 1
-            || body.matches("ReconstructionError::").count() != 1
+        if STOP_HELPERS.contains(&function.name)
+            && (body.contains("map_err") || body.contains("ReconstructionError"))
         {
-            violations.push(format!(
-                "`{}` does not fail with exactly ReconstructionError::{variant}",
-                function.name
-            ));
+            violations.push(format!("`{}` maps its stop", function.name));
+        }
+        if let Some((_, variant, mapping)) = HELPER_VARIANTS
+            .iter()
+            .find(|(helper, _, _)| *helper == function.name)
+        {
+            if body.matches(mapping).count() != 1
+                || body.matches("ReconstructionError::").count() != 1
+            {
+                violations.push(format!(
+                    "`{}` does not fail with exactly ReconstructionError::{variant}",
+                    function.name
+                ));
+            }
         }
         for combinator in [
             "or_else",
@@ -2563,8 +2586,8 @@ fn tc_029_nominal_owner_lookups_use_only_structural_wire_identities() {
     assert!(contents(&oracles, "Cargo.toml").contains("filament-contract-model ="));
 }
 
-/// Numeric reconstruction retains its exact errors; context preparation preserves lookup and
-/// environment causes. Every failure propagates or refuses, with no hidden constructor/parse,
+/// Numeric reconstruction keeps stops and domain refusals typed; context preparation preserves
+/// lookup and environment causes. Every failure propagates or refuses, with no hidden constructor/parse,
 /// and both error enums retain the exact merged ABI variants.
 #[trace("FR-018-AC-17", "TC-029")]
 #[test]
@@ -2641,6 +2664,7 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             "ContextPackageMismatch {",
             "Lookup(fsl_replay::AdmittedLookupRefusal),",
             "Declaration(sv::EnvironmentFailure),",
+            "Stopped(exact::Stop),",
             "TypeCheck(sv::TypeCheckError),",
             "Reconstruction(ReconstructionError),",
         ] {
@@ -2649,6 +2673,10 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
                 "missing typed variant {variant}"
             );
         }
+        assert!(
+            lib.contains("fn from(stop: exact::Stop) -> Self { Self::Stopped(stop) }"),
+            "a stop must reach EnvironmentError as Stopped"
+        );
         let variants: Vec<&str> = emitted_enum(lib, "ReconstructionError")
             .lines()
             .map(str::trim)
@@ -2711,6 +2739,11 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
     assert!(structural_violations(inline_parse)
         .iter()
         .any(|violation| violation.contains(".parse(")));
+
+    let mapped_stop = "fn rebuild_integer(a: &str) -> Result<exact::Integer, exact::Stop> {\n    exact::Integer::parse_canonical(a).map_err(|_| ReconstructionError::Integer)\n}\n";
+    assert!(structural_violations(mapped_stop)
+        .iter()
+        .any(|violation| violation.contains("maps its stop")));
 
     let helper = |name: &str, body: &str| {
         format!("fn {name}(a: u64) -> Result<rt::X, ReconstructionError> {{\n    {body}\n}}\n")

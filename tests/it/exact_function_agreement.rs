@@ -1767,7 +1767,34 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
         .expect("generated library")
         .1
         .clone();
-    assert!(source.contains("selection.signature().result().clone()"));
+    // Shipped guards, present in the unmutated source: the checker-issued
+    // result type, the membership call, and the stop arm that keeps resource
+    // failures out of the declaration-rejection cause.
+    let shipped_result = "let result = selection.signature().result()\n            .checked_copy(&resources.bounds, &resources.storage)";
+    let membership = "environment.admits(&self.result, value, exec.bounds(), exec.builder())";
+    let assembly_inputs =
+        "declarations, [], resources.environment_limits, &resources.bounds, &resources.storage)";
+    let stop_arm = "Err(sv::declaration::EnvironmentError::Stopped(stop)) => {\n                let stop = eval::settle(stop.clone())?;";
+    for shipped in [shipped_result, membership, assembly_inputs, stop_arm] {
+        assert_eq!(source.matches(shipped).count(), 1, "{shipped}");
+    }
+    let support_module = "pub mod application_support;";
+    assert_eq!(source.matches(support_module).count(), 1);
+    // The cases build against fsl-eval's route context.
+    let manifest = &mut artifacts
+        .iter_mut()
+        .find(|(path, _)| path == "Cargo.toml")
+        .expect("generated manifest")
+        .1;
+    assert_eq!(manifest.matches("[dependencies]\n").count(), 1);
+    *manifest = manifest.replacen(
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nfsl-eval = {{ {} }}\n",
+            filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE
+        ),
+        1,
+    );
     let complete = "Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value))";
     assert!(
         source.contains(complete),
@@ -1794,55 +1821,48 @@ fn tc_057_generated_checked_invariant_guards_use_checked_owner_inputs() {
             ),
         ),
         ("duplicate", None),
-        ("constructor_allocation", None),
-        ("constructor_capacity", None),
-        ("membership_allocation", None),
-        ("membership_capacity", None),
+        ("constructor_storage", None),
+        ("constructor_cancel", None),
+        ("membership_no_storage", None),
     ] {
         let mut contents = replacement.map_or_else(
             || source.clone(),
             |replacement| source.replace(complete, replacement),
         );
         if label == "duplicate" {
-            let assembly = "        let environment = TypeEnvironment::bounded_with_cancel(";
+            let assembly = "        let environment = TypeEnvironment::bounded(";
             assert_eq!(contents.matches(assembly).count(), 1);
-            contents = contents.replacen(assembly, &format!("        if let Some(declaration) = declarations.first().cloned() {{ declarations.push(declaration); }}\n{assembly}"), 1);
+            contents = contents.replacen(assembly, &format!("        if let Some(declaration) = declarations.first() {{ let copied = declaration.checked_copy(&resources.bounds, &resources.storage).map_err(CheckedFunctionError::Stopped)?; declarations.push(copied); }}\n{assembly}"), 1);
         }
-        // Only the test copy selects FSV's public reservation seam. The
-        // constructor/membership implementation and emitted cause guards stay
-        // unchanged, and production code gains no test-policy input.
-        if label.starts_with("constructor_") {
-            contents = contents.replace(
-                "TypeEnvironment::bounded_with_cancel(",
-                "TypeEnvironment::bounded_with_reservation(",
-            );
-            let decision = if label.ends_with("capacity") {
-                "CapacityExceeded"
-            } else {
-                "AllocationDenied"
-            };
-            contents = contents.replace("resources.environment_limits, &resources.cancel)", &format!("resources.environment_limits, &|_| sv::declaration::ReservationDecision::{decision})"));
+        // Only the test copy changes which storage owner or cancellation
+        // handle one shipped call receives. The constructor, the membership
+        // walk and the emitted cause guards stay unchanged.
+        if label == "constructor_storage" {
+            contents = contents.replace(assembly_inputs, "declarations, [], resources.environment_limits, &resources.bounds, &exact::StorageBudget::new(exact::StorageClass::Workspace, 0))");
         }
-        if label.starts_with("membership_") {
-            let decision = if label.ends_with("capacity") {
-                "CapacityExceeded"
-            } else {
-                "AllocationDenied"
-            };
-            contents = contents.replace("environment.admits(&self.result, value)", &format!("environment.admits_with_reservation(&self.result, value, &|_| {{ REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); sv::declaration::ReservationDecision::{decision} }})"));
-            contents.push_str("\npub(super) static REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n");
+        if label == "constructor_cancel" {
+            contents = contents.replace(assembly_inputs, "declarations, [], resources.environment_limits, &{ let cancel = exact::Cancel::new(); cancel.cancel(exact::CancelCause::Requested); exact::Bounds::new(*resources.bounds.limits(), cancel) }, &resources.storage)");
         }
+        if label == "membership_no_storage" {
+            contents = contents.replace(membership, "environment.admits(&self.result, value, exec.bounds(), &exact::StorageBudget::new(exact::StorageClass::Builder, 0))");
+        }
+        // Every copy shares the library's unmutated support module.
+        contents = contents.replace(
+            support_module,
+            "use filament_exact_function_oracles::application_support;",
+        );
         contents.push_str(&format!(r#"
 pub(super) fn invoke_native_body(
     declaring_package: &CheckedPackageV2,
     acquired: &fsl_replay::CheckedClosureCompilation,
     selection: &fsl_replay::CallableSelection,
-    arguments: Vec<Value>, live_context: &mut eval::LiveContext,
+    resources: &CheckedFunctionResources,
+    arguments: Vec<Value>, live_context: &mut eval::LiveContext, exec: &mut eval::Exec<'_>,
 ) -> Result<Transition, eval::BodyFailure> {{
-    let prepared = PreparedFunction::new(declaring_package, acquired, selection, &Default::default(),
+    let prepared = PreparedFunction::new(declaring_package, acquired, selection, resources,
         sv::location::ExpressionLocation::root(sv::location::ExpressionOwner::Expression)).expect("same checked owner");
     let factory = body_{boolean_body_symbol}::Factory(std::sync::Arc::new(prepared));
-    factory.begin().resume(Resume::Start(arguments), live_context)
+    factory.begin().resume(Resume::Start(arguments), live_context, exec)
 }}
 "#));
         contents.push_str(&aliases);
