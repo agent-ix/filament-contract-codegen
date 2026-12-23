@@ -1195,7 +1195,7 @@ dependencies = [
 [[package]]
 name = "filament-contract-ir"
 version = "0.1.7"
-source = "git+https://github.com/agent-ix/filament-contract-ir?branch=track%2Fbounded-exec#79c4c6bddf06e51f428f6a47129f36ae54d005cd"
+source = "git+https://github.com/agent-ix/filament-contract-ir?branch=track%2Fbounded-exec#49588d3d0e55aa1b961993cf1b6f3c9f8d163da2"
 dependencies = [
  "filament-contract-model",
  "ix-trace-rs",
