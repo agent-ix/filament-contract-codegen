@@ -207,17 +207,6 @@ impl AuthenticatedCompositeArtifact {
         &self,
         request: &OriginalCompositeEqRequest,
     ) -> Result<bool, CompositeBuildError> {
-        if self.replay_limits != request.replay_limits()
-            || !super::scalar_builder::same_wire(
-                self.request.wire(),
-                request.wire(),
-                &self.bounds,
-                &self.storage,
-            )
-            .map_err(CompositeBuildError::Stopped)?
-        {
-            return Ok(false);
-        }
         let actual_evidence = CompositeEvidence::Verified(VerifiedShadow {
             success_checks: 0,
             refinement: fsl_replay::Refinement::NotExhausted,

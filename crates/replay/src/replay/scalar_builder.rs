@@ -280,26 +280,29 @@ impl OriginalScalarContext {
         };
         let obligation =
             fsl_replay::parity_obligation(&preimage).map_err(ScalarBuildError::Identity)?;
-        let wire = self
-            .context
-            .inputs
-            .wire(
-                self.context.raw_package.clone(),
-                RequestTargetWire::function(
-                    self.context.selection.clone(),
-                    filament_semantic_value::provenance::OccurrenceKey::new(
-                        node.clone(),
-                        occurrence.clone(),
+        // The decoder consumes a request, so build one for admission and one to retain.
+        let build_wire = || {
+            self.context
+                .inputs
+                .wire(
+                    self.context.raw_package.clone(),
+                    RequestTargetWire::function(
+                        self.context.selection.clone(),
+                        filament_semantic_value::provenance::OccurrenceKey::new(
+                            node.clone(),
+                            occurrence.clone(),
+                        ),
                     ),
-                ),
-                ReplaySource::Input(Vec::new()),
-                obligation,
-                &[],
-            )
-            .map_err(ScalarBuildError::Stopped)?;
+                    ReplaySource::Input(Vec::new()),
+                    obligation.clone(),
+                    &[],
+                )
+                .map_err(ScalarBuildError::Stopped)
+        };
         self.context
-            .check_recompiled_context(&wire)
+            .check_recompiled_context(build_wire()?)
             .map_err(context_error)?;
+        let wire = build_wire()?;
         let staged_entries = crate::kani::run::scalar::scalar_staged_entries(harness, artifacts)
             .map_err(|_| ScalarBuildError::Staging)?;
         let value_limits = harness

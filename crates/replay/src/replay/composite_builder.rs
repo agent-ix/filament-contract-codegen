@@ -28,11 +28,11 @@ use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_foundation::QualifiedName;
 use fsl_replay::replay_composite_parity;
 use fsl_replay::{
-    compile_admitted, parity_obligation, settle_verified_shadow, BoundEntries, CompositeEvidence,
-    CompositeIdentity, CompositeParityClaim, Domain, FalsifiedParity, OperandIdentity,
-    ParityArgument, ParityPreimage, ReplayRequestWire, VerifiedShadow, VerifiedShadowReport,
+    compile_admitted, decode_replay_request, parity_obligation, settle_verified_shadow,
+    BoundEntries, CompositeEvidence, CompositeIdentity, CompositeParityClaim, Domain,
+    FalsifiedParity, OperandIdentity, ParityArgument, ParityPreimage, ReplayRequestWire,
+    VerifiedShadow, VerifiedShadowReport,
 };
-use fsl_replay_base::limits::spine_limits::{StageLimits, StageLimitsExt};
 use fsl_replay_base::{
     request::ReplayRequestRefusal,
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
@@ -524,25 +524,30 @@ impl OriginalCompositeEqContext {
                 CompositePacketMember::Target,
             ));
         };
-        let source = envelope
-            .source()
-            .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
-            .map_err(CompositeBuildError::Stopped)?;
-        let mut wire = self
-            .context
-            .inputs
-            .wire(
-                self.context.raw_package.clone(),
-                RequestTargetWire::function(name.clone(), envelope.occurrence_key().clone()),
-                source.into(),
-                envelope.obligation_identity().clone(),
-                &[],
-            )
-            .map_err(CompositeBuildError::Stopped)?;
-        // ReplayInputs is shared with Kani witness paths; input parity's producer is this
-        // checked-claim context, so retain the admitted packet's backend identity here.
-        wire.backend = envelope.backend().as_str().to_owned();
-        let admitted = self.context.check_recompiled_context(&wire)?;
+        // The decoder consumes a request, so build one for admission and one to retain.
+        let build_wire = || -> Result<ReplayRequestWire, CompositeBuildError> {
+            let source = envelope
+                .source()
+                .checked_copy(&self.context.inputs.bounds, &self.context.inputs.storage)
+                .map_err(CompositeBuildError::Stopped)?;
+            let mut wire = self
+                .context
+                .inputs
+                .wire(
+                    self.context.raw_package.clone(),
+                    RequestTargetWire::function(name.clone(), envelope.occurrence_key().clone()),
+                    source.into(),
+                    envelope.obligation_identity().clone(),
+                    &[],
+                )
+                .map_err(CompositeBuildError::Stopped)?;
+            // ReplayInputs is shared with Kani witness paths; input parity's producer is this
+            // checked-claim context, so retain the admitted packet's backend identity here.
+            wire.backend = envelope.backend().as_str().to_owned();
+            Ok(wire)
+        };
+        let admitted = self.context.check_recompiled_context(build_wire()?)?;
+        let wire = build_wire()?;
         Ok(OriginalCompositeEqRequest {
             admitted,
             wire,
@@ -932,13 +937,15 @@ impl OriginalReplayContext {
 
     pub fn check_recompiled_context(
         &self,
-        wire: &ReplayRequestWire,
+        wire: ReplayRequestWire,
     ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
         if wire.value_limits != *self.inputs.bounds.limits() {
             return Err(CompositeBuildError::ContextMismatch);
         }
-        let stage_limits = StageLimits::decode(wire.stage_limits.clone(), false)
-            .map_err(|_| CompositeBuildError::ContextMismatch)?;
+        // Decoding applies the replay limits, `input_bytes` included, before any recompile.
+        let request = decode_replay_request(wire, self.inputs.replay_limits)
+            .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
+        let stage_limits = request.stage_limits().clone();
         let exec = Exec::route_root(
             &self.inputs.bounds,
             StorageOwner::new(
