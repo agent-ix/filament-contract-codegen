@@ -2741,25 +2741,21 @@ fn tc_031_ac19_emitted_function_oracle_source_has_no_panicking_path() {
         !invokes_panicking_macro(&lib),
         "main corpus emits a panicking macro"
     );
-    assert!(lib.contains("TypeEnvironment::bounded_with_cancel("));
+    assert!(lib.contains("TypeEnvironment::bounded("));
     assert!(!lib.contains("TypeEnvironment::default()"));
 }
 
 /// In the emitted scalar and equality bodies, the match over the kernel
-/// `Outcome` has exactly the four closed cases and no wildcard.
+/// `Outcome` has exactly the two closed cases and no wildcard. Undefined,
+/// refused and incomplete results travel inside the forwarded `Stop`.
 /// A new kernel variant will fail compilation until it is handled explicitly.
 #[trace("FR-021-AC-20", "TC-031")]
 #[test]
 fn tc_031_ac20_closed_kernel_outcomes_are_exhaustive() {
     let (_, oracles) = super::exact_function_agreement::genuine_corpus();
     let lib = contents(&oracles, "src/lib.rs");
-    for arm in [
-        "Outcome::Undefined(value) => Outcome::Undefined(value)",
-        "Outcome::Refused(value) => Outcome::Refused(value)",
-        "Outcome::Incomplete(value) => Outcome::Incomplete(value)",
-    ] {
-        assert_eq!(lib.matches(arm).count(), 3, "{arm} in scalar and equality");
-    }
+    let arm = "Outcome::Stopped(stop) => Outcome::Stopped(stop),";
+    assert_eq!(lib.matches(arm).count(), 3, "{arm} in scalar and equality");
     assert!(lib.contains("Outcome::Completed(value) => Outcome::Completed(Value::Integer(value))"));
     assert!(lib.contains("Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value))"));
     assert!(!lib.contains("Outcome::_"));
@@ -2887,8 +2883,11 @@ fn tc_031_ac14_manifest_and_source_shape() {
     assert!(lib.contains("mod application_support;"));
     assert!(!lib.contains("filament_contract_codegen"));
     assert_eq!(
-        contents(&oracles, "src/application_support.rs"),
+        contents(&oracles, "src/application_support.rs")
+            .split_once("\n\n")
+            .map(|(_, body)| body),
         include_str!("../../crates/oracle/src/oracle/function/application_support.rs")
+            .strip_prefix("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
     );
     assert!(lib.contains("exact::evaluate_integer_arithmetic("));
     assert!(lib.contains("checked.evaluate(environment, left, right, meter)"));
@@ -2981,8 +2980,9 @@ fn tc_031_ac16_no_generated_code_reads_location_or_losses() {
     assert!(reads.0.is_empty(), "invocation field reads: {:?}", reads.0);
     assert_eq!(
         lib.matches("evaluation.location =").count(),
-        1,
-        "the shared prepared boundary adds its statically known declaration location"
+        2,
+        "the shared prepared boundary adds its statically known declaration location where \
+         result admission stops and where it rejects the value"
     );
     assert!(
         lib.contains("Result<Result<eval::Evaluation, eval::CallFailure>, CheckedFunctionError>")

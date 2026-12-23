@@ -357,9 +357,13 @@ pub fn generate_kani_function_harness(
         ) => OracleGenerationError::Stopped(stop),
         error => OracleGenerationError::KaniOwnerPathRefused { code: error.code() },
     };
+    // A retained cancel cause is the state the proof runs the body under. Generation itself is
+    // stopped by the caller's handle only.
+    let mut acquisition = request.source.body_resources.rebuild();
+    acquisition.bounds = Bounds::new(BODY_VALUE_LIMITS, bounds.cancel().clone());
     let acquired = request
         .source
-        .with_checked(request.source.body_resources.rebuild(), |source| {
+        .with_checked(acquisition, |source| {
             acquire_checked_source(package, &source).map_err(owner_path)
         })
         .map_err(input_refusal)??;
@@ -427,7 +431,7 @@ pub fn generate_kani_function_harness(
     let resources = request.source.body_resources;
     let factory = format!(
         r#"
-#[cfg(any(kani, test))]
+#[cfg(kani)]
 fn descriptor_resources() -> CheckedFunctionResources {{
     CheckedFunctionResources {{
         environment_limits: sv::declaration::TypeEnvironmentLimits {{ ancestor_steps: {ancestor_steps} }},
@@ -436,7 +440,7 @@ fn descriptor_resources() -> CheckedFunctionResources {{
     }}
 }}
 
-#[cfg(any(kani, test))]
+#[cfg(kani)]
 fn descriptor_prepared(resources: &CheckedFunctionResources) -> PreparedFunction {{
     let (bounds, storage) = (&resources.bounds, &resources.storage);
     PreparedFunction::from_descriptors(
