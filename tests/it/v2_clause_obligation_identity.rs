@@ -6,10 +6,11 @@
 //! generator, so a cross-check that ignored the clause would fail these tests.
 
 use filament_contract_codegen::{
-    KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
-    ObligationDisposition, ObligationItem, ObligationKind, RequirementOccurrence,
-    UnsupportedObligation, V2ClauseClaimField, V2ClauseObligationClaim, V2ClauseObligationRecord,
-    V2ClauseParameter, V2ClauseRead, negotiate_kani_native_obligations, negotiate_kani_obligations,
+    negotiate_kani_native_obligations, negotiate_kani_obligations, KaniObligationOutcome,
+    KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
+    ObligationKind, OwnedRuleFunctionLink, RequirementOccurrence, UnsupportedObligation,
+    V2ClauseClaimField, V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter,
+    V2ClauseRead,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_exact::{NodeKey, PathSegment};
@@ -17,6 +18,7 @@ use fsl_package::{ModelIdentity, ObligationIdentity};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
+use super::kani_obligations_v2_control::result_clause_link;
 
 /// The account object type that declares `balance` and `audit` (range `0..=1000`).
 fn account_declaration(package: &CheckedPackageV2) -> CheckedNodeId {
@@ -67,6 +69,8 @@ struct Fixture {
     kind: ObligationKind,
     /// The claim a correct independent producer states for this clause.
     claim: V2ClauseObligationClaim,
+    /// The bound method a postcondition harness calls; other roles take none.
+    link: Option<OwnedRuleFunctionLink>,
 }
 
 fn claim_of(
@@ -104,11 +108,13 @@ fn fixture(twin: Twin, name: &str, kind: ObligationKind) -> Fixture {
         }
     };
     let claim = claim_of(&package, &clause, kind, parameters, state_reads);
+    let link = (kind == ObligationKind::Postcondition).then(|| result_clause_link(&twin));
     Fixture {
         package,
         clause,
         kind,
         claim,
+        link,
     }
 }
 
@@ -145,7 +151,7 @@ fn generate(
         package: &fixture.package,
         clause: &fixture.clause,
         claim,
-        link: None,
+        link: fixture.link.as_ref().map(OwnedRuleFunctionLink::as_link),
         dependencies: None,
     };
     let request = KaniObligationRequest {
@@ -340,13 +346,11 @@ fn a_correct_claim_is_accepted_whatever_identifiers_the_harness_generates() {
         3,
         "crate::subject::deposit",
     ));
-    assert!(
-        emitted
-            .identity
-            .state_fields
-            .iter()
-            .all(|field| field.identifier != "balance")
-    );
+    assert!(emitted
+        .identity
+        .state_fields
+        .iter()
+        .all(|field| field.identifier != "balance"));
 }
 
 fn refuses(fixture: &Fixture, changed: &V2ClauseObligationClaim, field: V2ClauseClaimField) {

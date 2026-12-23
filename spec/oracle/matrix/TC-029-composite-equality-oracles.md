@@ -98,7 +98,7 @@ the enum-only owner facade does not excuse dropping it.
    `crates/filament-contract-model/src/checked_package/v2/model_members.rs`.
    Assert the generated source contains no `unwrap`, `expect`, panicking index or
    charge or pair-count literal, and that the crate manifest declares
-   `publish = false` and the runtime dependency (git source and the release `tag` CG's own `Cargo.toml` names, no `branch`)
+   `publish = false` and the runtime dependency (the git source CG's own `Cargo.toml` names, byte for byte)
    with the `exact` feature only for Runtime residue; direct exact/FSV and
    equality's root replay dependency come from the same profile authority.
 4. Generate the corpus crate at test time, compile it with the agreement cases
@@ -191,12 +191,15 @@ the enum-only owner facade does not excuse dropping it.
    `generate_composite_equality_oracles` returns for the step 1 package and assert
    zero occurrences of the panic tokens of step 11, no `.ok()`, `.unwrap_or(` or
    `.unwrap_or_default(`, and no `[` index or slice expression directly after an
-   identifier character, `)` or `]`. Assert every reconstruction helper returns
-   `Result<_, ReconstructionError>`, every call of one is followed by `?` or a
+   identifier character, `)` or `]`. Assert `rebuild_integer`, `rebuild_interval`
+   and `rebuild_rational` return `Result<_, exact::Stop>`, `rebuild_decimal`
+   returns `Result<_, EnvironmentError>`, and `rebuild_text` and
+   `rebuild_cardinality` return `Result<_, ReconstructionError>`, every call of one is followed by `?` or a
    `match` whose `Err` arm yields `EnvironmentError::Reconstruction` without
    calling the oracle, and `EnvironmentError` has the
    typed variants required by FR-018 Outputs, including `Declaration` retaining
-   FSV `EnvironmentFailure` and `Reconstruction(ReconstructionError)`.
+   FSV `EnvironmentFailure`, `Stopped(exact::Stop)` and
+   `Reconstruction(ReconstructionError)`.
    `ReconstructionError` has the unit variants `Integer`, `Interval`, `Rational`,
    `Decimal`, `Text`, `Cardinality`, `Enum` and `Composite`. Inspect the emitted
    oracle separately: a wrong prepared binding, expected package identity or
@@ -208,15 +211,19 @@ the enum-only owner facade does not excuse dropping it.
    Foreign and WrongKind retain `Lookup` and their owning details; missing
    context, package mismatch and FSV environment admission keep their separate
    typed errors. No key is constructed or substituted. Keep this structural
-   defense distinct from public admission or execution credit. Assert no call of `IntegerInterval::new`,
-   `RationalDomain::new`, `TextType::new`, `CardinalityBound::new`,
-   `DecimalType::new` or an integer `.parse()` appears outside a reconstruction
-   helper. Assert each of `rebuild_integer`, `rebuild_interval`, `rebuild_rational`,
-   `rebuild_decimal`, `rebuild_text` and `rebuild_cardinality` fails with exactly
-   its own `ReconstructionError` variant through one `map_err`, with no other
-   variant and no `or_else`, `or`, `ok`, `unwrap_or`, `map_or` or `match`, and show
-   by hand-written snippets (a wrong variant, a silent widen, a swallowed failure)
-   that the check names each departure. No valid request makes a reconstruction fail, so the failure path is verified
+   defense distinct from public admission or execution credit. Assert no call of `IntegerInterval::new`
+   or `::construct`, `RationalDomain::new` or `::construct`, `TextType::new`,
+   `CardinalityBound::new`, `DecimalType::new` or `::from_bounds`,
+   `Integer::parse_canonical` or an integer `.parse()` appears outside a
+   reconstruction helper. Assert `rebuild_integer`, `rebuild_interval` and
+   `rebuild_rational` hold no `map_err` and no `ReconstructionError`, so a stop is
+   never mapped to it; assert `rebuild_decimal`, `rebuild_text` and
+   `rebuild_cardinality` each map a domain refusal to exactly their own
+   `ReconstructionError` variant through one `map_err`, with no other variant.
+   Assert none of the six uses `or_else`, `or`, `ok`, `unwrap_or`, `map_or` or
+   `match`, and show by hand-written snippets (a mapped stop, a wrong variant, a
+   silent widen, a swallowed failure) that the check names each departure. No
+   valid request makes a reconstruction fail, so the failure path is verified
    structurally here and not by execution.
 10. Render unit test (FR-018-AC-18). In the `#[cfg(test)]` tests of
     `src/oracle/equality/mod.rs`, call `render_value_type` with

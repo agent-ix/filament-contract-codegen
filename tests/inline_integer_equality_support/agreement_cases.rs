@@ -32,10 +32,16 @@ fn generated_integer_equality_values_match_direct_runtime() {
             EqualityOperand::typed(ValueType::Integer),
             EqualityOperand::typed(ValueType::Integer),
             &Default::default(),
+            &Bounds::new(LIMITS, Cancel::new()),
+            &StorageBudget::new(StorageClass::Workspace, u64::MAX),
         )
         .expect("direct runtime admits Integer equality");
-    let prepared = generated::environment_literal_equal(None)
-        .expect("generated Integer environment needs no nominal context");
+    let prepared = generated::environment_literal_equal(
+        None,
+        &Bounds::new(LIMITS, Cancel::new()),
+        &StorageBudget::new(StorageClass::Workspace, u64::MAX),
+    )
+    .expect("generated Integer environment needs no nominal context");
     for (left, right, expected) in [(2_i64, 2_i64, true), (2, 3, false), (3, 2, false)] {
         let left = Value::Integer(Integer::from(left));
         let right = Value::Integer(Integer::from(right));
@@ -50,13 +56,7 @@ fn generated_integer_equality_values_match_direct_runtime() {
         );
         let direct_bounds = Bounds::new(LIMITS, Cancel::new());
         let direct_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        let direct = checked.evaluate(
-            &environment,
-            &left,
-            &right,
-            &direct_bounds,
-            &direct_storage,
-        );
+        let direct = checked.evaluate(&environment, &left, &right, &direct_bounds, &direct_storage);
         assert_eq!(actual, direct, "generated and direct equality must agree");
         assert_eq!(actual, Outcome::Completed(expected));
     }

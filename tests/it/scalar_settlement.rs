@@ -4,16 +4,15 @@
 
 use super::kani_obligations::boolean_implies_scalar;
 use super::scalar_playback::{
-    ReplayFixture, replay_fixture, replay_fixture_with_extra, transcript,
+    replay_fixture, replay_fixture_with_extra, transcript, ReplayFixture,
 };
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
+    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
     CompletedScalarReplay, KaniInconclusiveReason, KaniRunOutcome, LockedSource,
-    OriginalScalarContext, ReplayInputs, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
-    ScalarBuildError, ScalarSentRequest, TerminalPairError, VerifiedScalarSend,
-    WitnessDecodeLimits, run_terminal_value, scalar_ir_outcome_terminal_value,
-    scalar_run_terminal_value,
+    OriginalScalarContext, ReplayInputs, ScalarAuthorityError, ScalarBuildError, ScalarSentRequest,
+    TerminalPairError, VerifiedScalarSend, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
@@ -292,8 +291,8 @@ fn denies_wildcards(function: &syn::ItemFn) -> bool {
 
 #[trace("TC-047", "FR-032-AC-21", "FR-032-AC-24")]
 #[test]
-fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value() {
-    use syn::{Expr, ExprMatch, ExprMethodCall, Item, visit::Visit};
+fn step_10_the_terminal_value_is_fsls_and_cg_maps_no_result_class() {
+    use syn::{visit::Visit, ExprMatch, ExprMethodCall, Item};
     #[derive(Default)]
     struct Scan {
         matches: usize,
@@ -311,9 +310,7 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
             syn::visit::visit_expr_match(self, node);
         }
         fn visit_expr_method_call(&mut self, node: &'a ExprMethodCall) {
-            if node.method == "terminal_value"
-                && matches!(&*node.receiver, Expr::Path(path) if path.path.is_ident("result"))
-            {
+            if node.method == "into_terminal_value" {
                 self.terminal_calls += 1;
             }
             syn::visit::visit_expr_method_call(self, node);
@@ -326,41 +323,13 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
     assert!(arm_is_catch_all(&bare) && arm_is_catch_all(&or) && !arm_is_catch_all(&field));
 
     let root = env!("CARGO_MANIFEST_DIR");
-    let source =
-        std::fs::read_to_string(format!("{root}/crates/kani-run/src/kani/terminal.rs")).unwrap();
-    let file = syn::parse_file(&source).unwrap();
-    let function = file
-        .items
-        .iter()
-        .find_map(|item| match item {
-            Item::Fn(function) if function.sig.ident == "scalar_settled" => Some(function),
-            _ => None,
-        })
-        .expect("the scalar terminal map");
-    assert!(
-        denies_wildcards(function),
-        "deny(clippy::wildcard_enum_match_arm) is on the map"
-    );
-    let mut scan = Scan::default();
-    scan.visit_block(&function.block);
-    assert_eq!(scan.matches, 2, "the settlement match and the result match");
-    assert_eq!(scan.catch_alls, 0, "no wildcard or catch-all arm");
-    assert_eq!(
-        scan.terminal_calls, 6,
-        "one `result.terminal_value()` arm per class"
-    );
-    let classes: Vec<_> = [
-        "Diverged",
-        "Agrees",
-        "GeneratedFault",
-        "RefusedInput",
-        "Incomplete",
-        "Refused",
-    ]
-    .iter()
-    .filter(|name| source.contains(&format!("OperatorParityResult::{name}")))
-    .collect();
-    assert_eq!(classes.len(), 6);
+    // CG holds no map over FSL's result classes: nothing but the re-export names the type.
+    let holders: Vec<_> = crate::layout::source_files()
+        .into_iter()
+        .filter(|(_, source)| source.contains("OperatorParityResult"))
+        .map(|(file, _)| file)
+        .collect();
+    assert_eq!(holders, ["crates/core/src/core/fsl_replay.rs"]);
 
     // `setup_settlement` is the AC-24 exhaustive match: same lint, no catch-all arm at any depth.
     let builder =
@@ -384,6 +353,27 @@ fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value(
         let text = quote_tokens(attribute);
         text.contains("deny") && text.contains("wildcard_enum_match_arm")
     }));
+    let settlement = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Impl(implementation) => Some(implementation),
+            _ => None,
+        })
+        .flat_map(|implementation| &implementation.items)
+        .find_map(|item| match item {
+            syn::ImplItem::Fn(method) if method.sig.ident == "settlement" => Some(method),
+            _ => None,
+        })
+        .expect("settlement");
+    let mut converted = Scan::default();
+    converted.visit_block(&settlement.block);
+    assert_eq!(
+        (converted.matches, converted.terminal_calls),
+        (0, 1),
+        "the report's own terminal value is returned, through no CG match"
+    );
+
     let mut scan = Scan::default();
     scan.visit_block(&method.block);
     assert_eq!(scan.matches, 2, "the error match and the authority match");
@@ -1043,11 +1033,8 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
                         let mut segments = vec![ident.unraw().to_string()];
                         let mut start = at;
                         while start >= 3 {
-                            let [
-                                TokenTree::Ident(prefix),
-                                TokenTree::Punct(first),
-                                TokenTree::Punct(second),
-                            ] = &tokens[start - 3..start]
+                            let [TokenTree::Ident(prefix), TokenTree::Punct(first), TokenTree::Punct(second)] =
+                                &tokens[start - 3..start]
                             else {
                                 break;
                             };

@@ -9,14 +9,13 @@
 
 use crate::exact_scalar_generation::invokes_panicking_macro;
 use filament_contract_codegen::{
-    CallPointKind, ClaimDisposition, ExactFunctionItem, ExactFunctionRefusal,
-    FunctionScheduleDeclaration, FunctionScheduleDisposition,
-    FunctionScheduleGenerationError as ScheduleError, FunctionScheduleItem, FunctionScheduleLimits,
-    FunctionScheduleOperand as ScheduleOperand, FunctionScheduleParameter,
-    FunctionScheduleRefusal as ScheduleRefusal, FunctionScheduledOperation,
-    GeneratedExactFunctionClaim, UpstreamBlocker,
     generate_exact_function_oracles as generate_exact_function_oracles_impl,
-    generate_function_schedules, generate_function_schedules_with_limits,
+    generate_function_schedules, generate_function_schedules_with_limits, CallPointKind,
+    ClaimDisposition, ExactFunctionItem, ExactFunctionRefusal, FunctionScheduleDeclaration,
+    FunctionScheduleDisposition, FunctionScheduleGenerationError as ScheduleError,
+    FunctionScheduleItem, FunctionScheduleLimits, FunctionScheduleOperand as ScheduleOperand,
+    FunctionScheduleParameter, FunctionScheduleRefusal as ScheduleRefusal,
+    FunctionScheduledOperation, GeneratedExactFunctionClaim, UpstreamBlocker,
 };
 use filament_contract_model::CheckedPackageV2;
 use ix_trace_rs::trace;
@@ -96,7 +95,7 @@ fn generate_exact_function_oracles(
 )]
 #[test]
 fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::{fs, process::Command};
 
     const COUNT: u32 = 129;
@@ -478,12 +477,10 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             .find(|declaration| declaration.function_node_id == function.function_node_id)
             .expect("generated function has its caller binding");
         assert_eq!(declaration.parameters.len(), 2, "{} arity", function.name);
-        assert!(
-            declaration
-                .parameters
-                .iter()
-                .all(|parameter| parameter.type_node_id == ids.resolve(&code_id(T_INTEGER)))
-        );
+        assert!(declaration
+            .parameters
+            .iter()
+            .all(|parameter| parameter.type_node_id == ids.resolve(&code_id(T_INTEGER))));
         let parameter_instructions = function
             .schedule
             .instructions
@@ -1326,7 +1323,7 @@ fn disposition_for(
 #[test]
 fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     use crate::common::byte_ceiling::{
-        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
+        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
     };
     use filament_contract_model::{CheckedNodeId, CheckedPackageLimit, CompleteLoweringRecordV2};
 
@@ -1403,12 +1400,10 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
         .lower(&combined_nodes, &profile, &bounds, &storage)
         .expect("bounded combined lowering completes");
     assert_eq!(admitted_lowering.records.len(), combined_nodes.len());
-    assert!(
-        admitted_lowering
-            .records
-            .iter()
-            .all(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. }))
-    );
+    assert!(admitted_lowering
+        .records
+        .iter()
+        .all(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. })));
     assert_eq!(
         admitted_lowering
             .package
@@ -1424,7 +1419,7 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
 #[test]
 fn tc_031_ac23_small_shared_chain_lowers_with_complete_closures() {
     use crate::common::byte_ceiling::{
-        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
+        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
     };
     use filament_contract_model::CompleteLoweringRecordV2;
 
@@ -2075,12 +2070,10 @@ fn tc_031_ambiguous_function_name_refuses_both_and_does_not_corrupt_indices() {
             "{claim:?}"
         );
     }
-    assert!(
-        combined
-            .location_map
-            .iter()
-            .all(|entry| entry.function != "dup")
-    );
+    assert!(combined
+        .location_map
+        .iter()
+        .all(|entry| entry.function != "dup"));
     let sibling = combined
         .claim_map
         .items
@@ -2262,12 +2255,10 @@ impl DuplicateNodeFixture {
                 !location_json.contains(&format!("{name:?}")),
                 "{name} is in location-map.json"
             );
-            assert!(
-                oracles
-                    .location_map
-                    .iter()
-                    .all(|entry| entry.function != *name)
-            );
+            assert!(oracles
+                .location_map
+                .iter()
+                .all(|entry| entry.function != *name));
         }
         for code in &self.duplicate_items {
             assert!(
@@ -2741,25 +2732,21 @@ fn tc_031_ac19_emitted_function_oracle_source_has_no_panicking_path() {
         !invokes_panicking_macro(&lib),
         "main corpus emits a panicking macro"
     );
-    assert!(lib.contains("TypeEnvironment::bounded_with_cancel("));
+    assert!(lib.contains("TypeEnvironment::bounded("));
     assert!(!lib.contains("TypeEnvironment::default()"));
 }
 
 /// In the emitted scalar and equality bodies, the match over the kernel
-/// `Outcome` has exactly the four closed cases and no wildcard.
+/// `Outcome` has exactly the two closed cases and no wildcard. Undefined,
+/// refused and incomplete results travel inside the forwarded `Stop`.
 /// A new kernel variant will fail compilation until it is handled explicitly.
 #[trace("FR-021-AC-20", "TC-031")]
 #[test]
 fn tc_031_ac20_closed_kernel_outcomes_are_exhaustive() {
     let (_, oracles) = super::exact_function_agreement::genuine_corpus();
     let lib = contents(&oracles, "src/lib.rs");
-    for arm in [
-        "Outcome::Undefined(value) => Outcome::Undefined(value)",
-        "Outcome::Refused(value) => Outcome::Refused(value)",
-        "Outcome::Incomplete(value) => Outcome::Incomplete(value)",
-    ] {
-        assert_eq!(lib.matches(arm).count(), 3, "{arm} in scalar and equality");
-    }
+    let arm = "Outcome::Stopped(stop) => Outcome::Stopped(stop),";
+    assert_eq!(lib.matches(arm).count(), 3, "{arm} in scalar and equality");
     assert!(lib.contains("Outcome::Completed(value) => Outcome::Completed(Value::Integer(value))"));
     assert!(lib.contains("Outcome::Completed(value) => Outcome::Completed(Value::Boolean(value))"));
     assert!(!lib.contains("Outcome::_"));
@@ -2880,18 +2867,40 @@ fn tc_031_ac14_manifest_and_source_shape() {
     }
     assert!(!manifest.contains("filament-contract-runtime"));
     assert!(!manifest.contains("filament-contract-codegen"));
-    assert!(!manifest.contains("branch ="));
+    // A Git source is CG's own declared one, branch included, never a second spelling.
+    for (dependency, source) in [
+        (
+            "filament-eval",
+            filament_contract_codegen::EVAL_DEPENDENCY_SOURCE,
+        ),
+        (
+            "filament-exact",
+            filament_contract_codegen::EXACT_DEPENDENCY_SOURCE,
+        ),
+        (
+            "filament-semantic-value",
+            filament_contract_codegen::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+        ),
+    ] {
+        let declared = format!("{dependency} = {{ {source} }}");
+        assert!(manifest.lines().any(|line| line == declared), "{declared}");
+    }
     assert!(manifest.contains("unsafe_code = \"forbid\""));
 
     let lib = contents(&oracles, "src/lib.rs");
     assert!(lib.contains("mod application_support;"));
     assert!(!lib.contains("filament_contract_codegen"));
     assert_eq!(
-        contents(&oracles, "src/application_support.rs"),
+        contents(&oracles, "src/application_support.rs")
+            .split_once("\n\n")
+            .map(|(_, body)| body),
         include_str!("../../crates/oracle/src/oracle/function/application_support.rs")
+            .strip_prefix("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
     );
     assert!(lib.contains("exact::evaluate_integer_arithmetic("));
-    assert!(lib.contains("checked.evaluate(environment, left, right, meter)"));
+    assert!(
+        lib.contains("checked.evaluate(environment, left, right, exec.bounds(), exec.builder())")
+    );
     assert!(lib.contains("apply_checked_function("));
     assert!(!lib.contains("Outcome::Completed(Value::Integer(Integer::from("));
 }
@@ -2981,8 +2990,9 @@ fn tc_031_ac16_no_generated_code_reads_location_or_losses() {
     assert!(reads.0.is_empty(), "invocation field reads: {:?}", reads.0);
     assert_eq!(
         lib.matches("evaluation.location =").count(),
-        1,
-        "the shared prepared boundary adds its statically known declaration location"
+        2,
+        "the shared prepared boundary adds its statically known declaration location where \
+         result admission stops and where it rejects the value"
     );
     assert!(
         lib.contains("Result<Result<eval::Evaluation, eval::CallFailure>, CheckedFunctionError>")

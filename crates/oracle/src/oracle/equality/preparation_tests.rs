@@ -125,11 +125,11 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
         crate::core::profile::EXACT_DEPENDENCY_SOURCE
     );
     fs::write(scratch.join("Cargo.toml"), manifest).unwrap();
-    fs::copy(root.join("Cargo.lock"), scratch.join("Cargo.lock")).unwrap();
+    fs::copy(root.join("../../Cargo.lock"), scratch.join("Cargo.lock")).unwrap();
     // The scratch adds a dependency from a git source the lock already pins, and resolving that
     // offline would move every package of the source to the newest cached branch head. Hold each
     // such package at the revision the root lock names.
-    let lock = fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    let lock = fs::read_to_string(root.join("../../Cargo.lock")).unwrap();
     for package in ["filament-semantic-value", "filament-exact"] {
         let rev = locked_git_revision(&lock, package);
         let hold = Command::new(env!("CARGO"))

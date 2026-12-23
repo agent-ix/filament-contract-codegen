@@ -13,23 +13,23 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    KaniInstallation, KaniRefinementRequest, KaniShadowHarness, RefinementBudget, RefinementClass,
-    RefinementEvidence, RefinementOutcome, RefinementVersions, execute_kani_refinement,
-    plan_refinement,
+    execute_kani_refinement, plan_refinement, KaniInstallation, KaniRefinementRequest,
+    KaniShadowHarness, RefinementBudget, RefinementClass, RefinementEvidence, RefinementOutcome,
+    RefinementVersions,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::composite_equality_agreement::fixture;
-use super::composite_equality_closure::{Corpus, corpus, generated, wide_corpus};
+use super::composite_equality_closure::{corpus, generated, wide_corpus, Corpus};
 use super::composite_shadow::{
-    DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL, generate,
+    generate, DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL,
 };
 use super::exact_scalar_agreement::{
     agreement_dev_dependencies, composite_manifest_for_shared_target,
 };
 use super::scratch_crate::{
-    TemporaryDirectory, agreement_target, lock_agreement_build, resolve_seeded_lock,
+    agreement_target, lock_agreement_build, resolve_seeded_lock, TemporaryDirectory,
 };
 
 /// The subject the generated program names: the oracle crate's own environment and oracle
@@ -50,8 +50,12 @@ const SUBJECT_ADAPTER: &str = r#"
 
         pub fn environment() -> Environment {
             Environment {
-                prepared: environment_subject(Some(crate::support::context()))
-                    .expect("the original admitted context prepares the environment"),
+                prepared: environment_subject(
+                    Some(crate::support::context()),
+                    &exact::Bounds::new(crate::support::rt_side::UNLIMITED, exact::Cancel::new()),
+                    &exact::StorageBudget::new(exact::StorageClass::Workspace, u64::MAX),
+                )
+                .expect("the original admitted context prepares the environment"),
             }
         }
 
@@ -67,8 +71,18 @@ const SUBJECT_ADAPTER: &str = r#"
                 .prepared
                 .environment
                 .composites()
-                .find(|declaration| declaration.key().to_string() == key)
-                .map(|declaration| declaration.key().clone())
+                .map(|declaration| declaration.key())
+                .find(|declared| {
+                    let bounds = exact::Bounds::new(
+                        crate::support::rt_side::UNLIMITED,
+                        exact::Cancel::new(),
+                    );
+                    let storage =
+                        exact::StorageBudget::new(exact::StorageClass::Workspace, u64::MAX);
+                    declared
+                        .to_identity_text(&bounds, &storage)
+                        .is_ok_and(|text| text.as_str() == key)
+                })
                 .ok_or_else(|| format!("the environment declares no {key}"))
         }
 

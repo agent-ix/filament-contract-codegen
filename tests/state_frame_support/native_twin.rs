@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
-    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
-    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
-    parse_assertion_playback,
+    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
+    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
+    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
+    StateObjectAddress,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection, CallSiteUnit, ClaimedChange,
-    ClauseName, ClauseSite, CompileRequest, CompileUnit, DEFAULT_REPLAY_INPUT_BYTES,
+    call_site, compile_package, AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection,
+    CallSiteUnit, ClaimedChange, ClauseName, ClauseSite, CompileRequest, CompileUnit,
     DependencyInput, DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName,
     OperationSite, ReplayLimits, ReplayRefusal, SelectedAnchor, SelectedObject, SourceIdentity,
-    StageLimits, WitnessEnvelope, call_site, compile_package,
+    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -466,6 +466,21 @@ fn document(bytes: &[u8]) -> ProvidedDocument {
     ProvidedDocument {
         bytes: bytes.to_vec(),
     }
+}
+
+/// The `Int[min, max]` view of the bounded integer value type `type_ref` names.
+fn integer_range_view(types: &[Value], type_ref: &Value) -> Option<String> {
+    let declaration = types.iter().find(|ty| &ty["identity"] == type_ref)?;
+    let bound = |keyword: &str| {
+        declaration["constraints"]
+            .as_array()?
+            .iter()
+            .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+            .as_str()?
+            .parse::<i64>()
+            .ok()
+    };
+    Some(format!("Int[{}, {}]", bound("min")?, bound("max")?))
 }
 
 impl Twin {
@@ -1683,35 +1698,86 @@ impl Twin {
         let Some(types) = document["types"].as_array() else {
             return String::new();
         };
-        let account = types
-            .iter()
-            .find(|ty| ty["identity"] == account_type())
-            .expect("account");
-        let field = account["fields"]
-            .as_array()
-            .and_then(|fields| fields.iter().find(|field| field["name"] == name));
-        let Some(declaration) =
-            field.and_then(|field| types.iter().find(|ty| ty["identity"] == field["typeRef"]))
-        else {
+        // The nearest declaration wins: an inherited field is declared on a supertype.
+        let mut declaring = types.iter().find(|ty| ty["identity"] == account_type());
+        let mut field = None;
+        while let Some(ty) = declaring {
+            field = ty["fields"]
+                .as_array()
+                .and_then(|fields| fields.iter().find(|field| field["name"] == name));
+            if field.is_some() {
+                break;
+            }
+            let parent = &ty["supertypes"][0];
+            declaring = types.iter().find(|ty| &ty["identity"] == parent);
+        }
+        field
+            .and_then(|field| integer_range_view(types, &field["typeRef"]))
+            .map_or_else(String::new, |view| format!(" means {view}"))
+    }
+
+    /// The `result means` clause an abstraction writes after the parameters of `operation`, or
+    /// nothing when the operation declares no bounded integer result.
+    #[allow(dead_code)]
+    pub fn operation_result_view(&self, operation: &str) -> String {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let Some(types) = document["types"].as_array() else {
             return String::new();
         };
-        let bound = |keyword: &str| {
-            declaration["constraints"]
-                .as_array()?
-                .iter()
-                .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
-                .as_str()?
-                .parse::<i64>()
-                .ok()
-        };
-        match (bound("min"), bound("max")) {
-            (Some(lower), Some(upper)) => format!(" means Int[{lower}, {upper}]"),
-            _ => String::new(),
+        types
+            .iter()
+            .find(|ty| ty["identity"] == account_type())
+            .and_then(|account| account["operations"].as_array())
+            .and_then(|operations| operations.iter().find(|op| op["name"] == operation))
+            .and_then(|found| integer_range_view(types, &found["returns"]["typeRef"]))
+            .map_or_else(String::new, |view| format!(" result means {view}"))
+    }
+
+    /// Whether FSL requires `means` on the first operation parameter: a scalar value type, or an
+    /// option of one, carries its meaning in the view; records, tuples and enumerations carry it
+    /// in their model type.
+    #[allow(dead_code)]
+    pub fn amount_needs_view(&self) -> bool {
+        self.needs_parameter_view("deposit")
+    }
+
+    /// The `means` clause an abstraction writes for the first parameter of `operation`, or
+    /// nothing when FSL takes the meaning from the model type.
+    #[allow(dead_code)]
+    pub fn operation_parameter_view(&self, operation: &str) -> String {
+        if self.needs_parameter_view(operation) {
+            format!(" means {}", self.parameter_view(operation))
+        } else {
+            String::new()
         }
+    }
+
+    fn needs_parameter_view(&self, name: &str) -> bool {
+        let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        let types = document["types"].as_array().expect("domain types");
+        let declaration_of = |identity: &Value| types.iter().find(|ty| &ty["identity"] == identity);
+        let mut declaration = declaration_of(&json!(account_type()))
+            .and_then(|account| account["operations"].as_array())
+            .and_then(|operations| operations.iter().find(|op| op["name"] == name))
+            .and_then(|operation| operation["params"].as_array())
+            .and_then(|parameters| parameters.first())
+            .and_then(|parameter| declaration_of(&parameter["typeRef"]));
+        while let Some(current) = declaration {
+            if current["kind"] != "option" {
+                // FSL takes the meaning of a record or tuple from its model type.
+                return current["kind"]["name"] == "value_type" && current["scalar"].is_string();
+            }
+            declaration = declaration_of(&current["inner"]);
+        }
+        false
     }
 
     /// The authored FSL value type for the first operation parameter of this fixture.
     pub fn amount_parameter_view(&self) -> String {
+        self.parameter_view("deposit")
+    }
+
+    fn parameter_view(&self, name: &str) -> String {
         let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let types = document["types"].as_array().expect("domain types");
         let account = types
@@ -1723,12 +1789,12 @@ impl Twin {
             .and_then(|operations| {
                 operations
                     .iter()
-                    .find(|operation| operation["name"] == "deposit")
+                    .find(|operation| operation["name"] == name)
             })
             .and_then(|operation| operation["params"].as_array())
             .and_then(|parameters| parameters.first())
             .and_then(|parameter| parameter["typeRef"].as_str())
-            .expect("amount parameter type");
+            .expect("operation parameter type");
         fn view(type_ref: &str, types: &[Value]) -> String {
             let declaration = types
                 .iter()
@@ -1753,7 +1819,8 @@ impl Twin {
                         declaration["constraints"]
                             .as_array()?
                             .iter()
-                            .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                            .find(|constraint| constraint["keyword"] == keyword)?["operands"]
+                            ["value"]
                             .as_str()?
                             .parse::<i64>()
                             .ok()

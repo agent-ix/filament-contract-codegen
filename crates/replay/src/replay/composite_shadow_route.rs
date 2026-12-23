@@ -38,8 +38,8 @@ use ix_trace_rs::implements;
 use super::{
     composite_artifact::AuthenticatedCompositeArtifact,
     composite_builder::{
-        CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
-        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport, wire_node,
+        wire_node, CompositeBuildError, OriginalCompositeEqContext, OriginalCompositeEqReport,
+        OriginalCompositeEqRequest, OriginalCompositeFalsifiedReport,
     },
     composite_leaves::reconstruct_composite_operands,
     witness::DecodeFailure,
@@ -49,14 +49,14 @@ use crate::{
     kani::{
         classify::KaniRunOutcome,
         identity::{
-            SymbolicArgumentBounds, SymbolicBounds,
-            leaf_binding::{LeafBindingRefusal, integer_positions},
+            leaf_binding::{integer_positions, LeafBindingRefusal},
             refinement::{ProofSubject, RefinementClass, RefinementSummary},
             shadow::{KaniShadowHarness, OperandSource, ShadowIdentity},
+            SymbolicArgumentBounds, SymbolicBounds,
         },
         output::playback::parse_assertion_playback,
         run::execute::KaniExecutionEvidence,
-        terminal::{ReplaySettlement, TerminalPairError, run_terminal_value},
+        terminal::{run_terminal_value, ReplaySettlement, TerminalPairError},
     },
 };
 

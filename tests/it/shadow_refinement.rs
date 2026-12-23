@@ -597,7 +597,9 @@ fn tc_039_a_value_bearing_helper_mutant_fails_a_check_and_an_order_only_permutat
 #[test]
 fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_its_evidence() {
     let mut short = item();
-    short.ceilings = ceilings(2);
+    // Long enough that a loaded host still grants the program its memory scope, and samples it,
+    // before the ceiling is reached.
+    short.ceilings = ceilings(10);
     let harness = generate_shadow(&short).unwrap();
     let installation =
         KaniInstallation::new("/nonexistent/launcher").with_peak_memory_source(Arc::new(TestPeak));
@@ -612,7 +614,7 @@ fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_it
         "stopped at the ceiling, not at the end"
     );
     assert_eq!(stopped.outcome, RefinementOutcome::ReachedWallClockCeiling);
-    assert_eq!(stopped.ceilings, ceilings(2));
+    assert_eq!(stopped.ceilings, ceilings(10));
     assert_eq!(stopped.versions, versions());
     assert_eq!(
         (stopped.class, stopped.seed),
@@ -626,11 +628,16 @@ fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_it
         ),
         Some(ProofStrength::ShadowProvedRefinementInconclusive)
     );
-    assert_eq!(stopped.memory.source.as_deref(), Some("test_peak_source"));
-    assert_eq!(stopped.memory.peak_resident_bytes, Some(2 * 1024 * 1024));
+    // Under a memory ceiling the recorded peak is the sampled process group, never the
+    // installation's peak source (FR-028-AC-21, FR-028-AC-24).
+    assert_eq!(stopped.memory.source.as_deref(), Some("process_group_rss"));
+    assert!(stopped
+        .memory
+        .peak_resident_bytes
+        .is_some_and(|peak| peak > 0));
 
     // The aborting subject ends itself at once, so its wall ceiling is one it cannot reach even
-    // when a loaded machine delays the process start; the 2 s ceiling belongs to the slow case.
+    // when a loaded machine delays the process start; the 10 s ceiling belongs to the slow case.
     let mut patient = item();
     patient.ceilings = ceilings(600);
     let patient = generate_shadow(&patient).unwrap();
@@ -638,7 +645,7 @@ fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_it
     let ended = refine_with("signal", &patient, &killed, budget(1000), &installation).unwrap();
     assert_eq!(ended.outcome, RefinementOutcome::EndedBySignal);
     assert_eq!(ended.ceilings, ceilings(600));
-    assert_eq!(ended.ceilings.memory_bytes, ceilings(2).memory_bytes);
+    assert_eq!(ended.ceilings.memory_bytes, ceilings(10).memory_bytes);
     assert_eq!(
         proof_strength(
             ProofSubject::BoundedShadow,
@@ -657,15 +664,17 @@ fn tc_039_a_refinement_at_a_ceiling_or_ended_by_a_signal_is_inconclusive_with_it
         })
     ));
     // The agreeing run records the peak beside its class and count.
-    let agreed = refine_with(
-        "peak",
-        &patient,
-        &subject(BUILD_OK, COMPARE_OK),
-        budget(1000),
-        &installation,
-    )
-    .unwrap();
-    assert_eq!(agreed.memory.peak_resident_bytes, Some(2 * 1024 * 1024));
+    // Each case waits, so the run lives long enough to be sampled.
+    let sampled = subject(
+        BUILD_OK,
+        &format!("{{ std::thread::sleep(std::time::Duration::from_millis(10)); {COMPARE_OK} }}"),
+    );
+    let agreed = refine_with("peak", &patient, &sampled, budget(1000), &installation).unwrap();
+    assert_eq!(agreed.memory.source.as_deref(), Some("process_group_rss"));
+    assert!(agreed
+        .memory
+        .peak_resident_bytes
+        .is_some_and(|peak| peak > 0));
     assert_eq!(agreed.case_count, CaseCount::Exact(49));
 }
 

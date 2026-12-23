@@ -2,7 +2,7 @@
 //! carries is the one FSL derives (FR-269), and equals the one FSL's replay holds on the result.
 
 use filament_contract_codegen::StateClauseReplay;
-use fsl_replay::{ReplayResult, replay_state_clause};
+use fsl_replay::{replay_state_clause, ReplayResult};
 use ix_trace_rs::trace;
 
 use crate::kani_obligations_state_frame::{emitted_fixture, native_twin::Twin};

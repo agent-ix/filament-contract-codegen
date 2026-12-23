@@ -6,18 +6,19 @@
 //! `composite_shadow_kani.rs`.
 
 use filament_contract_codegen::{
-    CompositeShadowRefusal, ConflictMember, KaniShadowHarness, LeafBindingRefusal, LeafKind,
-    OperandSource, ShadowIdentity, ShadowOperand, WitnessDecodeLimits, check_leaf_bindings,
-    check_leaf_call_order, decode_composite_falsification, generate_composite_shadow,
-    parse_assertion_playback, rebuild_composite_operands, reconstruct_composite_operands,
+    check_leaf_bindings, check_leaf_call_order, decode_composite_falsification,
+    generate_composite_shadow, parse_assertion_playback, rebuild_composite_operands,
+    reconstruct_composite_operands, CompositeShadowRefusal, ConflictMember, KaniShadowHarness,
+    LeafBindingRefusal, LeafKind, OperandSource, ShadowIdentity, ShadowOperand,
+    WitnessDecodeLimits,
 };
 use fsl_replay::{WitnessField, WitnessSlot, WitnessValue};
 use ix_trace_rs::trace;
 
 use super::composite_equality_closure::corpus;
 use super::composite_shadow::{
-    DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL, entry, generate,
-    item_of,
+    entry, generate, item_of, DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL,
+    OPTION_EQUAL,
 };
 
 #[derive(Clone, Copy)]
@@ -265,36 +266,26 @@ fn tc_048_every_supported_identity_records_node_path_kind_and_bounds_that_pass_t
     // Option presence and optional-slot state are distinct leaf kinds, and the two operands of a
     // two-parameter claim name two different parameter nodes.
     let option = generate(&corpus, OPTION_EQUAL).identity;
-    assert!(
-        option
-            .leaves
-            .iter()
-            .any(|leaf| leaf.kind == LeafKind::Presence)
-    );
-    assert!(
-        option
-            .leaves
-            .iter()
-            .all(|leaf| leaf.kind != LeafKind::SlotState)
-    );
+    assert!(option
+        .leaves
+        .iter()
+        .any(|leaf| leaf.kind == LeafKind::Presence));
+    assert!(option
+        .leaves
+        .iter()
+        .all(|leaf| leaf.kind != LeafKind::SlotState));
     let flags = flags_identity().identity;
-    assert!(
-        flags
-            .leaves
-            .iter()
-            .any(|leaf| leaf.kind == LeafKind::SlotState)
-    );
-    assert!(
-        flags
-            .leaves
-            .iter()
-            .all(|leaf| leaf.kind != LeafKind::Presence)
-    );
+    assert!(flags
+        .leaves
+        .iter()
+        .any(|leaf| leaf.kind == LeafKind::SlotState));
+    assert!(flags
+        .leaves
+        .iter()
+        .all(|leaf| leaf.kind != LeafKind::Presence));
     let composite = flags.composite.as_ref().unwrap();
-    let [
-        OperandSource::Parameter { node: left },
-        OperandSource::Parameter { node: right },
-    ] = &composite.operands
+    let [OperandSource::Parameter { node: left }, OperandSource::Parameter { node: right }] =
+        &composite.operands
     else {
         panic!("two parameter operands");
     };
@@ -387,16 +378,12 @@ fn tc_048_a_missing_duplicate_unknown_or_conflicting_leaf_refuses_with_a_typed_r
     // The two parameters' leaves alternate, each keeping its own order: only the contiguity of a
     // parameter's leaves can refuse it, and it names the first leaf that reopens a closed node.
     let half = leaf_count / 2;
-    assert!(
-        healthy.leaves[..half]
-            .iter()
-            .all(|leaf| leaf.node == healthy.leaves[0].node)
-    );
-    assert!(
-        healthy.leaves[half..]
-            .iter()
-            .all(|leaf| leaf.node == healthy.leaves[half].node)
-    );
+    assert!(healthy.leaves[..half]
+        .iter()
+        .all(|leaf| leaf.node == healthy.leaves[0].node));
+    assert!(healthy.leaves[half..]
+        .iter()
+        .all(|leaf| leaf.node == healthy.leaves[half].node));
     let mut interleaved = healthy.clone();
     interleaved.leaves = (0..half)
         .flat_map(|index| {
@@ -458,8 +445,8 @@ fn tc_048_the_generated_source_draws_the_identity_leaves_in_order_and_a_reordere
 
 #[trace("TC-048", "FR-025-AC-9")]
 #[test]
-fn tc_048_an_identity_with_two_literal_operands_draws_nothing_and_matches_only_a_source_that_draws_nothing()
- {
+fn tc_048_an_identity_with_two_literal_operands_draws_nothing_and_matches_only_a_source_that_draws_nothing(
+) {
     // Generation needs a parameter operand, so the literal/literal identity is the generated
     // literal/parameter one with its drawn leaves pinned instead.
     let corpus = corpus();

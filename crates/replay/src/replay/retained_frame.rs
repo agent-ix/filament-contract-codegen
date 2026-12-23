@@ -6,8 +6,8 @@ use fsl_model_intake::ModelPackageInput;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
 use fsl_replay::{
-    CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal, ReplayRequestWire,
-    prepare_frame_replay_selection,
+    prepare_frame_replay_selection, CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal,
+    ReplayRequestWire,
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,
@@ -130,6 +130,12 @@ impl RetainedFrameReplayError {
     }
 }
 
+/// The workspace ceiling of one retained-frame replay. The same owner holds the reader's retained
+/// request (its encoded bytes and one slot header per row) and the replay's working values, so it
+/// is not the caller's input ceiling: `ReplayLimits::input_bytes` bounds the encoded input on its
+/// own, and a request at exactly that ceiling retains more than it.
+const RETAINED_FRAME_WORKSPACE_BYTES: u64 = 1 << 30;
+
 /// Prepare an original retained request/envelope pair with independently prepared R authority.
 ///
 /// Native preparation borrows R unchanged under the caller's ceilings and token. Literal
@@ -154,7 +160,7 @@ pub fn prepare_retained_frame(
 ) -> Result<RetainedFrameReplayRequest, RetainedFrameReplayError> {
     poll(cancel)?;
     let bounds = Bounds::new(caller.value, cancel.clone());
-    let storage = StorageBudget::new(StorageClass::Workspace, caller.replay.input_bytes);
+    let storage = StorageBudget::new(StorageClass::Workspace, RETAINED_FRAME_WORKSPACE_BYTES);
     let prepared = prepare_frame_replay_selection(&request, caller, cancel)
         .map_err(|refusal| RetainedFrameReplayError::Preparation(Box::new(refusal)))?;
     let envelope = WitnessEnvelope::reconstruct(packet, caller.replay, &bounds, &storage)

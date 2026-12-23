@@ -268,10 +268,7 @@ fn genuine_carried_quantity_u01_conversion_generates() {
         "quantity-source-forms",
         manifest,
         &native,
-        &format!(
-            "fsl-replay = {{ {} }}\n",
-            filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE
-        ),
+        &quantity_dev_dependencies(),
     );
 }
 
@@ -522,6 +519,16 @@ fn ieee_extension_preserves_binary_support_and_refuses_other_shapes() {
     );
 }
 
+/// What the appended native quantity checks use beyond the crate under test.
+fn quantity_dev_dependencies() -> String {
+    format!(
+        "fsl-replay = {{ {} }}\nfsl-foundation = {{ {} }}\nfilament-canonical = {{ {} }}\n",
+        filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::CANONICAL_DEPENDENCY_SOURCE,
+    )
+}
+
 fn native_quantity_checks(operation_call: &str, completed_assertions: &str) -> String {
     let support = r#"
 #[cfg(test)]
@@ -531,33 +538,41 @@ use filament_semantic_value::quantity as owner;
 #[test]
 fn values_and_ledgers() {
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\ndimension Length;\nunit m : Length = rational(1, 1);\nunit cm : Length = rational(1, 100) * m;\nfunction subject using v(a: Quantity<cm, Int[0, 1000]>): Quantity<m> pure { convert<Quantity<m>>(a) }";
+    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 28);
+    let exec = fsl_foundation::exec::Exec::route_root(&bounds, fsl_foundation::exec::StorageOwner::new(storage.clone(), "test.scalar_source_forms"));
     let admitted = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(fsl_replay::CompileUnit {
         source: fsl_replay::SourceIdentity::new("test", "scalar-source-forms.native"),
         package_name: "scalar-source-forms".to_owned(), path: "scalar-source-forms.native", bytes: source.as_bytes(),
-    }, &crate::empty_model_packages(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default())).unwrap();
+    }, &fsl_replay::ModelPackageInput::new(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()), &exec).unwrap();
     let context = admitted.context();
     let unit = |name: &str| context.units().find(|unit| unit.qualified_name().last().map(|part| part.as_str()) == Some(name)).unwrap();
     let cm = unit("cm");
-    let m = owner::IdentifiedUnit::new(unit("m").quantity_unit().clone()).unwrap();
+    let integer = |value: i64| rt::Integer::from(value);
+    let rational = |numerator: i64, denominator: i64| rt::Rational::from_parts(&integer(numerator), &integer(denominator), &bounds, &storage).unwrap();
+    let m = owner::IdentifiedUnit::new(
+        unit("m").quantity_unit().checked_copy(&bounds, &storage).unwrap(),
+        filament_canonical::Limits::new(1 << 20),
+        &bounds,
+        &storage,
+    ).unwrap().unwrap();
     // The owner represents a carried input by its ValueType together with its Value::Quantity.
     // Admission checks the carrier before the conversion API borrows the unit-resolved view.
     let source_type = rt::ValueType::carried_quantity(rt::CarriedQuantityType::new(
         cm.id(), rt::QuantityCarrier::Integer {
-            domain: rt::IntegerInterval::new(rt::Integer::from(0_i64), rt::Integer::from(1000_i64)).unwrap(),
+            domain: rt::IntegerInterval::construct(integer(0), integer(1000), &bounds, &storage).unwrap(),
             rounding: rt::RoundingMode::Exact,
         },
-    ));
-    let input = rt::Value::Quantity(rt::Quantity::new(
-        rt::Rational::from_integer(rt::Integer::from(250_i64)), cm.id(),
-    ));
+    ), &bounds, &storage).unwrap();
+    let input = rt::Value::Quantity(rt::Quantity::new(rational(250, 1), cm.id()));
     let types = filament_semantic_value::declaration::TypeEnvironment::default();
-    assert!(types.admits(&source_type, &input).unwrap(), "owner admits the bounded carried source");
+    assert!(types.admits(&source_type, &input, &bounds, &storage).unwrap(), "owner admits the bounded carried source");
     for invalid in [
-        rt::Quantity::new(rt::Rational::from_integer(rt::Integer::from(1001_i64)), cm.id()),
-        rt::Quantity::new(rt::Rational::from_integer(rt::Integer::from(250_i64)), m.id()),
-        rt::Quantity::new(rt::Rational::new(rt::Integer::from(1_i64), rt::Integer::from(2_i64)).unwrap(), cm.id()),
+        rt::Quantity::new(rational(1001, 1), cm.id()),
+        rt::Quantity::new(rational(250, 1), m.id()),
+        rt::Quantity::new(rational(1, 2), cm.id()),
     ] {
-        assert!(!types.admits(&source_type, &rt::Value::Quantity(invalid)).unwrap(), "owner rejects wrong carrier domain, unit and grid");
+        assert!(!types.admits(&source_type, &rt::Value::Quantity(invalid), &bounds, &storage).unwrap(), "owner rejects wrong carrier domain, unit and grid");
     }
     let rt::ValueType::CarriedQuantity(carried) = &source_type else { panic!("retained carried source type"); };
     assert_eq!(carried.unit(), &cm.id());
@@ -568,13 +583,11 @@ fn values_and_ledgers() {
     let rt::Value::Quantity(quantity) = &input else { panic!("owner's admitted carried quantity representation"); };
     let operand = context.unit_table().resolve(quantity).unwrap();
     assert_eq!(operand.quantity().unit(), carried.unit());
-    let bounds = rt::Bounds::new(rt::ValueLimits { integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }, rt::Cancel::new());
-    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
     let direct = owner::convert_quantity(operand, m.unit(), &owner::QuantityTarget::Exact, &bounds, &storage).unwrap();
     let actual = OPERATION_CALL.unwrap();
     match (actual, direct) {
         (rt::Outcome::Completed(actual), rt::Outcome::Completed(direct)) => {
-            let expected = rt::Rational::new(rt::Integer::from(5_i64), rt::Integer::from(2_i64)).unwrap();
+            let expected = rational(5, 2);
             ACTUAL_COMPLETED_ASSERTIONS
             assert_eq!(direct.value(), &owner::ConvertedValue::Exact(expected));
             assert_eq!(direct.source(), quantity);
@@ -675,9 +688,6 @@ fn carried_input_native_harness_component_executes_owner_admission_and_conversio
         "carried-input-harness-component",
         &manifest,
         &native,
-        &format!(
-            "fsl-replay = {{ {} }}\n",
-            filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE
-        ),
+        &quantity_dev_dependencies(),
     );
 }

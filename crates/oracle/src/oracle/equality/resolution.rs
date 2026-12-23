@@ -413,9 +413,7 @@ pub(super) fn resolve_type<'ctx, Body: GraphBody>(
                         .ok_or_else(|| CompositeEqualityRefusal::MalformedComposite {
                             composite: id.clone(),
                         })?;
-                values.push(
-                    ValueType::option(payload, owner_bounds, storage).map_err(exceeded)?,
-                );
+                values.push(ValueType::option(payload, owner_bounds, storage).map_err(exceeded)?);
                 active.remove(&id);
             }
             Frame::FinishCollection {

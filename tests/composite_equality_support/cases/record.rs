@@ -18,8 +18,9 @@ mod generated {
         bounds: &exact::Bounds,
         storage: &exact::StorageBudget,
     ) -> exact::Outcome<bool> {
-        let mut prepared = environment_e_record_equal(Some(super::support::context()))
-            .expect("original prepared capability");
+        let mut prepared =
+            environment_e_record_equal(Some(super::support::context()), bounds, storage)
+                .expect("original prepared capability");
         prepared.environment = environment;
         let left_type = match &prepared.left_target {
             Some(target) => target,
@@ -29,9 +30,14 @@ mod generated {
             Some(target) => target,
             None => &prepared.right_source,
         };
-        prepared.type_refusal =
-            comparison_type_refusal(&prepared.environment, left_type, right_type)
-                .expect("private semantic environment fault reaches no native stop");
+        prepared.type_refusal = comparison_type_refusal(
+            &prepared.environment,
+            left_type,
+            right_type,
+            bounds,
+            storage,
+        )
+        .expect("private semantic environment fault reaches no native stop");
         oracle_e_record_equal(&prepared, left, right, bounds, storage)
     }
 
@@ -41,8 +47,9 @@ mod generated {
         bounds: &exact::Bounds,
         storage: &exact::StorageBudget,
     ) -> exact::Outcome<bool> {
-        let mut prepared = environment_e_record_equal(Some(super::support::context()))
-            .expect("original prepared capability");
+        let mut prepared =
+            environment_e_record_equal(Some(super::support::context()), bounds, storage)
+                .expect("original prepared capability");
         prepared.right_source = exact::ValueType::Boolean;
         oracle_e_record_equal(&prepared, left, right, bounds, storage)
     }
@@ -75,7 +82,7 @@ fn original_shape_vectors_record_0() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_record_equal( // E_RECORD Equal
-                &generated::environment_e_record_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_record_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
@@ -109,7 +116,7 @@ fn original_shape_vectors_record_6() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_record_not_equal( // E_RECORD NotEqual
-                &generated::environment_e_record_not_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_record_not_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }
@@ -124,8 +131,7 @@ fn tc_029_ac8_check_type_guards_the_oracle() {
 
     for empty in [
         // An environment declaring nothing at all.
-        rt::TypeEnvironment::new(Vec::new(), core::iter::empty::<rt::ObjectTypeDeclaration>())
-            .unwrap(),
+        rt_side::type_environment(Vec::new()),
         // The option shape's environment: it declares no composite at all
         // (an option payload needs none), so it omits R_POINT's key, which
         // the record operand's comparison type reaches.
@@ -134,48 +140,45 @@ fn tc_029_ac8_check_type_guards_the_oracle() {
         // shape, but declared under a different node key than the one the
         // operand's comparison type reaches (the source's OtherPoint key, not
         // Point's), so the reached key is still absent.
-        rt::TypeEnvironment::new(
-            vec![rt::CompositeDeclaration::new(
-                support::context()
-                    .composites()
-                    .find(|declaration| {
-                        declaration
-                            .qualified_name()
-                            .iter()
-                            .map(|part| part.as_str())
-                            .eq(["OtherPoint"])
-                    })
-                    .expect("genuine distinct admitted record")
-                    .key()
-                    .clone(),
-                "R_POINT-under-a-different-key",
-                rt::CompositeShape::Record(vec![
-                    rt::FieldDeclaration::new("x", rt::ValueType::Integer, rt::Presence::Required),
-                    rt::FieldDeclaration::new("y", rt::ValueType::Integer, rt::Presence::Required),
-                ]),
-            )],
-            core::iter::empty::<rt::ObjectTypeDeclaration>(),
-        )
-        .unwrap(),
+        rt_side::type_environment(vec![rt::CompositeDeclaration::new(
+            support::context()
+                .composites()
+                .find(|declaration| {
+                    declaration
+                        .qualified_name()
+                        .iter()
+                        .map(|part| part.as_str())
+                        .eq(["OtherPoint"])
+                })
+                .expect("genuine distinct admitted record")
+                .key()
+                .clone(),
+            "R_POINT-under-a-different-key",
+            rt::CompositeShape::Record(vec![
+                rt::FieldDeclaration::new("x", rt::ValueType::Integer, rt::Presence::Required),
+                rt::FieldDeclaration::new("y", rt::ValueType::Integer, rt::Presence::Required),
+            ]),
+        )]),
     ] {
+        let (bounds, storage) = rt_side::owners();
         let filament_semantic_value::declaration::TypeCheckError::Refused(expected) = empty
-            .try_check_type(&rt_side::composite_type(R_POINT))
+            .try_check_type(&rt_side::composite_type(R_POINT), &bounds, &storage)
             .expect_err("the actual Point key is absent")
         else {
             panic!("semantic missing-key refusal");
         };
         let expected = expected.cause;
-        let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
-        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
         let outcome =
             generated::record_with_replaced_environment(empty, &left, &right, &bounds, &storage);
         assert_eq!(
             outcome,
-            rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
-                cause: filament_exact::CheckedInvariantCause::GeneratedTypeCheckRejected {
-                    cause: expected
-                },
-            })
+            rt::Outcome::Stopped(filament_exact::Stop::Semantic(
+                filament_exact::SemanticStop::Refused(rt::Refusal::CheckedInvariant {
+                    cause: filament_exact::CheckedInvariantCause::GeneratedTypeCheckRejected {
+                        cause: expected
+                    },
+                })
+            ))
         );
     }
 }
@@ -183,9 +186,12 @@ fn tc_029_ac8_check_type_guards_the_oracle() {
 #[trace("FR-018-AC-11", "TC-029")]
 #[test]
 fn tc_029_ac11_operator_variants_produce_complementary_outcomes() {
-    let equal_env = generated::environment_e_record_equal(Some(support::context())).unwrap();
+    let (bounds, storage) = rt_side::owners();
+    let equal_env =
+        generated::environment_e_record_equal(Some(support::context()), &bounds, &storage).unwrap();
     let not_equal_env =
-        generated::environment_e_record_not_equal(Some(support::context())).unwrap();
+        generated::environment_e_record_not_equal(Some(support::context()), &bounds, &storage)
+            .unwrap();
 
     for (lx, ly, rx, ry) in [(1, 2, 1, 2), (1, 2, 3, 4)] {
         let left = rt_side::record_point(&rt_side::environment_record(), lx, ly);
@@ -221,15 +227,18 @@ fn tc_029_ac11_operator_variants_produce_complementary_outcomes() {
 fn mismatched_real_prepared_bindings_use_descriptor_cause_before_charging() {
     let environment = rt_side::environment_record();
     let left = rt_side::record_point(&environment, 1, 2);
-    let prepared = generated::environment_e_record_not_equal(Some(support::context()))
-        .expect("real sibling capability");
-    let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
-    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    let (bounds, storage) = rt_side::owners();
+    let prepared =
+        generated::environment_e_record_not_equal(Some(support::context()), &bounds, &storage)
+            .expect("real sibling capability");
     assert_eq!(
         generated::oracle_e_record_equal(&prepared, &left, &left, &bounds, &storage),
-        rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
-            cause: filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
-        })
+        rt::Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(rt::Refusal::CheckedInvariant {
+                cause:
+                    filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
+            })
+        ))
     );
 }
 
@@ -238,17 +247,21 @@ fn mismatched_real_prepared_bindings_use_descriptor_cause_before_charging() {
 fn actual_equality_check_rejection_preserves_its_original_typed_payload() {
     let environment = rt_side::environment_record();
     let left = rt_side::record_point(&environment, 1, 2);
-    let expected = environment
+    let (bounds, storage) = rt_side::owners();
+    let rt_side::EqualityCheckError::IllTyped(expected) = environment
         .check_equality(
             rt::EqualityOperator::Equal,
             rt::EqualityOperand::typed(rt_side::composite_type(R_POINT)),
             rt::EqualityOperand::typed(rt::ValueType::Boolean),
             &rt_side::enum_members(),
+            &bounds,
+            &storage,
         )
         .expect_err("both types exist but cannot be compared")
-        .cause;
-    let bounds = rt::Bounds::new(rt_side::UNLIMITED, rt::Cancel::new());
-    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    else {
+        panic!("semantic ill-typed refusal");
+    };
+    let expected = expected.cause;
     assert_eq!(
         generated::record_with_boolean_comparison(
             &left,
@@ -256,10 +269,12 @@ fn actual_equality_check_rejection_preserves_its_original_typed_payload() {
             &bounds,
             &storage
         ),
-        rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
-            cause: filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
-                cause: expected
-            }
-        })
+        rt::Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(rt::Refusal::CheckedInvariant {
+                cause: filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
+                    cause: expected
+                }
+            })
+        ))
     );
 }

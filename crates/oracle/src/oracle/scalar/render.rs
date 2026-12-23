@@ -63,8 +63,26 @@ pub enum OracleStop {
 ";
 
 const INTEGER_HELPER: &str = "
-fn integer(spelling: &str, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<rt::Integer, rt::Stop> {
-    rt::Integer::parse_canonical(spelling, bounds, storage)
+/// Bounds for this oracle's own generated constants. The caller's value limits bound operands
+/// and results, not the descriptors the oracle declares.
+fn constant_bounds() -> rt::Bounds {
+    rt::Bounds::new(
+        rt::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        rt::Cancel::new(),
+    )
+}
+
+fn integer(spelling: &str, storage: &rt::StorageBudget) -> Result<rt::Integer, rt::Stop> {
+    rt::Integer::parse_canonical(spelling, &constant_bounds(), storage)
 }
 ";
 
@@ -261,7 +279,7 @@ impl SourceBuilder {
     fn interval(&mut self, interval: &IntegerInterval) -> String {
         self.needs_integer = true;
         format!(
-            "bounded!(rt::IntegerInterval::construct(bounded!(integer(\"{}\", bounds, storage)), bounded!(integer(\"{}\", bounds, storage)), bounds, storage))",
+            "bounded!(rt::IntegerInterval::construct(bounded!(integer(\"{}\", storage)), bounded!(integer(\"{}\", storage)), &constant_bounds(), storage))",
             Spelled(interval.lower()),
             Spelled(interval.upper())
         )
@@ -270,7 +288,7 @@ impl SourceBuilder {
     fn decimal_type(&mut self, decimal: &DecimalType) -> Result<String, OracleGenerationError> {
         self.needs_integer = true;
         Ok(format!(
-            "bounded!(rt::DecimalType::from_bounds(bounded!(integer(\"{}\", bounds, storage)), bounded!(integer(\"{}\", bounds, storage)), {}, {}, {}, bounds, storage)).map_err(OracleStop::IllTyped)?",
+            "bounded!(rt::DecimalType::from_bounds(bounded!(integer(\"{}\", storage)), bounded!(integer(\"{}\", storage)), {}, {}, {}, &constant_bounds(), storage)).map_err(|_| OracleStop::InvalidConstant)?",
             Spelled(decimal.lower()),
             Spelled(decimal.upper()),
             decimal.min_scale(),
@@ -279,6 +297,7 @@ impl SourceBuilder {
         ))
     }
 
+    #[implements("FR-014-AC-2")]
     #[implements("FR-031-AC-26")]
     fn body(&mut self, operation: &ExactScalarOperation) -> Result<Body, OracleGenerationError> {
         Ok(match operation {
@@ -412,7 +431,7 @@ impl SourceBuilder {
                         let denominator = self.interval(domain.denominator());
                         (
                             vec![format!(
-                                "let domain = bounded!(rt::RationalDomain::construct({numerator}, {denominator}, bounds, storage));"
+                                "let domain = bounded!(rt::RationalDomain::construct({numerator}, {denominator}, &constant_bounds(), storage));"
                             )],
                             "Some(&domain)",
                         )
@@ -599,7 +618,7 @@ impl SourceBuilder {
                 let carrier = match carrier {
                     filament_exact::QuantityCarrier::Decimal(decimal) => format!("rt::QuantityCarrier::Decimal({})", self.decimal_type(decimal)?),
                     filament_exact::QuantityCarrier::Integer { domain, rounding } => format!("rt::QuantityCarrier::Integer {{ domain: {}, rounding: {} }}", self.interval(domain), rounding_path(*rounding)?),
-                    filament_exact::QuantityCarrier::Rational(domain) => format!("rt::QuantityCarrier::Rational(bounded!(rt::RationalDomain::construct({}, {}, bounds, storage)))", self.interval(domain.numerator()), self.interval(domain.denominator())),
+                    filament_exact::QuantityCarrier::Rational(domain) => format!("rt::QuantityCarrier::Rational(bounded!(rt::RationalDomain::construct({}, {}, &constant_bounds(), storage)))", self.interval(domain.numerator()), self.interval(domain.denominator())),
                 };
                 Body {
                     parameters: vec![("operand", "quantity_owner::UnitQuantity<'_>"), ("unit", "&quantity_owner::IdentifiedUnit")],
@@ -609,7 +628,7 @@ impl SourceBuilder {
                     call: "Ok(match quantity_owner::convert_quantity(operand, unit.unit(), &target, bounds, storage).map_err(OracleStop::IllTyped)? {
         rt::Outcome::Completed(conversion) => match target {
             quantity_owner::QuantityTarget::Carried(carrier) => rt::Outcome::Completed((conversion, rt::CarriedQuantityType::new(unit.id(), carrier))),
-            quantity_owner::QuantityTarget::Exact => unreachable!(\"generated carried target\"),
+            _ => return Err(OracleStop::InvalidConstant),
         },
         rt::Outcome::Stopped(stop) => rt::Outcome::Stopped(stop),
     })".to_owned(),
@@ -668,9 +687,24 @@ impl OracleOutput {
         match self {
             Self::Value(value) => format!("rt::Outcome<{value}>"),
             Self::QuantityWithUnit => {
-                "(rt::Outcome<rt::Quantity>, quantity_owner::IdentifiedUnit)".to_owned()
+                "rt::Outcome<(rt::Quantity, quantity_owner::IdentifiedUnit)>".to_owned()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OracleOutput;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-014-AC-2")]
+    #[test]
+    fn quantity_arithmetic_keeps_the_unit_inside_its_outcome() {
+        assert_eq!(
+            OracleOutput::QuantityWithUnit.render(),
+            "rt::Outcome<(rt::Quantity, quantity_owner::IdentifiedUnit)>"
+        );
     }
 }
 

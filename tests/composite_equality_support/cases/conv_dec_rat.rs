@@ -22,19 +22,14 @@ fn original_conv_dec_rat_vectors() {
             limits: UNLIMITED,
             setup: {
                 let environment = environment_option();
-                let left = Value::Decimal(Decimal::new(Integer::from(l), 0));
+                let left = decimal_value(l);
                 let right = rational_value(r, 1);
             },
             direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
                 operand_converted(
-                    ValueType::Decimal(
-                        DecimalType::new(
-                            Integer::from(-100_i64), Integer::from(100_i64), 0, 0,
-                            RoundingMode::NearestEven,
-                        ).unwrap(),
-                    ),
+                    decimal_type(-100, 100, 0, 0),
                     rational_type(-100, 100, 1, 5),
                 ),
                 operand_typed(rational_type(-100, 100, 1, 5)),
@@ -44,7 +39,7 @@ fn original_conv_dec_rat_vectors() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_conv_dec_rat_equal( // E_CONV_DEC_RAT Equal
-                &generated::environment_e_conv_dec_rat_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_conv_dec_rat_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

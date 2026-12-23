@@ -383,9 +383,24 @@ mod host {
         let (bounds, storage) = owners();
         @SYMBOL@(&rt::Integer::from(a), &rt::Integer::from(b), &bounds, &storage)
     }
-    fn domain() -> Box<rt::IntegerInterval> {
-        let (bounds, storage) = owners();
-        Box::new(rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage).unwrap())
+    /// The result domain as the kernel itself carries it in a real refusal.
+    fn domain() -> rt::StorageBox<rt::IntegerInterval> {
+        for a in @AL@_i64..=@AH@_i64 {
+            for b in @BL@_i64..=@BH@_i64 {
+                let Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(refusal)))) = run(a, b) else {
+                    continue;
+                };
+                let carried = match refusal {
+                    rt::Refusal::DivisionOutOfDomain { domain, .. } | rt::Refusal::ModuloOutOfDomain { domain } => domain,
+                    rt::Refusal::IntegerOutOfDomain { target } => target,
+                    other => panic!("a domain refusal {other:?}"),
+                };
+                let (bounds, storage) = owners();
+                assert_eq!(*carried, rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage).unwrap());
+                return carried;
+            }
+        }
+        panic!("a pair is refused with its domain")
     }
     #[test]
     fn real_outcomes_agree_and_wrong_outcomes_disagree() {
@@ -729,12 +744,14 @@ fn exact_division_in_domain(
         _ => unreachable!(),
     };
     match result {
-        Outcome::Completed(value) => {
-            let result = (-1000_i64..=1000)
-                .find(|candidate| value == Integer::from(*candidate))
-                .expect("small test result");
-            Some(i128::from(result))
-        }
+        Outcome::Completed(value) => Some(
+            value
+                .to_decimal_text(&bounds_owner, &storage_owner)
+                .expect("bounded integer output")
+                .as_str()
+                .parse::<i128>()
+                .expect("an i64 quotient or remainder fits i128"),
+        ),
         Outcome::Stopped(_) => None,
     }
 }
@@ -2011,7 +2028,7 @@ mod replay {
             &storage,
         );
         assert_eq!(routed, exact, "the routed scalar replay matches filament-exact");
-        let exact_outcome = Ok::<_, OracleStop>(exact.clone());
+        let exact_outcome = Ok::<_, OracleStop>(exact);
         assert!(
             outcome_agrees(@DIVIDEND@_i64, @DIVISOR@_i64, &exact_outcome),
             "the healthy outcome mapping accepts the exact routed outcome"

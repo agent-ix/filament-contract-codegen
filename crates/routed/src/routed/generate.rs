@@ -537,9 +537,11 @@ fn validate_json_depth(bytes: &[u8]) -> Result<(), RoutedGenerationReadError> {
 #[implements("FR-022-AC-39")]
 fn package_context_digest(package: &ContractPackageV1) -> Option<[u8; 32]> {
     let ceiling = u64::try_from(MAX_BUNDLE_BYTES).ok()?;
-    filament_canonical::sha256(package.wire(), filament_canonical::Limits::new(ceiling))
-        .ok()
-        .map(|digest| *digest.as_bytes())
+    filament_codegen_core::core::canonical::content_digest_with_limits(
+        package.wire(),
+        filament_canonical::Limits::new(ceiling),
+    )
+    .ok()
 }
 
 /// Bounded writer used before a persisted record can allocate beyond its byte allowance.
@@ -1199,7 +1201,9 @@ fn generate_kani(
                 path_condition: item
                     .requirement
                     .as_ref()
-                    .map_or(&[][..], |requirement| requirement.path_condition.as_slice()),
+                    .map_or(Default::default(), |requirement| {
+                        requirement.path_condition.as_slice()
+                    }),
                 requirement_occurrence: item
                     .requirement
                     .as_ref()

@@ -5,7 +5,7 @@ use crate::kani::{
     classify::KaniRunOutcome,
     generate::unsatisfiable_harness_for_test,
     run::{
-        execute::{KaniExecutionRequest, execute_kani_obligation},
+        execute::{execute_kani_obligation, KaniExecutionRequest},
         tool::KaniInstallation,
     },
 };

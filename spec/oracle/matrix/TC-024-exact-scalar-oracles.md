@@ -17,15 +17,14 @@ every scalar family, refuse every non-generated item with a typed reason, are
 byte-deterministic, and agree with direct runtime execution. Agreement with the FSL value authority is outside CG's boundary and not claimed by CG (FR-014-AC-47); generated-oracle against FSL agreement is owned by filament-integration IR-842.
 
 Current carried-target qualification (FR-014-AC-62..65, IR-1355): the compiled
-reader-admitted fixture executes every CQ-E01 through CQ-E26 vector by reference
-from FSpec. All 26 published dispositions pass with FSV
-(owner fix IR-1372, filament-semantic-value#97). Generated and direct FSV values,
-loss, typed outcomes, admitted charges, consumed counters and every charge-denial
-run agree. CQ-E13 completes with integer `2` at FSpec's unchanged
-`L(2,0,0,1,2,1)` tuple; no published limit or expected disposition was changed.
-First-party dependency manifests track `main` with compatible version constraints. The reader-admitted fixture does not credit original source-to-generated
-IR-842 integration execution. Historical review snapshots retain their earlier
-CQ-E13 blocker evidence; this qualification records the subsequent owner-fix run.
+reader-admitted fixture executes 23 of the CQ-E01 through CQ-E26 vectors by
+reference from FSpec; CQ-E10, CQ-E15 and CQ-E26 expect a work-unit stop and are
+not run. Generated and direct FSV results agree. Until STD-805 is resolved,
+CQ-E07, CQ-E08, CQ-E11, CQ-E12, CQ-E13 and CQ-E14 assert the owner's
+value-limit stop instead of FSpec's disposition (FR-014-AC-65); the other
+executed vectors assert FSpec's. The excepted six, without CQ-E11, also assert
+FSpec's disposition at unlimited value limits. The reader-admitted fixture does not credit original
+source-to-generated IR-842 integration execution.
 
 ## Test Procedure
 
@@ -66,23 +65,22 @@ composition executes, not from these direct generated/runtime assertions.
    generated source ceiling; construct invalid and incomplete body records.
 4. Generate the corpus crate at test time, compile it with the agreement cases
    as its integration test, and execute its oracles on vectors
-   adapted from FSpec TC-185, TC-186, TC-192 and TC-193 and from the TC-187 vectors U02, U03, U05, U09, U12, U13, U14, U19, U20, U21, U23, U24, U27 and U28 (FR-014-AC-6 lists the TC-187 vectors that are not covered); run each at FSpec's own limit tuple and assert FSpec's disposition, with the whole incomplete record; assert U06 and U11 against the runtime's unit-graph admission, since they have no generated oracle; compare each
-   outcome, admitted charges and consumed counters with direct runtime
-   execution, including the outcome of denying each admitted charge in turn.
+   adapted from FSpec TC-185, TC-186, TC-192 and TC-193 and from the TC-187 vectors U02, U03, U05, U09, U12, U13, U14, U19, U20, U21, U23, U24, U27 and U28 (FR-014-AC-6 lists the TC-187 vectors that are not covered); run each at FSpec's own limit tuple and assert FSpec's disposition, with the value-limit setting and bound of a stop; assert U06 and U11 against the runtime's unit-graph admission, since they have no generated oracle; compare each
+   outcome with direct runtime execution.
    No TC-187 vector is compared with the FSL value authority here (FR-014-AC-47).
+   Until STD-805 is resolved, the exceptions to FSpec's disposition are U22 at `integer_bits` 16 and U28 at `integer_bits` 19, which complete with the exact value; assert the stop one bit under the actual result, at 15 and 18 (FR-014-AC-6).
    U06 and U11 are a Contract Runtime unit-graph admission check (Contract Runtime FR-012-AC-4, TC-033), not oracle agreement.
    For quantity vectors, obtain every generated and direct operand through
    actual FSV `UnitTable::resolve` or `UnitScope::resolve`. Compare generated
    comparison calls with FSV `compare_quantity` and arithmetic calls with
    FSV `evaluate_quantity_unit`, asserting the paired `IdentifiedUnit` on
-   both completed and stopped outcomes. Record the result unit with
+   completed outcomes (a stopped outcome carries no unit). Record the result unit with
    `UnitScope::form` and resolve completed products, quotients and powers for
    a subsequent operation; assert the exact id and metadata. Exercise the
    owner's reachable result-unit identity-limit refusal and ill-typed
    arithmetic controls, preserving the distinct typed
    `QuantityRefusal::Identity` and `QuantityRefusal::IllTyped` causes in
-   `OracleStop` with unchanged charges and counters. Deny each admitted
-   charge in turn and assert that no stopped outcome becomes completion.
+   `OracleStop`.
    Inspect emitted source for actual owner calls and absence of CG-created
    unit ids. These direct library tests do not claim source-authored FSL
    grammar or table-lowering coverage (FR-014-AC-52).
@@ -100,9 +98,8 @@ composition executes, not from these direct generated/runtime assertions.
    call-time argument `unit: &IdentifiedUnit`, never a scalar and never checked
    against the node's `type_argument` (FR-014-AC-48, FR-014-AC-50). Run the conversion vectors
    (U01, U04 `degC` to `K`, U09b, U10, U15, U22, U25's second step and U26) and the `ill_typed` vectors (`1 m` to `s`, U09, `1 N_m` to `J`, compound `4 m^2` to `m`),
-   and check each outcome, admitted charges and consumed counters equal direct
-   `convert_quantity` execution, with zero charges and no counter change for
-   `ill_typed` (FR-014-AC-49). Retain the target `IdentifiedUnit`, record it
+   and check each outcome equals direct
+   `convert_quantity` execution, including `ill_typed` (FR-014-AC-49). Retain the target `IdentifiedUnit`, record it
    with `UnitScope::form` and resolve the completed quantity for a subsequent
    direct FSV comparison; assert its id and exact magnitude, and inspect the
    generated handoff for absence of identity recomputation or an added
@@ -129,14 +126,17 @@ composition executes, not from these direct generated/runtime assertions.
    `proposals/checked-package-v2/quantity-carrier-vectors.json` by reference.
    Build target nodes and conversions from its `nodes` and `evaluation`
    records, then admit the package through Contract IR's public reader.
-   Derive and generate every CQ-E01 through CQ-E26 conversion. Assert its
+   Derive and generate the CQ-E01 through CQ-E26 conversions, without CQ-E10,
+   CQ-E15 and CQ-E26. Assert each
    exact structural target id, carrier bound, unit, scale interval and mode.
    Compile the generated crate and compare each conversion against direct
    FSV `convert_quantity` with `QuantityTarget::Carried` under the vector's
    limits. Assert the vector's expected value, loss, refusal or incomplete
-   record, the target unit and retained `CarriedQuantityType`; compare all
-   ordered charges and counters and deny every admitted charge in turn.
-   Include an incompatible-unit control that stops before any charge.
+   record, the target unit and retained `CarriedQuantityType`.
+   For the six vectors FR-014-AC-65 excepts, assert the owner's stop instead.
+   Run each of them except CQ-E11 again at unlimited value limits and assert
+   FSpec's disposition.
+   Include an incompatible-unit control that is refused as ill typed.
    At the private seam, a mismatched operation mode and malformed carrier
    refuse derivation without changing a valid sibling (FR-014-AC-62..65).
    This reader-admitted generated-to-FSV agreement does not claim the

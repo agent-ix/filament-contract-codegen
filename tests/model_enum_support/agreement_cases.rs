@@ -6,9 +6,7 @@ mod generated {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/names.rs"));
 }
 
-use filament_exact::{
-    Bounds, Cancel, ComparisonOperator, Outcome, StorageBudget, StorageClass, ValueLimits,
-};
+use filament_exact::{Bounds, Cancel, ComparisonOperator, Outcome, StorageBudget, StorageClass};
 use filament_semantic_value::enumeration::{compare_enum, EnumValue};
 
 type Compare = fn(
@@ -56,11 +54,17 @@ fn original_red_green_truth_table_agrees_with_bounded_owner() {
         ),
     ];
     for (oracle, operator, right, expected) in cases {
-        let direct_bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let direct_bounds = Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        );
         let direct_storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let direct = compare_enum(operator, red, right, &direct_bounds, &direct_storage)
             .expect("the genuine members belong to the same unordered model enum");
-        let generated_bounds = Bounds::new(ValueLimits::default(), Cancel::new());
+        let generated_bounds = Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            Cancel::new(),
+        );
         let generated_storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let actual = oracle(red, right, &generated_bounds, &generated_storage)
             .expect("a genuine model member is a valid generated input");

@@ -49,8 +49,8 @@ mod guard;
 
 use super::clause::value;
 use crate::kani::generate::graph::{
-    GraphRefusal, LoweredGraph, graph_kind, lower_graph, refusal as graph_refusal,
-    render_graph_with_context,
+    graph_kind, lower_graph, refusal as graph_refusal, render_graph_with_context, GraphRefusal,
+    LoweredGraph,
 };
 use filament_codegen_core::core::ir::traversal;
 use filament_exact::Stop;
@@ -59,10 +59,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeTag,
-    CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1, StateClauseKind,
-    compare_checked_node_ids,
+    compare_checked_node_ids, ApplicationOperator, CheckedNodeComparisonError, CheckedNodeId,
+    CheckedNodeTag, CheckedOccurrence, CheckedPackageV2, CheckedReferenceTraversalError,
+    CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractPackageV1, ContractSourceV1,
+    StateClauseKind,
 };
 
 use fsl_package::ObligationIdentity;
@@ -82,30 +82,30 @@ use crate::{
     core::naming::unique_names,
     core::requirement::{RequirementGuard, RequirementOccurrence},
     kani::census::{
-        ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-        normalize_dependencies,
+        normalize_dependencies, ProofDependencyEdge, ProofDependencyKind, ProofDependencyRequest,
+        ProofDependencyState,
     },
     kani::generate::clause::{
-        ClauseLoweringError, LoweredV2Clause, lower as lower_v2_clause,
-        render_clause_with_context as render_v2_clause_with_context,
+        lower as lower_v2_clause, render_clause_with_context as render_v2_clause_with_context,
+        ClauseLoweringError, LoweredV2Clause,
     },
     kani::generate::collection::{
-        CollectionDomainRefusal, CollectionGraph, CollectionOperationLoweringError,
-        LoweredCollectionClaim, collection_symbols_conflict, lower_collection_claim,
-        lower_collection_operation, preconditions_by_anchor,
-        render_collection_operation_with_context, render_collection_with_context,
+        collection_symbols_conflict, lower_collection_claim, lower_collection_operation,
+        preconditions_by_anchor, render_collection_operation_with_context,
+        render_collection_with_context, CollectionDomainRefusal, CollectionGraph,
+        CollectionOperationLoweringError, LoweredCollectionClaim,
     },
-    kani::generate::frame::{StateFrameRequest, generate_state_frame_role_with_context},
+    kani::generate::frame::{generate_state_frame_role_with_context, StateFrameRequest},
     kani::generate::outcome::{
-        CollectionUnsupportedReason, InvalidObligationItem, InvariantConstraintSelectionReason,
-        InvariantOperationLinkReason, KaniObligationError, KaniObligationOutcome,
-        KaniObligationRequest, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND, ObligationDisposition,
-        ObligationItem, ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
-        UnsupportedObligation, state_frame_disposition,
+        state_frame_disposition, CollectionUnsupportedReason, InvalidObligationItem,
+        InvariantConstraintSelectionReason, InvariantOperationLinkReason, KaniObligationError,
+        KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
+        ObligationRecord, ObligationSubject, StateFrameRefusal, StateFrameRole,
+        UnsupportedObligation, MAX_OBLIGATION_ITEMS, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::scalar::{
-        LoweredScalarClaim, ScalarLoweringRefusal, derive_domain, lower_scalar_claim,
-        render_scalar, scalar_stem, unsatisfiable,
+        derive_domain, lower_scalar_claim, render_scalar, scalar_stem, unsatisfiable,
+        LoweredScalarClaim, ScalarLoweringRefusal,
     },
     kani::identity::{
         ObligationKind, ProofDependencySnapshot, StateFrameHarness, V2ClauseClaimField,
@@ -114,7 +114,7 @@ use crate::{
     oracle::checked_graph::CheckedGraph,
     oracle::claim::{ClaimDisposition, ClaimMap, UpstreamBlocker},
     oracle::scalar::{
-        ExactScalarClaim, ExactScalarRefusal, OperationProvenance, lower::operand_ranges,
+        lower::operand_ranges, ExactScalarClaim, ExactScalarRefusal, OperationProvenance,
     },
 };
 
@@ -259,12 +259,13 @@ impl<'a> CheckedLookup<'a> {
         context: &mut GenerationContext,
         index: usize,
     ) -> Result<&ClauseGraphView<'a>, KaniObligationError> {
-        if self.clause.is_none() {
-            self.clause = Some(ClauseGraphView::try_new(self.package, || {
+        let package = self.package;
+        cached(&mut self.clause, || {
+            ClauseGraphView::try_new(package, || {
                 index_entry(context, index, "index Kani clause node", 2)
-            })?);
-        }
-        Ok(self.clause.as_ref().expect("clause view initialized"))
+            })
+        })
+        .map(|view| &*view)
     }
 
     fn collection(
@@ -272,15 +273,11 @@ impl<'a> CheckedLookup<'a> {
         context: &mut GenerationContext,
         index: usize,
     ) -> Result<&CollectionGraph<'a>, KaniObligationError> {
-        if self.collection.is_none() {
-            self.collection = Some(CollectionGraph::try_new(self.package, |form| {
-                index_entry(context, index, form, 1)
-            })?);
-        }
-        Ok(self
-            .collection
-            .as_ref()
-            .expect("collection view initialized"))
+        let package = self.package;
+        cached(&mut self.collection, || {
+            CollectionGraph::try_new(package, |form| index_entry(context, index, form, 1))
+        })
+        .map(|graph| &*graph)
     }
 
     fn value_clause(
@@ -288,16 +285,11 @@ impl<'a> CheckedLookup<'a> {
         context: &mut GenerationContext,
         index: usize,
     ) -> Result<&value::PackageLookup<'a>, KaniObligationError> {
-        if self.value_clause.is_none() {
-            self.value_clause = Some(
-                value::PackageLookup::new(self.package, context, index)
-                    .map_err(KaniObligationError::Stopped)?,
-            );
-        }
-        Ok(self
-            .value_clause
-            .as_ref()
-            .expect("value-clause lookup initialized"))
+        let package = self.package;
+        cached(&mut self.value_clause, || {
+            value::PackageLookup::new(package, context, index).map_err(KaniObligationError::Stopped)
+        })
+        .map(|lookup| &*lookup)
     }
 
     fn occurrences(&self, id: &CheckedNodeId) -> Vec<CheckedSourceMapEntry> {
@@ -347,8 +339,9 @@ fn admit_rule_terms(
     root: &CheckedNodeId,
 ) -> Result<(), KaniObligationError> {
     let locus = GenerationContext::locus(index, form);
-    let reference_bytes = u64::try_from(std::mem::size_of::<&CheckedNodeId>())
-        .expect("a pointer size fits in a storage byte count");
+    let requested = std::mem::size_of::<&CheckedNodeId>();
+    let reference_bytes = u64::try_from(requested)
+        .map_err(|_| KaniObligationError::CheckedSelectionAllocation { requested })?;
     let mut pending = vec![(
         root,
         context
@@ -449,12 +442,24 @@ impl<'a> ScalarFormLookups<'a> {
         storage: &filament_exact::StorageBudget,
     ) -> Result<&ContractLookup<'a>, crate::oracle::checked_graph::CheckedGraphError> {
         let key = (std::ptr::from_ref(source), std::ptr::from_ref(package));
-        if !self.contract.contains_key(&key) {
-            self.contract
-                .insert(key, ContractLookup::new(source, package, bounds, storage)?);
-        }
-        Ok(self.contract.get(&key).expect("inserted contract lookup"))
+        use std::collections::btree_map::Entry;
+        Ok(match self.contract.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(ContractLookup::new(source, package, bounds, storage)?)
+            }
+        })
     }
+}
+
+/// The value in `slot`, built and stored first when the slot is empty. A failed build leaves the
+/// slot empty.
+fn cached<T, E>(slot: &mut Option<T>, build: impl FnOnce() -> Result<T, E>) -> Result<&mut T, E> {
+    let value = match slot.take() {
+        Some(value) => value,
+        None => build()?,
+    };
+    Ok(slot.insert(value))
 }
 
 /// Negotiates every item and, when no item is invalid, emits one harness per supported item.
@@ -1356,8 +1361,9 @@ fn classify<'a>(
             requirement_occurrence,
         } => {
             let key = (std::ptr::from_ref(source), std::ptr::from_ref(package));
-            if !scalar_lookups.contains_key(&key) {
-                let lookup =
+            let lookup = match scalar_lookups.entry(key) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
                     ContractLookup::new(source, package, context.bounds(), context.storage())
                         .map_err(|error| match error {
                             crate::oracle::checked_graph::CheckedGraphError::Stopped(stop) => {
@@ -1366,10 +1372,9 @@ fn classify<'a>(
                             crate::oracle::checked_graph::CheckedGraphError::Refused => {
                                 KaniObligationError::CheckedGraphRefused
                             }
-                        })?;
-                scalar_lookups.insert(key, lookup);
-            }
-            let lookup = scalar_lookups.get(&key).expect("contract lookup inserted");
+                        })?,
+                ),
+            };
             classify_node(
                 package,
                 lookup,
@@ -2296,12 +2301,11 @@ fn classify_v2_clause<'a>(
         link,
         dependencies,
     } = inputs;
-    if clause_slot.is_none() {
-        *clause_slot = Some(ClauseGraphView::try_new(package, || {
+    let view: &ClauseGraphView<'_> = cached(clause_slot, || {
+        ClauseGraphView::try_new(package, || {
             index_entry(context, index, "index Kani clause node", 2)
-        })?);
-    }
-    let view = clause_slot.as_ref().expect("clause view initialized");
+        })
+    })?;
     admit_rule_terms(context, index, "traverse Kani clause", package, clause)?;
     let graph_node = view.node(clause);
     let kind = package
@@ -2350,13 +2354,13 @@ fn classify_v2_clause<'a>(
             }
             Some(kind) => match generator {
                 ClauseGenerator::Collection => {
-                    if collection.is_none() {
-                        *collection = Some(CollectionGraph::try_new(package, |form| {
+                    let graph = cached(collection, || {
+                        CollectionGraph::try_new(package, |form| {
                             index_entry(context, index, form, 1)
-                        })?);
-                    }
+                        })
+                    })?;
                     match lower_collection_operation(
-                        collection.as_ref().expect("collection view initialized"),
+                        graph,
                         clause,
                         claim,
                         context.bounds(),
@@ -2401,15 +2405,11 @@ fn classify_v2_clause<'a>(
                             if matches!(generator, ClauseGenerator::Existing) && !native =>
                         {
                             match lower_collection_operation(
-                                {
-                                    if collection.is_none() {
-                                        *collection =
-                                            Some(CollectionGraph::try_new(package, |form| {
-                                                index_entry(context, index, form, 1)
-                                            })?);
-                                    }
-                                    collection.as_ref().expect("collection view initialized")
-                                },
+                                cached(collection, || {
+                                    CollectionGraph::try_new(package, |form| {
+                                        index_entry(context, index, form, 1)
+                                    })
+                                })?,
                                 clause,
                                 claim,
                                 context.bounds(),
@@ -2510,11 +2510,15 @@ fn classify_v2_clause<'a>(
             (Vec::new(), None)
         };
     let mut requires_bound = None;
+    // A binding refusal that the lowered item does not retain settles the item directly.
+    let mut unretained_refusal = None;
     match &mut outcome {
         Outcome::LoweredV2Clause(lowered) => {
             if let Some(refusal) = tuple_shape_snapshot_refusal {
-                lowered.link_refusal =
-                    Some(super::clause::LinkedClauseRefusal::from_binding(refusal));
+                match super::clause::LinkedClauseRefusal::from_binding(refusal) {
+                    Ok(retained) => lowered.link_refusal = Some(retained),
+                    Err(refusal) => unretained_refusal = Some(refusal),
+                }
             } else {
                 match lowered.bind_link_with_budget(
                     package,
@@ -2532,8 +2536,10 @@ fn classify_v2_clause<'a>(
                         requires_bound = Some(bound);
                     }
                     Err(ClauseLoweringError::Refused(refusal)) => {
-                        lowered.link_refusal =
-                            Some(super::clause::LinkedClauseRefusal::from_binding(refusal));
+                        match super::clause::LinkedClauseRefusal::from_binding(refusal) {
+                            Ok(retained) => lowered.link_refusal = Some(retained),
+                            Err(refusal) => unretained_refusal = Some(refusal),
+                        }
                     }
                 }
             }
@@ -2545,11 +2551,14 @@ fn classify_v2_clause<'a>(
                     return Err(KaniObligationError::Stopped(stop));
                 }
                 Err(super::collection::CollectionLinkError::Refused(refusal)) => {
-                    lowered.retain_link_refusal(refusal);
+                    unretained_refusal = lowered.retain_link_refusal(refusal).err();
                 }
             }
         }
         _ => {}
+    }
+    if let Some(refusal) = unretained_refusal {
+        outcome = Outcome::Unsupported(refusal);
     }
     if let Some(bound) = requires_bound {
         outcome = Outcome::RequiresBound(bound);
@@ -3426,12 +3435,10 @@ abstraction Bindings using link {
             .iter()
             .find(|harness| harness.identity.clause == post)
             .unwrap();
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("::filament_user_crate::Ledger { cents:")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("::filament_user_crate::Ledger { cents:"));
         assert!(harness.rust.contents.contains(" as i16"));
         assert!(
             harness.rust.contents.contains(
@@ -3440,12 +3447,10 @@ abstraction Bindings using link {
             "{}",
             harness.rust.contents
         );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("i128::from(linked_state.cents)")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("i128::from(linked_state.cents)"));
         let missing = generate(None);
         assert!(matches!(
             &missing.records()[1].disposition,

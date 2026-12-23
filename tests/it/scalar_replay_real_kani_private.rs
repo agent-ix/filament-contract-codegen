@@ -12,26 +12,26 @@ mod requirements;
 use super::scalar_native_private::run_mutant_evidence;
 use crate::kani::{
     identity::KaniScalarObligationHarness,
-    run::scalar::{KaniScalarNativeRequest, observe_staged_native_for_test},
+    run::scalar::{observe_staged_native_for_test, KaniScalarNativeRequest},
     run::tool::KaniInstallation,
     test_support::proof_ceilings::proof_ceilings_with_wall_clock,
 };
-use filament_contract_codegen::{
-    Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
-    GenerationContexts, KaniGenerationContext, KindOutput, LockedSource, NegotiationDescriptor,
-    OriginalScalarContext, ProviderOrigin, ReplayInputs, RoutedGenerationItem,
-    SCALAR_PLAYBACK_BYTES, ScalarDriverObservation, WitnessDecodeLimits, generate_routed_native,
-    routed_contract_lowering_profile, scalar_run_terminal_value,
-};
 use filament_codegen_replay::replay::scalar_builder::CompletedScalarReplay;
+use filament_contract_codegen::{
+    generate_routed_native, routed_contract_lowering_profile, scalar_run_terminal_value, Artifact,
+    Candidate, ContractDriverResultSelection, ContractRequestPosition, GenerationContexts,
+    KaniGenerationContext, KindOutput, LockedSource, NegotiationDescriptor, OriginalScalarContext,
+    ProviderOrigin, ReplayInputs, RoutedGenerationItem, ScalarDriverObservation,
+    WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
+};
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
     ContractPackageReadResult, ContractPackageWireV1,
 };
 use fsl_replay::{
-    DependencyInput, NativeOutcome, OperatorParityResult, ReplayLimits, SourceIdentity,
-    StageLimits, TerminalValue, compile_package,
+    compile_package, DependencyInput, NativeOutcome, OperatorParityResult, ReplayLimits,
+    SourceIdentity, StageLimits, TerminalValue,
 };
 use ix_trace_rs::trace;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
@@ -129,13 +129,14 @@ fn native_fixture() -> Fixture {
             node_id: conversion.clone(),
         },
     ];
-    let lowered = checked.lower(
-        &[node_id.clone(), conversion.clone()],
-        &routed_contract_lowering_profile(),
-        &bounds,
-        &storage,
-    )
-    .expect("IR lowers the routed package within fixture owners");
+    let lowered = checked
+        .lower(
+            &[node_id.clone(), conversion.clone()],
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
+        .expect("IR lowers the routed package within fixture owners");
     let ContractPackageReadResult::Admitted(admitted) = ContractPackageWireV1::read(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),

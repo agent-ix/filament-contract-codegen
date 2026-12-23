@@ -5,18 +5,18 @@
 use std::{fs, path::PathBuf, time::Instant};
 
 use filament_contract_codegen::{
+    execute_kani_obligation, generate_composite_shadow, generate_composite_shadow_with_budget,
     KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
-    KaniShadowHarness, execute_kani_obligation, generate_composite_shadow,
-    generate_composite_shadow_with_budget,
+    KaniShadowHarness,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::composite_equality_closure::{corpus, wide_corpus};
-use super::composite_shadow::{DUO_EQUAL, NESTED_OPTION_EQUAL};
 use super::composite_shadow::{
-    FLAGS_EQUAL, FLAGS_NOT_EQUAL, OPTION_EQUAL, boolean, entry, generate, int, item_of, with_record,
+    boolean, entry, generate, int, item_of, with_record, FLAGS_EQUAL, FLAGS_NOT_EQUAL, OPTION_EQUAL,
 };
+use super::composite_shadow::{DUO_EQUAL, NESTED_OPTION_EQUAL};
 use filament_contract_codegen::{
     KaniCheckClass, KaniCheckStatus, RecordedMember, RecordedPresence,
 };
@@ -232,13 +232,11 @@ fn tc_025_installed_kani_verifies_the_shadow_of_two_unconstrained_i64_leaves() {
     let harness = generate(&corpus, 0);
     let (evidence, _) = prove(&harness, "wide-i64");
     assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
-    assert!(
-        evidence
-            .checks
-            .iter()
-            .any(|check| check.class == KaniCheckClass::Cover
-                && check.status == KaniCheckStatus::Satisfied)
-    );
+    assert!(evidence
+        .checks
+        .iter()
+        .any(|check| check.class == KaniCheckClass::Cover
+            && check.status == KaniCheckStatus::Satisfied));
 }
 
 /// FR-015-AC-75 and FR-028-AC-22: each shadow mutant that rewrites the corpus record is falsified, and by the check it claims;
@@ -406,7 +404,7 @@ fn tc_025_installed_kani_verifies_a_shadow_with_its_member_order_permuted() {
 #[ignore = "kani lane: run serially through make kani-gate"]
 fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_both_operands() {
     use filament_contract_codegen::{
-        WitnessDecodeLimits, parse_assertion_playback, reconstruct_composite_operands,
+        parse_assertion_playback, reconstruct_composite_operands, WitnessDecodeLimits,
     };
     use fsl_replay::{WitnessSlot, WitnessValue};
 
@@ -470,8 +468,8 @@ fn tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_bot
 
 use super::composite_shadow_route::{authenticated, fixture_default, value_owners};
 use filament_contract_codegen::{
-    DriverFalsification, ShadowRoute, ShadowRun, WitnessDecodeLimits, parse_assertion_playback,
-    reconstruct_composite_operands, settle_composite_shadow,
+    parse_assertion_playback, reconstruct_composite_operands, settle_composite_shadow,
+    DriverFalsification, ShadowRoute, ShadowRun, WitnessDecodeLimits,
 };
 use filament_exact::Outcome;
 use fsl_replay::{EqualityOutcome, NativeParityObservation, TerminalValue};

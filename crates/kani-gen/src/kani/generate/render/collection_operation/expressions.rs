@@ -214,10 +214,12 @@ fn sum_zero(execution: &Execution, ty: &ValueType) -> Result<Value, Stop> {
             &execution.bounds,
             &execution.storage,
         )?)),
-        ValueType::Decimal(_) => Ok(Value::Decimal(filament_exact::Decimal::new(
+        ValueType::Decimal(_) => Ok(Value::Decimal(filament_exact::Decimal::from_coefficient(
             Integer::zero(),
             0,
-        ))),
+            &execution.bounds,
+            &execution.storage,
+        )?)),
         ValueType::Float(ty) => Ok(Value::Float(match ty.width() {
             filament_exact::IeeeWidth::Binary32 => filament_exact::IeeeValue::binary32(0),
             filament_exact::IeeeWidth::Binary64 => filament_exact::IeeeValue::binary64(0),

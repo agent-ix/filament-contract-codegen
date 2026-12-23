@@ -2260,7 +2260,7 @@ pub fn checked_integer_function_application_is_supported_with_graph(
     {
         return Ok(false);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, _, request_index)) = admitted {
         FUNCTION_PREFLIGHT_INDICES.with(|indices| indices.borrow_mut().push(request_index));
     }
@@ -3533,6 +3533,17 @@ pub fn generate_exact_function_oracles(
     let location_text = String::from_utf8(location_bytes)
         .map_err(|_| OracleGenerationError::LocationMapSerialization)?;
 
+    // The support module is emitted from this repository's own source, so it takes the same
+    // generated header as every other emitted Rust file in place of the repository's (NFR-002).
+    let support = include_str!("application_support.rs");
+    let support = crate::core::provenance::with_rust_header(
+        support
+            .strip_prefix("// SPDX-License-Identifier: AGPL-3.0-or-later\n")
+            .unwrap_or(support)
+            .to_owned(),
+        subjects.iter().map(String::as_str),
+    );
+
     Ok(ExactFunctionOracles {
         artifacts: vec![
             Artifact::new(
@@ -3540,10 +3551,7 @@ pub fn generate_exact_function_oracles(
                 function_oracle_crate_manifest(EXACT_FUNCTION_CRATE_NAME),
             ),
             Artifact::new("src/lib.rs", lib),
-            Artifact::new(
-                "src/application_support.rs",
-                include_str!("application_support.rs"),
-            ),
+            Artifact::new("src/application_support.rs", support),
             Artifact::new("claim-map.json", map_text),
             Artifact::new("location-map.json", location_text),
         ],

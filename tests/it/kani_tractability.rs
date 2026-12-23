@@ -8,20 +8,20 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    ClauseFeatures, Decision, GENERATOR_VERSION, GenerationOptions, InputBound,
-    IntegerDivisionProfile, IntegerRoute, KERNEL_VERSION, KaniObligationError,
-    KaniObligationOutcome, KaniObligationRequest, NotTractable, ObligationDisposition,
-    ObligationItem, OperationWidth, TractabilityDecider, TractabilityLoadError, TractabilityRow,
-    TractabilityTable, UnsupportedObligation, WallSeconds, interval_bits,
-    negotiate_kani_obligations, negotiate_kani_obligations_with_options,
+    interval_bits, negotiate_kani_obligations, negotiate_kani_obligations_with_options,
+    ClauseFeatures, Decision, GenerationOptions, InputBound, IntegerDivisionProfile, IntegerRoute,
+    KaniObligationError, KaniObligationOutcome, KaniObligationRequest, NotTractable,
+    ObligationDisposition, ObligationItem, OperationWidth, TractabilityDecider,
+    TractabilityLoadError, TractabilityRow, TractabilityTable, UnsupportedObligation, WallSeconds,
+    GENERATOR_VERSION, KERNEL_VERSION,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use ix_trace_rs::trace;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
-use super::kani_probes::{IR1526_NATIVE_WIDTHS, NativeOp, native_probe_clause};
+use super::kani_probes::{native_probe_clause, NativeOp, IR1526_NATIVE_WIDTHS};
 use crate::scratch_crate::TemporaryDirectory;
 
 const MUL: &str = "filament.op.integer.mul";
@@ -757,7 +757,7 @@ fn tc_070_the_runner_does_not_consult_the_decider() {
     }
     let mut found = Vec::new();
     scan(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kani/run"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/kani-run/src/kani/run"),
         &mut found,
     );
     assert!(
@@ -1144,22 +1144,20 @@ fn tc_070_the_embedded_general_route_table_is_the_docs_file() {
 #[test]
 fn tc_070_division_rows_match_the_lowered_divisor_shape() {
     const DIV: &str = "filament.op.integer.div";
-    let table = TractabilityTable::from_rows(vec![
-        serde_json::from_value(json!({
-            "operation_ids": [DIV],
-            "route": "native",
-            "divisor_constant": false,
-            "division_profile": "floor",
-            "max_operand_bits": 16,
-            "collection_bound": null,
-            "verdict": "not_tractable",
-            "wall_seconds": 600,
-            "peak_bytes": 1,
-            "generator_version": GENERATOR_VERSION,
-            "kernel_version": KERNEL_VERSION
-        }))
-        .expect("the measured row"),
-    ]);
+    let table = TractabilityTable::from_rows(vec![serde_json::from_value(json!({
+        "operation_ids": [DIV],
+        "route": "native",
+        "divisor_constant": false,
+        "division_profile": "floor",
+        "max_operand_bits": 16,
+        "collection_bound": null,
+        "verdict": "not_tractable",
+        "wall_seconds": 600,
+        "peak_bytes": 1,
+        "generator_version": GENERATOR_VERSION,
+        "kernel_version": KERNEL_VERSION
+    }))
+    .expect("the measured row")]);
 
     for is_constant in [false, true] {
         let feature = op_division(DIV, 16, is_constant, IntegerDivisionProfile::Floor);
@@ -1854,16 +1852,12 @@ fn tc_070_the_shipped_table_holds_the_kernel_native_float_and_rational_rows() {
     }
     let float = &NATIVE_FLOAT_AND_RATIONAL_ROWS[..44];
     let rational = &NATIVE_FLOAT_AND_RATIONAL_ROWS[44..];
-    assert!(
-        float
-            .iter()
-            .all(|row| row.0[0].starts_with("filament.op.ieee."))
-    );
-    assert!(
-        rational
-            .iter()
-            .all(|row| !row.0[0].starts_with("filament.op.ieee."))
-    );
+    assert!(float
+        .iter()
+        .all(|row| row.0[0].starts_with("filament.op.ieee.")));
+    assert!(rational
+        .iter()
+        .all(|row| !row.0[0].starts_with("filament.op.ieee.")));
     let tractable = |rows: &[NativeRow]| rows.iter().filter(|row| row.2).count();
     assert_eq!((tractable(float), tractable(rational)), (27, 3));
 }
@@ -2390,7 +2384,7 @@ fn unlaunchable<'a>(
 #[test]
 fn tc_070_a_general_route_scalar_harness_is_refused_before_kani_with_its_row() {
     use filament_contract_codegen::{
-        DecidedRunRefusal, execute_kani_obligation_decided, execute_kani_obligations_decided,
+        execute_kani_obligation_decided, execute_kani_obligations_decided, DecidedRunRefusal,
     };
     let table = general_scalar_table();
     let (harness, _) = super::kani_obligations::routed_scalar_increment();
@@ -2468,8 +2462,8 @@ fn tc_070_a_general_route_scalar_harness_is_refused_before_kani_with_its_row() {
 #[test]
 fn tc_070_stale_not_tractable_scalar_evidence_blocks_before_kani() {
     use filament_contract_codegen::{
-        DecidedRunRefusal, KaniExecutionRefusal, execute_kani_obligation_decided,
-        execute_kani_obligations_decided,
+        execute_kani_obligation_decided, execute_kani_obligations_decided, DecidedRunRefusal,
+        KaniExecutionRefusal,
     };
 
     let (harness, _) = super::kani_obligations::routed_scalar_increment();
@@ -2659,7 +2653,7 @@ fn tc_070_stale_not_tractable_scalar_evidence_blocks_before_kani() {
 #[test]
 fn tc_070_native_route_and_v2_clause_features_are_not_refused_by_the_general_row() {
     use filament_contract_codegen::{
-        DecidedRunRefusal, KaniExecutionRefusal, execute_kani_obligation_decided,
+        execute_kani_obligation_decided, DecidedRunRefusal, KaniExecutionRefusal,
     };
     // Route and width matching need current rows; historical shipped measurements can be
     // stale under FR-056-AC-7 after a kernel version move.
@@ -2756,12 +2750,10 @@ fn tc_070_the_decider_receives_the_negotiation_route() {
     assert_eq!(general.route, IntegerRoute::General);
     assert_eq!(native.route, IntegerRoute::Native);
     assert_eq!(general.operations, native.operations);
-    assert!(
-        general
-            .operations
-            .iter()
-            .any(|operation| operation.operation_id == MUL)
-    );
+    assert!(general
+        .operations
+        .iter()
+        .any(|operation| operation.operation_id == MUL));
 }
 
 /// FR-056-AC-14 (decider level): rows match only features of their own route, in both
@@ -2963,10 +2955,9 @@ fn tc_070_the_probe_corpus_rows_carry_the_decider_features() {
     computed.generator_version = row.features.generator_version.clone();
     computed.kernel_version = row.features.kernel_version;
     assert_eq!(row.features, computed, "{id}");
-    assert!(
-        row.features
-            .operations
-            .iter()
-            .all(|op| op.operation_id != MUL)
-    );
+    assert!(row
+        .features
+        .operations
+        .iter()
+        .all(|op| op.operation_id != MUL));
 }

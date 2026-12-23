@@ -267,7 +267,7 @@ fn canonical_identity<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, LiveBou
     let value = serde_json::to_value(value).map_err(|error| {
         LiveBoundCoverageError::Unsupported(format!("identity serialization failed: {error}"))
     })?;
-    filament_canonical::to_vec(&value, filament_canonical::Limits::new(1 << 20)).map_err(|error| {
+    filament_codegen_core::core::canonical::content_bytes(&value).map_err(|error| {
         LiveBoundCoverageError::Unsupported(format!("identity canonicalization failed: {error}"))
     })
 }
@@ -892,8 +892,14 @@ fn spawn_capture(command: &mut Command) -> io::Result<(Child, Vec<u8>, Vec<u8>)>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("child stdout is not piped"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("child stderr is not piped"))?;
     let stdout = thread::spawn(move || read_pipe(stdout));
     let stderr = thread::spawn(move || read_pipe(stderr));
     let stdout = stdout

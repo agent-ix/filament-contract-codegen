@@ -94,7 +94,7 @@ pub fn panic_tokens_in(text: &str) -> Vec<String> {
         let Some(name) = text.get(start..end) else {
             continue;
         };
-        if PANIC_METHODS.contains(&name) {
+        if PANIC_METHODS.contains(&name) && !(name == "expect" && is_attribute_name(text, start)) {
             found.insert(name.to_owned());
         }
         if PANIC_MACROS.contains(&name) {
@@ -109,6 +109,15 @@ pub fn panic_tokens_in(text: &str) -> Vec<String> {
         }
     }
     found.into_iter().collect()
+}
+
+/// Whether the identifier at `start` names an attribute, as `expect` does in `#[expect(..)]` and
+/// `#![expect(..)]`: a lint expectation, not a call.
+fn is_attribute_name(text: &str, start: usize) -> bool {
+    text.get(..start).is_some_and(|before| {
+        let before = before.trim_end();
+        before.ends_with("#[") || before.ends_with("#![")
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -241,6 +250,53 @@ fn item_end(bytes: &[u8], kinds: &[Kind], from: usize) -> usize {
     bytes.len()
 }
 
+/// The attributes besides `#[cfg(test)]` that mark an item or a module as test code for NFR-005:
+/// the two spellings of the `test-support` feature gate. A gate that also admits any other
+/// predicate is not one of them.
+pub const TEST_SUPPORT_ATTRIBUTES: [&str; 2] = [
+    "#[cfg(any(test, feature = \"test-support\"))]",
+    "#[cfg(feature = \"test-support\")]",
+];
+
+/// The end of the `test-support` item, field, variant, arm or statement that starts at `from`:
+/// after its matching `}`, or after the `;` or `,` that ends it first outside every bracket, or
+/// before the `}` that closes what holds it. A `<` written against the token before it opens a
+/// generic argument list, so the commas of `Result<A, B>` end nothing.
+fn test_support_item_end(bytes: &[u8], kinds: &[Kind], from: usize) -> usize {
+    let mut depth = 0usize;
+    let mut nested = 0usize;
+    let mut angle = 0usize;
+    for at in from..bytes.len() {
+        if kinds[at] != Kind::Code {
+            continue;
+        }
+        let before = at.checked_sub(1).and_then(|before| bytes.get(before));
+        match bytes[at] {
+            b'(' | b'[' => nested += 1,
+            b')' | b']' => nested = nested.saturating_sub(1),
+            b'<' if before.is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'<') => {
+                angle += 1;
+            }
+            b'>' if !matches!(before, Some(b'-' | b'=')) => angle = angle.saturating_sub(1),
+            b'{' => {
+                depth += 1;
+                angle = 0;
+            }
+            b'}' if depth == 0 => return at,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 && nested == 0 {
+                    return at + 1;
+                }
+            }
+            b';' if depth == 0 && nested == 0 => return at + 1,
+            b',' if depth == 0 && nested == 0 && angle == 0 => return at + 1,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
 /// A Rust source file with its comments removed and everything else kept, test items included:
 /// the text FR-021-AC-21 counts.
 pub fn comments_stripped(source: &str) -> String {
@@ -260,17 +316,18 @@ pub fn comments_stripped(source: &str) -> String {
 /// a line, in code; a mention of it in a comment or a literal removes nothing. String literals
 /// are kept: what a generator emits counts.
 pub fn non_test_code(source: &str) -> String {
-    non_test_code_keeping(source, true)
+    non_test_code_keeping(source, true, &[])
 }
 
-/// [`non_test_code`] with every string and character literal removed as well: what NFR-005-AC-1
-/// scans. A generator's emitted `assert!` and an expression kind named `"unwrap"` are text in a
-/// literal, not a panic token of the generator.
+/// [`non_test_code`] with every string and character literal and everything a
+/// [`TEST_SUPPORT_ATTRIBUTES`] gate governs removed as well: what NFR-005-AC-1 scans. A
+/// generator's emitted `assert!` and an expression kind named `"unwrap"` are text in a literal,
+/// not a panic token of the generator.
 pub fn non_test_code_outside_literals(source: &str) -> String {
-    non_test_code_keeping(source, false)
+    non_test_code_keeping(source, false, &TEST_SUPPORT_ATTRIBUTES)
 }
 
-fn non_test_code_keeping(source: &str, keep_literals: bool) -> String {
+fn non_test_code_keeping(source: &str, keep_literals: bool, test_support: &[&str]) -> String {
     let kinds = classify(source);
     let bytes = source.as_bytes();
     let mut removed = vec![false; bytes.len()];
@@ -278,10 +335,17 @@ fn non_test_code_keeping(source: &str, keep_literals: bool) -> String {
     for line in source.split_inclusive('\n') {
         let indent = line.len() - line.trim_start().len();
         let attribute = line_start + indent;
-        if line.trim_start().starts_with("#[cfg(test)]")
-            && kinds.get(attribute) == Some(&Kind::Code)
-        {
-            let end = item_end(bytes, &kinds, attribute + "#[cfg(test)]".len());
+        let end = if kinds.get(attribute) != Some(&Kind::Code) {
+            None
+        } else if line.trim_start().starts_with("#[cfg(test)]") {
+            Some(item_end(bytes, &kinds, attribute + "#[cfg(test)]".len()))
+        } else {
+            test_support
+                .iter()
+                .find(|gate| line.trim_start().starts_with(*gate))
+                .map(|gate| test_support_item_end(bytes, &kinds, attribute + gate.len()))
+        };
+        if let Some(end) = end {
             for slot in removed.iter_mut().take(end).skip(attribute) {
                 *slot = true;
             }

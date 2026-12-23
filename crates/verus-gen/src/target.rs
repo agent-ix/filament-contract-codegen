@@ -97,8 +97,8 @@ pub(super) fn annotate(
     let inhabitant = checked_inhabitant(root, &resolved, field)?;
 
     let representation = &field.representation;
-    let entry = lower::read(&representation.rust_field, Observation::Pre);
-    let exit = lower::read(&representation.rust_field, Observation::Post);
+    let entry = lower::read_entry(&representation.rust_field);
+    let exit = lower::read_exit(&representation.rust_field);
     let entry = rules.apply(Rule::EntryRange, membership(&entry, representation));
     let exit = rules.apply(Rule::ExitRange, membership(&exit, representation));
     let original_body = resolved.body_span.clone();

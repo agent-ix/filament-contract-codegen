@@ -33,11 +33,11 @@ use std::{num::NonZeroU64, time::Duration};
 
 use filament_codegen_rule_function::{IntegerRange, RangeFacts, ResolveCode};
 use filament_contract_model::{
-    ApplicationOperator, CheckedBorrowedModelObjectFields, CheckedFrameModification,
-    CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError, CheckedModelFieldsError,
-    CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2,
-    CheckedTerm, CompleteLoweringProfileV2, CompleteLoweringRecordV2, CompositeTypeForm,
-    LiteralKind, ModelForm, StateForm, ValueForm, compare_checked_node_ids,
+    compare_checked_node_ids, ApplicationOperator, CheckedBorrowedModelObjectFields,
+    CheckedFrameModification, CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
+    CheckedModelFieldsError, CheckedNodeComparisonError, CheckedNodeId, CheckedNodeKind,
+    CheckedNodeTag, CheckedPackageV2, CheckedTerm, CompleteLoweringProfileV2,
+    CompleteLoweringRecordV2, CompositeTypeForm, LiteralKind, ModelForm, StateForm, ValueForm,
 };
 use filament_exact::{Bounds, StorageBudget};
 use fsl_package::ObligationIdentity;
@@ -52,17 +52,17 @@ use crate::{
     core::ir::checked_term::{aggregate_members, application, bound_members, literal, reference},
     core::ir::clause::ClauseGraphView,
     core::ir::frame::{
-        Located, application_identity, clause_kind, parameter_references, projected_field,
+        application_identity, clause_kind, parameter_references, projected_field, Located,
     },
     kani::abi::KaniSolver,
     kani::generate::clause::invariant::{self, InvariantFacts},
     kani::generate::outcome::{
-        BoundNotResolvedCause, MAX_OBLIGATION_UNWIND, StateFrameLoweringRefusal, StateFrameRefusal,
-        StateFrameRole, TypeInvariantRefusal, TypeInvariantSlot, UnsupportedFrameEffect,
+        BoundNotResolvedCause, StateFrameLoweringRefusal, StateFrameRefusal, StateFrameRole,
+        TypeInvariantRefusal, TypeInvariantSlot, UnsupportedFrameEffect, MAX_OBLIGATION_UNWIND,
     },
     kani::generate::render::render as render_spec,
     kani::generate::rule_function::{
-        RuleFunctionLink, check_receiver_object, crate_path, fits_width, link_error,
+        check_receiver_object, crate_path, fits_width, link_error, RuleFunctionLink,
     },
     kani::generate::spec::{FrameAssertion, FrameField, FrameSpec, HarnessSpec},
     kani::identity::{
@@ -1960,18 +1960,16 @@ mod tests {
     #[test]
     #[trace("FR-038-AC-4")]
     fn frame_declines_a_comparison_without_a_row() {
-        assert!(
-            try_render_test(
-                "withdraw",
-                FrameAssertion::Postcondition {
-                    field: "balance".to_owned(),
-                    operator: "integer.unproved",
-                    left_is_pre: true,
-                    message: "comparison".to_owned(),
-                }
-            )
-            .is_err()
-        );
+        assert!(try_render_test(
+            "withdraw",
+            FrameAssertion::Postcondition {
+                field: "balance".to_owned(),
+                operator: "integer.unproved",
+                left_is_pre: true,
+                message: "comparison".to_owned(),
+            }
+        )
+        .is_err());
     }
 
     fn try_render_test(

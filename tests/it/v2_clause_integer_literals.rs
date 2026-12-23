@@ -14,7 +14,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, ContractSourceV1,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 
@@ -47,13 +47,11 @@ fn public_canonical_i64_literals_choose_the_primitive_constructor() {
             generated,
             generate_v2_clause_oracle(&package, &clause).unwrap()
         );
-        assert!(
-            generated
-                .descriptor
-                .operation_identities
-                .iter()
-                .any(|id| id == "filament.op.integer.ge")
-        );
+        assert!(generated
+            .descriptor
+            .operation_identities
+            .iter()
+            .any(|id| id == "filament.op.integer.ge"));
         if !generated
             .source
             .contains(&format!("Ok(rt::Integer::from({spelling}_i64))"))
@@ -79,7 +77,7 @@ fn public_large_literals_keep_arbitrary_precision_parse() {
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(
             generated.source.contains(&format!(
-                "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+                "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
             )),
             "large literal lost its parse fallback: {spelling}"
         );
@@ -92,19 +90,15 @@ fn public_negated_positive_two_to_63_keeps_its_child_and_owner_call() {
     let (package, clause) = Twin::with_balance_condition("self.balance >= -9223372036854775808")
         .emitted_package("BalanceNeverDrops");
     let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
-    assert!(
-        generated
-            .source
-            .contains("\"9223372036854775808\".parse().map_err(|_| ClauseStop::InvalidConstant)")
-    );
+    assert!(generated
+        .source
+        .contains("rt::Integer::parse_canonical(\"9223372036854775808\", bounds, storage)"));
     assert!(!generated.source.contains("Integer::from(i64::MIN)"));
-    assert!(
-        generated
-            .descriptor
-            .operation_identities
-            .iter()
-            .any(|id| id == "filament.op.integer.negate")
-    );
+    assert!(generated
+        .descriptor
+        .operation_identities
+        .iter()
+        .any(|id| id == "filament.op.integer.negate"));
     assert!(generated.source.contains("IntegerArithmetic::Negate"));
 }
 
@@ -226,7 +220,7 @@ fn reader_admitted_large_values_keep_general_parse_without_narrowing() {
         };
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(generated.source.contains(&format!(
-            "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+            "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
         )));
     }
 }
@@ -265,8 +259,11 @@ fn noncanonical_literal_admission_and_runtime_fallback_remain_distinct() {
         );
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(generated.source.contains(&format!(
-            "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+            "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
         )));
+        assert!(generated.source.contains(
+            "rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant"
+        ));
         assert!(!generated.source.contains("Integer::from("));
     }
 }
@@ -285,7 +282,12 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
             })
             .expect("original declared range");
         let bound = frame
-            .document_value_bounded(&nodes[bound_position]["node_id"], bounds, storage)
+            .document_value_with_identity_bounds(
+                &nodes[bound_position]["node_id"],
+                filament_semantic_value::identity_limits::IdentityLimits::default(),
+                bounds,
+                storage,
+            )
             .unwrap();
         let authored = nodes
             .iter()
@@ -294,7 +296,14 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
             .map(|(position, node)| {
                 (
                     position,
-                    frame.document_value_bounded(node, bounds, storage).unwrap(),
+                    frame
+                        .document_value_with_identity_bounds(
+                            node,
+                            filament_semantic_value::identity_limits::IdentityLimits::default(),
+                            bounds,
+                            storage,
+                        )
+                        .unwrap(),
                 )
             })
             .collect::<Vec<_>>();
@@ -340,8 +349,8 @@ fn incoherent_arithmetic_result_types_keep_the_owner_type_refusal() {
 #[test]
 fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() {
     use filament_contract_codegen::{
-        KaniObligationOutcome, KaniObligationRequest, KaniSolver, ObligationItem,
-        negotiate_kani_obligations,
+        negotiate_kani_obligations, KaniObligationOutcome, KaniObligationRequest, KaniSolver,
+        ObligationItem,
     };
     let (package, clause) =
         Twin::with_bounded_other_precondition().emitted_package("OtherBelowLimit");
@@ -408,12 +417,16 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
     assert!(source.contains("parameter_other >= 0_i64 && parameter_other <= 1000_i64"));
     assert_eq!(source.matches("kani::cover!(").count(), 1);
     assert!(source.contains("matches!(outcome, Ok(rt::Outcome::Completed(true)))"));
+    assert!(source.contains(
+        "rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), bounds, storage"
+    ));
+    let limits = filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS;
+    assert!(source.contains(&format!("integer_bits: {},", limits.integer_bits)));
+    assert!(source.contains(&format!("value_occurrences: {},", limits.value_occurrences)));
     assert!(
-        source.contains(
-            "rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), meter"
-        )
+        !source.contains(": u64::MAX,"),
+        "every value limit is finite"
     );
-    assert_eq!(source.matches(": u64::MAX,").count(), 10);
     eprintln!("PUBLIC_PARAMETER_PROOF_BEGIN\n{source}PUBLIC_PARAMETER_PROOF_END");
     eprintln!(
         "PUBLIC_PARAMETER_RECORD_BEGIN\n{}\nPUBLIC_PARAMETER_RECORD_END",
@@ -431,7 +444,11 @@ fn coherent_bounded_arithmetic_control_is_decided_by_the_owner_reader() {
     let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
     assert!(generated.source.contains("Some(&domain)"));
     assert!(generated.source.contains("IntegerArithmetic::Add"));
-    assert!(generated.source.contains("ClauseStop::IntegerOutOfDomain"));
+    // The general oracle keeps the whole runtime refusal (FR-015-AC-145), so an out-of-domain
+    // result reaches the caller as a stopped outcome, not as a thin stop kind.
+    assert!(generated
+        .source
+        .contains("Err(ClauseStop::Runtime(stop)) => Ok(rt::Outcome::Stopped(stop))"));
     assert_eq!(generated.descriptor.inputs.len(), 1);
     assert_eq!(
         (

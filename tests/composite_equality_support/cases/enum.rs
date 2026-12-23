@@ -38,7 +38,7 @@ fn original_shape_vectors_enum_8() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_enum_equal( // E_ENUM Equal
-                &generated::environment_e_enum_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_enum_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

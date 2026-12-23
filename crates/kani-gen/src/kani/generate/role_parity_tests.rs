@@ -62,12 +62,7 @@ abstraction Bindings using link {{
         twin.integer_field_view("balance"),
         twin.integer_field_view("audit"),
     );
-    let link = bound_link::link_for(
-        twin,
-        clause,
-        &relation,
-        user.path(),
-    );
+    let link = bound_link::link_for(twin, clause, &relation, user.path());
     (user, link)
 }
 

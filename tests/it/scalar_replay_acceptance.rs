@@ -5,12 +5,12 @@
 //! Native controls only: no Kani proof or backend falsification.
 
 use super::kani_obligations::boolean_implies_scalar;
-use super::scalar_playback::{ReplayFixture, replay_fixture, routed_implies_fixture, transcript};
+use super::scalar_playback::{replay_fixture, routed_implies_fixture, transcript, ReplayFixture};
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    CompletedScalarReplay, KaniRunOutcome, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
-    ScalarBuildError, TerminalPairError, scalar_run_terminal_value,
+    scalar_run_terminal_value, CompletedScalarReplay, KaniRunOutcome, ScalarAuthorityError,
+    ScalarBuildError, TerminalPairError, SCALAR_PLAYBACK_BYTES,
 };
 use filament_exact::{
     Bounds, Cancel, Integer, IntegerInterval, PathSegment, StorageBudget, StorageClass,
@@ -31,11 +31,16 @@ fn sum_fixture() -> ReplayFixture {
     )
 }
 
-/// A completed `x + x` plan over `[2, 4]` with its genuine native observation.
-fn completed_sum(fixture: &ReplayFixture) -> CompletedScalarReplay {
-    let original = plan(fixture, &[2, 4]);
+/// A completed plan over `values` with its genuine native observation.
+fn completed_over(fixture: &ReplayFixture, values: &[i64]) -> CompletedScalarReplay {
+    let original = plan(fixture, values);
     let observation = observe(fixture, &original, false);
     original.complete(observation).unwrap()
+}
+
+/// A completed `x + x` plan over `[2, 4]`.
+fn completed_sum(fixture: &ReplayFixture) -> CompletedScalarReplay {
+    completed_over(fixture, &[2, 4])
 }
 
 /// The genuine request that plan sends to the FSL facade.
@@ -663,10 +668,10 @@ fn invented_membership_is_refused_before_identity_comparison() {
         "Int[3, 12]",
         "x + 3",
     );
-    let original = plan(&fixture, &[2, 3]);
-    let observation = observe(&fixture, &original, false);
-    let (_wire, mut claim, _limits, _verified) = original.complete(observation).unwrap().request();
-    let (mut control_wire, control_claim, limits, _verified) = genuine_request(&fixture);
+    // The literal is its own single-value operand, so every plan of this fixture draws `3`.
+    let literal_request = || completed_over(&fixture, &[2, 3]).request();
+    let (_wire, mut claim, _limits, _verified) = literal_request();
+    let (mut control_wire, control_claim, limits, _verified) = literal_request();
     remint(&mut control_wire, &claim);
     assert!(
         matches!(
@@ -688,7 +693,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
     };
     assert!(matches!(&right.identity, OperandIdentity::InlineLiteral));
     for member in 0..4 {
-        let (mut changed_wire, mut changed, limits, _verified) = genuine_request(&fixture);
+        let (mut changed_wire, mut changed, limits, _verified) = literal_request();
         match member {
             0 => {
                 let (bounds, storage) = test_owners();

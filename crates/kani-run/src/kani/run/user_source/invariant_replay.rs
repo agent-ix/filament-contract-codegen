@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::KaniInvariantProofEvidence;
 use crate::kani::output::playback::{
-    PlaybackRefusal, WitnessDecodeLimits, parse_assertion_playback,
+    parse_assertion_playback, PlaybackRefusal, WitnessDecodeLimits,
 };
 
 #[derive(Debug)]
@@ -175,7 +175,7 @@ pub fn prepare_kani_invariant_playback<'a>(
         Some(PreservationFailureKind::UndefinedConstraint) => {
             KaniPreservationFailure::UndefinedConstraint(
                 constraint
-                    .expect("undefined constraint classification requires its identity")
+                    .ok_or(KaniInvariantReplayError::ItemMismatch)?
                     .clone(),
             )
         }

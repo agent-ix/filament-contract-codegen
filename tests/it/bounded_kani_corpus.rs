@@ -7,12 +7,12 @@ use std::{fs, process::Command};
 
 use crate::scratch_crate::TemporaryDirectory;
 use filament_contract_codegen::{
-    BoundedCorpusCase, BoundedCorpusRequest, CORPUS_PROOF_GRAPH_SCHEMA, CorpusGenerationError,
-    CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering, GraphRequest,
-    KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind, ProofDependencyRequest,
-    ProofDependencyState, ProofReadiness, ReplayVerdict, WitnessDecodeLimits, classify_kani_run,
-    generate_bounded_kani_corpus_case, parse_assertion_playback, prepare_finite_graph_reaches,
-    select_counterexample,
+    classify_kani_run, generate_bounded_kani_corpus_case, parse_assertion_playback,
+    prepare_finite_graph_reaches, select_counterexample, BoundedCorpusCase, BoundedCorpusRequest,
+    CorpusGenerationError, CorpusProofDependencyGraph, EmittedCorpusIdentities, GraphLowering,
+    GraphRequest, KaniInconclusiveReason, KaniRunOutcome, Playback, ProofDependencyKind,
+    ProofDependencyRequest, ProofDependencyState, ProofReadiness, ReplayVerdict,
+    WitnessDecodeLimits, CORPUS_PROOF_GRAPH_SCHEMA,
 };
 use filament_contract_ir::kani::{
     CapabilityDisposition, CapabilityEntry, DispatchIndex, FiniteInput, FiniteObject,
@@ -28,7 +28,7 @@ fn output_owner() -> fsl_foundation::budget::OutputAdmission {
 }
 use jsonschema::{Draft, JSONSchema};
 
-use filament_contract_model::{Std001Code, std001_code};
+use filament_contract_model::{std001_code, Std001Code};
 
 fn typed_playback(transcript: &str, limits: WitnessDecodeLimits) -> Playback<'_> {
     parse_assertion_playback(
@@ -845,13 +845,11 @@ fn public_family_and_corpus_results_have_direct_ir_errors_and_unchanged_successe
     assert_eq!(corpus.expectation.expected_success_checks(), 1);
     assert_eq!(corpus.expectation.source_id(), "source:direct");
     assert_eq!(corpus.expectation.context(), "r1");
-    assert!(
-        corpus
-            .artifacts
-            .strategy
-            .contents
-            .contains("CORPUS_CASE: bool = true")
-    );
+    assert!(corpus
+        .artifacts
+        .strategy
+        .contents
+        .contains("CORPUS_CASE: bool = true"));
     assert!(corpus.artifacts.kani_harness.contents.contains(
         "kani::cover!(true, \"the harness runs to its end past the oracle assertion\");"
     ));

@@ -15,16 +15,16 @@ use ix_trace_rs::implements;
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::union::{self, NominalUnion};
 use super::{
-    Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause, MachineScalar,
-    ResultPostcondition, ScalarObligationArgument, StateRead, Statement, TuplePosition, TupleShape,
-    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField, binding, expression,
+    binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
+    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
+    TuplePosition, TupleShape, UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
-        RuleFunctionLink, check_declaring_object, check_receiver_object, crate_path, fits_width,
-        link_error,
+        check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
+        RuleFunctionLink,
     },
     identity::{InvariantPreservationInput, ObligationKind},
 };
@@ -985,7 +985,7 @@ impl LinkedClause {
         &self,
         body: &mut Vec<Statement>,
         reads: &[StateRead],
-    ) -> Vec<V2ClauseStateField> {
+    ) -> Result<Vec<V2ClauseStateField>, UnsupportedObligation> {
         self.draw_fields_with_prefix(body, reads, "linked_field")
     }
 
@@ -995,11 +995,11 @@ impl LinkedClause {
         body: &mut Vec<Statement>,
         reads: &[StateRead],
         prefix: &str,
-    ) -> Vec<V2ClauseStateField> {
+    ) -> Result<Vec<V2ClauseStateField>, UnsupportedObligation> {
         self.fields
             .iter()
             .enumerate()
-            .map(|(index, field)| {
+            .map(|(index, field)| -> Result<_, UnsupportedObligation> {
                 let read = reads.iter().find(|read| {
                     read.declaring_node_id == field.declaring && read.field_name == field.model
                 });
@@ -1014,8 +1014,14 @@ impl LinkedClause {
                             TuplePosition::Integer { lower, upper } => (
                                 KaniPrimitiveType::I64,
                                 (
-                                    i128::from(i64::try_from(*lower).expect("linked tuple bound")),
-                                    i128::from(i64::try_from(*upper).expect("linked tuple bound")),
+                                    i128::from(
+                                        i64::try_from(*lower)
+                                            .map_err(|_| UnsupportedObligation::RenderFailed)?,
+                                    ),
+                                    i128::from(
+                                        i64::try_from(*upper)
+                                            .map_err(|_| UnsupportedObligation::RenderFailed)?,
+                                    ),
                                 ),
                             ),
                             TuplePosition::Unbounded(_) => (
@@ -1023,7 +1029,7 @@ impl LinkedClause {
                                 (i128::from(i64::MIN), i128::from(i64::MAX)),
                             ),
                             TuplePosition::Unsupported(_) => {
-                                unreachable!("tuple link rejects unsupported member types")
+                                return Err(UnsupportedObligation::RenderFailed);
                             }
                         };
                         body.push(Statement::Input {
@@ -1036,7 +1042,7 @@ impl LinkedClause {
                             .tuple_types
                             .as_ref()
                             .and_then(|types| types.get(position))
-                            .expect("a linked tuple field retains its checked Rust member ABI");
+                            .ok_or(UnsupportedObligation::RenderFailed)?;
                         components.push(if rust_type == "bool" {
                             symbolic
                         } else {
@@ -1050,7 +1056,7 @@ impl LinkedClause {
                     };
                     body.push(binding(
                         &name,
-                        Init::Expression(expression(tuple_value).expect("tuple draw is valid")),
+                        Init::Expression(expression(tuple_value)?),
                         false,
                     ));
                 } else {
@@ -1061,13 +1067,13 @@ impl LinkedClause {
                         then: Vec::new(),
                     });
                 }
-                V2ClauseStateField {
+                Ok(V2ClauseStateField {
                     declaring_node_id: field.declaring.clone(),
                     field_name: field.model.clone(),
                     identifier: name,
                     minimum: field.range.lower,
                     maximum: field.range.upper,
-                }
+                })
             })
             .collect()
     }

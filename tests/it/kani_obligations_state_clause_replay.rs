@@ -13,26 +13,26 @@
 use std::cell::RefCell;
 
 use filament_contract_codegen::{
-    DocumentLabel, KaniRunOutcome, OperationDeclaration, ReplayE9Result, StateClauseHarnessMember,
+    parse_state_clause_falsification, replay_settlement, run_terminal_value, DocumentLabel,
+    KaniRunOutcome, OperationDeclaration, ReplayE9Result, StateClauseHarnessMember,
     StateClauseModelFieldsCause, StateClausePlaybackError, StateClauseReplay,
     StateClauseReplayError, StateClauseReplayInputs, StateComparison, StateFrameIdentity,
-    StateFrameProperty, StateObjectAddress, parse_state_clause_falsification, replay_settlement,
-    run_terminal_value,
+    StateFrameProperty, StateObjectAddress,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
-    CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause, DomainKey, DomainKind,
-    EnvelopeSource, EvaluatedValue, FiniteBound, Identifier, Integer, NoPayload, ReplayRequestWire,
-    ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers, StateClauseReplayResult,
-    TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
-    replay_state_clause,
+    replay_state_clause, CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause,
+    DomainKey, DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, Identifier, Integer,
+    NoPayload, ReplayRequestWire, ReplayResult, ReplayResultVerdict as Verdict,
+    ReplayTargetMembers, StateClauseReplayResult, TerminalValue, WitnessEnvelope, WitnessPacket,
+    WitnessRefusal, WitnessSettlement,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::{
-    Declares, Fixture, emitted_fixture, falsified, model,
-    native_twin::{Twin, playback_text},
-    prove, subject,
+    emitted_fixture, falsified, model,
+    native_twin::{playback_text, Twin},
+    prove, subject, Declares, Fixture,
 };
 use ix_trace_rs::trace;
 

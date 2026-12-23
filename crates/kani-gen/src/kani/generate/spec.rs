@@ -1,19 +1,19 @@
 //! Validated, private harness descriptions (FR-015).
 
-use super::outcome::{MAX_OBLIGATION_UNWIND, UnsupportedObligation};
+use super::outcome::{UnsupportedObligation, MAX_OBLIGATION_UNWIND};
 use crate::oracle::clause::V2ClauseOracle;
 use crate::{
     core::identity::HarnessPath,
-    kani::abi::{KaniPrimitiveType, KaniSolver, KaniUnwind, adapter_options, witness_options},
+    kani::abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
     kani::identity::{CollectionIfBranch, CollectionKindIdentity, CollectionPredicateIdentity},
 };
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use syn::{
-    Expr, Pat, Token,
     ext::IdentExt,
     parse::{Parse, ParseStream},
     visit::{self, Visit},
+    Expr, Pat, Token,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -695,7 +695,11 @@ impl HarnessSpec {
                     message(text)?;
                 }
                 Statement::ProducedResultDomainAssert { message: text, .. } => {
-                    if called || !(names.contains("subject_result") || names.contains("subject")) {
+                    // A linked operation returning unit binds its call to `_subject`.
+                    let produced = ["subject_result", "subject", "_subject"]
+                        .iter()
+                        .any(|name| names.contains(*name));
+                    if called || !produced {
                         return Err(HarnessSpecError::AssertBeforeCall);
                     }
                     message(text)?;
@@ -1203,14 +1207,12 @@ mod tests {
             ),
             HarnessSpecError::ForgetUnbound("x".into())
         );
-        assert!(
-            construct(
-                vec![input("x"), call(), Statement::Forget("x".into())],
-                vec![cover()],
-                1
-            )
-            .is_ok()
-        );
+        assert!(construct(
+            vec![input("x"), call(), Statement::Forget("x".into())],
+            vec![cover()],
+            1
+        )
+        .is_ok());
     }
 
     #[trace("FR-015-AC-112", "TC-025")]
@@ -1587,24 +1589,22 @@ mod tests {
     #[test]
     fn borrow_tuple_field_validates_its_base_and_owner_index() {
         for index in [0, 1] {
-            assert!(
-                construct(
-                    vec![
-                        input("execution_owner"),
-                        Statement::Call {
-                            result: "answer".into(),
-                            callee: "probe".into(),
-                            args: vec![Argument::BorrowTupleField {
-                                base: "execution_owner".into(),
-                                index,
-                            }],
-                        },
-                    ],
-                    vec![cover()],
-                    1,
-                )
-                .is_ok()
-            );
+            assert!(construct(
+                vec![
+                    input("execution_owner"),
+                    Statement::Call {
+                        result: "answer".into(),
+                        callee: "probe".into(),
+                        args: vec![Argument::BorrowTupleField {
+                            base: "execution_owner".into(),
+                            index,
+                        }],
+                    },
+                ],
+                vec![cover()],
+                1,
+            )
+            .is_ok());
         }
 
         let invalid_index = construct(

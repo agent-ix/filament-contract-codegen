@@ -6,9 +6,9 @@
 
 use crate::common::proof_ceilings::proof_ceilings;
 use filament_contract_codegen::{
-    Candidate, ClaimDisposition, ContractDriverResultSelection, ContractRequestPosition,
-    GeneratedScalarClaim, GenerationContexts, KaniGenerationContext, KindOutput, ProviderOrigin,
-    RoutedGenerationItem, generate_routed, routed_contract_lowering_profile,
+    generate_routed, routed_contract_lowering_profile, Candidate, ClaimDisposition,
+    ContractDriverResultSelection, ContractRequestPosition, GeneratedScalarClaim,
+    GenerationContexts, KaniGenerationContext, KindOutput, ProviderOrigin, RoutedGenerationItem,
 };
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -16,7 +16,7 @@ use filament_contract_model::{
     CheckedSemanticNodeV2, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
     ContractPackageReadResult, ContractPackageWireV1, LiteralKind,
 };
-use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
+use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 use ix_trace_rs::trace;
 
 fn test_bounds() -> filament_exact::Bounds {

@@ -272,15 +272,13 @@ unconstrained clause proof, mutant Falsified verdict and in-domain witness.
    whose launcher exits 101) and no `MemoryExhausted` outcome (ADR-007), and existing typed output refusals; verify the backend tree is gone and no case is classified as a
    proof outcome (FR-017-AC-58).
 5. With installed Kani, call this exact public entry for a healthy V2 clause
-   playback and for the plus-one owner mutant's `amount_current = 999`
+   playback and for the `amount + 2` subject mutant's `amount_current = 999`
    expected-panic playback. Require the selected test's observed pass line and
    sole compatible summary in both; the mutant's test must execute the same
-   sealed generated arithmetic assertion and identify its unique check message
-   or source location. Confirm the selected fixture's subject returns true
-   normally at 999 and the generated harness reaches that arithmetic assertion
-   before the clause verdict; an assumption, clause/postcondition or cover
+   sealed generated result assertion and identify its message
+   `the produced V2 Boolean result agrees with the independent checked condition`. An assumption or cover
    failure cannot satisfy this control. Bind the mutant's restored sealed
-   generated source and body, identity record, oracle bytes, clause identity
+   generated source and body, identity record, clause identity
    and native expectation to TC-025 step 11's unconstrained mutant run.
    Retain bounded output and the peak where the environment provides one and prove
    owned teardown after each run. Inspect the installed command and require

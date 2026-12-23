@@ -736,7 +736,18 @@ fn render_condition(
     } else {
         STOP_TYPE
     });
-    source.push_str(STOP_OUTCOME_HELPER);
+    // Only an operation step calls `propagate_stop`, and an unused helper fails the generated
+    // crate under `-D warnings`.
+    if !operations.is_empty() {
+        source.push_str(if policy.is_native() {
+            THIN_STOP_OUTCOME_HELPER
+        } else {
+            STOP_OUTCOME_HELPER
+        });
+    }
+    if policy.is_native() {
+        source.push_str(THIN_STOP_CLASSIFIER);
+    }
     let integer_type = if policy.is_native() {
         "nx::NativeInteger"
     } else {
@@ -1658,11 +1669,17 @@ pub enum ClauseStop {
 "#;
 
 const THIN_STOP_TYPE: &str = r#"
-/// A generated condition stopped.
-#[derive(Debug, Eq, PartialEq)]
+/// A generated condition stopped. The kind carries no runtime payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClauseStop {
-    /// The kernel's complete typed evaluation stop.
-    Runtime(rt::Stop),
+    /// A typed runtime evaluation was undefined.
+    Undefined,
+    /// A typed runtime evaluation refused with an integer out of its semantic domain.
+    IntegerOutOfDomain,
+    /// A typed runtime evaluation refused for another reason.
+    Refused,
+    /// A typed runtime evaluation did not complete within its bounds or storage.
+    Incomplete,
     /// A scalar oracle construction stopped.
     Oracle,
     /// An admitted integer literal could not be represented.
@@ -1673,6 +1690,34 @@ pub enum ClauseStop {
         function_node_id: &'static str,
         function_name: &'static str,
     },
+}
+"#;
+
+const THIN_STOP_OUTCOME_HELPER: &str = r#"
+fn propagate_stop<T>(outcome: rt::Outcome<T>) -> Result<T, ClauseStop> {
+    match outcome {
+        rt::Outcome::Completed(value) => Ok(value),
+        rt::Outcome::Stopped(stop) => Err(classify_stop(stop)),
+    }
+}
+"#;
+
+const THIN_STOP_CLASSIFIER: &str = r#"
+fn classify_stop(stop: rt::Stop) -> ClauseStop {
+    let kind = match &stop {
+        rt::Stop::Semantic(rt::SemanticStop::Undefined(_)) => ClauseStop::Undefined,
+        rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. })) => {
+            ClauseStop::IntegerOutOfDomain
+        }
+        rt::Stop::Semantic(rt::SemanticStop::Refused(_)) => ClauseStop::Refused,
+        rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,
+        rt::Stop::Semantic(_) => ClauseStop::Refused,
+        rt::Stop::ValueLimit { .. } | rt::Stop::Cancelled { .. } | rt::Stop::Physical(_) => {
+            ClauseStop::Incomplete
+        }
+    };
+    core::mem::forget(stop);
+    kind
 }
 "#;
 
@@ -1710,7 +1755,7 @@ fn child_call(
     ))
 }
 
-#[implements("FR-015-AC-182")]
+#[implements("FR-015-AC-182", "FR-014-AC-9", "FR-014-AC-57")]
 fn render_step(
     source: &mut String,
     plan: &[Step],
@@ -1721,6 +1766,11 @@ fn render_step(
     arguments: &str,
     policy: IntegerRenderPolicy,
 ) -> Result<(), V2ClauseRefusal> {
+    let stop_mapper = if policy.is_native() {
+        "classify_stop"
+    } else {
+        "ClauseStop::Runtime"
+    };
     let result = match step.kind {
         ValueKind::Boolean => "bool",
         ValueKind::Integer if policy.is_native() => "nx::NativeInteger",
@@ -1748,7 +1798,7 @@ fn render_step(
     for bound in &step.scope {
         source.push_str(&format!("bound_{}, ", bound.binder));
     }
-    source.push_str(");\n    bounds.poll().map_err(ClauseStop::Runtime)?;\n");
+    source.push_str(&format!(");\n    bounds.poll().map_err({stop_mapper})?;\n"));
     match &step.term {
         StepTerm::Boolean(value) => source.push_str(&format!("    Ok({value})\n")),
         StepTerm::RecursionBound {
@@ -1778,15 +1828,19 @@ fn render_step(
                 };
                 source.push_str(&format!("    Ok(rt::Integer::from({expression}))\n"));
             } else {
+                // A spelling the kernel refuses is a defective constant; a resource stop from
+                // the bounded parse is a runtime stop.
                 source.push_str(&format!(
-                    "    rt::Integer::parse_canonical(\"{value}\", bounds, storage).map_err(ClauseStop::Runtime)\n"
+                    "    rt::Integer::parse_canonical(\"{value}\", bounds, storage).map_err(|stop| match stop {{\n        rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,\n        stop => ClauseStop::Runtime(stop),\n    }})\n"
                 ));
             }
         }
         StepTerm::Input(input) => {
             let name = names.get(input).ok_or(V2ClauseRefusal::Render)?;
             if step.kind == ValueKind::Integer && !policy.is_native() {
-                source.push_str(&format!("    {name}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)\n"));
+                source.push_str(&format!(
+                    "    {name}.checked_copy(bounds, storage).map_err({stop_mapper})\n"
+                ));
             } else {
                 source.push_str(&format!("    Ok({name}.clone())\n"));
             }
@@ -1798,12 +1852,21 @@ fn render_step(
                 let lower = crate::core::rust_literal::i128_literal(*lower);
                 let upper = crate::core::rust_literal::i128_literal(*upper);
                 let numeric = if policy.is_native() {
-                    "rt::Integer::from(value.value())"
+                    "rt::Integer::from(value.value())".to_owned()
                 } else {
-                    "value.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)?"
+                    format!("value.checked_copy(bounds, storage).map_err({stop_mapper})?")
+                };
+                // The native stop is a payload-free kind (FR-015-AC-145), so only the general
+                // oracle retains the refused interval.
+                let refuse = if policy.is_native() {
+                    "        return Err(ClauseStop::IntegerOutOfDomain);\n".to_owned()
+                } else {
+                    format!(
+                        "        let rt::ValueType::Int(target) = ty else {{ unreachable!() }};\n        let target = rt::StorageBox::admitted(target, bounds, storage).map_err({stop_mapper})?;\n        return Err({stop_mapper}(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }}))));\n"
+                    )
                 };
                 source.push_str(&format!(
-                    "    let target = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), bounds, storage).map_err(ClauseStop::Runtime)?;\n    let numeric = {numeric};\n    let ty = rt::ValueType::Int(target);\n    if !ty.admits(&rt::Value::Integer(numeric), bounds, storage).map_err(ClauseStop::Runtime)? {{\n        let rt::ValueType::Int(target) = ty else {{ unreachable!() }};\n        let target = rt::StorageBox::admitted(target, bounds, storage).map_err(ClauseStop::Runtime)?;\n        return Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }}))));\n    }}\n"
+                    "    let target = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), bounds, storage).map_err({stop_mapper})?;\n    let numeric = {numeric};\n    let ty = rt::ValueType::Int(target);\n    if !ty.admits(&rt::Value::Integer(numeric), bounds, storage).map_err({stop_mapper})? {{\n{refuse}    }}\n"
                 ));
             }
             source.push_str("    Ok(value)\n");
@@ -1811,9 +1874,13 @@ fn render_step(
         StepTerm::OptionValue { presence, payload } => {
             let presence = names.get(presence).ok_or(V2ClauseRefusal::Render)?;
             let payload = names.get(payload).ok_or(V2ClauseRefusal::Render)?;
-            let stop = "ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::NoneValue)))";
+            let stop = if policy.is_native() {
+                "ClauseStop::Undefined"
+            } else {
+                "ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::NoneValue)))"
+            };
             let value = if step.kind == ValueKind::Integer && !policy.is_native() {
-                format!("{payload}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)")
+                format!("{payload}.checked_copy(bounds, storage).map_err({stop_mapper})")
             } else {
                 format!("Ok({payload}.clone())")
             };
@@ -1823,7 +1890,9 @@ fn render_step(
         }
         StepTerm::Binder { binder, .. } => {
             if step.kind == ValueKind::Integer && !policy.is_native() {
-                source.push_str(&format!("    bound_{binder}.checked_copy(bounds, storage).map_err(ClauseStop::Runtime)\n"));
+                source.push_str(&format!(
+                    "    bound_{binder}.checked_copy(bounds, storage).map_err({stop_mapper})\n"
+                ));
             } else {
                 source.push_str(&format!("    Ok(bound_{binder}.clone())\n"));
             }
@@ -2141,9 +2210,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rust.matches("value_0(n, bounds, storage)?").count(), 1);
-        assert!(rust.contains("rt::IntegerInterval::new"), "{rust}");
+        assert!(rust.contains("rt::IntegerInterval::construct"), "{rust}");
         assert!(
-            rust.contains("target.contains(&rt::Integer::from(value.value()))"),
+            rust.contains("let numeric = rt::Integer::from(value.value());")
+                && rust.contains("ty.admits(&rt::Value::Integer(numeric), bounds, storage)"),
             "{rust}"
         );
         assert!(rust.contains("return Err(ClauseStop::IntegerOutOfDomain)"));

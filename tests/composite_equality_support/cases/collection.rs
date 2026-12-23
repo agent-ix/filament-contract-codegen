@@ -32,15 +32,15 @@ fn original_shape_vectors_collection_3() {
             direct: |bounds, storage| direct_equality(
                 &environment,
                 EqualityOperator::Equal,
-                operand_typed(ValueType::collection(sequence_type())),
-                operand_typed(ValueType::collection(sequence_type())),
+                operand_typed(sequence_value_type()),
+                operand_typed(sequence_value_type()),
                 &left,
                 &right,
                 bounds,
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_collection_equal( // E_COLLECTION Equal
-                &generated::environment_e_collection_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_collection_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

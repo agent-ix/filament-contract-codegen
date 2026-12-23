@@ -294,7 +294,7 @@ pub(super) fn assert_authentic_recursive_item_generation() {
         let recipe = "lookup_composite_key(_context, ";
         assert!(lib.contains(&format!("sv::CompositeDeclaration::new({recipe}")));
         assert!(lib.contains(&format!(
-            "&[{name:?}], fsl_replay::AdmittedCompositeForm::Record)?"
+            "&[{name:?}], fsl_replay::AdmittedCompositeForm::Record, bounds, storage)?"
         )));
         assert!(lib.contains(&format!("sv::FieldDeclaration::new({field:?}, {{")));
         assert!(lib.contains("exact::ValueType::Composite(lookup_composite_key(_context, "));
@@ -515,7 +515,7 @@ fn genuine_union_capability_refusals_preserve_the_healthy_sibling() {
         .unwrap()
         .contents;
     syn::parse_file(lib).expect("emitted Union preparation is valid Rust syntax");
-    assert!(lib.contains("environment.seal_union_verified(key, declaration.node().clone(), members.iter().map(|member| member.member().clone()).collect())"));
+    assert!(lib.contains("environment.seal_union_verified(key, declaration.node().clone(), members.iter().map(|member| member.member().clone()).collect(), bounds, storage)"));
     assert!(
         lib.contains("lookup_composite_key(_context,")
             && lib.contains("fsl_replay::AdmittedCompositeForm::Union")

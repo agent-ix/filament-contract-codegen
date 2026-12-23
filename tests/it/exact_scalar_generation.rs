@@ -2255,13 +2255,13 @@ fn tc_024_literal_operands_are_classified_by_value_kind_and_constants_stop_typed
     // other generated constant.
     let add = function_body(lib, &symbol(&oracles, 1051));
     assert!(
-        add.contains("rt::DecimalType::new(")
+        add.contains("rt::DecimalType::from_bounds(")
             && add.contains(".map_err(|_| OracleStop::InvalidConstant)?"),
         "{add}"
     );
     let decimal_constants = lib
         .lines()
-        .filter(|line| line.contains("rt::DecimalType::new("))
+        .filter(|line| line.contains("rt::DecimalType::from_bounds("))
         .collect::<Vec<_>>();
     assert!(!decimal_constants.is_empty());
     for line in decimal_constants {
@@ -3366,11 +3366,9 @@ fn tc_024_boolean_and_integer_equality_nodes_generate_confirmed_runtime_oracles(
     }
     let source = contents(&oracles, "src/lib.rs");
     assert!(source.contains("rt::evaluate_boolean("));
-    assert!(!source.contains("filament_contract_runtime::scalar"));
-    assert!(source.contains("match right {"));
-    assert!(source.contains("rt::retain_boolean(value, bounds, storage)"));
+    assert!(source.contains("filament_contract_runtime::scalar::evaluate_boolean_short_circuit("));
     assert!(source.contains("impl FnOnce(&rt::Bounds, &rt::StorageBudget) -> rt::Outcome<bool>"));
-    assert!(source.contains("let right = right(bounds, storage);"));
+    assert!(source.contains("|| right(bounds, storage)"));
     assert!(source.contains(".check_equality("));
     assert!(source.contains("checked.evaluate("));
 }
@@ -3482,9 +3480,13 @@ fn tc_024_boolean_oracle_source_map_probes_the_entry_and_implication_consequent(
     assert_eq!(lazy_regions[1]["role"], "implication_consequent");
     assert_eq!(probe_token(lazy_source, &lazy_regions[0]), "pub");
     assert_eq!(probe_token(lazy_source, &lazy_regions[1]), "right");
+    let lazy_call = lazy_source.lines().nth(lazy_line - 1).expect("line");
+    let closure = lazy_call
+        .find("|| right(bounds, storage)")
+        .expect("the consequent is a closure the owner connective calls");
     assert_eq!(
-        lazy_source.lines().nth(lazy_line - 1).expect("line").trim(),
-        "let right = right(bounds, storage);",
+        lazy_regions[1]["probe"]["startColumn"].as_u64(),
+        u64::try_from(closure + "|| ".len() + 1).ok(),
         "the probe must execute only when the lazy consequent is called"
     );
 
@@ -3694,11 +3696,11 @@ fn last() { c.unwrap_or(1) }
 fn tc_024_ac39_scalar_generator_and_generated_crates_hold_no_panic_site() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for path in [
-        "src/oracle/scalar/mod.rs",
-        "src/oracle/scalar/derive.rs",
-        "src/oracle/scalar/lower.rs",
-        "src/oracle/scalar/native.rs",
-        "src/oracle/scalar/render.rs",
+        "crates/oracle/src/oracle/scalar/mod.rs",
+        "crates/oracle/src/oracle/scalar/derive.rs",
+        "crates/oracle/src/oracle/scalar/lower.rs",
+        "crates/oracle/src/oracle/scalar/native.rs",
+        "crates/oracle/src/oracle/scalar/render.rs",
     ] {
         let source = fs::read_to_string(root.join(path)).expect("read generator");
         assert_eq!(
@@ -3732,34 +3734,34 @@ fn tc_024_ac42_only_the_shared_classifier_reads_a_failed_records_limit_kind() {
         non_test_code(&comments_stripped(&source))
     };
 
-    let shared = code_of("src/oracle/mod.rs");
+    let shared = code_of("crates/oracle/src/oracle/mod.rs");
     assert!(
         shared.contains("CheckedPackageLimit") && shared.contains("fn classify_lowering_failure"),
         "the shared module owns the classifier"
     );
 
     let scalar_files = [
-        "src/oracle/scalar/mod.rs",
-        "src/oracle/scalar/derive.rs",
-        "src/oracle/scalar/lower.rs",
-        "src/oracle/scalar/native.rs",
-        "src/oracle/scalar/render.rs",
+        "crates/oracle/src/oracle/scalar/mod.rs",
+        "crates/oracle/src/oracle/scalar/derive.rs",
+        "crates/oracle/src/oracle/scalar/lower.rs",
+        "crates/oracle/src/oracle/scalar/native.rs",
+        "crates/oracle/src/oracle/scalar/render.rs",
     ];
     for path in scalar_files {
         let code = code_of(path);
         let failed_arms = code.matches("CompleteLoweringRecordV2::Failed").count();
         assert_eq!(
             failed_arms,
-            usize::from(path == "src/oracle/scalar/lower.rs"),
+            usize::from(path == "crates/oracle/src/oracle/scalar/lower.rs"),
             "{path} has the expected direct-lowering `Failed` arms"
         );
         let limit_kind_uses = code.matches("limit_kind").count();
         let expected_limit_kind_uses = match path {
-            "src/oracle/scalar/mod.rs" => 1,
-            "src/oracle/scalar/lower.rs" => 2,
-            "src/oracle/scalar/derive.rs"
-            | "src/oracle/scalar/native.rs"
-            | "src/oracle/scalar/render.rs" => 0,
+            "crates/oracle/src/oracle/scalar/mod.rs" => 1,
+            "crates/oracle/src/oracle/scalar/lower.rs" => 2,
+            "crates/oracle/src/oracle/scalar/derive.rs"
+            | "crates/oracle/src/oracle/scalar/native.rs"
+            | "crates/oracle/src/oracle/scalar/render.rs" => 0,
             _ => unreachable!("the scalar file list is fixed"),
         };
         assert_eq!(
@@ -3770,11 +3772,11 @@ fn tc_024_ac42_only_the_shared_classifier_reads_a_failed_records_limit_kind() {
     let scalar = scalar_files.into_iter().map(code_of).collect::<String>();
 
     for path in [
-        "src/oracle/scalar/mod.rs",
-        "src/oracle/equality/mod.rs",
-        "src/oracle/function/mod.rs",
+        "crates/oracle/src/oracle/scalar/mod.rs",
+        "crates/oracle/src/oracle/equality/mod.rs",
+        "crates/oracle/src/oracle/function/mod.rs",
     ] {
-        let code = if path == "src/oracle/scalar/mod.rs" {
+        let code = if path == "crates/oracle/src/oracle/scalar/mod.rs" {
             scalar.clone()
         } else {
             code_of(path)
@@ -3797,8 +3799,8 @@ fn tc_024_ac42_only_the_shared_classifier_reads_a_failed_records_limit_kind() {
             compact.contains("LoweringLimitUnrecognised{limit_kind:&'staticstr,"),
             "{path} carries the field on the unrecognised lowering refusal"
         );
-        if path != "src/oracle/scalar/mod.rs" {
-            let expected_uses = if path == "src/oracle/equality/mod.rs" {
+        if path != "crates/oracle/src/oracle/scalar/mod.rs" {
+            let expected_uses = if path == "crates/oracle/src/oracle/equality/mod.rs" {
                 1
             } else {
                 assert!(
@@ -3886,12 +3888,16 @@ fn oracle_generators_have_no_panicking_arms() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut offending = Vec::new();
     for (file, whole_file) in [
-        ("src/oracle/scalar/mod.rs", false),
-        ("src/oracle/scalar/derive.rs", false),
-        ("src/oracle/scalar/lower.rs", false),
-        ("src/oracle/scalar/render.rs", false),
-        ("src/oracle/equality/mod.rs", false),
-        ("src/oracle/function/mod.rs", true),
+        ("crates/oracle/src/oracle/scalar/mod.rs", false),
+        ("crates/oracle/src/oracle/scalar/derive.rs", false),
+        ("crates/oracle/src/oracle/scalar/lower.rs", false),
+        ("crates/oracle/src/oracle/scalar/render.rs", false),
+        ("crates/oracle/src/oracle/equality/mod.rs", false),
+        ("crates/oracle/src/oracle/equality/admitted.rs", false),
+        ("crates/oracle/src/oracle/equality/closure.rs", false),
+        ("crates/oracle/src/oracle/equality/resolution.rs", false),
+        ("crates/oracle/src/oracle/equality/units.rs", false),
+        ("crates/oracle/src/oracle/function/mod.rs", true),
     ] {
         let source = fs::read_to_string(root.join(file)).expect("read generator source");
         let counted = if whole_file {

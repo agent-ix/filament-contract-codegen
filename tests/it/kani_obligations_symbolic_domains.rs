@@ -4,16 +4,16 @@
 //! native source and a test-authored domain model document. No Contract IR
 //! package wire is constructed in this module.
 
-use crate::scratch_crate::{TemporaryDirectory, runtime_dependency, write_manifest};
+use crate::scratch_crate::{runtime_dependency, write_manifest, TemporaryDirectory};
 use filament_contract_codegen::{
+    classify_kani_run, execute_kani_obligation, negotiate_kani_obligations, run_terminal_value,
+    select_counterexample, settle_v2_collection_precondition_falsification,
     CollectionElementIdentity, CollectionKindIdentity, CollectionPredicateIdentity,
     InvalidObligationItem, KaniCollectionObligationHarness, KaniExecutableHarness,
     KaniExecutionRequest, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
     KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
     ProofCeilings, ProofDependencyKind, ProofDependencyRequest, ProofDependencyState,
-    ProofReadiness, UnsupportedObligation, classify_kani_run, execute_kani_obligation,
-    negotiate_kani_obligations, run_terminal_value, select_counterexample,
-    settle_v2_collection_precondition_falsification,
+    ProofReadiness, UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedModelObjectFields, CheckedNodeId, CheckedNodePathSegment,
@@ -24,16 +24,16 @@ use filament_exact::CollectionKind;
 use filament_semantic_value::catalog::Category;
 use fsl_package::ObligationIdentity;
 use fsl_replay::{
+    call_site, evaluate_clause, object_reference_witness, replay, write_object_environment,
     CallSiteInputs, ClauseEvaluation, ClauseEvaluationRequest, ClauseName, ClauseObservation,
     ClauseRefusal, DeclarationKey, DependencyInput, DomainPackageRef, EnvironmentLabels,
     EnvironmentModel, EnvironmentObject, EnvironmentPopulation, EvaluatedValue, Identifier,
     ModelNormalizationLimits, ObservationLimits, QualifiedName, ReplayLimits, ReplayRequestWire,
     ReplayResult, ReplaySource, RequestTargetWire, SelectedObject, SnapshotValue, SourceIdentity,
-    SpineLimits, StateEnvironment, WitnessValue, call_site, evaluate_clause,
-    object_reference_witness, replay, write_object_environment,
+    SpineLimits, StateEnvironment, WitnessValue,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap, env, fs, path::PathBuf, process::Command, sync::Arc, time::Duration,
 };
@@ -628,10 +628,12 @@ fn replay_collection_function(
     );
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
-    let selection = QualifiedName::new(vec![
-        Identifier::construct("inspect".to_owned(), &bounds, &storage)
-            .expect("function name is bounded"),
-    ])
+    let selection = QualifiedName::new(vec![Identifier::construct(
+        "inspect".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("function name is bounded")])
     .expect("qualified function name");
     let exec = fsl_foundation::exec::Exec::route_root(
         &bounds,
@@ -878,10 +880,12 @@ fn try_emitted_from_document_and_body(document: Value, body: &str) -> Result<Emi
     );
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000);
-    let selection = QualifiedName::new(vec![
-        Identifier::construct("inspect".to_owned(), &bounds, &storage)
-            .expect("function name is bounded"),
-    ])
+    let selection = QualifiedName::new(vec![Identifier::construct(
+        "inspect".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("function name is bounded")])
     .expect("qualified function name");
     let packages = fsl_model_intake::package_input([document_bytes.as_slice()], &bounds, &storage)
         .expect("model package input is valid");
@@ -1057,18 +1061,14 @@ fn admitted_state_clause_collection_preserves_order_and_uniqueness() {
             maximum: 3
         }
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::assume(item != selected_items[prior as usize]);")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("selected_items[index as usize]")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::assume(item != selected_items[prior as usize]);"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("selected_items[index as usize]"));
 }
 
 #[trace("FR-015-AC-96", "TC-025")]
@@ -1099,19 +1099,15 @@ fn admitted_state_clause_sequence_uses_its_full_symbolic_domain() {
             maximum: 3,
         }
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("selected_items_len >= 0 && selected_items_len <= 3")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("selected_items_len >= 0 && selected_items_len <= 3"));
     assert!(harness.rust.contents.contains("item >= 0 && item <= 3"));
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("selected_items[index as usize]")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("selected_items[index as usize]"));
     assert!(!harness.rust.contents.contains("for prior in 0..index"));
 }
 
@@ -1533,24 +1529,18 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
             "{}",
             harness.rust.contents
         );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("let selected_items: [i64; 3] = kani::any();")
-        );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("kani::assume(selected_items_len >= 0 && selected_items_len <= 3);")
-        );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("kani::assume(item >= 0 && item <= 3);")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("let selected_items: [i64; 3] = kani::any();"));
+        assert!(harness
+            .rust
+            .contents
+            .contains("kani::assume(selected_items_len >= 0 && selected_items_len <= 3);"));
+        assert!(harness
+            .rust
+            .contents
+            .contains("kani::assume(item >= 0 && item <= 3);"));
         assert!(harness.rust.contents.contains("index as usize"));
         assert!(
             !harness.rust.contents.contains("sort(") && !harness.rust.contents.contains("dedup(")
@@ -1605,30 +1595,24 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
         .collect();
         assert_eq!(harness.identity.witness_options, expected_witness);
         assert!(harness.rust.contents.contains(assertion));
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("let selected_items_len: i64 = kani::any();")
-        );
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("let selected_items: [i64; 3] = kani::any();")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("let selected_items_len: i64 = kani::any();"));
+        assert!(harness
+            .rust
+            .contents
+            .contains("let selected_items: [i64; 3] = kani::any();"));
         assert!(!harness.rust.contents.contains("Vec<"));
         assert!(!harness.rust.contents.contains("vec!["));
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains(if operation.ends_with("forall") {
-                    ".all("
-                } else {
-                    ".any("
-                })
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains(if operation.ends_with("forall") {
+                ".all("
+            } else {
+                ".any("
+            }));
         assert!(
             harness.rust.contents.find("assert!(claim").unwrap()
                 < harness.rust.contents.find("kani::cover!").unwrap()
@@ -1637,12 +1621,10 @@ fn negotiation_renders_the_selected_sequence_claims_deterministically() {
         let lines: Vec<_> = harness.rust.contents.lines().map(str::trim).collect();
         assert!(lines[lines.len() - 3].starts_with("kani::cover!("));
         assert_eq!(&lines[lines.len() - 2..], &["}", "}"]);
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains("kani::cover!(selected_items_len == 0 || selected_items_len == 3")
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains("kani::cover!(selected_items_len == 0 || selected_items_len == 3"));
         let second_harnesses = match second {
             KaniObligationOutcome::Emitted {
                 collection_harnesses,
@@ -1808,12 +1790,10 @@ fn out_of_range_integer_literal_is_rendered_as_a_falsifiable_claim() {
         ObligationDisposition::Supported { .. }
     ));
     assert!(collection_harnesses[0].rust.contents.contains("item >= 4"));
-    assert!(
-        collection_harnesses[0]
-            .rust
-            .contents
-            .contains("item >= 0 && item <= 3")
-    );
+    assert!(collection_harnesses[0]
+        .rust
+        .contents
+        .contains("item >= 0 && item <= 3"));
 }
 
 #[trace("FR-015-AC-96", "FR-015-AC-100", "TC-025")]
@@ -1878,12 +1858,10 @@ fn boolean_sequence_uses_symbolic_slots_for_both_boolean_values() {
     assert_eq!(harness.identity.minimum_length, 0);
     assert_eq!(harness.identity.maximum_length, 2);
     assert_eq!(harness.identity.element, CollectionElementIdentity::Boolean);
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("let selected_flags: [bool; 2] = kani::any();")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("let selected_flags: [bool; 2] = kani::any();"));
     assert!(harness.rust.contents.contains("item != false"));
     assert!(harness.rust.contents.contains("index as usize"));
 }
@@ -1925,24 +1903,18 @@ fn nonzero_sequence_bounds_are_inclusive_in_the_symbolic_domain() {
             maximum: 3,
         }
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::assume(selected_items_len >= 1 && selected_items_len <= 3);")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::assume(item >= 1 && item <= 3);")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::cover!(selected_items_len == 1 || selected_items_len == 3")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::assume(selected_items_len >= 1 && selected_items_len <= 3);"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::assume(item >= 1 && item <= 3);"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::cover!(selected_items_len == 1 || selected_items_len == 3"));
 }
 
 #[trace("FR-015-AC-100", "TC-025")]
@@ -1999,14 +1971,9 @@ fn collection_identity_tracks_domains_claim_subject_and_unwind() {
         identity,
         collection_identity(&claim, "filament.op.collection.forall", "crate::subject", 8,)
     );
-    assert_ne!(
-        identity,
-        collection_identity(
-            &base,
-            "filament.op.collection.forall",
-            "crate::other_subject",
-            8,
-        )
+    assert!(
+        identity.subject_path.is_empty(),
+        "a direct collection claim calls no customer subject"
     );
     assert_ne!(
         identity,
@@ -2036,7 +2003,10 @@ fn collection_run_evidence_preserves_every_ordered_identity_option() {
     let launcher = scratch.path.join("cargo-kani");
     fs::write(
         &launcher,
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\nprintf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+        format!(
+            "#!/bin/sh\n{}printf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+            crate::kani_obligations::version_answer()
+        ),
     )
     .unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2075,20 +2045,16 @@ fn collection_run_evidence_preserves_every_ordered_identity_option() {
     );
     assert_eq!(received.len(), options_end + 4);
     assert!(received[options_end + 3].starts_with(target_directory.to_str().unwrap()));
-    assert!(
-        harness
-            .identity
-            .options
-            .windows(2)
-            .any(|pair| pair == ["--unwind", "8"])
-    );
-    assert!(
-        harness
-            .identity
-            .options
-            .windows(2)
-            .any(|pair| pair == ["--solver", "cadical"])
-    );
+    assert!(harness
+        .identity
+        .options
+        .windows(2)
+        .any(|pair| pair == ["--unwind", "8"]));
+    assert!(harness
+        .identity
+        .options
+        .windows(2)
+        .any(|pair| pair == ["--solver", "cadical"]));
     assert_eq!(evidence.unwind, harness.identity.unwind);
     assert_eq!(evidence.solver, harness.identity.solver);
     assert_eq!(evidence.exit_code, Some(1));
@@ -2296,21 +2262,15 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
         .iter()
         .filter(|item| !matches!(item, syn::Item::Fn(function) if function.sig.ident == harness.identity.harness_symbol.as_str()))
         .collect::<Vec<_>>();
-    assert!(
-        oracle_items
-            .iter()
-            .any(|item| matches!(item, syn::Item::Struct(value) if value.ident == "CgObjectState"))
-    );
-    assert!(
-        oracle_items.iter().any(
-            |item| matches!(item, syn::Item::Enum(value) if value.ident == "ClauseEvaluation")
-        )
-    );
-    assert!(
-        oracle_items
-            .iter()
-            .any(|item| matches!(item, syn::Item::Fn(value) if value.sig.ident == "oracle_clause"))
-    );
+    assert!(oracle_items
+        .iter()
+        .any(|item| matches!(item, syn::Item::Struct(value) if value.ident == "CgObjectState")));
+    assert!(oracle_items
+        .iter()
+        .any(|item| matches!(item, syn::Item::Enum(value) if value.ident == "ClauseEvaluation")));
+    assert!(oracle_items
+        .iter()
+        .any(|item| matches!(item, syn::Item::Fn(value) if value.sig.ident == "oracle_clause")));
     let oracle_source = oracle_items
         .iter()
         .map(quote::ToTokens::to_token_stream)
@@ -2325,7 +2285,7 @@ fn assert_collection_precondition_equivalence(fixture: &Emitted, cases: &[([i64;
         .join(", ");
     let scratch = TemporaryDirectory::new("ir1091-native-clause-equivalence");
     let program = format!(
-        "mod generated {{ {oracle_source}\n pub fn observations() -> [bool; {count}] {{\n  let cases: [([i64; 3], i64); {count}] = [{case_source}];\n  cases.map(|(items, len)| {{\n    let values = items[..usize::try_from(len).expect(\"admitted length\")].iter().copied().map(|item| filament_exact::Value::Integer(filament_exact::Integer::from(item))).collect();\n    let field_0 = match filament_exact::build_typed_prestate(&type_field_0(), values, &mut meter(), Some(&mut admit_field_0)) {{ Ok(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"selected exact prestate\") }};\n    let field_1 = match filament_exact::build_typed_prestate(&type_field_1(), Vec::new(), &mut meter(), Some(&mut admit_field_1)) {{ Ok(filament_exact::Outcome::Completed(value)) => value, _ => panic!(\"unread exact prestate\") }};\n    let state = CgObjectState {{ field_0, field_1 }};\n    match oracle_clause(&state, &state) {{ ClauseEvaluation::Completed(value) => value, _ => panic!(\"generated clause did not complete\") }}\n  }})\n }} }}\nfn main() {{ for value in generated::observations() {{ println!(\"{{value}}\"); }} }}\n"
+        "mod generated {{ {oracle_source}\n pub fn observations() -> [bool; {count}] {{\n  let cases: [([i64; 3], i64); {count}] = [{case_source}];\n  cases.map(|(items, len)| {{\n    let values = items[..usize::try_from(len).expect(\"admitted length\")].iter().copied().map(|item| filament_exact::Value::Integer(filament_exact::Integer::from(item))).collect();\n    let execution = Execution {{ bounds: filament_exact::Bounds::new(filament_exact::ValueLimits {{ integer_bits: 64, decimal_digits: 64, scale_expansion: 64, text_input_bytes: 1024, text_scalars: 1024, normalized_scalars: 1024, unit_edges: 16, value_occurrences: 1024 }}, filament_exact::Cancel::new()), storage: filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX), builder: filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, u64::MAX) }};\n    let field_0 = completed(filament_exact::build_typed_prestate(&type_field_0(&execution).expect(\"collection type\"), values, &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"selected exact prestate\");\n    let field_1 = completed(filament_exact::build_typed_prestate(&type_field_1(&execution).expect(\"collection type\"), Vec::new(), &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"unread exact prestate\");\n    let state = CgObjectState {{ field_0, field_1 }};\n    match oracle_clause(&execution, &state, &state) {{ ClauseEvaluation::Completed(value) => value, _ => panic!(\"generated clause did not complete\") }}\n  }})\n }} }}\nfn main() {{ for value in generated::observations() {{ println!(\"{{value}}\"); }} }}\n"
     );
     let source = scratch.path.join("oracle.rs");
     let executable = scratch.path.join("oracle");
@@ -2585,35 +2545,27 @@ fn precondition_collection_source_is_admitted() {
         marker.collection.as_ref().unwrap().collection_kind,
         CollectionKindIdentity::OrderedSet
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::assume(item != field_0_items[prior as usize]);")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("let outcome = oracle_clause(&pre, &pre);")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("ClauseEvaluation::Completed(_)")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::assume(item != field_0_items[prior as usize]);"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("let outcome = oracle_clause(&execution, &pre, &pre);"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("ClauseEvaluation::Completed(_)"));
     assert!(!harness.rust.contents.contains("assert!(claim,"));
     assert_eq!(harness.rust.contents.matches("kani::cover!").count(), 1);
-    assert!(
-        harness
-            .rust
-            .contents
-            .lines()
-            .nth(usize::try_from(marker.totality_assertion_line - 1).unwrap())
-            .unwrap()
-            .contains("assert!(matches!(outcome, ClauseEvaluation::Completed(_))")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .lines()
+        .nth(usize::try_from(marker.totality_assertion_line - 1).unwrap())
+        .unwrap()
+        .contains("assert!(matches!(outcome, ClauseEvaluation::Completed(_))"));
 
     let quantifier = fixture
         .package
@@ -2662,12 +2614,14 @@ fn precondition_collection_source_is_admitted() {
 fn precondition_collection_source_controls_quantifier_element_and_census() {
     let exists = precondition_collection_fixture("exists(item in self.items: item = 3)");
     let exists_harness = precondition_collection_harness(&exists);
-    assert!(
-        exists_harness
-            .rust
-            .contents
-            .contains(".elements().iter().any(|item|")
-    );
+    // `exists` starts false and stops at the first element that makes it true.
+    assert!(exists_harness.rust.contents.contains(
+        "let mut answer = false; for item in collection(&state.field_0).elements() { execution.bounds.poll()?;"
+    ));
+    assert!(exists_harness
+        .rust
+        .contents
+        .contains("answer = !false; break;"));
     assert_eq!(
         exists_harness
             .identity
@@ -2698,12 +2652,10 @@ fn precondition_collection_source_controls_quantifier_element_and_census() {
             .element,
         CollectionElementIdentity::Boolean
     );
-    assert!(
-        boolean_harness
-            .rust
-            .contents
-            .contains("let field_1_items: [bool; 2] = kani::any();")
-    );
+    assert!(boolean_harness
+        .rust
+        .contents
+        .contains("let field_1_items: [bool; 2] = kani::any();"));
 
     let required = [ProofDependencyRequest {
         proof_id: "upstream-proof",
@@ -3032,10 +2984,8 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
             },
         )
         .expect("collection receiver witness is in its admitted domain");
-        let [
-            (field, WitnessValue::OrderedSet(items)),
-            (other, WitnessValue::Sequence(flags)),
-        ] = decoded.as_slice()
+        let [(field, WitnessValue::OrderedSet(items)), (other, WitnessValue::Sequence(flags))] =
+            decoded.as_slice()
         else {
             panic!("{variant}: expected the whole typed receiver witness: {decoded:?}");
         };
@@ -3048,11 +2998,9 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
                     .all(|value| matches!(value, WitnessValue::Boolean(_)))
         );
         assert!((2..=3).contains(&items.len()));
-        assert!(
-            items
-                .iter()
-                .all(|item| matches!(item, WitnessValue::Integer(0..=3)))
-        );
+        assert!(items
+            .iter()
+            .all(|item| matches!(item, WitnessValue::Integer(0..=3))));
         assert_ne!(items[0], items[1]);
         let mut evidence = healthy.clone();
         evidence.outcome = classified.outcome.clone();
@@ -3163,12 +3111,10 @@ fn nonunique_boolean_sequence_keeps_maximum_above_unique_capacity() {
         CollectionKindIdentity::Sequence
     );
     assert_eq!(harness.identity.maximum_length, 3);
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("let selected_flags: [bool; 3] = kani::any();")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("let selected_flags: [bool; 3] = kani::any();"));
     assert!(!harness.rust.contents.contains("for prior in 0..index"));
 }
 
@@ -3297,12 +3243,10 @@ fn feasible_ordered_set_emits_symbolic_ordered_unique_slots() {
         CollectionKindIdentity::Sequence
     );
     assert_ne!(harness.identity, sequence_harness.identity);
-    assert!(
-        !sequence_harness
-            .rust
-            .contents
-            .contains("for prior in 0..index")
-    );
+    assert!(!sequence_harness
+        .rust
+        .contents
+        .contains("for prior in 0..index"));
 }
 
 #[trace("FR-015-AC-96", "TC-025")]
@@ -3360,18 +3304,14 @@ fn integer_ordered_set_at_distinct_capacity_keeps_its_declared_maximum() {
         emitted_from_document_and_body(document, "forall(item in deref(input).items: item >= 0)");
     let harness = collection_harness(&fixture, "filament.op.collection.forall");
     assert_eq!(harness.identity.maximum_length, 4);
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("let selected_items: [i64; 4] = kani::any();")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::assume(item != selected_items[prior as usize]);")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("let selected_items: [i64; 4] = kani::any();"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::assume(item != selected_items[prior as usize]);"));
 }
 
 #[trace("FR-015-AC-96", "TC-025")]
@@ -4388,12 +4328,10 @@ fn collection_element_if_lowers_to_the_direct_harness_with_one_if_per_element() 
     let mutant =
         if_claim_harness("forall(item in self.items: (if item < 2 then item else 3) <= 2)");
     assert_ne!(harness.identity, mutant.identity);
-    assert!(
-        mutant
-            .rust
-            .contents
-            .contains("(if item < 2 { item } else { 3 }) <= 2")
-    );
+    assert!(mutant
+        .rust
+        .contents
+        .contains("(if item < 2 { item } else { 3 }) <= 2"));
 }
 
 /// What the generator makes of one `if` element body: the predicate it keeps, or `None` when the

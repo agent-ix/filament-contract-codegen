@@ -38,20 +38,20 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use super::{
-    DocumentError, DocumentLabel, IdentityMember, ModelHeader, ObjectRef, SnapshotObject,
-    SnapshotPopulation, StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
-    encode_document, ensure_unique_documents, model_header,
+    encode_document, ensure_unique_documents, model_header, DocumentError, DocumentLabel,
+    IdentityMember, ModelHeader, ObjectRef, SnapshotObject, SnapshotPopulation,
+    StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
 };
 use crate::{
     core::canonical::preimage_value,
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
-        identity::{GRAPH_ASSERTION_MESSAGE, KaniGraphObligationHarness, ObligationBinding},
+        identity::{KaniGraphObligationHarness, ObligationBinding, GRAPH_ASSERTION_MESSAGE},
         output::playback::{Playback, WitnessDecodeLimits},
     },
     replay::{
-        function::{ProvidedDocument, ReplayInputs, render_witness},
-        witness::{DecodeFailure, decode_playback},
+        function::{render_witness, ProvidedDocument, ReplayInputs},
+        witness::{decode_playback, DecodeFailure},
     },
 };
 

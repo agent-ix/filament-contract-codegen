@@ -55,7 +55,11 @@ fn witness_parse_calls_stay_in_the_one_adapter_renderer() {
         }
     }
     let mut calls = Vec::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, source) in source_files() {
+        if crate::no_generation_panics::declared_under_cfg_test(&root.join(&file)) {
+            continue;
+        }
         let parsed = syn::parse_file(&source).unwrap_or_else(|error| panic!("{file}: {error}"));
         ParseScan {
             file: &file,
@@ -388,15 +392,23 @@ pub(crate) fn source_files() -> BTreeMap<String, String> {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = BTreeMap::new();
-    walk(root, "src/", &root.join("src"), &mut files);
-    walk(
-        root,
-        "process-runner/",
-        &root.join("process-runner/src"),
-        &mut files,
-    );
+    let facade = root.join("src");
+    walk(&facade, "src/", &facade, &mut files);
+    let runner = root.join("process-runner/src");
+    walk(&runner, "process-runner/src/", &runner, &mut files);
     for crate_name in [
-        "core", "oracle", "strategy", "kani-gen", "kani-run", "replay", "routed",
+        "core",
+        "oracle",
+        "strategy",
+        "kani-gen",
+        "kani-run",
+        "replay",
+        "routed",
+        "rule-function",
+        "user-source",
+        "function-runner",
+        "verus-gen",
+        "verus-run",
     ] {
         let prefix = format!("crates/{crate_name}/src/");
         let crate_root = root.join(&prefix);
@@ -453,18 +465,24 @@ fn blank_extent(text: &[char], index: usize) -> Option<usize> {
 }
 
 /// The string literals of `source`, as written between their delimiters' extent, outside every
-/// `#[cfg(test)]` item. It reads with the same lexer as [`code_only`], so a literal inside a
+/// `#[cfg(test)]` or `test-support` item. It reads with the same lexer as [`code_only`], so a literal inside a
 /// comment or a character literal is not one, and a `#[cfg(test)]` spelled in a literal or a
 /// comment gates nothing. The gated item ends at its first `;` or at the `}` closing its first
 /// `{`, which holds for the `mod tests` blocks and test functions of `src/`.
 pub(crate) fn non_test_string_literals(source: &str) -> Vec<String> {
-    const GATE: &str = "#[cfg(test)]";
+    const GATES: [&str; 2] = [
+        "#[cfg(test)]",
+        "#[cfg(any(test, feature = \"test-support\"))]",
+    ];
     let text: Vec<char> = source.chars().collect();
-    let gate: Vec<char> = GATE.chars().collect();
+    let gates: Vec<Vec<char>> = GATES.iter().map(|gate| gate.chars().collect()).collect();
     let mut literals = Vec::new();
     let mut index = 0;
     while index < text.len() {
-        if text.get(index..index + gate.len()) == Some(&gate[..]) {
+        let gate = gates
+            .iter()
+            .find(|gate| text.get(index..index + gate.len()) == Some(&gate[..]));
+        if let Some(gate) = gate {
             index = gated_item_end(&text, index + gate.len());
             continue;
         }
@@ -695,6 +713,12 @@ fn l_1_workspace_has_the_eight_compiler_held_packages() {
         "crates/strategy",
         "crates/replay",
         "crates/routed",
+        "crates/rule-function",
+        "crates/user-source",
+        "crates/function-runner",
+        "crates/verus-gen",
+        "crates/verus-run",
+        "proofs/agreement",
     ])
     .into_iter()
     .map(str::to_owned)
@@ -741,19 +765,44 @@ fn l_2_workspace_edges_follow_the_layered_ownership_graph() {
                 name("kani-run"),
                 name("replay"),
                 name("routed"),
+                name("function-runner"),
             ],
         ),
         ("filament-process-runner".to_owned(), vec![]),
         (name("core"), vec![]),
         (name("oracle"), vec![name("core")]),
         (name("strategy"), vec![name("core"), name("oracle")]),
-        (name("kani-gen"), vec![name("core"), name("oracle")]),
+        (
+            name("kani-gen"),
+            vec![name("core"), name("oracle"), name("rule-function")],
+        ),
+        (name("rule-function"), vec![name("core")]),
+        (name("user-source"), vec![]),
+        (
+            name("function-runner"),
+            vec![
+                name("rule-function"),
+                name("user-source"),
+                "filament-process-runner".to_owned(),
+            ],
+        ),
+        (name("verus-gen"), vec![name("core"), name("rule-function")]),
+        (
+            name("verus-run"),
+            vec![
+                name("core"),
+                name("verus-gen"),
+                "filament-process-runner".to_owned(),
+            ],
+        ),
+        ("codegen-agreement".to_owned(), vec![name("core")]),
         (
             name("kani-run"),
             vec![
                 name("core"),
                 name("oracle"),
                 name("kani-gen"),
+                name("user-source"),
                 "filament-process-runner".to_owned(),
             ],
         ),
@@ -812,8 +861,8 @@ fn l_2_workspace_packages_do_not_reach_each_other_through_the_facade() {
         );
     }
     let source = fs::read_to_string(root.join("src/lib.rs")).expect("root facade source");
-    for package in graph
-        .keys()
+    for package in graph["filament-contract-codegen"]
+        .iter()
         .filter(|name| name.starts_with("filament-codegen-"))
     {
         assert!(
@@ -845,30 +894,20 @@ fn workspace_path_dependencies() -> BTreeMap<String, BTreeSet<String>> {
                     .map(|name| name.trim_matches('"').to_owned())
             })
             .expect("package name");
+        // Production and build edges, declared by path or inherited from the workspace. Dev
+        // dependencies are left out: they may point back up the layers to share test support.
         let mut dependencies = BTreeSet::new();
-        for line in text.lines().filter(|line| line.contains(" = { path = ")) {
-            let path_value = line
-                .split("path = ")
-                .nth(1)
-                .and_then(|part| part.split('"').nth(1))
-                .expect("path dependency value");
-            let dependency_manifest = path
-                .parent()
-                .expect("manifest parent")
-                .join(path_value)
-                .join("Cargo.toml");
-            let dependency_text =
-                fs::read_to_string(&dependency_manifest).expect("path dependency manifest");
-            let dependency_name = dependency_text
-                .lines()
-                .skip_while(|line| *line != "[package]")
-                .skip(1)
-                .find_map(|line| {
-                    line.strip_prefix("name = ")
-                        .map(|name| name.trim_matches('"').to_owned())
-                })
-                .expect("dependency package name");
-            dependencies.insert(dependency_name);
+        let mut section = "";
+        for line in text.lines() {
+            if line.starts_with('[') {
+                section = line;
+            } else if matches!(section, "[dependencies]" | "[build-dependencies]")
+                && (line.starts_with("filament-codegen-")
+                    || line.starts_with("filament-process-runner"))
+            {
+                let name = line.split([' ', '.', '=']).next().unwrap_or_default();
+                dependencies.insert(name.to_owned());
+            }
         }
         graph.insert(package, dependencies);
     }

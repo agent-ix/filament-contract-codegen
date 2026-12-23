@@ -16,14 +16,15 @@ arithmetic sites of IR-577 hold no unchecked index, slice or subtraction.
 
 ## Test Procedure
 
-1. Walk `src/` and scan every `.rs` file except a file its parent declares under `#[cfg(test)]`
+1. Walk `src/` and scan every `.rs` file except a file its parent declares as test code
    with `non_test_code_outside_literals` of `tests/common/panic_scan.rs`; assert that
    `panic_tokens_in` finds nothing, and that the walk read the files FR-014-AC-39, FR-018-AC-19 and
    FR-021-AC-21 name, every file that holds a measured site, at least 60 files, and that it located
    `fn digest` of `impl CaseIdentity` with no panic token there or elsewhere in the corpus file
    (NFR-005-AC-1). Assert on a hand-built source that the helper keeps an
    `unwrap` in code, drops one in a string literal, a comment and a `#[cfg(test)]` item, and keeps
-   `abort` as a bare identifier.
+   `abort` as a bare identifier; and that it drops what a `test-support` gate governs and an
+   `#[expect(..)]` attribute, while still finding a token at a production site.
 2. Hand `lower_scalar_claim` a claim with empty `checked_bounds`, and one whose first checked bound
    has no `IntegerRange` among the derived domains; assert `Err(ScalarLoweringRefusal::NoRenderer)`
    for each and `UnsupportedObligation::OperationNotRendered` through `classify_claim`

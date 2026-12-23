@@ -53,14 +53,18 @@ pub(super) enum CollectionLinkRefusal {
 }
 
 impl CollectionLinkRefusal {
-    pub(super) fn from_refusal(refusal: super::UnsupportedObligation) -> Self {
+    /// The retained form of a link-binding refusal. A refusal binding does not retain comes back
+    /// as the error, so the caller settles the item with it.
+    pub(super) fn from_refusal(
+        refusal: super::UnsupportedObligation,
+    ) -> Result<Self, super::UnsupportedObligation> {
         match refusal {
-            super::UnsupportedObligation::RuleFunction { source } => Self::RuleFunction(source),
+            super::UnsupportedObligation::RuleFunction { source } => Ok(Self::RuleFunction(source)),
             super::UnsupportedObligation::TypeInvariant { operation, reason } => {
-                Self::TypeInvariant { operation, reason }
+                Ok(Self::TypeInvariant { operation, reason })
             }
-            super::UnsupportedObligation::RenderFailed => Self::RenderFailed,
-            _ => unreachable!("collection link binding produced an unrelated refusal"),
+            super::UnsupportedObligation::RenderFailed => Ok(Self::RenderFailed),
+            unrelated => Err(unrelated),
         }
     }
 
@@ -492,7 +496,7 @@ fn condition(
                 collection_read(graph, clause, right, context, current)?,
             );
             return Some(CollectionOperationConditionIdentity::Scalar {
-                expression: ExprText::new(format!("structural_equal({left}, {right})"))
+                expression: ExprText::new(format!("structural_equal(execution, {left}, {right})?"))
                     .ok()?
                     .as_str()
                     .to_owned(),
@@ -593,7 +597,7 @@ fn scalar_condition(
                 match value.domain {
                     CollectionElementIdentity::Boolean => value.binding.clone(),
                     CollectionElementIdentity::Integer { .. } => {
-                        format!("filament_exact::Integer::from({})", value.binding)
+                        format!("&filament_exact::Integer::from({})", value.binding)
                     }
                 }
             } else {
@@ -621,7 +625,7 @@ fn scalar_condition(
             ..
         } => {
             let value = value.as_str()?.parse::<i64>().ok()?;
-            Some(format!("filament_exact::Integer::from({value}_i64)"))
+            Some(format!("&filament_exact::Integer::from({value}_i64)"))
         }
         CheckedTerm::Application {
             operation,
@@ -660,8 +664,9 @@ fn scalar_condition(
                 })?;
                 return match context.fields[index].bounds {
                     SymbolicBounds::Boolean => Some(format!("boolean(&{current}.field_{index})")),
+                    // Integer operands are references: exact integers are not `Clone`.
                     SymbolicBounds::Integer { .. } => {
-                        Some(format!("integer(&{current}.field_{index}).clone()"))
+                        Some(format!("integer(&{current}.field_{index})"))
                     }
                     SymbolicBounds::Sequence { .. } => None,
                 };

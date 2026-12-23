@@ -7,6 +7,7 @@
 use std::{fs, io, num::NonZeroUsize, path::Path, time::Instant};
 
 use filament_exact::Cancel;
+use ix_trace_rs::implements;
 
 use serde::Serialize;
 
@@ -127,6 +128,7 @@ pub enum KaniRefinementRefusal {
 ///
 /// A refusal where the run produced no complete result: no plan, an unwritable cases file, a
 /// launcher failure, a program that failed on its own, or output that is not a complete result.
+#[implements("FR-028-AC-24")]
 pub fn execute_kani_refinement(
     request: &KaniRefinementRequest<'_>,
 ) -> Result<RefinementEvidence, KaniRefinementRefusal> {
@@ -227,13 +229,7 @@ pub fn execute_kani_refinement(
 
 fn applied_refinement_ceilings(identity: ProofCeilings) -> ProofCeilings {
     ProofCeilings {
-        memory_bytes: std::num::NonZeroU64::new(
-            identity
-                .memory_bytes
-                .get()
-                .min(super::KANI_MEMORY_LIMIT_BYTES),
-        )
-        .expect("identity memory ceiling is nonzero"),
+        memory_bytes: identity.memory_bytes.min(super::KANI_MEMORY_LIMIT),
         wall_clock: identity.wall_clock,
     }
 }

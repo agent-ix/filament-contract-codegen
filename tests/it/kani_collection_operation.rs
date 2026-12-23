@@ -988,23 +988,25 @@ impl Executable {
                 &format!("pub(super) fn {}()", harness.identity.harness_symbol),
             );
         if expose_remove_one {
-            let private = "fn structural_equal(left: &filament_exact::Value";
-            assert!(
-                generated.contains(private),
-                "the linked expression emits structural_equal"
+            let mut expose = |private: &str, visible: &str| {
+                assert!(
+                    generated.contains(private),
+                    "the linked expression emits {private}"
+                );
+                generated = generated.replacen(private, visible, 1);
+            };
+            expose(
+                "struct Execution {\n    bounds: Bounds,\n    storage: StorageBudget,\n    builder: StorageBudget,\n}",
+                "pub(super) struct Execution {\n    pub(super) bounds: Bounds,\n    pub(super) storage: StorageBudget,\n    pub(super) builder: StorageBudget,\n}",
             );
-            generated = generated.replacen(
-                private,
-                "pub(super) fn structural_equal(left: &filament_exact::Value",
-                1,
+            expose(
+                "fn structural_equal(execution: &Execution,",
+                "pub(super) fn structural_equal(execution: &Execution,",
             );
-            let private = "fn remove_value(ty: CollectionType";
-            assert!(
-                generated.contains(private),
-                "the linked expression emits remove_value"
+            expose(
+                "fn remove_value(\n    execution: &Execution,",
+                "pub(super) fn remove_value(\n    execution: &Execution,",
             );
-            generated =
-                generated.replacen(private, "pub(super) fn remove_value(ty: CollectionType", 1);
         }
         let driver = r#"
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
@@ -1044,6 +1046,12 @@ pub fn finish() { assert!(DRAWS.lock().unwrap().is_empty(), "every declared stat
             String::from_utf8_lossy(&output.stderr)
         );
         let subject = r#"
+fn subject_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::new(filament_exact::ValueLimits { integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }, filament_exact::Cancel::new()),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+    )
+}
 struct CollectionSubject {
     z_items: filament_exact::Value,
     a_unread: filament_exact::Value,
@@ -1072,12 +1080,29 @@ fn step(&mut self, limit: i64, enabled: bool) {
         "field-type" => *unread = filament_exact::Value::Integer(filament_exact::Integer::from(0_i64)),
         "field-domain" => *count = filament_exact::Value::Integer(filament_exact::Integer::from(99_i64)),
         "duplicate" | "element-domain" | "cardinality" | "collection-kind" | "below-minimum" | "reorder" => {
-            let mut ty = collection.collection_type().clone();
-            let values = match action.as_str() {
+            // The kernel forms only admitted values, so a bad production is a value of the type
+            // that admits it, not the declared one.
+            let (bounds, storage) = subject_owners();
+            let declared = collection.collection_type();
+            let numbers = match action.as_str() {
                 "duplicate" => vec![1,1], "element-domain" => vec![99], "cardinality" => vec![0,1,2,3], "below-minimum" => vec![], "reorder" => vec![2,1], _ => vec![1,2],
-            }.into_iter().map(|value: i64| filament_exact::Value::Integer(filament_exact::Integer::from(value))).collect();
-            if action == "collection-kind" { ty = filament_exact::CollectionType::new(filament_exact::CollectionKind::Sequence, ty.element().clone(), ty.bound()); }
-            *items = filament_exact::from_admitted(ty, values);
+            };
+            let values = numbers.iter().map(|value: &i64| filament_exact::Value::Integer(filament_exact::Integer::from(*value))).collect();
+            let kind = match action.as_str() {
+                "duplicate" | "collection-kind" => filament_exact::CollectionKind::Sequence,
+                _ => declared.kind(),
+            };
+            let element = match action.as_str() {
+                "element-domain" => filament_exact::ValueType::Integer,
+                _ => declared.element().checked_copy(&bounds, &storage).expect("element type copy"),
+            };
+            let cardinality = match action.as_str() {
+                "cardinality" | "below-minimum" => Some(filament_exact::CardinalityBound::new(0, 4).expect("wide cardinality")),
+                _ => declared.bound(),
+            };
+            let ty = filament_exact::CollectionType::new(kind, element, cardinality);
+            let filament_exact::Outcome::Completed(produced) = filament_exact::form_collection(&ty, values, &bounds, &storage) else { panic!("the produced collection forms under its own type") };
+            *items = produced;
         }
         "healthy" | "result-domain" | "wrong-result" => {},
         _ => panic!("unknown subject action"),
@@ -1110,26 +1135,32 @@ fn step(&mut self, limit: i64, enabled: bool) {
                 r#"
 if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
     use filament_exact::{{CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeValue, IeeeWidth, RoundingMode, Value, ValueType}};
-    let ty = CollectionType::new(
+    let ty = || CollectionType::new(
         CollectionKind::Sequence,
         ValueType::Float(FloatType::new(IeeeWidth::Binary32, RoundingMode::NearestEven)),
         Some(CardinalityBound::new(0, 3).unwrap()),
     );
-    let source = filament_exact::from_admitted(
-        ty.clone(),
+    let (bounds, storage) = subject_owners();
+    let filament_exact::Outcome::Completed(source) = filament_exact::form_collection(
+        &ty(),
         vec![Value::Float(IeeeValue::binary32(0x0000_0000))],
-    );
+        &bounds,
+        &storage,
+    ) else {{ panic!("the source collection forms") }};
     let Value::Collection(source_collection) = &source else {{ panic!("source is a collection") }};
     let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
-    assert!({}::structural_equal(&probe, &source_collection.elements()[0]), "signed zeros distinguish the two relations");
-    let removed = {}::remove_value(ty, &source, &probe).expect("linked remove_one returns an admitted sequence");
+    let execution = {}::Execution {{ bounds, storage, builder: filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, 1 << 20) }};
+    assert!({}::structural_equal(&execution, &probe, &source_collection.elements()[0]).expect("structural equality"), "signed zeros distinguish the two relations");
+    let removed = {}::remove_value(&execution, ty(), &source, &probe).expect("linked remove_one returns an admitted sequence");
     let Value::Collection(removed) = removed else {{ panic!("remove_one returns a collection") }};
     assert_eq!(removed.elements().len(), 1, "opposite-signed zero remains after membership removal");
     assert!(matches!(removed.elements()[0], Value::Float(value) if value.bits() == 0x0000_0000));
     return;
 }}
 "#,
-                harness.identity.module_symbol, harness.identity.module_symbol
+                harness.identity.module_symbol,
+                harness.identity.module_symbol,
+                harness.identity.module_symbol
             )
         } else {
             String::new()
@@ -1148,25 +1179,35 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
             .parent()
             .unwrap()
             .to_path_buf();
-        let exact = fs::read_dir(&deps)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("libfilament_exact-")
-                    && path
-                        .extension()
-                        .is_some_and(|extension| extension == "rlib")
-            })
-            .expect("current locked exact library");
+        let library = |name: &str| {
+            let prefix = format!("lib{name}-");
+            fs::read_dir(&deps)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(&prefix)
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension == "rlib")
+                })
+                .unwrap_or_else(|| panic!("current locked {name} library"))
+        };
+        let exact = library("filament_exact");
+        let semantic_value = library("filament_semantic_value");
         let output = Command::new("timeout")
             .args(["120s", "rustc", "--edition=2021", "main.rs", "-L"])
             .arg(format!("dependency={}", deps.display()))
             .arg("--extern")
             .arg(format!("filament_exact={}", exact.display()))
+            .arg("--extern")
+            .arg(format!(
+                "filament_semantic_value={}",
+                semantic_value.display()
+            ))
             .args(["--extern", "kani=libkani.rlib", "-o", "operation"])
             .current_dir(&scratch.path)
             .output()
@@ -1210,7 +1251,7 @@ fn linked_remove_one_preserves_opposite_signed_zero() {
     assert!(harness
         .rust
         .contents
-        .contains("membership_equal(probe, value)"));
+        .contains("membership_equal(execution, probe, value)"));
     let executable = Executable::compile_for_remove_one_signed_zero(&harness);
     let output = executable.run("signed-zero-remove-one", "", "");
     assert!(

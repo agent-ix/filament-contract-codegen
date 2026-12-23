@@ -4,8 +4,8 @@ pub(super) fn inspect_environment(
     declaring_package: &CheckedPackageV2,
     acquired: &fsl_replay::CheckedClosureCompilation,
     selection: &fsl_replay::CallableSelection,
-    resources: &filament_contract_codegen::CheckedFunctionResources,
-) -> Result<sv::declaration::TypeEnvironment, sv::declaration::EnvironmentFailure> {
+    resources: &CheckedFunctionResources,
+) -> sv::declaration::Admission<sv::declaration::TypeEnvironment> {
     PreparedFunction::new(
         declaring_package,
         acquired,

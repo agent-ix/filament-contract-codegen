@@ -25,7 +25,7 @@ fn original_shape_vectors_recursive_4() {
                 let environment = environment_self();
                 let leaf = record_self(&environment, FieldValue::Absent);
                 let nested = record_self(&environment, FieldValue::Present(record_self(&environment, FieldValue::Absent)));
-                let left = leaf.clone();
+                let left = record_self(&environment, FieldValue::Absent);
                 let right = if nested_right { nested } else { leaf };
             },
             direct: |bounds, storage| direct_equality(
@@ -39,7 +39,7 @@ fn original_shape_vectors_recursive_4() {
                 storage,
             ),
             generated: |bounds, storage| generated::oracle_e_self_equal( // E_SELF Equal
-                &generated::environment_e_self_equal(Some(support::context())).expect("same original admitted context"), &left, &right, bounds, storage,
+                &generated::environment_e_self_equal(Some(support::context()), bounds, storage).expect("same original admitted context"), &left, &right, bounds, storage,
             ),
         };
     }

@@ -15,14 +15,14 @@ use crate::{
     kani::{
         identity::{
             leaf_binding::{
-                LeafBindingRefusal, check_leaf_bindings, expected_leaves, leaves_of,
-                rebuild_operands,
+                check_leaf_bindings, expected_leaves, leaves_of, rebuild_operands,
+                LeafBindingRefusal,
             },
             shadow::{LeafKind, ShadowIdentity},
         },
         output::playback::{Playback, WitnessDecodeLimits},
     },
-    replay::witness::{DecodeFailure, check_bytes, check_values_and_harness, read_entry},
+    replay::witness::{check_bytes, check_values_and_harness, read_entry, DecodeFailure},
 };
 
 /// The leaf values one playback drew, per parameter node, in the identity's leaf order. A leaf

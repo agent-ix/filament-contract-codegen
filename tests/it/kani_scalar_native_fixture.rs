@@ -1,9 +1,10 @@
 //! Shared admitted scalar routing fixture for the integration and private library controls.
 use super::{
-    Artifact, Candidate, ContractDriverResultSelection, ContractRequestPosition,
-    GenerationContexts, KaniGenerationContext, KaniScalarObligationHarness, KindOutput,
-    ProviderOrigin, RequirementOccurrence, RequirementRecordInput, RequirementRecords,
-    RoutedGenerationItem, RoutedRequirement, generate_routed, routed_contract_lowering_profile,
+    generate_routed, routed_contract_lowering_profile, Artifact, Candidate,
+    ContractDriverResultSelection, ContractRequestPosition, GenerationContexts,
+    KaniGenerationContext, KaniScalarObligationHarness, KindOutput, ProviderOrigin,
+    RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedGenerationItem,
+    RoutedRequirement,
 };
 use super::{package, proof_ceilings_with_wall_clock};
 use crate::negotiation_descriptor;

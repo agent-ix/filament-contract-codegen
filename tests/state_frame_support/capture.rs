@@ -6,10 +6,9 @@ use super::{
     subject,
 };
 use filament_contract_codegen::{
-    FrameReplay, FrameReplayError, KaniObligationError, PlaybackRefusal, ProofCeilings,
-    StateFrameHarness, StateFrameIdentity, StateFrameObligations, StateFrameRefusal,
-    StateFrameRequest, WitnessDecodeLimits, generate_state_frame_obligations,
-    parse_assertion_playback,
+    generate_state_frame_obligations, parse_assertion_playback, FrameReplay, FrameReplayError,
+    KaniObligationError, PlaybackRefusal, ProofCeilings, StateFrameHarness, StateFrameIdentity,
+    StateFrameObligations, StateFrameRefusal, StateFrameRequest, WitnessDecodeLimits,
 };
 use ix_trace_rs::implements;
 
@@ -168,7 +167,8 @@ pub(crate) fn synthetic_frame_link(
         filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
     if let Some(node) = package
         .structural_key(clause)
         .and_then(|node| fsl_package::wire_id::structural_key(node, &bounds, &storage).ok())

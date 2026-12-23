@@ -10,21 +10,21 @@
 
 use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
-    KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
-    ObligationDisposition, ObligationItem, OptionNotLoweredReason, UnsupportedObligation,
     generate_v2_clause_native_oracle as generate_v2_clause_native_oracle_owned,
-    negotiate_kani_native_obligations,
+    negotiate_kani_native_obligations, KaniObligationOutcome, KaniObligationRequest,
+    KaniRunOutcome, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
+    OptionNotLoweredReason, UnsupportedObligation,
 };
 use fsl_eval::context::{EvalContext, StorageSettings};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::{capture_recipe, native_twin::Twin};
 use super::kani_obligations_v2_clause_controls::{
-    RESULT_CHECK, ScratchCrate, append_inside_module, assert_two_phase_structure, host_source,
-    remove_appended, run_installed,
+    append_inside_module, assert_two_phase_structure, host_source, remove_appended, run_installed,
+    ScratchCrate, RESULT_CHECK,
 };
-use super::kani_obligations_v2_control::negotiate_twin;
-use filament_contract_codegen::core::ir::clause::{ClauseGraphView, option_payload};
+use super::kani_obligations_v2_control::{negotiate_package_with_link, negotiate_twin};
+use filament_contract_codegen::core::ir::clause::{option_payload, ClauseGraphView};
 use filament_contract_model::CheckedNodeId;
 
 const GUARDED: &str = "result = (present(amount) implies value(amount) <= 1000)";
@@ -86,6 +86,7 @@ fn rule_link(
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
     let parameters = if parameters.contains("amount to \"amount\"")
         && !parameters.contains("amount to \"amount\" means")
+        && twin.amount_needs_view()
     {
         parameters.replace(
             "amount to \"amount\"",
@@ -404,10 +405,8 @@ fn fsl_boolean_tuple_projection(
     .expect("the checked tuple is admitted");
     let exact_projection = match &tuple_value {
         filament_exact::Value::Composite(tuple) => {
-            let [
-                filament_exact::FieldValue::Present(filament_exact::Value::Boolean(first)),
-                filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second)),
-            ] = tuple.slots()
+            let [filament_exact::FieldValue::Present(filament_exact::Value::Boolean(first)), filament_exact::FieldValue::Present(filament_exact::Value::Boolean(second))] =
+                tuple.slots()
             else {
                 panic!("the exact Duo slots retain their checked positions")
             };
@@ -657,10 +656,8 @@ fn tc_068_native_option_result_parameter_flattens_presence_and_guarded_payload()
     assert!(source.contains("parameter_amount_present_current: bool = kani::any()"));
     assert!(source.contains("parameter_amount_value_current: i64 = kani::any()"));
     assert!(source.contains("::filament_user_crate::Account::check_option(&mut linked_state"));
-    assert!(
-        source
-            .contains("parameter_amount_present_current.then_some(parameter_amount_value_current)")
-    );
+    assert!(source
+        .contains("parameter_amount_present_current.then_some(parameter_amount_value_current)"));
     assert!(source.contains("!parameter_amount_present_current"));
     assert!(!source.contains("filament_exact"));
     assert!(!source.contains("nx::NativeInteger"));
@@ -825,11 +822,9 @@ fn tc_068_the_abstract_domain_of_an_int_option_is_exactly_1002_draws() {
     let widened = enumerate("ir1448-ac2-widened", &harness, &subject, |source| {
         source.replace("1000_i64", "1001_i64")
     });
-    assert!(
-        admitted_draws(&widened)
-            .iter()
-            .any(|draw| draw.present && draw.value == 1001)
-    );
+    assert!(admitted_draws(&widened)
+        .iter()
+        .any(|draw| draw.present && draw.value == 1001));
 }
 
 #[trace("FR-054-AC-8", "FR-054-AC-18", "TC-068")]
@@ -852,15 +847,13 @@ fn tc_068_record_option_draws_and_links_the_admitted_record() {
     );
     assert!(source.contains("!parameter_amount_value_flag_current"));
     assert!(source.contains("parameter_amount_value_n_current == 0"));
-    let [
-        filament_contract_codegen::V2ClauseArgumentGroup::Option {
-            presence,
-            record: Some(_),
-            payload,
-            canonical_absent: true,
-            ..
-        },
-    ] = harness.identity.argument_groups.as_slice()
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        presence,
+        record: Some(_),
+        payload,
+        canonical_absent: true,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
     else {
         panic!(
             "sealed composite argument: {:?}",
@@ -876,11 +869,9 @@ fn tc_068_record_option_draws_and_links_the_admitted_record() {
         ["n", "flag"]
     );
     let mut mutant = harness;
-    let [
-        filament_contract_codegen::V2ClauseArgumentGroup::Option {
-            canonical_absent, ..
-        },
-    ] = mutant.identity.argument_groups.as_mut_slice()
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        canonical_absent, ..
+    }] = mutant.identity.argument_groups.as_mut_slice()
     else {
         unreachable!()
     };
@@ -983,19 +974,18 @@ fn tc_068_installed_composite_option_verifies() {
     );
     let run = run_installed(&scratch, &harness);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
-    assert!(
-        run.evidence
-            .checks
-            .iter()
-            .any(|check| format!("{:?}", check.status) == "Satisfied")
-    );
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
 }
 
 #[trace("FR-054-AC-8", "FR-054-AC-21", "TC-068")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
-    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
+    use filament_contract_codegen::{parse_assertion_playback, WitnessDecodeLimits};
     use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
     let harness = composite_harness();
     let scratch = ScratchCrate::new(
@@ -1035,7 +1025,7 @@ fn tc_068_installed_composite_option_checks_the_present_payload_boundary() {
 #[trace("FR-054-AC-19", "FR-054-AC-20", "TC-068")]
 #[test]
 fn tc_068_composite_playback_rebuilds_the_option_and_requires_canonical_absence() {
-    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
+    use filament_contract_codegen::{parse_assertion_playback, WitnessDecodeLimits};
     use fsl_replay_base::witness::{WitnessSlot, WitnessValue};
     let harness = composite_harness();
     let identity = &harness.identity;
@@ -1258,15 +1248,13 @@ fn tc_068_a_tuple_payload_lowers_ordered_bounded_leaves_and_canonical_absence() 
     assert!(source.contains(
         "parameter_amount_present_current.then_some((parameter_amount_value_0_current, parameter_amount_value_1_current))"
     ));
-    let [
-        filament_contract_codegen::V2ClauseArgumentGroup::Option {
-            record: None,
-            tuple: Some(tuple),
-            payload,
-            canonical_absent: true,
-            ..
-        },
-    ] = harness.identity.argument_groups.as_slice()
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        record: None,
+        tuple: Some(tuple),
+        payload,
+        canonical_absent: true,
+        ..
+    }] = harness.identity.argument_groups.as_slice()
     else {
         panic!(
             "tuple option identity: {:?}",
@@ -1305,7 +1293,7 @@ fn tc_068_qualified_primitive_tuple_option_links_with_canonical_abi_members() {
 #[trace("FR-054-AC-19", "FR-054-AC-20", "FR-054-AC-24", "TC-068")]
 #[test]
 fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_absence() {
-    use filament_contract_codegen::{WitnessDecodeLimits, parse_assertion_playback};
+    use filament_contract_codegen::{parse_assertion_playback, WitnessDecodeLimits};
     use fsl_replay_base::witness::WitnessValue;
 
     let twin = tuple_twin(
@@ -1357,11 +1345,9 @@ fn tc_068_tuple_option_playback_preserves_positions_and_rejects_noncanonical_abs
         "the adverse tuple is foreign by declaration identity, with identical positions"
     );
     let mut foreign_seal = harness.clone();
-    let [
-        filament_contract_codegen::V2ClauseArgumentGroup::Option {
-            tuple: Some(tuple), ..
-        },
-    ] = foreign_seal.identity.argument_groups.as_mut_slice()
+    let [filament_contract_codegen::V2ClauseArgumentGroup::Option {
+        tuple: Some(tuple), ..
+    }] = foreign_seal.identity.argument_groups.as_mut_slice()
     else {
         panic!("sealed tuple option identity")
     };
@@ -1554,7 +1540,18 @@ fn tc_068_a_nested_option_leaf_in_an_admitted_record_keeps_its_typed_refusal() {
     let twin = Twin::with_bounded_amount_implication_condition(PRESENT)
         .with_record_option_amount_of(&[("nested", "ix://test/bank/other_option".to_owned())])
         .with_additional_option_parameter();
-    let (reason, detail) = option_refusal(&twin);
+    // Every operation parameter has a Rust binding, so the second one is linked too.
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let link = rule_link(
+        &twin,
+        "deposit_by_amount_result",
+        "amount to \"amount\", other to \"other\" means Option<Int[0, 1000]>",
+    );
+    let Err(UnsupportedObligation::OptionNotLowered { reason, detail, .. }) =
+        negotiate_package_with_link(&package, &clause, link.as_link())
+    else {
+        panic!("expected an option refusal");
+    };
     assert_eq!(reason, OptionNotLoweredReason::NestedOption);
     assert_eq!(detail, "option");
 }
@@ -2071,18 +2068,14 @@ fn tc_068_plain_tuple_parameter_projects_each_checked_position() {
         "amount to \"amount\"",
     )
     .unwrap_or_else(|refusal| panic!("plain tuple harness refusal: {refusal:?}"));
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("parameter_amount_position_0_current")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("parameter_amount_position_1_current")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("parameter_amount_position_0_current"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("parameter_amount_position_1_current"));
     let healthy = plain_boolean_tuple_subject(false);
     let mutant = plain_boolean_tuple_subject(true);
     assert_ne!(healthy, mutant);

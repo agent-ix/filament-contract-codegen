@@ -8,15 +8,15 @@ use filament_exact::Stop;
 use ix_trace_rs::implements;
 
 use super::{
-    ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec, Init, KaniObligationRequest,
-    KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness, LoweredV2Clause, MachineScalar,
-    NativeBinding, NativeTerm, ProofKind, ResultParameter, ResultPostcondition,
-    ScalarObligationArgument, Statement, UnsupportedObligation, V2_INVARIANT_ASSERTION_MESSAGE,
-    V2ClauseObligationIdentity, append_arithmetic_probes, binding, expression, harness_path,
-    machine_scalar, native_term, read_clause, render as rust,
+    append_arithmetic_probes, binding, expression, harness_path, machine_scalar, native_term,
+    read_clause, render as rust, ClauseGraphView, ClauseInputSide, ClauseLeaf, Cover, HarnessSpec,
+    Init, KaniObligationRequest, KaniPrimitiveType, KaniSolver, KaniV2ClauseObligationHarness,
+    LoweredV2Clause, MachineScalar, NativeBinding, NativeTerm, ProofKind, ResultParameter,
+    ResultPostcondition, ScalarObligationArgument, Statement, UnsupportedObligation,
+    V2ClauseObligationIdentity, V2_INVARIANT_ASSERTION_MESSAGE,
 };
 use crate::kani::{
-    census::{ProofExecutionState, dependency_readiness},
+    census::{dependency_readiness, ProofExecutionState},
     generate::{
         checked_rule::CheckedInvariantOperationLink, context::GenerationContext,
         outcome::KaniObligationError,
@@ -160,7 +160,7 @@ fn lower(
     };
     let mut body = Vec::new();
     let mut arguments = Vec::new();
-    let fields = linked.draw_fields(&mut body, &[]);
+    let fields = linked.draw_fields(&mut body, &[])?;
     let mut playback_inputs = linked.preservation_input_fields();
     // A pointwise constraint must hold for the receiver and for any other object of its type.
     // Draw one arbitrary peer only when the admitted population census proves one may exist.
@@ -180,7 +180,7 @@ fn lower(
         .unwrap_or(false);
     let other_fields = if other_object {
         let other_fields =
-            linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
+            linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field")?;
         playback_inputs
             .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other));
         Some(other_fields)
@@ -662,7 +662,7 @@ pub(super) fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{PreservationLoweringError, another_object_may_exist};
+    use super::{another_object_may_exist, PreservationLoweringError};
     use crate::kani::generate::context::test_context;
     use filament_exact::Cancel;
     use ix_trace_rs::trace;

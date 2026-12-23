@@ -885,10 +885,14 @@ fn render_collection_operation(
 }
 
 impl LoweredCollectionClaim {
-    pub(super) fn retain_link_refusal(&mut self, refusal: UnsupportedObligation) {
+    pub(super) fn retain_link_refusal(
+        &mut self,
+        refusal: UnsupportedObligation,
+    ) -> Result<(), UnsupportedObligation> {
         if let Some(operation) = &mut self.operation {
-            operation.link_refusal = Some(operation::CollectionLinkRefusal::from_refusal(refusal));
+            operation.link_refusal = Some(operation::CollectionLinkRefusal::from_refusal(refusal)?);
         }
+        Ok(())
     }
 
     /// The whole-object clause's parameters and state reads, as a claim states them. A

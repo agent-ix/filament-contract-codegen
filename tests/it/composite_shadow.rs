@@ -753,9 +753,7 @@ fn tc_025_the_identity_records_the_closure_abstractions_and_the_backing_of_each_
     assert_eq!(
         identity.unexercised,
         [
-            "meter_limits",
             "ill_typed_operands",
-            "charge_amounts_other_than_pairs",
             "foreign_reference",
             "declaration_reconstruction"
         ]
@@ -779,12 +777,7 @@ fn tc_025_the_identity_records_the_closure_abstractions_and_the_backing_of_each_
             .unwrap()
             .backing
     };
-    assert_eq!(state("meter_limits"), BackingState::Unbacked);
     assert_eq!(state("ill_typed_operands"), BackingState::Unbacked);
-    assert_eq!(
-        state("charge_amounts_other_than_pairs"),
-        BackingState::Unbacked
-    );
     assert_eq!(state("foreign_reference"), BackingState::Unbacked);
     assert_eq!(state("declaration_reconstruction"), BackingState::Backed);
     assert!(

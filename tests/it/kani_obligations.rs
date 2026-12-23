@@ -497,7 +497,7 @@ fn tc_025_boolean_implication_harness_keeps_subject_oracle_and_native_independen
     );
     assert!(source.contains("let left: bool = kani::any();"));
     assert!(source.contains("let right: bool = kani::any();"));
-    assert!(source.contains("let native = (!left || right);"));
+    assert!(source.contains("let native = !left || right;"));
     assert!(source.contains(
         "let subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);"
     ));
@@ -514,7 +514,7 @@ fn tc_025_boolean_implication_with_lazy_right_calls_its_oracle_with_an_outcome()
         package::fixture_ids_for(&package).resolve(&code_id(package::DERIVE_BOOLEAN_SHORT_CIRCUIT));
     let (harness, _, _) = boolean_implies_scalar_from(package, node);
     assert!(harness.rust.contents.contains(&format!(
-        "{}(left, |_| rt::Outcome::Completed(right), &bounds, &storage)",
+        "{}(left, |_, _| rt::Outcome::Completed(right), &execution_owner.0, &execution_owner.1)",
         harness.identity.oracle_symbol
     )));
 }
@@ -595,7 +595,7 @@ fn tc_025_boolean_implication_subject_mutation_is_falsified_with_false_left() {
 
 #[trace("FR-833-AC-29")]
 #[test]
-#[ignore = "real Kani: run one selected harness at a time through ix-build"]
+#[ignore = "kani lane: real Kani: run one selected harness at a time through ix-build"]
 fn default_unwind_verifies_loop_free_rule() {
     use filament_contract_codegen::kani::abi::KaniUnwind;
 
@@ -614,7 +614,7 @@ fn default_unwind_verifies_loop_free_rule() {
 
 #[trace("FR-833-AC-29")]
 #[test]
-#[ignore = "real Kani: short wall-clock control, run serially through ix-build"]
+#[ignore = "kani lane: real Kani: short wall-clock control, run serially through ix-build"]
 fn default_unwind_user_loop_times_out_inconclusive() {
     use filament_contract_codegen::kani::abi::KaniUnwind;
 
@@ -963,37 +963,16 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         .unwrap(),
     );
     let source = &scalar_harnesses[0].rust.contents;
-    let bounds = filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
-    );
-    let graph = fsl_package::wire_id::WireGraph::new(
-        scalar
-            .resolved_graph()
-            .nodes
-            .iter()
-            .map(|node| &node.node_id),
-        &bounds,
-        &storage,
-    )
-    .expect("admitted graph has structural keys");
-    let node_key = graph
-        .key(&node_1001, &bounds, &storage)
-        .expect("scalar fixture node belongs to graph");
     crate::generated_headers::assert_header(
         &scalar_harnesses[0].rust.path,
         source,
         &[&format!(
             "// Obligation: exact-scalar {} `filament.op.integer.add`",
-            message_safe_label(&format!("{node_key:?}"))
+            message_safe_label(&format!("{node_1001:?}"))
         )],
     );
     assert!(
-        source.contains("let exact: i128 = (i128::from(left_native) + i128::from(right_native));"),
+        source.contains("let exact: i128 = i128::from(left_native) + i128::from(right_native);"),
         "the expected result must be the native i128 evaluation of the clause's operation over \
          the raw operands, not a value read back from the oracle: {source}"
     );
@@ -1010,7 +989,9 @@ fn tc_025_scalar_harness_asserts_the_native_arithmetic_relation() {
         "a completed value must equal the native result, not merely lie in the domain: {source}"
     );
     assert!(
-        source.contains("Ok(rt::Outcome::Refused(_)) => !admitted,"),
+        source.contains(
+            "Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. })))) => !admitted,"
+        ),
         "a refusal is correct exactly when the native result leaves the domain: {source}"
     );
     assert!(
@@ -1068,19 +1049,19 @@ fn tc_025_every_rendered_operation_states_its_own_native_relation() {
     const EXACT: [(&str, &str); 4] = [
         (
             "filament.op.integer.add",
-            "let exact: i128 = (i128::from(left_native) + i128::from(right_native));",
+            "let exact: i128 = i128::from(left_native) + i128::from(right_native);",
         ),
         (
             "filament.op.integer.sub",
-            "let exact: i128 = (i128::from(left_native) - i128::from(right_native));",
+            "let exact: i128 = i128::from(left_native) - i128::from(right_native);",
         ),
         (
             "filament.op.integer.mul",
-            "let exact: i128 = i128::from(((i128::from(left_native)) as i64) * ((i128::from(right_native)) as i64));",
+            "let exact: i128 = (i128::from(left_native) as i128) * (i128::from(right_native) as i128);",
         ),
         (
             "filament.op.integer.negate",
-            "let exact: i128 = (-i128::from(operand_native));",
+            "let exact: i128 = -i128::from(operand_native);",
         ),
     ];
     let (scalar, claim_map, _) = scalar_package();
@@ -2136,6 +2117,23 @@ fn write_failing_launcher(path: &Path) {
     write_script_launcher(path, "printf 'error: unexpected argument\\n' >&2\nexit 1\n");
 }
 
+/// The shell line by which a stand-in launcher answers the runner's `--version` probe with the
+/// pinned Kani and CBMC releases.
+pub(crate) fn version_answer() -> String {
+    let policy = include_str!("../../tools/kani-toolchain.mk");
+    let pin = |key: &str| {
+        policy
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(" := "))
+            .expect("the Kani toolchain policy pins the release")
+    };
+    format!(
+        "[ \"$1\" = --version ] && {{ printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {}\\n'; exit 0; }}\n",
+        pin("KANI_VERSION"),
+        pin("CBMC_VERSION"),
+    )
+}
+
 /// A launcher script that runs `body` (after exiting at once when probed), installed at `path`
 /// once it can be started.
 #[cfg(unix)]
@@ -2144,7 +2142,10 @@ fn write_script_launcher(path: &Path, body: &str) {
 
     fs::write(
         path,
-        format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{}{body}",
+            version_answer()
+        ),
     )
     .unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3328,7 +3329,7 @@ fn tc_033_native_guarded_harness_mutants_are_detected() {
         matches!(a.outcome, KaniRunOutcome::Falsified { .. }),
         "{a:?}"
     );
-    let exact = "(i128::from(left_native) + i128::from(right_native));";
+    let exact = "i128::from(left_native) + i128::from(right_native);";
     let b = run_ac35_native(
         "ac35-mut-b",
         ">",

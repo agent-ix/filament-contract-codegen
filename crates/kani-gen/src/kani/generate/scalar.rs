@@ -21,13 +21,13 @@ use crate::{
     core::ir::scalar_bounds::{
         COLLECTION_BOUNDS_MEMBERS, INTEGER_RANGE_MEMBERS, TEXT_BOUNDS_MEMBERS,
     },
-    kani::abi::{KaniSolver, i64_literal, readable_component},
+    kani::abi::{i64_literal, readable_component, KaniSolver},
     kani::generate::outcome::{DerivedDomain, KaniObligationRequest, UnsupportedObligation},
     kani::generate::record::{harness_path, record},
     kani::identity::{
         KaniScalarObligationHarness, ScalarObligationArgument, ScalarObligationIdentity,
     },
-    oracle::scalar::{ExactScalarClaim, GeneratedScalarClaim, lower::OperandRange},
+    oracle::scalar::{lower::OperandRange, ExactScalarClaim, GeneratedScalarClaim},
 };
 use filament_exact::DivisionProfile;
 
@@ -549,10 +549,20 @@ impl LoweredScalarClaim {
         }
     }
 
+    /// The native expression as the right side of a `let` binding: the parentheses that let it
+    /// nest inside a larger expression are dropped, which the generated crate rejects there.
     fn plain_expression(&self) -> Result<String, UnsupportedObligation> {
-        self.operation
+        let expression = self
+            .operation
             .native_expression(&self.operands)
-            .ok_or_else(|| self.unproved_operation())
+            .ok_or_else(|| self.unproved_operation())?;
+        Ok(match syn::parse_str::<syn::Expr>(&expression) {
+            Ok(syn::Expr::Paren(_)) => expression
+                .strip_prefix('(')
+                .and_then(|inner| inner.strip_suffix(')'))
+                .map_or_else(|| expression.clone(), str::to_owned),
+            _ => expression,
+        })
     }
 
     fn unproved_operation(&self) -> UnsupportedObligation {
@@ -739,16 +749,12 @@ mod native_selection_tests {
             );
             assert_eq!(decision.operands.len(), operands.len());
             assert!(claim.oracle_source.contains("nx::NativeIntegerPlan::new"));
-            assert!(
-                claim
-                    .oracle_source
-                    .contains("nx::evaluate_native_integer_non_division")
-            );
-            assert!(
-                !claim
-                    .oracle_source
-                    .contains("nx::evaluate_native_integer_arithmetic")
-            );
+            assert!(claim
+                .oracle_source
+                .contains("nx::evaluate_native_integer_non_division"));
+            assert!(!claim
+                .oracle_source
+                .contains("nx::evaluate_native_integer_arithmetic"));
         }
     }
 

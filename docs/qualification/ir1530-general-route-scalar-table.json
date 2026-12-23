@@ -524,7 +524,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 632139776,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_divide_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 632139776 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (Divide Binary32 NearestEven); harness native_float_kani_proofs::float32_divide_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 632139776 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -562,7 +562,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 1800,
     "peak_bytes": 675479552,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_divide_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 1800 s, no proof verdict; ix-build measured peak 675479552 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (Divide Binary32 Exact); harness native_float_kani_proofs::float32_divide_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 1800 s, no proof verdict; ix-build measured peak 675479552 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -617,7 +617,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 737837056,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_square_root_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 737837056 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (SquareRoot Binary32 NearestEven); harness native_float_kani_proofs::float32_square_root_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 737837056 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -690,7 +690,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 626147328,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float32_fused_multiply_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 626147328 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (FusedMultiplyAdd Binary32 NearestEven); harness native_float_kani_proofs::float32_fused_multiply_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 626147328 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -932,7 +932,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 579092480,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_multiply_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 579092480 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (Multiply Binary64 NearestEven); harness native_float_kani_proofs::float64_multiply_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 579092480 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1004,7 +1004,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 680087552,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_divide_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 680087552 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (Divide Binary64 NearestEven); harness native_float_kani_proofs::float64_divide_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 680087552 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1042,7 +1042,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 892669952,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_divide_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 892669952 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (Divide Binary64 Exact); harness native_float_kani_proofs::float64_divide_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 892669952 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1080,7 +1080,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 725876736,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_divide_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 725876736 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (Divide Binary64 directed); harness native_float_kani_proofs::float64_divide_directed; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 725876736 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1118,7 +1118,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 1079201792,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_square_root_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1079201792 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (SquareRoot Binary64 NearestEven); harness native_float_kani_proofs::float64_square_root_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1079201792 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1157,7 +1157,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 1116200960,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_square_root_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1116200960 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (SquareRoot Binary64 Exact); harness native_float_kani_proofs::float64_square_root_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 1116200960 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1213,7 +1213,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 808816640,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_fused_multiply_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 808816640 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (FusedMultiplyAdd Binary64 NearestEven); harness native_float_kani_proofs::float64_fused_multiply_add_nearest_even; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 808816640 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1251,7 +1251,7 @@
     "verdict": "not_tractable",
     "wall_seconds": 600,
     "peak_bytes": 757301248,
-    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953; harness native_float_kani_proofs::float64_fused_multiply_add_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 757301248 bytes.",
+    "provenance": "IR-1568 kernel-2 remeasurement (2026-11-30), filament-exact revision 55faa981d137831c0192d3820082eeb3cc8965fd; original evidence record TC-953 (FusedMultiplyAdd Binary64 Exact); harness native_float_kani_proofs::float64_fused_multiply_add_exact; Kani 0.68.0, CBMC 6.11.0, CaDiCaL 3.0.0; generator 0.1.0; serial ix-build lease, 16 GiB memory cap; TIMED OUT at 600 s, no proof verdict; ix-build measured peak 757301248 bytes.",
     "verus_proof": {
       "records": [
         "FR-405-AC-17",
@@ -1374,7 +1374,7 @@
       ],
       "proved": "Over all i64 pairs, from_i64_parts returns ZeroDenominator for a zero denominator, otherwise NonCanonical unless the pair is canonical by Euclid's gcd (a positive denominator, gcd(|n|, d) = 1, zero only as 0/1), otherwise the carrier of exactly that pair.",
       "not_proved": "Agreement with the owner's Rational::new roundtrip (host differential, FR-408 Behavior 19). No charge is involved.",
-      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that Meter::charge_units appends an admitted request to the meter's admitted sequence and leaves the sequence unchanged on a denial (src/verus_kernel_model.rs).",
+      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that a denied bounded operation leaves the request-local owner state unchanged (src/verus_kernel_model.rs).",
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
@@ -1545,8 +1545,8 @@
         "row_equal_structural_is_cross_product"
       ],
       "proved": "The specification-level statement row_equal_structural_is_cross_product: two canonical carriers inside signed 64 bits are the same pair exactly when a q = c p. The production function native_rational_equal is NOT proved in Verus.",
-      "not_proved": "That native_rational_equal returns the same-pair answer on its schedule: that half is the Kani harness native_rational_equal_all_parts_is_structural (FR-408-AC-15, VERIFIED in the kernel's record), a Kani verdict this row does not carry. Which requests a given Meter admits (the theorems state the admitted requests in order and the completed value, not that a sufficient Meter admits them; admission stays with FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests). Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
-      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that Meter::charge_units appends an admitted request to the meter's admitted sequence and leaves the sequence unchanged on a denial (src/verus_kernel_model.rs).",
+      "not_proved": "That native_rational_equal returns the same-pair answer on its schedule: that half is the Kani harness native_rational_equal_all_parts_is_structural (FR-408-AC-15, VERIFIED in the kernel's record), a Kani verdict this row does not carry. Caller-owned size bounds and storage admission are covered by FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests. Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
+      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that a denied bounded operation leaves the request-local owner state unchanged (src/verus_kernel_model.rs).",
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
@@ -1580,8 +1580,8 @@
         "row_order"
       ],
       "proved": "For every two carriers with canonical parts inside signed 64 bits, native_rational_order never refuses, and when it completes it returns the comparison of the exact cross products a q and c p after the three requests of FR-408 Behavior 12; an incomplete outcome follows a proper prefix of the requests; no outcome is undefined or refused.",
-      "not_proved": "Which requests a given Meter admits (the theorems state the admitted requests in order and the completed value, not that a sufficient Meter admits them; admission stays with FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests). Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
-      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that Meter::charge_units appends an admitted request to the meter's admitted sequence and leaves the sequence unchanged on a denial (src/verus_kernel_model.rs).",
+      "not_proved": "Caller-owned size bounds and storage admission are covered by FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests. Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
+      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that a denied bounded operation leaves the request-local owner state unchanged (src/verus_kernel_model.rs).",
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
@@ -1616,8 +1616,8 @@
         "lemma_reduce"
       ],
       "proved": "For every two carriers with canonical parts inside signed 64 bits, native_rational_add never refuses, and when it completes it returns the exact sum in lowest terms (both exact parts divided by their gcd, canonical) after the four requests of FR-408 Behavior 11, in order, with the amounts computed from the exact parts; an incomplete outcome follows a proper prefix of the requests. The reduction in all three tiers returns the lowest-terms pair, and gcd8, gcd64 and gcd256 equal Euclid's gcd.",
-      "not_proved": "Which requests a given Meter admits (the theorems state the admitted requests in order and the completed value, not that a sufficient Meter admits them; admission stays with FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests). Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
-      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that Meter::charge_units appends an admitted request to the meter's admitted sequence and leaves the sequence unchanged on a denial (src/verus_kernel_model.rs).",
+      "not_proved": "Caller-owned size bounds and storage admission are covered by FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests. Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
+      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that a denied bounded operation leaves the request-local owner state unchanged (src/verus_kernel_model.rs).",
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
@@ -1652,8 +1652,8 @@
         "lemma_reduce"
       ],
       "proved": "For every two carriers with canonical parts inside signed 64 bits, native_rational_subtract never refuses, and when it completes it returns the exact difference in lowest terms (both exact parts divided by their gcd, canonical) after the four requests of FR-408 Behavior 11, in order, with the amounts computed from the exact parts; an incomplete outcome follows a proper prefix of the requests. The reduction in all three tiers returns the lowest-terms pair, and gcd8, gcd64 and gcd256 equal Euclid's gcd.",
-      "not_proved": "Which requests a given Meter admits (the theorems state the admitted requests in order and the completed value, not that a sufficient Meter admits them; admission stays with FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests). Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
-      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that Meter::charge_units appends an admitted request to the meter's admitted sequence and leaves the sequence unchanged on a denial (src/verus_kernel_model.rs).",
+      "not_proved": "Caller-owned size bounds and storage admission are covered by FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests. Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
+      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that a denied bounded operation leaves the request-local owner state unchanged (src/verus_kernel_model.rs).",
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
@@ -1688,8 +1688,8 @@
         "lemma_reduce"
       ],
       "proved": "For every two carriers with canonical parts inside signed 64 bits, native_rational_multiply never refuses, and when it completes it returns the exact product in lowest terms (both exact parts divided by their gcd, canonical) after the four requests of FR-408 Behavior 11, in order, with the amounts computed from the exact parts; an incomplete outcome follows a proper prefix of the requests. The reduction in all three tiers returns the lowest-terms pair, and gcd8, gcd64 and gcd256 equal Euclid's gcd.",
-      "not_proved": "Which requests a given Meter admits (the theorems state the admitted requests in order and the completed value, not that a sufficient Meter admits them; admission stays with FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests). Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
-      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that Meter::charge_units appends an admitted request to the meter's admitted sequence and leaves the sequence unchanged on a denial (src/verus_kernel_model.rs).",
+      "not_proved": "Caller-owned size bounds and storage admission are covered by FR-359 and the CG-domain Kani rows of FR-408 Behavior 18 and the host tests. Agreement with the owner route is the host differential of FR-408 Behavior 19, not a proof.",
+      "assumes": "The specifications of core functions in src/verus_std_specs.rs, and that a denied bounded operation leaves the request-local owner state unchanged (src/verus_kernel_model.rs).",
       "run": "make verus on the whole crate: 211 verified, 0 errors; make verus-mutants (scripts/ir1544_verus_mutants.py): unmutated copy verified, 18 of 18 mutants killed by a failed proof obligation, none UNRELIABLE (TC-956 Verus record)."
     },
     "generator_version": "0.1.0",
@@ -1776,7 +1776,7 @@
         "lemma_digits_of"
       ],
       "proved": "For every pair of retained operands (any signed 128-bit coefficient and any u32 scale), every native Decimal type and all six rounding spellings, with no bound, a mathematical statement: (a) admission refuses exactly when a ground of FR-403 Behavior 3 holds for the native plan and names the first in order, and the plan forms the exact intermediate (aligned sum or difference, product at the sum of the scales, negation, the operand itself for Round, and for Divide the quotient in lowest terms with the sign on the numerator); (b) for an admitted operation with a nonzero divisor the placement is exact when the result is an integer multiple of 10^-T (a zero included), the retained coefficient being that multiple; otherwise the placement is a rounding step, which is Inexact under the exact spelling (no rounded coefficient is retained) and, under each other mode, retains the exact result rounded to a multiple of 10^-T in that mode (the floor toward negative, the ceiling toward positive, the neighbour nearer zero toward zero, and for the nearest modes the nearer neighbour with a tie going to the even neighbour or to the one farther from zero), a relation that names one integer; (c) the loss record holds the exact value in lowest terms; (d) settle returns the zero-divisor and inexact decisions, the completed value retained at T exactly when the membership rule admits it, and the domain refusal otherwise, with the rounding flag set exactly for a rounding step; (f) bits_of and digits_of return the bit length and decimal digit count of every u128. None of these functions overflows, divides by zero or indexes out of range.",
-      "not_proved": "The agreement with evaluate_decimal and order_numbers, which the prover does not model: the proof is a mathematical statement and is NOT equality with evaluate_decimal and order_numbers (the executable owner route); that agreement rests on the host differential (FR-403-AC-11 and AC-12, FR-403 Behaviors 35 to 38). The charge amounts (power_of_ten_bits, sbits, sdigits and the size records are proved free of overflow only) and the charge sequence of evaluate and order, the Meter and the typed outcome built from the decision; OrderingOperator::holds; the read-out to the owner's types. FR-403-AC-13 (the CG measurement) is not executed by this row.",
+      "not_proved": "The agreement with evaluate_decimal and order_numbers, which the prover does not model: the proof is a mathematical statement and is NOT equality with evaluate_decimal and order_numbers (the executable owner route); that agreement rests on the host differential (FR-403-AC-11 and AC-12, FR-403 Behaviors 35 to 38). The size records are proved free of overflow only; OrderingOperator::holds; the read-out to the owner's types. FR-403-AC-13 (the CG bounded-operation check) is not executed by this row.",
       "assumes": "The prover library's specifications of i128::checked_add, checked_sub and checked_mul, u64::saturating_sub, u128::is_multiple_of, Option::ok_or, Option::is_some, Result::ok, i128::try_from on a u128, the integer and pair Ord::cmp, Ord::max and Ord::min, the lossless From conversions and the fixed-width shifts, bit operations and casts; the specifications in src/verus_std_specs.rs of bool::then_some, i128::checked_neg, i128::div_euclid and i128::rem_euclid for a positive divisor, i128::signum, i128::unsigned_abs, i128::wrapping_neg, Ordering::reverse, u128::leading_zeros, u128::trailing_zeros and u64::from on a bool; that the derived equality of RoundingMode compares variants; and the 39-entry table POWERS_OF_TEN holding 10^0 through 10^38 (not checkable by Verus; FR-402-AC-15).",
       "run": "make verus on the whole crate: 630 verified, 0 errors; scripts/ir1555_verus_mutants.py: unmutated copy verified, 53 of 53 mutants killed by a failed proof obligation, none UNRELIABLE (TC-951 Verus record)."
     },
@@ -1815,7 +1815,7 @@
         "lemma_digits_of"
       ],
       "proved": "For every pair of retained operands (any signed 128-bit coefficient and any u32 scale), with no bound, a mathematical statement: order_values returns the order of the two mathematical values (cl x 10^sr against cr x 10^sl) for every pair of scales, and widening_mul returns the exact 256-bit product; bits_of and digits_of return the bit length and decimal digit count of every u128. None of these functions overflows, divides by zero or indexes out of range.",
-      "not_proved": "The agreement with evaluate_decimal and order_numbers, which the prover does not model: the proof is a mathematical statement and is NOT equality with evaluate_decimal and order_numbers (the executable owner route); that agreement rests on the host differential (FR-403-AC-11 and AC-12, FR-403 Behaviors 35 to 38). The charge amounts (power_of_ten_bits, sbits, sdigits and the size records are proved free of overflow only) and the charge sequence of evaluate and order, the Meter and the typed outcome built from the decision; OrderingOperator::holds; the read-out to the owner's types. FR-403-AC-13 (the CG measurement) is not executed by this row.",
+      "not_proved": "The agreement with evaluate_decimal and order_numbers, which the prover does not model: the proof is a mathematical statement and is NOT equality with evaluate_decimal and order_numbers (the executable owner route); that agreement rests on the host differential (FR-403-AC-11 and AC-12, FR-403 Behaviors 35 to 38). The size records are proved free of overflow only; OrderingOperator::holds; the read-out to the owner's types. FR-403-AC-13 (the CG bounded-operation check) is not executed by this row.",
       "assumes": "The prover library's specifications of i128::checked_add, checked_sub and checked_mul, u64::saturating_sub, u128::is_multiple_of, Option::ok_or, Option::is_some, Result::ok, i128::try_from on a u128, the integer and pair Ord::cmp, Ord::max and Ord::min, the lossless From conversions and the fixed-width shifts, bit operations and casts; the specifications in src/verus_std_specs.rs of bool::then_some, i128::checked_neg, i128::div_euclid and i128::rem_euclid for a positive divisor, i128::signum, i128::unsigned_abs, i128::wrapping_neg, Ordering::reverse, u128::leading_zeros, u128::trailing_zeros and u64::from on a bool; that the derived equality of RoundingMode compares variants; and the 39-entry table POWERS_OF_TEN holding 10^0 through 10^38 (not checkable by Verus; FR-402-AC-15).",
       "run": "make verus on the whole crate: 630 verified, 0 errors; scripts/ir1555_verus_mutants.py: unmutated copy verified, 53 of 53 mutants killed by a failed proof obligation, none UNRELIABLE (TC-951 Verus record)."
     },

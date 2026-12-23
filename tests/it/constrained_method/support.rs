@@ -238,10 +238,13 @@ pub(super) fn bindings(f: &Fixture) -> Vec<ConstrainedOperationBinding<'_>> {
                 .and_then(|param| param["typeRef"].as_str())
                 .expect("fixture operation parameter type")
         };
+        // The ` means` clause of a slot. A native Integer slot has no finite view, so it is
+        // linked without one and the method emitter refuses its domain.
         let view = |type_ref: &str| match type_ref {
-            SMALL => "Int[0, 3]",
-            POSITIVE => "Int[1, 3]",
-            "ix://filament/native/Boolean" => "Boolean",
+            SMALL => " means Int[0, 3]",
+            POSITIVE => " means Int[1, 3]",
+            "ix://filament/native/Boolean" => " means Boolean",
+            "ix://filament/native/Integer" => "",
             _ => panic!("fixture model type has no authored FSL view: {type_ref}"),
         };
         let n_view = view(field_type("n"));
@@ -254,10 +257,10 @@ pub(super) fn bindings(f: &Fixture) -> Vec<ConstrainedOperationBinding<'_>> {
 post LinkedIdle using v on M::Node::idle {{ self.n >= 0 }}
 post LinkedNudge using v on M::Node::nudge {{ self.n >= 0 }}
 abstraction LinkedOperations using v {{
-    type M::Node to "subject::Node" {{ n to "n" means {n_view}; flag to "flag" means {flag_view}; aux to "aux" means {aux_view}; }};
+    type M::Node to "subject::Node" {{ n to "n"{n_view}; flag to "flag"{flag_view}; aux to "aux"{aux_view}; }};
     population M::nodes to "nodes";
-    operation M::Node::idle to "subject::Node::idle" receiver "self" (enabled to "enabled" means {enabled_view});
-    operation M::Node::nudge to "subject::Node::nudge" receiver "self" (delta to "delta" means {delta_view});
+    operation M::Node::idle to "subject::Node::idle" receiver "self" (enabled to "enabled"{enabled_view});
+    operation M::Node::nudge to "subject::Node::nudge" receiver "self" (delta to "delta"{delta_view});
 }}
 "#,
             f.source

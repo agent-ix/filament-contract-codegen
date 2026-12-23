@@ -4,11 +4,12 @@ use filament_codegen_rule_function::{IntegerRange, ResolvedUnion};
 use ix_trace_rs::implements;
 
 use super::{
-    ClauseInput, ClauseLeaf, Init, KaniPrimitiveType, ScalarObligationArgument, Statement,
-    SymbolicBounds, UnsupportedObligation, V2ClauseArgumentGroup, V2ClauseObligationIdentity,
-    V2ClauseUnionPayloadMember, binding, expression,
+    binding, expression, ClauseInput, ClauseLeaf, Init, KaniPrimitiveType,
+    ScalarObligationArgument, Statement, SymbolicBounds, UnsupportedObligation,
+    V2ClauseArgumentGroup, V2ClauseObligationIdentity, V2ClauseUnionPayloadMember,
 };
 use crate::kani::abi::i64_literal;
+use crate::kani::generate::render::{draw_statement, is_draw_statement};
 use crate::kani::generate::rule_function::{crate_path, fits_width};
 
 pub(super) fn slots(
@@ -399,8 +400,8 @@ fn source_draws_match<'a>(
     let rendered = source
         .lines()
         .map(str::trim)
-        .filter(|line| line.contains("kani::any"));
-    rendered.eq(schema.map(|(name, ty)| format!("let {name}: {} = kani::any();", ty.source_name())))
+        .filter(|line| is_draw_statement(line));
+    rendered.eq(schema.map(|(name, ty)| draw_statement(name, ty)))
 }
 
 #[cfg(test)]

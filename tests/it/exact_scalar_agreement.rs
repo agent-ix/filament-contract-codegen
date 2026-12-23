@@ -48,7 +48,9 @@ fn derive_bounded_scalar_items(
 /// resolution before the locked native test.
 pub(super) fn agreement_dev_dependencies() -> String {
     format!(
-        "fsl-model-intake = {{ {} }}\nfsl-replay = {{ version = \"0.3.0\", {} }}\nserde_json = \"=1.0.151\"\nsha2 = \"=0.10.9\"\nix-trace-rs = {{ version = \"0.1.2\", {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
+        "fsl-eval = {{ {} }}\nfsl-foundation = {{ {} }}\nfsl-model-intake = {{ {} }}\nfsl-replay = {{ version = \"0.3.0\", {} }}\nserde_json = \"=1.0.151\"\nsha2 = \"=0.10.9\"\nix-trace-rs = {{ version = \"0.1.2\", {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
+        filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
+        filament_codegen_core::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE,
         filament_codegen_core::core::profile::FSL_MODEL_INTAKE_DEPENDENCY_SOURCE,
         filament_contract_codegen::FSL_REPLAY_DEPENDENCY_SOURCE,
         filament_contract_codegen::TRACE_DEPENDENCY_SOURCE,

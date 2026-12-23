@@ -188,7 +188,9 @@ fn draw_field(
                     writeln!(source, "for prior in 0..index {{ execution.bounds.poll().expect(\"proof comparison cancellation\"); kani::assume(item != {name}_items[prior as usize]); }}").ok()?;
                 }
             }
-            writeln!(source, "{name}_occurrences.values.push({conversion});\n}}\nlet {name} = completed(filament_exact::build_typed_prestate(&type_{name}(&execution).expect(\"checked collection type\"), {name}_occurrences.values, &execution.bounds, &execution.storage, None)).expect(\"the complete admitted prestate must construct\");").ok()?;
+            // The emitted element type carries the whole element domain (Boolean, or a bounded
+            // integer), which the kernel checks before asking the admission authority.
+            writeln!(source, "{name}_occurrences.values.push({conversion});\n}}\nlet {name} = completed(filament_exact::build_typed_prestate(&type_{name}(&execution).expect(\"checked collection type\"), {name}_occurrences.values, &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(())))).expect(\"the complete admitted prestate must construct\");").ok()?;
         }
         bounds => {
             let value = draw_scalar(source, &format!("{name}_input"), bounds)?;
@@ -260,7 +262,7 @@ fn condition_expression(
 
 fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<String> {
     let path = spec.path();
-    let mut source = format!("// SPDX-License-Identifier: MIT OR Apache-2.0\n#[cfg(kani)]\nmod {} {{\nuse super::*;\n#[derive(Clone)]\nstruct CgObjectState {{\n", path.module);
+    let mut source = format!("// SPDX-License-Identifier: MIT OR Apache-2.0\n#[cfg(kani)]\nmod {} {{\nuse super::*;\nstruct CgObjectState {{\n", path.module);
     for field in &operation.identity.fields {
         writeln!(source, "{}: filament_exact::Value,", field.slot).ok()?;
     }
@@ -437,7 +439,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                         };
                         format!("ordered_set_poststate(&execution, &retained(type_{slot}(&execution).expect(\"checked collection type\")), &post.{slot}, |value| {admits}, |left, right| {reader}(left) == {reader}(right)).expect(\"ordered set inspection stopped\")")
                     } else {
-                        format!("matches!(filament_exact::inspect_typed_poststate(&type_{slot}(&execution).expect(\"checked collection type\"), &post.{slot}, &execution.bounds, &execution.storage, None), filament_exact::Outcome::Completed(_))")
+                        format!("matches!(filament_exact::inspect_typed_poststate(&type_{slot}(&execution).expect(\"checked collection type\"), &post.{slot}, &execution.bounds, &execution.storage, Some(&mut |_: &filament_exact::ValueType, _: &filament_exact::Value| Ok(()))), filament_exact::Outcome::Completed(_))")
                     };
                     writeln!(source, "assert!({already_admitted}{valid}, \"every produced collection retains its admitted type and domain\");").ok()?;
                 }

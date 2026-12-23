@@ -161,19 +161,19 @@ is claimed.
     observation (`Agrees`); the same artifact bytes with the driver-asserted outcome
     `Completed(7)` (`Diverged`); the outcome `Incomplete` and then `ExecutionFault`
     (`GeneratedFault`). Pass each report and the actual sent request to
-    `CompletedScalarReplay::settlement` and assert `ScalarSettlement::Parity` over that
-    report's result, and that `scalar_run_terminal_value` equals `report.terminal_value()` and the
+    `verify_sent` then `CompletedScalarReplay::settlement`, and assert that the returned value and
+    `scalar_run_terminal_value` over it equal `report.terminal_value()` and the
     FR-032 table value. `RefusedInput`, exact `Incomplete` and non-fault `Refused` are unreachable
     through a completed plan: CG refuses out-of-domain operands first, the original limits are the
     renderer's `u64::MAX`, and `plan` itself decodes the request under the context's replay limits
     (a too-small `input_bytes` fails there as `ScalarBuildError::Context`, before any FSL report).
     Pass genuine facade reports for a claim with an out-of-range operand, with
     `limits.work_units = 0` and with a changed occurrence ordinal (the claim of member 5 in
-    `scalar_replay_binding.rs`) straight to `ScalarSettlement::Parity` and assert
+    `scalar_replay_binding.rs`) straight to the pair functions as `report.terminal_value()` and assert
     `Inconclusive(ReplayRefused(invalid_runtime_input))`, `Incomplete(ResourceExhausted)` and
-    `Inconclusive(ReplayRefused)` carrying the report's catalog code. Inspect the mapping function
-    for the `#[deny(clippy::wildcard_enum_match_arm)]` attribute and for arms that return
-    `result.terminal_value()`.
+    `Inconclusive(ReplayRefused)` carrying the report's catalog code. Inspect the CG sources for
+    any use of `OperatorParityResult` beyond the re-export, and `settlement` for returning the
+    report's `into_terminal_value()` through no `match`.
 11. Pairing (FR-032-AC-22). For each report of step 10, call `scalar_run_terminal_value` on a
     falsified evidence value and `scalar_ir_outcome_terminal_value` on a `Counterexample`
     outcome and require equal values. Collect every value and assert none is `Refuted`,
@@ -235,9 +235,9 @@ is claimed.
 | FR-032-AC-13 | Public mint refuses an unencodable preimage; CG setup returns no identity or replay | Return a usable sentinel identity or accept an unencodable claim |
 | FR-032-AC-14 | Scalar addition preserves function/clause carry-only and function/frame identity rules | Redirect other paths through scalar positional parity |
 | FR-032-AC-19 | Guard entries follow the operands in `guard_inputs` order; a short playback is `kani_witness_arity_mismatch`, a wrong width `kani_witness_width_mismatch`, a Boolean byte `2` or an out-of-domain guard value `cg_scalar_witness_guard_out_of_domain`; guard values never reach FSL as operands; an identity without guard inputs decodes as before | Count only operands, decode a Boolean as eight bytes, skip the guard domain check or append guard values to the FSL operand vector |
-| FR-032-AC-20 | Step 10: `settlement` returns `Parity` over the genuine report's result after the AC-6 checks and no `ScalarSettlement` otherwise; `settle` is gone | Skip the sent-context comparison (the changed-`input_bytes` report then settles); return `ScalarSettlement::CgDefect` for an absent report instead of `Err` (the `settlement(...).ok()` input then yields `Failed`, not `MissingSettlement`); keep `settle` alongside (step 14 finds it) |
-| FR-032-AC-21 | Step 10: the six result classes read as the table; equal to `report.terminal_value()` | Map `Diverged` to `Refuted` (fails the `Completed(7)` input); map `Agrees` to `Failed` (fails the unchanged observation); map `RefusedInput` to `Failed` (fails the out-of-range operand report); map `Incomplete` to `Incomplete(TimedOut)` (fails the `work_units = 0` report); read every `Refused` as `Failed` (fails the changed-occurrence report, which must carry a catalog code); replace a `result.terminal_value()` arm with a wildcard (fails the lint and the inspection) |
-| FR-032-AC-22 | Step 11: settlement pairs only with falsified or counterexample outcomes | Return `Refuted` for any `Parity` (fails the `Agrees` report); return a value for `Verified` plus a settlement (fails the `UnexpectedSettlement` input); ignore the settlement for a `Counterexample` IR outcome (fails equality with the run entry point) |
+| FR-032-AC-20 | Step 10: `settlement` returns the genuine report's terminal value after the AC-6 checks and no value otherwise; `settle` is gone | Skip the sent-context comparison (the changed-`input_bytes` report then settles); return `TerminalValue::Failed` for an absent report instead of `Err` (the `settlement(...).ok()` input then yields `Failed`, not `MissingSettlement`); keep `settle` alongside (step 14 finds it) |
+| FR-032-AC-21 | Step 10: the six result classes read as the table; equal to `report.terminal_value()` | Map `Diverged` to `Refuted` (fails the `Completed(7)` input); map `Agrees` to `Failed` (fails the unchanged observation); map `RefusedInput` to `Failed` (fails the out-of-range operand report); map `Incomplete` to `Incomplete(TimedOut)` (fails the `work_units = 0` report); read every `Refused` as `Failed` (fails the changed-occurrence report, which must carry a catalog code); add a CG `match` over `OperatorParityResult` (fails the inspection) |
+| FR-032-AC-22 | Step 11: settlement pairs only with falsified or counterexample outcomes | Return `Refuted` for any settlement (fails the `Agrees` report); return a value for `Verified` plus a settlement (fails the `UnexpectedSettlement` input); ignore the settlement for a `Counterexample` IR outcome (fails equality with the run entry point) |
 | FR-032-AC-23 | Step 12: omitted settlement gives `MissingSettlement` from both entries, also after a converter refusal | Map falsified-with-`None` to `Failed` (fails the omitted-settlement input); drop the report-claim comparison in `settlement` (fails the other-run report, whose `.ok()` result is then `Some` and pairs to a value) |
 | FR-032-AC-24 | Step 13: CG-raised causes on a supported family yield `CgDefect`; unavailable capabilities and binding mismatches yield `None` | Return `None` for `Playback` (fails the four-byte operand input, whose pair result becomes `MissingSettlement`); return `Some(CgDefect)` for `Observation` or for `GeneratedArtifactChanged` (fails the mutated-observation and changed-`harness.rust` inputs); return `Some(CgDefect)` for `Unavailable` (fails the routed `Implies` input, which would write `Failed` for a family with no operator-parity route); read `Authority(Operation)` as `None` (fails the local exhaustive match, the only input that reaches it, and leaves a supported-family run with no terminal record) |
 | FR-032-AC-25 | Step 14: the flow compiles and the scan finds nothing | Add a `KaniObligationIdentity` parameter to `plan` (fails the compile of the step 1 call); reintroduce `settle` (fails the scan) |

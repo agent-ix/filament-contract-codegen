@@ -4,18 +4,17 @@
 //! the run's outcome; the installed-backend half is in `composite_shadow_kani.rs`.
 
 use super::composite_equality_agreement::fixture;
-use super::composite_equality_closure::{Corpus, corpus};
+use super::composite_equality_closure::{corpus, Corpus};
 use super::composite_playback_decode::{flags, harness_path, transcript_for};
-use super::composite_shadow::{FLAGS_EQUAL, entry, item_of, parameter_nodes};
+use super::composite_shadow::{entry, item_of, parameter_nodes, FLAGS_EQUAL};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
+    generate_composite_shadow, parse_assertion_playback, proof_strength,
+    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
+    shadow_harness_bounds, CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
     CompositeShadowSettlement, DriverFalsification, KaniInconclusiveReason, KaniRunOutcome,
     KaniShadowHarness, LockedSource, ParityReport, ProofSubject, RefinementClass,
     RefinementSummary, ReplayInputs, ShadowClaim, ShadowOperand, ShadowRoute, WitnessDecodeLimits,
-    generate_composite_shadow, parse_assertion_playback, proof_strength,
-    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
-    shadow_harness_bounds,
 };
 use filament_contract_codegen::{KaniExecutionEvidence, SymbolicArgumentBounds, SymbolicBounds};
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits};
@@ -881,7 +880,7 @@ fn tc_048_the_evidence_of_another_harness_refuses_with_no_value() {
     };
     crate::assert_terminal_value_eq!(
         run(&|_| {}).unwrap().terminal,
-        proved(5),
+        uncertified_proved(5),
         "the own run settles"
     );
     let cases: [(&str, Edit); 5] = [
@@ -979,6 +978,41 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
             }
         }
     }
+}
+
+/// FR-033: the configured encoded-input-byte limit admits the original request before anything is
+/// recompiled, so a limit below the request's size refuses with the decoder's refusal. The limit
+/// here still admits the witness packet; the request also carries the whole package.
+#[trace("TC-048", "FR-033-AC-4")]
+#[test]
+fn tc_048_an_original_request_over_the_input_byte_limit_is_refused() {
+    let package_bytes = fixture::compile(fixture::BOUNDED_CASE)
+        .package()
+        .bytes()
+        .len();
+    let limit = u64::try_from(package_bytes).expect("fixture package size");
+    let fx = fixture_in(
+        ReplayLimits::default().with_input_bytes(limit),
+        BTreeMap::new(),
+    );
+    let packet = fx
+        .context
+        .parity_packet(&fx.node, &fx.occurrence, EqualityOperator::Equal, &[])
+        .unwrap();
+    let refusal = fx
+        .context
+        .request_from_packet(
+            packet,
+            &fx.node,
+            &fx.occurrence,
+            EqualityOperator::Equal,
+            &[],
+        )
+        .err();
+    assert!(
+        matches!(refusal, Some(CompositeBuildError::RequestDecode(_))),
+        "{refusal:?}"
+    );
 }
 
 /// FR-033-AC-19 and FR-029-AC-27: an artifact authenticated for other bounds, another stage limit

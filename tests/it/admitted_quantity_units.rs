@@ -227,7 +227,7 @@ fn nested_quantity_stays_unsupported_with_owner_metadata_and_healthy_unions() {
         .find(|artifact| artifact.path == "src/lib.rs")
         .expect("healthy siblings emit their preparation")
         .contents;
-    assert!(emitted.contains("context.unit_table().clone()"));
+    assert!(emitted.contains("context.unit_table().checked_copy(bounds, storage)?"));
     assert!(emitted.contains("with_units("));
 
     let without_context = generate_items(&package, None, &items[..1], &[])

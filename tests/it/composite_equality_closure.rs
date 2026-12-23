@@ -183,7 +183,7 @@ fn tc_029_ac22_native_run_refuses_an_oracle_of_the_other_operator() {
         message.contains("composite agreement workspace failed")
             && !message.contains("could not compile")
             && message.contains(
-                "test tc_029_ac22_oracle_completes_every_domain_pair_with_the_fr149_verdict_and_schedule ... FAILED"
+                "test tc_029_ac22_oracle_completes_every_domain_pair_with_the_fr149_verdict ... FAILED"
             )
             && message.contains("flags_equal")
             && message.contains("Completed("),

@@ -10,12 +10,12 @@ use filament_exact::{Cancel, CancelCause, Identifier, Origin, Role};
 use filament_semantic_value::catalog::Category;
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
-    CallerLimits, CanonicalAssignment, ClaimedChange, DeclaredDomain, DisagreementCause, DomainKey,
-    DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, FrameChange,
-    FrameReplayAssociationReason, FrameReplayPreparationRefusal, FrameReplayResult,
-    InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound, ReplayOverBinding,
-    ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness, WitnessSettlement,
-    WitnessValue, prepare_frame_replay_selection,
+    prepare_frame_replay_selection, CallerLimits, CanonicalAssignment, ClaimedChange,
+    DeclaredDomain, DisagreementCause, DomainKey, DomainKind, EnvelopeSource, EvaluatedValue,
+    FiniteBound, FrameChange, FrameReplayAssociationReason, FrameReplayPreparationRefusal,
+    FrameReplayResult, InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound,
+    ReplayOverBinding, ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness,
+    WitnessSettlement, WitnessValue,
 };
 use ix_trace_rs::trace;
 
@@ -34,7 +34,7 @@ fn fixture_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
             filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
             Cancel::new(),
         ),
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
     )
 }
 

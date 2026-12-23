@@ -80,7 +80,16 @@ pub enum LaunchOutcome {
     /// The host cannot provide the required hard process-group memory ceiling.
     MemoryEnforcementUnavailable { detail: String },
     /// The host could not confirm the memory scope's enforcement result or teardown.
-    MemoryObservationFailed { detail: String },
+    MemoryObservationFailed {
+        /// What could not be confirmed.
+        detail: String,
+        /// The signal that ended the launcher on its own with no memory exhaustion evidence and a
+        /// confirmed teardown (FR-028-AC-24); `None` for every other failed observation.
+        terminating_signal: Option<i32>,
+        /// The two streams of a launcher that reports a terminating signal, each whole; empty for
+        /// every other failed observation.
+        streams: CapturedStreams,
+    },
     /// The caller-owned handle stopped the run with this retained source.
     Cancelled { source: CancelCause },
     /// A stream carried more than `limit` bytes. The run was stopped and the launcher's whole
@@ -691,6 +700,10 @@ fn run_monitored_with(
         (Some(_), None) => None,
         (None, final_error) => final_error,
     };
+    // A launcher that ended on its own with no exhaustion evidence, in a scope that was then torn
+    // down: the one failed observation whose terminating signal is reported.
+    let unevidenced_end = scope_teardown_error.is_none()
+        && matches!(exited, WaitConclusion::MemoryObservationFailed { .. });
     if let Some(error) = scope_teardown_error {
         memory_stop = match memory_stop {
             Some(MemoryStop::Exceeded { resident_bytes }) => {
@@ -735,11 +748,27 @@ fn run_monitored_with(
             MemoryStop::ExceededTeardownUnconfirmed { detail, .. } => {
                 LaunchOutcome::MemoryObservationFailed {
                     detail: detail.clone(),
+                    terminating_signal: None,
+                    streams: CapturedStreams::default(),
                 }
             }
-            MemoryStop::ObservationFailed { detail } => LaunchOutcome::MemoryObservationFailed {
-                detail: detail.clone(),
-            },
+            MemoryStop::ObservationFailed { detail } => {
+                let terminating_signal = reaped.signal().filter(|_| unevidenced_end);
+                // A stream that was not read whole is not evidence, so it is left empty.
+                let whole = |bytes: Option<Vec<u8>>, failure: &Option<CaptureFailure>| {
+                    bytes
+                        .filter(|_| terminating_signal.is_some() && failure.is_none())
+                        .unwrap_or_default()
+                };
+                LaunchOutcome::MemoryObservationFailed {
+                    detail: detail.clone(),
+                    terminating_signal,
+                    streams: CapturedStreams {
+                        stdout: whole(partial_stdout.take(), &stdout_failure),
+                        stderr: whole(partial_stderr.take(), &stderr_failure),
+                    },
+                }
+            }
         };
         return Ok(SharedLaunch {
             outcome,
@@ -791,7 +820,11 @@ fn run_monitored_with(
         WaitConclusion::Cancelled { source } => LaunchOutcome::Cancelled { source },
         WaitConclusion::MemoryLimitExceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
         WaitConclusion::MemoryObservationFailed { detail } => {
-            LaunchOutcome::MemoryObservationFailed { detail }
+            LaunchOutcome::MemoryObservationFailed {
+                detail,
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
+            }
         }
     };
     Ok(SharedLaunch {
@@ -2576,7 +2609,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     launch.outcome,
-                    LaunchOutcome::MemoryObservationFailed { ref detail }
+                    LaunchOutcome::MemoryObservationFailed { ref detail, .. }
                         if detail.contains("terminal scope evidence unavailable")
                 ));
                 assert!(matches!(
@@ -2637,7 +2670,7 @@ mod tests {
 
         assert!(matches!(
             launch.outcome,
-            LaunchOutcome::MemoryObservationFailed { ref detail }
+            LaunchOutcome::MemoryObservationFailed { ref detail, .. }
                 if detail.contains("memory limit was exceeded")
                     && detail.contains("final scope cleanup could not be confirmed")
         ));

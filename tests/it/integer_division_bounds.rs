@@ -173,8 +173,8 @@ fn division_package(
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
     let (bounds, storage) = test_owner_pair();
     IntegerInterval::construct(
-        Integer::from(lower.parse::<i64>().unwrap()),
-        Integer::from(upper.parse::<i64>().unwrap()),
+        Integer::from(lower.parse::<i128>().unwrap()),
+        Integer::from(upper.parse::<i128>().unwrap()),
         &bounds,
         &storage,
     )
@@ -401,7 +401,9 @@ fn generated_values(modulo_only: bool) {
         let expected_outcome = if expected == "undefined" {
             "rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))".to_owned()
         } else {
-            format!("rt::Outcome::Completed({expected:?}.parse::<rt::Integer>().unwrap())")
+            format!(
+                "rt::Outcome::Completed(rt::Integer::from({expected:?}.parse::<i128>().unwrap()))"
+            )
         };
         writeln!(
             native,
@@ -415,8 +417,8 @@ fn generated_values(modulo_only: bool) {
 #[test]
 fn case_{index}() {{
     let (bounds, storage) = owners();
-    let left = {left:?}.parse().unwrap();
-    let right = {right:?}.parse().unwrap();
+    let left = rt::Integer::from({left:?}.parse::<i128>().unwrap());
+    let right = rt::Integer::from({right:?}.parse::<i128>().unwrap());
     let outcome = generated_{index}::{symbol}(&left, &right, &bounds, &storage).expect("generated ABI");
     assert_eq!(outcome, {expected_outcome});
     // The original runtime zero-divisor outcome is retained, not a derived-range refusal.
@@ -555,6 +557,9 @@ fn explicit_result_bounds() {
 
 const NATIVE_SUPPORT: &str = r#"
 use filament_exact as rt;
+fn int(text: &str) -> rt::Integer {
+    rt::Integer::from(text.parse::<i128>().expect("a test integer fits i128"))
+}
 fn owners() -> (rt::Bounds, rt::StorageBudget) {
     let limits = rt::ValueLimits {
         integer_bits: 65_536, decimal_digits: 16_384, scale_expansion: 4_096,
@@ -703,8 +708,11 @@ fn case_{index}() {{
         ("7", "-3", {positive_by_negative:?}),
         ("-7", "-3", {negative_by_negative:?}),
     ] {{
-        assert_eq!(generated_{index}::{symbol}(&left.parse().unwrap(), &right.parse().unwrap(), &bounds, &storage).unwrap(),
-            rt::Outcome::Completed(expected.parse::<rt::Integer>().unwrap()));
+        let left = rt::Integer::from(left.parse::<i128>().unwrap());
+        let right = rt::Integer::from(right.parse::<i128>().unwrap());
+        let expected = rt::Integer::from(expected.parse::<i128>().unwrap());
+        assert_eq!(generated_{index}::{symbol}(&left, &right, &bounds, &storage).unwrap(),
+            rt::Outcome::Completed(expected));
     }}
     let stopped = generated_{index}::{symbol}(&rt::Integer::one(), &rt::Integer::zero(), &bounds, &storage).unwrap();
     assert!(matches!(stopped, rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))));
@@ -770,11 +778,11 @@ fn remainder_derives_each_law_and_the_generated_oracle_equals_the_owner_over_the
         r#"
 fn domain(lower: &str, upper: &str) -> rt::IntegerDomain {
     let (bounds, storage) = owners();
-    rt::IntegerDomain::Bounded(rt::IntegerInterval::construct(lower.parse().unwrap(), upper.parse().unwrap(), &bounds, &storage).unwrap())
+    rt::IntegerDomain::Bounded(rt::IntegerInterval::construct(int(lower), int(upper), &bounds, &storage).unwrap())
 }
 const GRID: [&str; 11] = ["0", "1", "-1", "2", "-2", "7", "-7", "-9223372036854775808", "-9223372036854775807", "9223372036854775807", "3"];
 fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDomain, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<rt::Integer> {
-    rt::divide(profile, rt::DivisionMember::Remainder, &a.parse().unwrap(), &b.parse().unwrap(), domain, bounds, storage)
+    rt::divide(profile, rt::DivisionMember::Remainder, &int(a), &int(b), domain, bounds, storage)
 }
 "#,
     );
@@ -832,14 +840,14 @@ fn rem_case_{case}() {{
     let domain = domain({lower:?}, {upper:?});
     let profile = {rt_profile};
     for (a, b, expected) in [{named}] {{
-        let outcome = healthy_{case}::{symbol}(&a.parse().unwrap(), &b.parse().unwrap(), &bounds, &storage).unwrap();
-        assert_eq!(outcome, rt::Outcome::Completed(expected.parse::<rt::Integer>().unwrap()), "{{a}} rem {{b}}");
+        let outcome = healthy_{case}::{symbol}(&int(a), &int(b), &bounds, &storage).unwrap();
+        assert_eq!(outcome, rt::Outcome::Completed(int(expected)), "{{a}} rem {{b}}");
     }}
     let (mut quotient_differs, mut modulo_differs) = (false, false);
     for a in GRID {{
         for b in GRID {{
             let expected = owner(profile, a, b, &domain, &bounds, &storage);
-            let (left, right) = (a.parse().unwrap(), b.parse().unwrap());
+            let (left, right) = (int(a), int(b));
             assert_eq!(healthy_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap(), expected, "{{a}} rem {{b}}");
             quotient_differs |= quotient_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap() != expected;
             modulo_differs |= modulo_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap() != expected;
@@ -919,10 +927,10 @@ fn remainder_inferred_interval_and_explicit_result_refusal() {
 #[test]
 fn refusal_case_{index}() {{
     let (bounds, storage) = owners();
-    let outcome = generated_{index}::{symbol}(&"7".parse().unwrap(), &"4".parse().unwrap(), &bounds, &storage).unwrap();
+    let outcome = generated_{index}::{symbol}(&int("7"), &int("4"), &bounds, &storage).unwrap();
     assert!(matches!(outcome, rt::Outcome::Stopped(_)), "{{outcome:?}}");
     assert_eq!(
-        generated_{index}::{symbol}(&"8".parse().unwrap(), &"4".parse().unwrap(), &bounds, &storage).unwrap(),
+        generated_{index}::{symbol}(&int("8"), &int("4"), &bounds, &storage).unwrap(),
         rt::Outcome::Completed(rt::Integer::zero())
     );
 }}

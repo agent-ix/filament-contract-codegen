@@ -40,7 +40,7 @@ fn negotiate_backend_provider(
             filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ),
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 65_536),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     );
     negotiate_backend_provider_bounded(&mut context, envelope)
 }
@@ -694,10 +694,8 @@ fn integer_scalar(operation_identity: &str) -> KaniForm {
              profile v = \"filament.value.complete/v1\";\n\
              function f using v(a: Int[0, 9]): Int[0, 18] pure { a + a }\n";
         let cancel = filament_exact::Cancel::new();
-        let bounds = filament_exact::Bounds::new(
-            fsl_foundation::setting::default_value_limits(),
-            cancel,
-        );
+        let bounds =
+            filament_exact::Bounds::new(fsl_foundation::setting::default_value_limits(), cancel);
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
         let exec = fsl_foundation::exec::Exec::route_root(
@@ -806,15 +804,13 @@ fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let bound = match kind {
-        DomainKind::Integer => {
-            FiniteBound::integer_range(
-                Integer::from(0_i64),
-                Integer::from(maximum),
-                &bounds,
-                &storage,
-            )
-            .unwrap()
-        }
+        DomainKind::Integer => FiniteBound::integer_range(
+            Integer::from(0_i64),
+            Integer::from(maximum),
+            &bounds,
+            &storage,
+        )
+        .unwrap(),
         DomainKind::Collection | DomainKind::Population => {
             FiniteBound::cardinality(u64::try_from(maximum).unwrap())
         }
@@ -935,12 +931,7 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
         }
     );
     assert_eq!(
-        envelope.items[0]
-            .extent
-            .as_ref()
-            .unwrap()
-            .bounds
-            .first(),
+        envelope.items[0].extent.as_ref().unwrap().bounds.first(),
         Some(&source_bound)
     );
 }
@@ -959,15 +950,13 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let make_bound = |seed: u8, kind: DomainKind, path: Vec<u32>, maximum: i64| {
         let finite = match kind {
-            DomainKind::Integer => {
-                FiniteBound::integer_range(
-                    Integer::from(0_i64),
-                    Integer::from(maximum),
-                    &bounds,
-                    &storage,
-                )
-                .unwrap()
-            }
+            DomainKind::Integer => FiniteBound::integer_range(
+                Integer::from(0_i64),
+                Integer::from(maximum),
+                &bounds,
+                &storage,
+            )
+            .unwrap(),
             DomainKind::Collection | DomainKind::Population => {
                 FiniteBound::cardinality(u64::try_from(maximum).unwrap())
             }
@@ -998,11 +987,9 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
             request.kani_input = Some(KaniRequestInput::Projected(integer_scalar(
                 "filament.op.integer.add",
             )));
-            request.extent.as_mut().unwrap().bounds = vec![
-                bound
-                    .checked_copy(&bounds, &storage)
-                    .expect("request bound copies under fixture owners"),
-            ];
+            request.extent.as_mut().unwrap().bounds = vec![bound
+                .checked_copy(&bounds, &storage)
+                .expect("request bound copies under fixture owners")];
             request
         })
         .collect::<Vec<_>>();
@@ -2722,7 +2709,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         candidates.clone(),
     );
     contract.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
-        crate::kani_obligations_state_frame::ir295_selector_fixture(true, false),
+        crate::kani_obligations_state_frame::ir295_negated_fixture(),
         KaniObligationRole::Postcondition,
     )));
     assert!(matches!(
@@ -2745,7 +2732,7 @@ fn kani_state_frame_planned_selectors_keep_the_exact_fr015_refusal() {
         candidates,
     );
     frame.kani_input = Some(KaniRequestInput::Projected(v2_state_frame_form(
-        crate::kani_obligations_state_frame::ir295_selector_fixture(false, true),
+        crate::kani_obligations_state_frame::ir295_grants_all_fixture(),
         KaniObligationRole::Frame,
     )));
     assert!(matches!(
@@ -2836,12 +2823,12 @@ fn kani_state_frame_refusal_identity_keeps_operation_and_contract_frame_role() {
     let candidates = Candidates::Set(vec![candidate(&backend)]);
     for (fixture, obligation_role, expected_frame_role) in [
         (
-            crate::kani_obligations_state_frame::ir295_selector_fixture(true, false),
+            crate::kani_obligations_state_frame::ir295_negated_fixture(),
             KaniObligationRole::Postcondition,
             KaniStateFrameRole::Contract,
         ),
         (
-            crate::kani_obligations_state_frame::ir295_selector_fixture(false, true),
+            crate::kani_obligations_state_frame::ir295_grants_all_fixture(),
             KaniObligationRole::Frame,
             KaniStateFrameRole::Frame,
         ),
@@ -2927,10 +2914,7 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
         .map(|node| node.node_id.clone())
         .collect::<Vec<_>>();
     let derived = filament_contract_codegen::derive_exact_scalar_items(
-        &package,
-        &node_ids,
-        &bounds,
-        &storage,
+        &package, &node_ids, &bounds, &storage,
     )
     .expect("checked graph derives its scalar items");
     let derivable = derived
@@ -2938,10 +2922,7 @@ fn kani_routed_preflight_requires_selected_result_occurrences() {
         .filter_map(Result::ok)
         .collect::<Vec<_>>();
     let claim_map = filament_contract_codegen::generate_exact_scalar_oracles(
-        &package,
-        &derivable,
-        &bounds,
-        &storage,
+        &package, &derivable, &bounds, &storage,
     )
     .expect("source-derived scalar plan renders")
     .claim_map;

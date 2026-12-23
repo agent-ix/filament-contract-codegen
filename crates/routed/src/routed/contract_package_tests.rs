@@ -16,25 +16,25 @@ mod negotiation_descriptor_support;
 #[cfg(test)]
 mod tests {
     use crate::core::contract_package::{
-        ContractDriverResultSelection, ContractRequestPosition, PackageItem, PackageItems,
-        PackageRequestError, routed_contract_lowering_profile,
+        routed_contract_lowering_profile, ContractDriverResultSelection, ContractRequestPosition,
+        PackageItem, PackageItems, PackageRequestError,
     };
     use crate::core::requirement::{
         RequirementOccurrence, RequirementRecordInput, RequirementRecords, RoutedRequirement,
     };
     use crate::replay::{
-        CompileRequest, DependencyInput, ReplayLimits, StageLimits, SuppliedLibrary,
-        compile_package,
+        compile_package, CompileRequest, DependencyInput, ReplayLimits, StageLimits,
+        SuppliedLibrary,
     };
     use crate::routed::capability::{
-        BACKEND_PROVIDER_CONTRACT, BackendProviderEnvelope, CAPABILITY_VOCABULARY, Candidates,
-        ContractItemSettlement, EnvelopeRefusal, KaniForm, KaniRequestInput, RequestItem,
-        RequestedKind, negotiate_backend_provider as negotiate_backend_provider_bounded,
-        negotiate_contract_package as negotiate_contract_package_bounded,
+        negotiate_backend_provider as negotiate_backend_provider_bounded,
+        negotiate_contract_package as negotiate_contract_package_bounded, BackendProviderEnvelope,
+        Candidates, ContractItemSettlement, EnvelopeRefusal, KaniForm, KaniRequestInput,
+        RequestItem, RequestedKind, BACKEND_PROVIDER_CONTRACT, CAPABILITY_VOCABULARY,
     };
     use crate::routed::generate::{
-        GenerationContexts, KaniGenerationContext, KindOutput, RoutedGeneration,
-        RoutedGenerationError, RoutedGenerationItem, generate_routed as generate_routed_impl,
+        generate_routed as generate_routed_impl, GenerationContexts, KaniGenerationContext,
+        KindOutput, RoutedGeneration, RoutedGenerationError, RoutedGenerationItem,
     };
     use crate::routed::vocabulary::{
         Candidate, CapabilityKind, Cause, ExtentClassification, Mode, ProviderOrigin,
@@ -333,8 +333,8 @@ mod tests {
 
     fn oversized_function_item() -> RequestItem {
         use exact_function_fixture::{
-            SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
-            oversized_source_bound_call_package,
+            code_id, oversized_source_bound_call_package, SOURCE_CALL, SOURCE_FUNCTION,
+            SOURCE_PARAM_A, SOURCE_PARAM_B,
         };
         let (package, ids) = oversized_source_bound_call_package();
         RequestItem {
@@ -436,10 +436,13 @@ mod tests {
             refused,
             EnvelopeRefusal::ContractPackageReadRefused { .. }
         ));
-        assert!(matches!(
-            incomplete,
-            EnvelopeRefusal::ContractPackageReadIncomplete { .. }
-        ));
+        assert!(
+            matches!(
+                incomplete,
+                EnvelopeRefusal::ContractPackageReadStopped { .. }
+            ),
+            "second reader outcome: {incomplete:?}"
+        );
         assert_eq!(
             negotiate_backend_provider(&envelope(vec![
                 copy_empty_bound_item(&valid),
@@ -454,8 +457,8 @@ mod tests {
         );
     }
 
-    fn imported_integer_function_case()
-    -> (Box<CheckedPackageV2>, Vec<CheckedNodeId>, CheckedPackageV2) {
+    fn imported_integer_function_case(
+    ) -> (Box<CheckedPackageV2>, Vec<CheckedNodeId>, CheckedPackageV2) {
         let library_source = "language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function add using v(a: Integer): Integer pure { a + a }\n";
@@ -1199,8 +1202,8 @@ mod tests {
 
     fn assert_kani_function_with_exclusion(before_body: bool) {
         use exact_function_fixture::{
-            SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
-            source_bound_call_package,
+            code_id, source_bound_call_package, SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION,
+            SOURCE_PARAM_A, SOURCE_PARAM_B,
         };
         let (checked, ids) = source_bound_call_package().admit_resolved();
         let body = ids.resolve(&code_id(SOURCE_BODY));
@@ -1282,7 +1285,6 @@ mod tests {
             requirements: Default::default(),
         };
         assert!(crate::routed::capability::take_package_classifier_indices().is_empty());
-        assert!(crate::oracle::function::take_function_preflight_indices().is_empty());
         assert_eq!(crate::oracle::function::take_function_preflight_reads(), 0);
         let checked = match &envelope.items[1].kani_input {
             Some(KaniRequestInput::Projected(KaniForm::V2FunctionApplication {
@@ -1401,8 +1403,8 @@ mod tests {
 
     fn assert_admitted_function_settlement(context_first: bool) {
         use exact_function_fixture::{
-            SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B, code_id,
-            source_bound_call_package,
+            code_id, source_bound_call_package, SOURCE_BODY, SOURCE_CALL, SOURCE_FUNCTION,
+            SOURCE_PARAM_A, SOURCE_PARAM_B,
         };
         let (checked, ids) = source_bound_call_package().admit_resolved();
         let function = ids.resolve(&code_id(SOURCE_FUNCTION));
@@ -1496,8 +1498,8 @@ mod tests {
     #[test]
     fn function_preflight_graph_index_is_shared_only_within_one_package_instance() {
         use exact_function_fixture::{
-            SOURCE_CALL, SOURCE_FUNCTION, SOURCE_OTHER_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B,
-            ac11_classifier_package, code_id, source_bound_call_package,
+            ac11_classifier_package, code_id, source_bound_call_package, SOURCE_CALL,
+            SOURCE_FUNCTION, SOURCE_OTHER_FUNCTION, SOURCE_PARAM_A, SOURCE_PARAM_B,
         };
 
         let (shared, shared_ids) = source_bound_call_package().admit_resolved();
@@ -1652,8 +1654,8 @@ mod tests {
     fn routed_forms_batch_graph_lookup_and_scalar_family_derivation() {
         use crate::routed::vocabulary::{Cause, KaniFormFamily};
         use exact_function_fixture::{
-            SOURCE_CALL, SOURCE_FUNCTION, ac11_classifier_package, code_id,
-            source_bound_call_package,
+            ac11_classifier_package, code_id, source_bound_call_package, SOURCE_CALL,
+            SOURCE_FUNCTION,
         };
 
         let (checked, ids) = source_bound_call_package().admit_resolved();
@@ -2008,12 +2010,10 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(closure.root.node_id, function);
-                    assert!(
-                        closure
-                            .nodes
-                            .iter()
-                            .any(|entry| entry.node.node_id == function)
-                    );
+                    assert!(closure
+                        .nodes
+                        .iter()
+                        .any(|entry| entry.node.node_id == function));
                     assert!(
                         closure.nodes.len() > 1,
                         "the admitted function reaches its typed body nodes"
@@ -2331,11 +2331,9 @@ mod tests {
             .take_while(|line| !line.is_empty())
             .collect::<Vec<_>>();
         assert!(header.contains(&"// SPDX-License-Identifier: MIT OR Apache-2.0"));
-        assert!(
-            header
-                .iter()
-                .any(|line| line.starts_with("// @generated by filament-contract-codegen"))
-        );
+        assert!(header
+            .iter()
+            .any(|line| line.starts_with("// @generated by filament-contract-codegen")));
         assert!(header.contains(&format!("// Subject: {subject}").as_str()));
         assert!(matches!(
             &generated.claim_map.items[0].result,
@@ -2415,10 +2413,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         conversions.sort_by(|left, right| left.0.cmp(&right.0));
-        let [
-            (first_max, first_conversion, first_bound),
-            (second_max, second_conversion, second_bound),
-        ] = conversions.as_slice()
+        let [(first_max, first_conversion, first_bound), (second_max, second_conversion, second_bound)] =
+            conversions.as_slice()
         else {
             panic!("RR-16 must have two direct narrows");
         };
@@ -2511,13 +2507,11 @@ mod tests {
         let (with_excluded, _) =
             generate_contract_scalar_oracles(&checked, &admitted_before, &before_excluded, &[0, 2])
                 .expect("selected root before excluded position remains owned");
-        assert!(
-            with_excluded
-                .claim_map
-                .items
-                .iter()
-                .all(|item| matches!(&item.result, ClaimDisposition::Generated(_)))
-        );
+        assert!(with_excluded
+            .claim_map
+            .items
+            .iter()
+            .all(|item| matches!(&item.result, ClaimDisposition::Generated(_))));
         let mut after_next_bound = before_excluded.clone();
         let first_root = after_next_bound.remove(1);
         after_next_bound.insert(3, first_root);
@@ -2994,15 +2988,13 @@ mod tests {
             serde_json::to_value(&expression).expect("V2 request serializes")
         );
         assert!(serialized.get("ir_id").is_none());
-        assert!(
-            generated
-                .artifacts
-                .iter()
-                .find(|artifact| artifact.path == "src/lib.rs")
-                .expect("oracle source")
-                .contents
-                .contains("rt::IntegerArithmetic::Add")
-        );
+        assert!(generated
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.path == "src/lib.rs")
+            .expect("oracle source")
+            .contents
+            .contains("rt::IntegerArithmetic::Add"));
     }
 
     fn repeated_bounded_scalar_fixture(
@@ -3405,15 +3397,13 @@ mod tests {
             "the lowered occurrence table is keyed by the remapped accounting id"
         );
         assert_eq!(claim.source_map, original_occurrences);
-        assert!(
-            generated
-                .artifacts
-                .iter()
-                .find(|artifact| artifact.path == "src/lib.rs")
-                .expect("generated source")
-                .contents
-                .contains("pub fn oracle_")
-        );
+        assert!(generated
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.path == "src/lib.rs")
+            .expect("generated source")
+            .contents
+            .contains("pub fn oracle_"));
     }
 
     #[trace("FR-039-AC-2", "FR-039-AC-7", "FR-039-AC-11", "TC-053")]
@@ -3538,13 +3528,11 @@ mod tests {
             ContractPackageReadResult::Admitted(package) => package,
             other => panic!("one mixed package must admit: {other:?}"),
         };
-        assert!(
-            admitted
-                .wire()
-                .feature_accounting
-                .iter()
-                .all(|record| matches!(record, ContractFeatureRecordV1::Lowered { .. }))
-        );
+        assert!(admitted
+            .wire()
+            .feature_accounting
+            .iter()
+            .all(|record| matches!(record, ContractFeatureRecordV1::Lowered { .. })));
         let function = ExactFunctionDeclaration {
             node_id: addition,
             name: "add".to_owned(),
@@ -3893,12 +3881,10 @@ mod tests {
         assert!(closure.selected_references.iter().any(|selected| {
             selected.package.as_ref() == library.name() && selected.node == second_target
         }));
-        assert!(
-            closure
-                .nodes
-                .iter()
-                .all(|entry| entry.node.node_id != target)
-        );
+        assert!(closure
+            .nodes
+            .iter()
+            .all(|entry| entry.node.node_id != target));
         let selected = closure
             .selected_references
             .into_iter()
@@ -4432,7 +4418,7 @@ mod tests {
     #[test]
     fn value_clause_batch_settles_on_a_live_caller_and_stops_on_a_cancelled_one() {
         use crate::kani::generate::context::GenerationContext;
-        use crate::routed::capability::{EnvelopeRefusal, negotiate_backend_provider_with_context};
+        use crate::routed::capability::{negotiate_backend_provider_with_context, EnvelopeRefusal};
         use std::sync::Arc;
 
         let checked = Arc::new(admitted_source(
@@ -4489,11 +4475,9 @@ mod tests {
             &batch,
         )
         .expect("the batch settles on a live caller");
-        assert!(
-            settled
-                .iter()
-                .all(|item| matches!(item.disposition, SettlementDisposition::Supported { .. }))
-        );
+        assert!(settled
+            .iter()
+            .all(|item| matches!(item.disposition, SettlementDisposition::Supported { .. })));
 
         let cancelled = filament_exact::Cancel::new();
         cancelled.cancel(filament_exact::CancelCause::Requested);
@@ -5065,11 +5049,9 @@ mod tests {
             "{:?}",
             generated.claim_map.items[indexes[0]].result
         );
-        assert!(
-            generated
-                .artifacts
-                .iter()
-                .all(|artifact| !artifact.contents.contains("pub fn oracle_"))
-        );
+        assert!(generated
+            .artifacts
+            .iter()
+            .all(|artifact| !artifact.contents.contains("pub fn oracle_")));
     }
 }

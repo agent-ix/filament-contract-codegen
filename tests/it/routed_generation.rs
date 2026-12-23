@@ -6,16 +6,15 @@
 use std::sync::OnceLock;
 
 use filament_contract_codegen::{
-    BackendKind, Candidate, ClaimDerivationRefusal, ClaimDisposition,
-    ContractDriverResultSelection, ContractRequestPosition, ContractScalarError,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl,
+    generate_routed as generate_routed_impl, negotiate_kani_obligations,
+    routed_contract_lowering_profile, BackendKind, Candidate, ClaimDerivationRefusal,
+    ClaimDisposition, ContractDriverResultSelection, ContractRequestPosition, ContractScalarError,
     ExactScalarRefusal, GenerationContexts, InvalidObligationItem, KaniGenerationContext,
     KaniObligationError, KaniObligationOutcome, KaniObligationRequest, KaniScalarObligationHarness,
     KindOutput, NegotiationDescriptor, ObligationDisposition, ObligationItem, ObligationRecord,
     OracleGenerationError, ProviderOrigin, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, UnsupportedObligation,
-    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl,
-    generate_routed as generate_routed_impl, negotiate_kani_obligations,
-    routed_contract_lowering_profile,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -36,7 +35,7 @@ fn owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
             filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ),
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
 }
 
@@ -1693,12 +1692,10 @@ fn tc_033_fsl_shaped_plain_operands_refuse_and_selected_narrowing_generates() {
         "{record:#?}"
     );
     let harness = harness.expect("selected first narrow generates");
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("exact >= i128::from(10_i64) && exact <= i128::from(29_i64);")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("exact >= i128::from(10_i64) && exact <= i128::from(29_i64);"));
 }
 
 const NESTED_QSL_SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
@@ -1714,10 +1711,8 @@ fn compile_with_owners(
     request: fsl_replay::CompileRequest<'_>,
 ) -> Result<fsl_replay::EmittedUnit, fsl_replay::ReplayRefusal> {
     let cancel = filament_exact::Cancel::new();
-    let bounds = filament_exact::Bounds::new(
-        fsl_foundation::setting::default_value_limits(),
-        cancel,
-    );
+    let bounds =
+        filament_exact::Bounds::new(fsl_foundation::setting::default_value_limits(), cancel);
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -2343,12 +2338,10 @@ fn tc_033_fsl_shaped_literal_and_consumer_refusals_have_no_harness() {
         ObligationDisposition::Supported { .. }
     ));
     let harness = harness.expect("selected own narrow generates");
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("exact >= i128::from(0_i64) && exact <= i128::from(11_i64);")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("exact >= i128::from(0_i64) && exact <= i128::from(11_i64);"));
 }
 
 /// The corpus package with the nodes derivation refuses, and the claims of what it derives.
@@ -2590,15 +2583,13 @@ fn tc_033_quantity_conversion_requires_authenticated_operation_views() {
         &contexts,
     )
     .expect("source-backed package generates the quantity claim");
-    assert!(
-        authenticated
-            .claim_map
-            .as_ref()
-            .expect("quantity claim map")
-            .items
-            .iter()
-            .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
-    );
+    assert!(authenticated
+        .claim_map
+        .as_ref()
+        .expect("quantity claim map")
+        .items
+        .iter()
+        .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
     let claim = authenticated
         .claim_map
         .as_ref()
@@ -2623,7 +2614,7 @@ fn tc_033_quantity_conversion_requires_authenticated_operation_views() {
         .expect("quantity target declaration");
     assert_eq!(oracle.quantity_conversion_target.as_ref(), Some(target));
     assert!(oracle.oracle_source.contains(
-        "quantity_owner::convert_quantity(operand, unit.unit(), &quantity_owner::QuantityTarget::Exact, meter)"
+        "quantity_owner::convert_quantity(operand, unit.unit(), &quantity_owner::QuantityTarget::Exact, bounds, storage)"
     ));
     assert!(matches!(
         generate_routed(input.source, &plain, &input.positions, &routed, &contexts),
@@ -3392,23 +3383,18 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         );
     }
 
-    for contexts in [
-        kani_context("crate::other_subject", 1),
-        kani_context("crate::subject", 2),
-    ] {
-        let changed_owner = generate_routed(
-            input.source,
-            &input.package,
-            &input.positions,
-            &routed,
-            &contexts,
-        )
-        .expect("changed generation option remains valid");
-        assert_eq!(
-            RoutedGeneration::from_persisted_json(&record, Some(changed_owner), &input.package),
-            Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
-        );
-    }
+    let changed_owner = generate_routed(
+        input.source,
+        &input.package,
+        &input.positions,
+        &routed,
+        &kani_context("crate::subject", 2),
+    )
+    .expect("changed generation option remains valid");
+    assert_eq!(
+        RoutedGeneration::from_persisted_json(&record, Some(changed_owner), &input.package),
+        Err(filament_contract_codegen::RoutedGenerationReadError::RecordMismatch)
+    );
     let current_ceilings = crate::common::proof_ceilings::proof_ceilings();
     let changed_ceilings = filament_contract_codegen::ProofCeilings {
         memory_bytes: std::num::NonZeroU64::new(
@@ -3502,36 +3488,38 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         Err(filament_contract_codegen::RoutedGenerationReadError::DepthExceeded)
     );
 
-    let mut over_item_limit: serde_json::Value =
-        serde_json::from_str(&record).expect("the persisted record is JSON");
-    let first_item = over_item_limit["items"][0].clone();
-    over_item_limit["items"] = serde_json::Value::Array(vec![
-        first_item;
-        filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
-            + 1
-    ]);
+    // The reader compares bytes with the owner's record, so a changed record is only a
+    // mismatch. The item and artifact limits belong to the owner serialization.
+    let mut over_item_limit = regenerate();
+    let request_index = over_item_limit.items[0].request_index;
+    let backend = over_item_limit.items[0].backend.clone();
+    let admitted = over_item_limit.items[0].admitted.clone();
+    over_item_limit.items = (0..=filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS)
+        .map(|_| filament_contract_codegen::RoutedItemOutput {
+            request_index,
+            backend: backend.clone(),
+            admitted: admitted.clone(),
+            output: KindOutput::Process,
+        })
+        .collect();
     assert_eq!(
-        RoutedGeneration::from_persisted_json(
-            &over_item_limit.to_string(),
-            Some(regenerate()),
-            &input.package
-        ),
+        over_item_limit.to_persisted_json(),
         Err(filament_contract_codegen::RoutedGenerationReadError::TooManyItems)
     );
-    let mut over_output_limit: serde_json::Value =
-        serde_json::from_str(&record).expect("the persisted record is JSON");
-    let artifact = over_output_limit["oracleArtifacts"][0].clone();
-    over_output_limit["oracleArtifacts"] = serde_json::Value::Array(vec![
+    let mut over_output_limit = regenerate();
+    let artifact = over_output_limit
+        .oracle_artifacts
+        .as_ref()
+        .and_then(|artifacts| artifacts.first())
+        .expect("a Kani group generated oracle artifacts")
+        .clone();
+    over_output_limit.oracle_artifacts = Some(vec![
         artifact;
         filament_contract_codegen::MAX_PERSISTED_ROUTED_GENERATION_ITEMS
             + 1
     ]);
     assert_eq!(
-        RoutedGeneration::from_persisted_json(
-            &over_output_limit.to_string(),
-            Some(regenerate()),
-            &input.package
-        ),
+        over_output_limit.to_persisted_json(),
         Err(filament_contract_codegen::RoutedGenerationReadError::OutputTooLarge)
     );
 

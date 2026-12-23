@@ -5,18 +5,18 @@
 
 use crate::common::proof_ceilings::proof_ceilings;
 use filament_contract_codegen::{
-    Candidate, ContractDriverResultSelection, ContractRequestPosition, DecodeFailure,
-    GenerationContexts, KaniGenerationContext, KaniScalarObligationHarness, KindOutput,
-    ProviderOrigin, RoutedGenerationItem, SCALAR_PLAYBACK_BYTES, ScalarObligationIdentity,
-    ScalarOriginalLimitsError, decode_scalar_falsification, generate_routed,
-    parse_assertion_playback, routed_contract_lowering_profile,
+    decode_scalar_falsification, generate_routed, parse_assertion_playback,
+    routed_contract_lowering_profile, Candidate, ContractDriverResultSelection,
+    ContractRequestPosition, DecodeFailure, GenerationContexts, KaniGenerationContext,
+    KaniScalarObligationHarness, KindOutput, ProviderOrigin, RoutedGenerationItem,
+    ScalarObligationIdentity, ScalarOriginalLimitsError, SCALAR_PLAYBACK_BYTES,
 };
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
     ContractPackageReadResult, ContractPackageWireV1,
 };
-use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
+use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 use ix_trace_rs::trace;
 
 fn decode_from_transcript(
@@ -795,29 +795,16 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
         .expect("generation retained its actual value limits");
     assert_eq!(
         limits,
-        filament_exact::ValueLimits {
-            integer_bits: u64::MAX,
-            decimal_digits: u64::MAX,
-            scale_expansion: u64::MAX,
-            text_input_bytes: u64::MAX,
-            text_scalars: u64::MAX,
-            normalized_scalars: u64::MAX,
-            unit_edges: u64::MAX,
-            value_occurrences: u64::MAX,
-        }
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("let bounds = rt::Bounds::new(rt::ValueLimits {")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("rt::StorageBudget::new(rt::StorageClass::Workspace,")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("let execution_owner = (rt::Bounds::new(rt::ValueLimits {"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("rt::StorageBudget::new(rt::StorageClass::Workspace,"));
     assert_eq!(
         harness
             .identity
@@ -827,12 +814,10 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
             .collect::<Vec<_>>(),
         [(0, 9), (1, 1)]
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("exact >= i128::from(0_i64) && exact <= i128::from(10_i64)")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("exact >= i128::from(0_i64) && exact <= i128::from(10_i64)"));
 }
 
 #[trace("FR-032-AC-3")]
@@ -845,8 +830,8 @@ fn original_limits_refuse_changed_retained_identity_source_or_record() {
         "x - y",
     );
     assert_eq!(
-        harness.original_scalar_limits().unwrap().integer_bits,
-        u64::MAX
+        harness.original_scalar_limits().unwrap(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS
     );
     let mut identity_changed = harness.clone();
     identity_changed.identity.arguments[0].maximum = 8;
@@ -864,8 +849,8 @@ fn original_limits_refuse_changed_retained_identity_source_or_record() {
         );
     }
     assert_eq!(
-        harness.original_scalar_limits().unwrap().integer_bits,
-        u64::MAX
+        harness.original_scalar_limits().unwrap(),
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS
     );
 }
 
