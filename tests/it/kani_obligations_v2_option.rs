@@ -86,6 +86,7 @@ fn rule_link(
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
     let parameters = if parameters.contains("amount to \"amount\"")
         && !parameters.contains("amount to \"amount\" means")
+        && twin.amount_needs_view()
     {
         parameters.replace(
             "amount to \"amount\"",

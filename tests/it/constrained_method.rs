@@ -34,10 +34,10 @@ fn identical_linked_methods_in_different_user_crates_refuse_at_generation() {
 post LinkedIdle using v on M::Node::idle {{ self.n >= 0 }}
 post LinkedNudge using v on M::Node::nudge {{ self.n >= 0 }}
 abstraction LinkedOperations using v {{
-    type M::Node to "Node" {{ n to "n"; flag to "flag"; aux to "aux"; }};
+    type M::Node to "Node" {{ n to "n" means Int[0, 3]; flag to "flag"; aux to "aux" means Int[0, 3]; }};
     population M::nodes to "nodes";
-    operation M::Node::idle to "Node::update" receiver "self" (enabled to "value");
-    operation M::Node::nudge to "Node::update" receiver "self" (delta to "value");
+    operation M::Node::idle to "Node::update" receiver "self" (enabled to "value" means Boolean);
+    operation M::Node::nudge to "Node::update" receiver "self" (delta to "value" means Boolean);
 }}
 "#,
         fixture.source

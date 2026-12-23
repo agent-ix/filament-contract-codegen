@@ -34,7 +34,7 @@ fn fixture_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
             filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
             Cancel::new(),
         ),
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
     )
 }
 

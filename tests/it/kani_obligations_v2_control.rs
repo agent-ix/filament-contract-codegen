@@ -189,7 +189,12 @@ fn bounded_addition(twin: &Twin) -> (CheckedPackageV2, CheckedNodeId) {
                 })
                 .expect("the amount range");
             let bound = frame
-                .document_value_bounded(&nodes[bound_position]["node_id"], bounds, storage)
+                .document_value_with_identity_bounds(
+                    &nodes[bound_position]["node_id"],
+                    filament_semantic_value::identity_limits::IdentityLimits::default(),
+                    bounds,
+                    storage,
+                )
                 .unwrap();
             node["semantic_type"] = bound.clone();
             node["body"]["result_type"] = bound;
@@ -230,7 +235,12 @@ pub(crate) fn rewrite_nodes(
     let package_name = wire["name"].as_str().unwrap().to_owned();
     for (position, node) in nodes.iter().enumerate() {
         let mut node = frame
-            .document_value_bounded(node, &bounds, &storage)
+            .document_value_with_identity_bounds(
+                node,
+                filament_semantic_value::identity_limits::IdentityLimits::default(),
+                &bounds,
+                &storage,
+            )
             .unwrap();
         if !edit(&frame, &nodes, position, &mut node, &bounds, &storage) {
             continue;
@@ -309,7 +319,9 @@ fn check_renamed_let(condition: &str, replacement: &str, label: &str) {
         super::kani_obligations_v2_option::direct_oracle_result(
             &format!("{label}-{value}"),
             &oracle,
-            &format!("oracle_clause(&nx::NativeInteger::new(999_i128), {value}, &mut meter)"),
+            &format!(
+                "oracle_clause(&nx::NativeInteger::new(999_i128), {value}, &bounds, &storage)"
+            ),
         )
     };
     assert_eq!(result(false), "Ok(true)", "the bound result at 999");
@@ -1102,7 +1114,7 @@ fn expectation_of(source: &str) -> String {
 fn tc_025_a_let_renders_a_native_binding_and_a_substituted_expectation() {
     let source = oracle_of(LET);
     assert!(source.contains("let bound_0 = value_3("), "{source}");
-    assert!(source.contains("value_6(parameter_amount, result_result, &bound_0, meter)"));
+    assert!(source.contains("value_6(parameter_amount, result_result, &bound_0, bounds, storage)"));
     let expected = expectation_of(&obligation_source(LET));
     assert!(expected.contains("(i128 :: from (parameter_amount_current) + 1_i128) <= 1000_i128"));
     assert!(
@@ -2457,7 +2469,8 @@ fn tc_025_integer_narrow_oracle_checks_the_two_endpoints_and_adjacent_values() {
                 }
             })
             .collect::<Vec<_>>();
-        arguments.push("&mut meter".to_owned());
+        arguments.push("&bounds".to_owned());
+        arguments.push("&storage".to_owned());
         format!("value_{step}({})", arguments.join(", "))
     });
     let call = format!("[{}]", calls.join(", "));

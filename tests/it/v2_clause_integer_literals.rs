@@ -79,7 +79,7 @@ fn public_large_literals_keep_arbitrary_precision_parse() {
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(
             generated.source.contains(&format!(
-                "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+                "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
             )),
             "large literal lost its parse fallback: {spelling}"
         );
@@ -95,7 +95,7 @@ fn public_negated_positive_two_to_63_keeps_its_child_and_owner_call() {
     assert!(
         generated
             .source
-            .contains("\"9223372036854775808\".parse().map_err(|_| ClauseStop::InvalidConstant)")
+            .contains("rt::Integer::parse_canonical(\"9223372036854775808\", bounds, storage)")
     );
     assert!(!generated.source.contains("Integer::from(i64::MIN)"));
     assert!(
@@ -226,7 +226,7 @@ fn reader_admitted_large_values_keep_general_parse_without_narrowing() {
         };
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(generated.source.contains(&format!(
-            "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+            "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
         )));
     }
 }
@@ -265,8 +265,11 @@ fn noncanonical_literal_admission_and_runtime_fallback_remain_distinct() {
         );
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(generated.source.contains(&format!(
-            "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+            "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
         )));
+        assert!(generated.source.contains(
+            "rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant"
+        ));
         assert!(!generated.source.contains("Integer::from("));
     }
 }
@@ -282,19 +285,31 @@ fn bounded_addition_reader_attempt(coherent: bool) -> (CheckedPackageV2ReadResul
             .iter()
             .position(|node| {
                 node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
-            })
+            .document_value_with_identity_bounds(
+                &nodes[bound_position]["node_id"],
+                filament_semantic_value::identity_limits::IdentityLimits::default(),
+                bounds,
+                storage,
+            )
             .expect("original declared range");
         let bound = frame
-            .document_value_bounded(&nodes[bound_position]["node_id"], bounds, storage)
+            .document_value_with_identity_bounds(&nodes[bound_position]["node_id"], filament_semantic_value::identity_limits::IdentityLimits::default(), bounds, storage)
             .unwrap();
         let authored = nodes
             .iter()
             .enumerate()
             .filter(|(_, node)| node["body"]["operation"]["identity"] == "filament.op.integer.add")
-            .map(|(position, node)| {
+                    frame
+                        .document_value_with_identity_bounds(
+                            node,
+                            filament_semantic_value::identity_limits::IdentityLimits::default(),
+                            bounds,
+                            storage,
+                        )
+                        .unwrap(),
                 (
                     position,
-                    frame.document_value_bounded(node, bounds, storage).unwrap(),
+                    frame.document_value_with_identity_bounds(node, filament_semantic_value::identity_limits::IdentityLimits::default(), bounds, storage).unwrap(),
                 )
             })
             .collect::<Vec<_>>();
@@ -408,11 +423,9 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
     assert!(source.contains("parameter_other >= 0_i64 && parameter_other <= 1000_i64"));
     assert_eq!(source.matches("kani::cover!(").count(), 1);
     assert!(source.contains("matches!(outcome, Ok(rt::Outcome::Completed(true)))"));
-    assert!(
-        source.contains(
-            "rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), meter"
-        )
-    );
+    assert!(source.contains(
+        "rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), bounds, storage"
+    ));
     assert_eq!(source.matches(": u64::MAX,").count(), 10);
     eprintln!("PUBLIC_PARAMETER_PROOF_BEGIN\n{source}PUBLIC_PARAMETER_PROOF_END");
     eprintln!(

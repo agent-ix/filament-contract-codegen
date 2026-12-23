@@ -3710,7 +3710,7 @@ fn outcome_pattern(native: bool, kind: OutcomeKind) -> &'static str {
         (true, OutcomeKind::CompletedTrue) => "Ok(true)",
         (true, OutcomeKind::Completed) => "Ok(_)",
         (true, OutcomeKind::OutOfDomain) => {
-            "Err(ClauseStop::Runtime(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))))"
+            "Err(ClauseStop::IntegerOutOfDomain)"
         }
         (false, OutcomeKind::CompletedTrue) => "Ok(rt::Outcome::Completed(true))",
         (false, OutcomeKind::Completed) => "Ok(rt::Outcome::Completed(_))",

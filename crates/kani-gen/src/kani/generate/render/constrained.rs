@@ -227,9 +227,14 @@ fn completed_arms(condition: &ConstrainedConditionSpec, on_false: &str, on_true:
 /// The arms for a condition evaluation that did not complete.
 fn stop_arms(condition: &ConstrainedConditionSpec, module: &str, label: &str) -> String {
     if condition.oracle.native_integer_selection.is_some() {
-        format!("Err({module}::ClauseStop::Runtime(stop)) => panic!(\"stopped {label} evaluation: {{:?}}\", stop),\nErr(_) => panic!(\"owner call failure\"),")
+        // The native oracle's stop is a payload-free kind (FR-015-AC-145): every kind panics.
+        format!(
+            "Err({module}::ClauseStop::Undefined) => panic!(\"undefined {label} evaluation\"),\nErr({module}::ClauseStop::IntegerOutOfDomain | {module}::ClauseStop::Refused) => panic!(\"refused {label} evaluation\"),\nErr({module}::ClauseStop::Incomplete) => panic!(\"incomplete {label} evaluation\"),\nErr(_) => panic!(\"owner call failure\"),"
+        )
     } else {
-        format!("Ok(filament_exact::Outcome::Stopped(stop)) => panic!(\"stopped {label} evaluation: {{:?}}\", stop),\nErr(_) => panic!(\"owner call failure\"),")
+        format!(
+            "Ok(filament_exact::Outcome::Stopped(stop)) => panic!(\"stopped {label} evaluation: {{:?}}\", stop),\nErr(_) => panic!(\"owner call failure\"),"
+        )
     }
 }
 

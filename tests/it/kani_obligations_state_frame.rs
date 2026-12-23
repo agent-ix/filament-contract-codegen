@@ -1667,6 +1667,10 @@ fn checked_rule_condition_calls_the_resolved_method() {
         claim.record.occurrence
     );
     let directory = super::scratch_crate::TemporaryDirectory::new("ir948-result-subject-control");
+    // The generated oracle takes the caller's bounds and storage, so the proof body is compiled
+    // with its direct dependencies.
+    write_v2_precondition_fixture(&directory.path, harness);
+    super::scratch_crate::resolve_seeded_lock(&directory.path);
     for (result, should_pass) in [(true, true), (false, false)] {
         let stub = format!(
             "extern crate self as kani;\npub fn any<T: Default>() -> T {{ T::default() }}\npub fn assume(condition: bool) {{ assert!(condition); }}\n#[macro_export]\nmacro_rules! cover {{ ($condition:expr, $message:expr) => {{ let _ = ($condition, $message); }}; }}\npub struct Account {{ pub balance: i64, pub audit: i64 }}\nimpl Account {{ pub fn deposit_by_amount_result(&mut self, _: i64) -> bool {{ {result} }} }}\n"
@@ -1679,21 +1683,25 @@ fn checked_rule_condition_calls_the_resolved_method() {
                 .replace("#[kani::proof]", "#[test]")
                 .replace("#[cfg(kani)]", "")
         );
-        fs::write(directory.path.join("proof.rs"), source).expect("generated proof source");
-        let compile = std::process::Command::new("rustc")
-            .args(["--edition=2021", "--test", "proof.rs", "-o", "proof"])
-            .current_dir(&directory.path)
-            .output()
-            .expect("compile the generated proof body");
+        fs::write(directory.path.join("src/lib.rs"), source).expect("generated proof source");
+        let build = super::scratch_crate::lock_agreement_build();
+        let run = |arguments: &[&str]| {
+            std::process::Command::new("cargo")
+                .args(["test", "--locked", "--offline", "--quiet", "--lib"])
+                .args(arguments)
+                .env("CARGO_TARGET_DIR", super::scratch_crate::agreement_target())
+                .current_dir(&directory.path)
+                .output()
+                .expect("run the generated proof without Kani")
+        };
+        let compile = run(&["--no-run"]);
         assert!(
             compile.status.success(),
             "{}",
             String::from_utf8_lossy(&compile.stderr)
         );
-        let output = std::process::Command::new(directory.path.join("proof"))
-            .arg("--test-threads=4")
-            .output()
-            .expect("execute generated proof without Kani");
+        let output = run(&["--", "--test-threads=4"]);
+        drop(build);
         assert_eq!(
             output.status.success(),
             should_pass,
@@ -8914,11 +8922,11 @@ fn generated_native_boolean_equality_matches_the_typed_route() {
         let native = generate_v2_clause_native_oracle(&package, &clause).expect("native eligible");
         let helper = generated_helper_name(&native.source, operation);
         source.push_str(&format!(
-            "mod generated_{index} {{\n{}\npub fn classify_out_of_domain() -> Result<bool, ClauseStop> {{\n    measured(rt::Outcome::<bool>::Refused(rt::Refusal::IntegerOutOfDomain {{ target: Box::new(rt::IntegerInterval::new(rt::Integer::from(0i64), rt::Integer::from(1000i64)).expect(\"interval\")) }}))\n}}\n}}\n",
+            "mod generated_{index} {{\n{}\npub fn classify_out_of_domain() -> Result<bool, ClauseStop> {{\n    propagate_stop(rt::Outcome::<bool>::Stopped(super::out_of_domain()))\n}}\n}}\n",
             native.source
         ));
         cases.push_str(&format!(
-            "    check(sv::EqualityOperator::{operator}, &|l, r, bounds, storage| match generated_{index}::{helper}(l, r, bounds, storage) {{ Ok(value) => rt::Outcome::Completed(value), Err(ClauseStop::Runtime(stop)) => rt::Outcome::Stopped(stop), Err(other) => panic!(\"unexpected generated refusal: {{other:?}}\") }});\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
+            "    check(sv::EqualityOperator::{operator}, &|l, r, bounds, storage| generated_{index}::{helper}(l, r, bounds, storage).map_err(|stop| format!(\"{{stop:?}}\")));\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
         ));
     }
     source.push_str(r#"
@@ -8939,7 +8947,23 @@ fn typed(op: sv::EqualityOperator, l: bool, r: bool, bounds: &rt::Bounds, storag
     ) else { panic!("well typed") };
     checked.evaluate(&env, &rt::Value::Boolean(l), &rt::Value::Boolean(r), bounds, storage)
 }
-fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &rt::Bounds, &rt::StorageBudget) -> rt::Outcome<bool>) {
+fn out_of_domain() -> rt::Stop {
+    let bounds = rt::Bounds::new(limits(u64::MAX), rt::Cancel::new());
+    let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+    let interval = rt::IntegerInterval::construct(rt::Integer::from(0i64), rt::Integer::from(1000i64), &bounds, &storage).expect("interval");
+    let target = rt::StorageBox::admitted(interval, &bounds, &storage).expect("boxed interval");
+    rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { target }))
+}
+fn kind(outcome: &rt::Outcome<bool>) -> Result<bool, String> {
+    match outcome {
+        rt::Outcome::Completed(value) => Ok(*value),
+        rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(_))) => Err("Undefined".into()),
+        rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { .. }))) => Err("IntegerOutOfDomain".into()),
+        rt::Outcome::Stopped(rt::Stop::Semantic(_)) => Err("Refused".into()),
+        rt::Outcome::Stopped(_) => Err("Incomplete".into()),
+    }
+}
+fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &rt::Bounds, &rt::StorageBudget) -> Result<bool, String>) {
     for left in [false, true] {
         for right in [false, true] {
             let expected = (left == right) == matches!(op, sv::EqualityOperator::Equal);
@@ -8950,7 +8974,7 @@ fn check(op: sv::EqualityOperator, generated: &dyn Fn(bool, bool, &rt::Bounds, &
                 let typed_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
                 let actual = generated(left, right, &generated_bounds, &generated_storage);
                 let outcome = typed(op, left, right, &typed_bounds, &typed_storage);
-                assert_eq!(actual, outcome, "{op:?} {left} {right} ValueOccurrences={value_occurrences}");
+                assert_eq!(actual, kind(&outcome), "{op:?} {left} {right} ValueOccurrences={value_occurrences}");
                 if value_occurrences == 4 {
                     assert_eq!(outcome, rt::Outcome::Completed(expected));
                 }
@@ -9008,8 +9032,8 @@ fn main() {
         stops.contains("CLASSIFY Err(IntegerOutOfDomain)")
             && stops.contains("STOP -5 Err(Oracle)")
             && stops.contains("STOP 999 Ok(")
-            && stops.contains("STOP Err(Runtime(Cancelled { cause: Requested }))"),
-        "the generated classifier retains semantic refusal and cancellation cause: {stops}"
+            && stops.contains("STOP Err(Incomplete)"),
+        "the generated classifier keeps the refusal kind and reports cancellation as incomplete: {stops}"
     );
     eprintln!("{stops}");
 }
