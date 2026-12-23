@@ -916,9 +916,19 @@ impl StateClauseReplay {
     /// Test-only executor retained for integration fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replay(self) -> Result<StateClauseReplayResult, StateClauseReplayError> {
-        self.replay_through(move |wire, packages, envelope, replay_limits, cancel| {
-            replay_state_clause(wire, packages, envelope, replay_limits, cancel)
-        })
+        self.replay_through(
+            move |wire, packages, envelope, replay_limits, bounds, storage, cancel| {
+                replay_state_clause(
+                    wire,
+                    packages,
+                    envelope,
+                    replay_limits,
+                    bounds,
+                    storage,
+                    cancel,
+                )
+            },
+        )
     }
 
     /// Test-only executor injection retained for integration fixtures.
@@ -930,22 +940,34 @@ impl StateClauseReplay {
             &ModelPackageInput,
             &WitnessEnvelope<StateClauseCounterexample>,
             fsl_replay_base::bounds::ReplayLimits,
+            &filament_exact::Bounds,
+            &filament_exact::StorageBudget,
             &filament_exact::Cancel,
         ) -> Result<StateClauseReplayResult, ReplayRefusal>,
     ) -> Result<StateClauseReplayResult, StateClauseReplayError> {
         let preparation = self.prepare_e9()?;
         let (wire, packages, envelope, _bounds, _storage, limits) = preparation.derivation_parts();
         let derived = derive_state_clause_witness(
-            copy_replay_request(wire, _bounds.as_ref(), _storage.as_ref())?,
+            wire,
             packages,
             envelope,
             limits,
+            &_bounds,
+            &_storage,
             _bounds.cancel(),
         );
         let request = preparation.with_derived_witness(derived)?;
-        let (wire, packages, envelope, bounds, _storage, limits) = request.into_parts();
-        executor(wire, &packages, &envelope, limits, bounds.cancel())
-            .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
+        let (wire, packages, envelope, bounds, storage, limits) = request.into_parts();
+        executor(
+            wire,
+            &packages,
+            &envelope,
+            limits,
+            &bounds,
+            &storage,
+            bounds.cancel(),
+        )
+        .map_err(|refusal| StateClauseReplayError::Refused(Box::new(refusal)))
     }
 }
 
@@ -1126,48 +1148,6 @@ fn copy_node_key(
         }
     }
     Ok(built.pop().expect("the root node was built"))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn copy_replay_request(
-    wire: &ReplayRequestWire,
-    bounds: &filament_exact::Bounds,
-    storage: &filament_exact::StorageBudget,
-) -> Result<ReplayRequestWire, StateClauseReplayError> {
-    let declared_domains = wire
-        .declared_domains
-        .iter()
-        .map(|domain| {
-            domain
-                .checked_copy(bounds, storage)
-                .map_err(StateClauseReplayError::Stopped)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(ReplayRequestWire {
-        package: fsl_replay_base::request::ReplayPackage::read(
-            wire.package.bytes(),
-            u64::try_from(wire.package.bytes().len()).unwrap_or(u64::MAX),
-        )
-        .map_err(StateClauseReplayError::RawPackage)?,
-        profile_selections: wire.profile_selections.clone(),
-        dependencies: wire.dependencies.clone(),
-        replay_target: wire.replay_target.clone(),
-        source: std::sync::Arc::clone(&wire.source),
-        invocation: wire.invocation.clone(),
-        observation: wire.observation.clone(),
-        source_invocation: wire.source_invocation.clone(),
-        certificate: wire.certificate.clone(),
-        obligation_identity: wire.obligation_identity.clone(),
-        backend: wire.backend.clone(),
-        state_environment: wire.state_environment.clone(),
-        value_limits: wire.value_limits,
-        stage_limits: wire.stage_limits.clone(),
-        supplied_limits: wire.supplied_limits.clone(),
-        object_environment: wire.object_environment.clone(),
-        declared_domains,
-        byte_provision: wire.byte_provision.clone(),
-        documents: wire.documents.clone(),
-    })
 }
 
 /// Stores the record FSL derived (FR-269) in the packet's payload. No record is a closed scope and

@@ -5,12 +5,12 @@ use filament_contract_codegen as cg;
 use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
+    AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines, analyze_items, value_item,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{
-    budget::{OutputAdmission, OutputAdmissionLimits},
     BackendId, RequestIndex, SourceIdentity,
+    budget::{OutputAdmission, OutputAdmissionLimits},
 };
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
@@ -18,8 +18,8 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 fn negotiate_item(
@@ -223,7 +223,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
 
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
+        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -345,10 +345,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(settlement
-        .queries
-        .iter()
-        .all(|query| query.process().started));
+    assert!(
+        settlement
+            .queries
+            .iter()
+            .all(|query| query.process().started)
+    );
 }
 
 fn descriptor() -> BackendDescriptor {
@@ -674,9 +676,12 @@ struct CodegenNegotiator {
 
 impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
     fn negotiate(
-        &self,
+        &mut self,
         item: &fsl_analyze::analyze::ClaimItem,
         candidates: &fsl_route::CandidateOutcome,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+        _cancel: &filament_exact::Cancel,
     ) -> (
         fsl_route::routing::RouteDisposition,
         Option<DispositionDiagnostic>,
@@ -719,8 +724,14 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
             kani_input: None,
             requirements: cg::ItemRequirements::default(),
         };
-        let disposition = negotiate_item(std::slice::from_ref(&self.descriptor), &request)
-            .expect("the public Codegen negotiation API returns a disposition");
+        let mut context =
+            cg::kani::generate::context::GenerationContext::new(bounds.clone(), storage.clone());
+        let disposition = cg::negotiate_item(
+            &mut context,
+            std::slice::from_ref(&self.descriptor),
+            &request,
+        )
+        .expect("the public Codegen negotiation API returns a disposition");
         let disposition = match disposition {
             cg::SettlementDisposition::Supported { backend } => {
                 fsl_route::routing::RouteDisposition::Supported(fsl_route::Candidate::new(
@@ -786,7 +797,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
         .expect("the package request is written");
 
     let descriptor = external_provider_descriptor();
-    let codegen = CodegenNegotiator {
+    let mut codegen = CodegenNegotiator {
         descriptor: codegen_descriptor(&descriptor),
         calls: AtomicUsize::new(0),
     };
@@ -810,7 +821,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
             &path,
             fsl_command::command::RunLimits::default(),
             &fsl_command::command::CommandLimits::analyze(),
-            &codegen,
+            &mut codegen,
             vec![provider()],
             &fsl_analyze::provider::ProviderOptions::default(),
             &filament_exact::Cancel::new(),
@@ -836,7 +847,7 @@ fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {
             &path,
             fsl_command::command::RunLimits::default(),
             &fsl_command::command::CommandLimits::analyze(),
-            &codegen,
+            &mut codegen,
             vec![provider()],
             &fsl_analyze::provider::ProviderOptions::default(),
             &filament_exact::Cancel::new(),

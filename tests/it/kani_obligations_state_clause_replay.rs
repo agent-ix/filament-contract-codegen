@@ -13,26 +13,26 @@
 use std::cell::RefCell;
 
 use filament_contract_codegen::{
-    parse_state_clause_falsification, replay_settlement, run_terminal_value, DocumentLabel,
-    KaniRunOutcome, OperationDeclaration, ReplayE9Result, StateClauseHarnessMember,
+    DocumentLabel, KaniRunOutcome, OperationDeclaration, ReplayE9Result, StateClauseHarnessMember,
     StateClauseModelFieldsCause, StateClausePlaybackError, StateClauseReplay,
     StateClauseReplayError, StateClauseReplayInputs, StateComparison, StateFrameIdentity,
-    StateFrameProperty, StateObjectAddress,
+    StateFrameProperty, StateObjectAddress, parse_state_clause_falsification, replay_settlement,
+    run_terminal_value,
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
-    replay_state_clause, CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause,
-    DomainKey, DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, Identifier, Integer,
-    NoPayload, ReplayRequestWire, ReplayResult, ReplayResultVerdict as Verdict,
-    ReplayTargetMembers, StateClauseReplayResult, TerminalValue, WitnessEnvelope, WitnessPacket,
-    WitnessRefusal, WitnessSettlement,
+    CallSiteRefusal, ClauseName, ClauseSelectionInput, DisagreementCause, DomainKey, DomainKind,
+    EnvelopeSource, EvaluatedValue, FiniteBound, Identifier, Integer, NoPayload, ReplayRequestWire,
+    ReplayResult, ReplayResultVerdict as Verdict, ReplayTargetMembers, StateClauseReplayResult,
+    TerminalValue, WitnessEnvelope, WitnessPacket, WitnessRefusal, WitnessSettlement,
+    replay_state_clause,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::kani_obligations_state_frame::{
-    emitted_fixture, falsified, model,
-    native_twin::{playback_text, Twin},
-    prove, subject, Declares, Fixture,
+    Declares, Fixture, emitted_fixture, falsified, model,
+    native_twin::{Twin, playback_text},
+    prove, subject,
 };
 use ix_trace_rs::trace;
 
@@ -551,19 +551,28 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
         "a caller-edited wire clone cannot detach bytes from the retained package pair"
     );
     let derived = fsl_replay::derive_state_clause_witness(
-        wire.fixture_copy(),
+        wire,
         packages,
         envelope,
         limits,
+        &bounds,
+        &_storage,
         bounds.cancel(),
     );
     let request = preparation
         .with_derived_witness(derived)
         .expect("the checked state-clause pair finalizes");
-    let (wire, packages, envelope, bounds, _storage, limits) = request.into_parts();
-    let result =
-        fsl_replay::replay_state_clause(wire, &packages, &envelope, limits, bounds.cancel())
-            .expect("Driver's FSL call reproduces the postcondition");
+    let (wire, packages, envelope, bounds, storage, limits) = request.into_parts();
+    let result = fsl_replay::replay_state_clause(
+        wire,
+        &packages,
+        &envelope,
+        limits,
+        &bounds,
+        &storage,
+        bounds.cancel(),
+    )
+    .expect("Driver's FSL call reproduces the postcondition");
     crate::assert_terminal_value_eq!(
         replay_settlement(Ok(ReplayE9Result::StateClause(Box::new(result)))),
         TerminalValue::Refuted
@@ -643,13 +652,14 @@ fn direct(replay: StateClauseReplay) -> StateClauseReplayResult {
     let preparation = replay
         .prepare_e9()
         .expect("the replay preparation is admitted");
-    let (wire, packages, envelope, bounds, _storage, replay_limits) =
-        preparation.derivation_parts();
+    let (wire, packages, envelope, bounds, storage, replay_limits) = preparation.derivation_parts();
     replay_state_clause(
         wire.fixture_copy(),
         packages,
         envelope,
         replay_limits,
+        &bounds,
+        &storage,
         bounds.cancel(),
     )
     .expect("FSL settles the replay")
@@ -707,7 +717,7 @@ fn tc_035_replay_returns_the_direct_result_and_replay_through_returns_the_execut
     let sentinel = direct(built(&twin, &fixture, BALANCE, RESPECTING.0, RESPECTING.1));
     let returned = replay
         .replay_through(
-            |wire: ReplayRequestWire, _packages, envelope, _limits, _cancel| {
+            |wire: ReplayRequestWire, _packages, envelope, _limits, _bounds, _storage, _cancel| {
                 *seen.borrow_mut() = Some((
                     wire.package.clone(),
                     envelope
@@ -811,10 +821,12 @@ fn tc_035_missing_packet_members_stop_before_replay() {
     assert!(matches!(replay.packet().trace_position, Some(None)));
     let mut calls = 0;
     replay
-        .replay_through(|wire, packages, envelope, limits, cancel| {
-            calls += 1;
-            replay_state_clause(wire, packages, envelope, limits, cancel)
-        })
+        .replay_through(
+            |wire, packages, envelope, limits, bounds, storage, cancel| {
+                calls += 1;
+                replay_state_clause(wire, packages, envelope, limits, bounds, storage, cancel)
+            },
+        )
         .expect("present trace position with no value is admitted");
     assert_eq!(calls, 1);
 }
@@ -1118,8 +1130,7 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
     let preparation = reformatted
         .prepare_e9()
         .expect("the reformatted request prepares");
-    let (wire, packages, envelope, bounds, _storage, replay_limits) =
-        preparation.derivation_parts();
+    let (wire, packages, envelope, bounds, storage, replay_limits) = preparation.derivation_parts();
     let mut reformatted_wire = wire.fixture_copy();
     let mut changed = 0;
     for bytes in &mut reformatted_wire.documents {
@@ -1142,6 +1153,8 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
         packages,
         envelope,
         replay_limits,
+        &bounds,
+        &storage,
         bounds.cancel(),
     )
     .expect("FSL accepts reformatted raw documents by identity");
@@ -1162,7 +1175,7 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
 
     let edited = built(&twin, &fixture, BALANCE, (10, 0), (9, 0));
     let preparation = edited.prepare_e9().expect("the edited request prepares");
-    let (wire, edited_packages, edited_envelope, edited_bounds, _storage, edited_limits) =
+    let (wire, edited_packages, edited_envelope, edited_bounds, edited_storage, edited_limits) =
         preparation.derivation_parts();
     let mut edited_wire = wire.fixture_copy();
     let pre = edited_wire
@@ -1181,6 +1194,8 @@ fn tc_035_fsl_reads_reformatted_raw_documents_by_identity() {
         edited_packages,
         edited_envelope,
         edited_limits,
+        &edited_bounds,
+        &edited_storage,
         edited_bounds.cancel(),
     )
     .expect("FSL accepts changed raw snapshot bytes by identity");

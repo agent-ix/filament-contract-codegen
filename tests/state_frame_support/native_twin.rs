@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
-    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
-    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
-    StateObjectAddress,
+    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
+    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
+    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
+    parse_assertion_playback,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    call_site, compile_package, AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection,
-    CallSiteUnit, ClaimedChange, ClauseName, ClauseSite, CompileRequest, CompileUnit,
+    AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection, CallSiteUnit, ClaimedChange,
+    ClauseName, ClauseSite, CompileRequest, CompileUnit, DEFAULT_REPLAY_INPUT_BYTES,
     DependencyInput, DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName,
     OperationSite, ReplayLimits, ReplayRefusal, SelectedAnchor, SelectedObject, SourceIdentity,
-    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
+    StageLimits, WitnessEnvelope, call_site, compile_package,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -1720,7 +1720,11 @@ impl Twin {
             .expect("account type");
         let type_ref = account["operations"]
             .as_array()
-            .and_then(|operations| operations.iter().find(|operation| operation["name"] == "deposit"))
+            .and_then(|operations| {
+                operations
+                    .iter()
+                    .find(|operation| operation["name"] == "deposit")
+            })
             .and_then(|operation| operation["params"].as_array())
             .and_then(|parameters| parameters.first())
             .and_then(|parameter| parameter["typeRef"].as_str())
@@ -1760,7 +1764,11 @@ impl Twin {
                 let maximum = bound("maxLength").expect("text maximum");
                 let profile = declaration["constraints"]
                     .as_array()
-                    .and_then(|constraints| constraints.iter().find(|constraint| constraint["keyword"] == "format"))
+                    .and_then(|constraints| {
+                        constraints
+                            .iter()
+                            .find(|constraint| constraint["keyword"] == "format")
+                    })
                     .and_then(|constraint| constraint["operands"]["name"].as_str())
                     .and_then(|name| name.strip_prefix("text-profile:"))
                     .expect("text profile");
@@ -3195,7 +3203,15 @@ impl Twin {
             &storage,
         )
         .expect("the twin domain is a valid package input");
-        fsl_replay::replay_frame(wire, &packages, &envelope, replay_limits, bounds.cancel())
+        fsl_replay::replay_frame(
+            wire,
+            &packages,
+            &envelope,
+            replay_limits,
+            &bounds,
+            &storage,
+            bounds.cancel(),
+        )
     }
 }
 
