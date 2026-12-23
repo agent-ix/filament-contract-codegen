@@ -611,7 +611,7 @@ fn fsl_result_boolean_uses_the_same_subject_value_for_both_bits() {
     fs::write(
         directory.path.join("src/main.rs"),
         format!(
-            "mod emitted {{\n{}\npub fn check() {{ for returned in [false, true] {{ let actual = oracle_clause(returned); assert_eq!(actual, returned); let opposite = oracle_clause(!returned); assert_ne!(opposite, returned); }} }}\n}}\nfn main() {{ emitted::check(); }}\n",
+            "mod emitted {{\n{}\npub fn check(bounds: &rt::Bounds, storage: &rt::StorageBudget) {{ for returned in [false, true] {{ let actual = oracle_clause(returned, bounds, storage).expect(\"the result predicate evaluates\"); let actual = match actual {{ rt::Outcome::Completed(value) => value, rt::Outcome::Stopped(stop) => panic!(\"{{stop:?}}\") }}; assert_eq!(actual, returned); let opposite = oracle_clause(!returned, bounds, storage).expect(\"the opposite result predicate evaluates\"); let opposite = match opposite {{ rt::Outcome::Completed(value) => value, rt::Outcome::Stopped(stop) => panic!(\"{{stop:?}}\") }}; assert_ne!(opposite, returned); }} }}\n}}\nfn main() {{ let bounds = filament_exact::Bounds::new(filament_exact::ValueLimits {{ integer_bits: 64, decimal_digits: 64, scale_expansion: 64, text_input_bytes: 1024, text_scalars: 1024, normalized_scalars: 1024, unit_edges: 16, value_occurrences: 1024 }}, filament_exact::Cancel::new()); let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000); emitted::check(&bounds, &storage); }}\n",
             oracle.source
         ),
     )
@@ -1370,10 +1370,10 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
         .expect("the native clause harness is valid Rust syntax");
 }
 
-/// The native proof oracle stops with a payload-free Copy kind; the general oracle is the control.
+/// The native proof oracle preserves the kernel's typed stop; the general oracle is the control.
 #[trace("TC-025", "FR-015-AC-145", "FR-015-AC-146")]
 #[test]
-fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
+fn native_clause_oracle_stop_preserves_typed_runtime_stops() {
     let (package, clause) =
         Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
     let native = generate_v2_clause_native_oracle(&package, &clause).expect("native eligible");
@@ -1381,31 +1381,33 @@ fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
     syn::parse_file(&native.source).expect("native oracle is valid Rust");
     let stop = &native.source[native.source.find("pub enum ClauseStop").unwrap()..];
     let stop = &stop[..stop.find('}').unwrap()];
-    assert!(!stop.contains('('), "no variant carries a payload: {stop}");
+    assert!(stop.contains("Runtime(rt::Stop)"), "typed runtime stop: {stop}");
     assert!(
         native
             .source
-            .contains("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum ClauseStop")
+            .contains("#[derive(Debug, Eq, PartialEq)]\npub enum ClauseStop")
     );
     assert!(
         native
             .source
             .contains("-> Result<bool, ClauseStop> {\n    value_")
     );
-    assert!(!native.source.contains("ClauseStop::Runtime"));
+    assert!(native.source.contains("ClauseStop::Runtime"));
     assert_eq!(
         native.source.matches("core::mem::forget(reason);").count(),
-        2,
-        "both the undefined and the refused payload are forgotten"
+        0,
+        "typed runtime stops retain their complete cause"
     );
+    assert!(native.source.contains("map_err(ClauseStop::Runtime)"));
     assert!(native.source.contains("map_err(|_| ClauseStop::Oracle)"));
-    assert!(native.source.contains("core::mem::forget(record);"));
-    assert!(native.source.contains("ClauseStop::IntegerOutOfDomain"));
+    assert!(native.source.contains(
+        "rt::Outcome::Stopped(stop) => Err(ClauseStop::Runtime(stop))"
+    ));
     // Boolean equality on the native path is a generation-time fact plus the kernel.
     assert!(
         native
             .source
-            .contains("rt::evaluate_native_boolean_equality(left, right, bounds, storage)")
+            .contains("rt::evaluate_native_boolean_equality(left, right, bounds)")
     );
     assert!(
         native
@@ -1415,7 +1417,9 @@ fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
     assert!(!native.source.contains("check_equality"));
     assert!(general.source.contains("check_equality"));
     // Control: the general oracle keeps the full runtime outcome.
-    assert!(general.source.contains("Runtime(rt::Outcome<bool>)"));
+    assert!(general
+        .source
+        .contains("-> Result<rt::Outcome<bool>, ClauseStop>"));
     assert!(
         general
             .source

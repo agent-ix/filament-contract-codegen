@@ -173,8 +173,8 @@ fn division_package(
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
     let (bounds, storage) = test_owner_pair();
     IntegerInterval::construct(
-        Integer::from(lower.parse::<i64>().unwrap()),
-        Integer::from(upper.parse::<i64>().unwrap()),
+        Integer::from(lower.parse::<i128>().unwrap()),
+        Integer::from(upper.parse::<i128>().unwrap()),
         &bounds,
         &storage,
     )
@@ -401,7 +401,7 @@ fn generated_values(modulo_only: bool) {
         let expected_outcome = if expected == "undefined" {
             "rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))".to_owned()
         } else {
-            format!("rt::Outcome::Completed({expected:?}.parse::<rt::Integer>().unwrap())")
+            format!("rt::Outcome::Completed(rt::Integer::from({expected:?}.parse::<i128>().unwrap()))")
         };
         writeln!(
             native,
@@ -415,8 +415,8 @@ fn generated_values(modulo_only: bool) {
 #[test]
 fn case_{index}() {{
     let (bounds, storage) = owners();
-    let left = {left:?}.parse().unwrap();
-    let right = {right:?}.parse().unwrap();
+    let left = rt::Integer::from({left:?}.parse::<i128>().unwrap());
+    let right = rt::Integer::from({right:?}.parse::<i128>().unwrap());
     let outcome = generated_{index}::{symbol}(&left, &right, &bounds, &storage).expect("generated ABI");
     assert_eq!(outcome, {expected_outcome});
     // The original runtime zero-divisor outcome is retained, not a derived-range refusal.
@@ -703,8 +703,11 @@ fn case_{index}() {{
         ("7", "-3", {positive_by_negative:?}),
         ("-7", "-3", {negative_by_negative:?}),
     ] {{
-        assert_eq!(generated_{index}::{symbol}(&left.parse().unwrap(), &right.parse().unwrap(), &bounds, &storage).unwrap(),
-            rt::Outcome::Completed(expected.parse::<rt::Integer>().unwrap()));
+        let left = rt::Integer::from(left.parse::<i128>().unwrap());
+        let right = rt::Integer::from(right.parse::<i128>().unwrap());
+        let expected = rt::Integer::from(expected.parse::<i128>().unwrap());
+        assert_eq!(generated_{index}::{symbol}(&left, &right, &bounds, &storage).unwrap(),
+            rt::Outcome::Completed(expected));
     }}
     let stopped = generated_{index}::{symbol}(&rt::Integer::one(), &rt::Integer::zero(), &bounds, &storage).unwrap();
     assert!(matches!(stopped, rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))));
