@@ -4813,14 +4813,20 @@ fn render_state_postcondition(
             maximum: state_parameter.maximum,
         });
     }
-    body.push(binding(
-        "execution_owner",
-        Init::ExecutionOwner {
-            limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
-            storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
-        },
-        false,
-    ));
+    if state
+        .requires
+        .iter()
+        .any(|require| matches!(&require.lowering, StateRequireLowering::Oracle { .. }))
+    {
+        body.push(binding(
+            "execution_owner",
+            Init::ExecutionOwner {
+                limits: crate::kani::abi::SCALAR_HARNESS_LIMITS,
+                storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
+            },
+            false,
+        ));
+    }
     for (index, require) in state.requires.iter().enumerate() {
         match &require.lowering {
             StateRequireLowering::Native(expectation) => body.push(Statement::Assume {

@@ -492,7 +492,7 @@ fn condition(
                 collection_read(graph, clause, right, context, current)?,
             );
             return Some(CollectionOperationConditionIdentity::Scalar {
-                expression: ExprText::new(format!("structural_equal({left}, {right})"))
+                expression: ExprText::new(format!("structural_equal(execution, {left}, {right})?"))
                     .ok()?
                     .as_str()
                     .to_owned(),

@@ -260,7 +260,7 @@ fn condition_expression(
 
 fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<String> {
     let path = spec.path();
-    let mut source = format!("// SPDX-License-Identifier: MIT OR Apache-2.0\n#[cfg(kani)]\nmod {} {{\nuse super::*;\n#[derive(Clone)]\nstruct CgObjectState {{\n", path.module);
+    let mut source = format!("// SPDX-License-Identifier: MIT OR Apache-2.0\n#[cfg(kani)]\nmod {} {{\nuse super::*;\nstruct CgObjectState {{\n", path.module);
     for field in &operation.identity.fields {
         writeln!(source, "{}: filament_exact::Value,", field.slot).ok()?;
     }
