@@ -1201,7 +1201,9 @@ fn generate_kani(
                 path_condition: item
                     .requirement
                     .as_ref()
-                    .map_or(&[][..], |requirement| requirement.path_condition.as_slice()),
+                    .map_or(Default::default(), |requirement| {
+                        requirement.path_condition.as_slice()
+                    }),
                 requirement_occurrence: item
                     .requirement
                     .as_ref()

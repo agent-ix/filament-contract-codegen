@@ -270,7 +270,7 @@ impl SourceBuilder {
     fn decimal_type(&mut self, decimal: &DecimalType) -> Result<String, OracleGenerationError> {
         self.needs_integer = true;
         Ok(format!(
-            "bounded!(rt::DecimalType::from_bounds(bounded!(integer(\"{}\", bounds, storage)), bounded!(integer(\"{}\", bounds, storage)), {}, {}, {}, bounds, storage)).map_err(OracleStop::IllTyped)?",
+            "bounded!(rt::DecimalType::from_bounds(bounded!(integer(\"{}\", bounds, storage)), bounded!(integer(\"{}\", bounds, storage)), {}, {}, {}, bounds, storage)).map_err(|_| OracleStop::InvalidConstant)?",
             Spelled(decimal.lower()),
             Spelled(decimal.upper()),
             decimal.min_scale(),
@@ -610,7 +610,7 @@ impl SourceBuilder {
                     call: "Ok(match quantity_owner::convert_quantity(operand, unit.unit(), &target, bounds, storage).map_err(OracleStop::IllTyped)? {
         rt::Outcome::Completed(conversion) => match target {
             quantity_owner::QuantityTarget::Carried(carrier) => rt::Outcome::Completed((conversion, rt::CarriedQuantityType::new(unit.id(), carrier))),
-            quantity_owner::QuantityTarget::Exact => unreachable!(\"generated carried target\"),
+            _ => return Err(OracleStop::InvalidConstant),
         },
         rt::Outcome::Stopped(stop) => rt::Outcome::Stopped(stop),
     })".to_owned(),

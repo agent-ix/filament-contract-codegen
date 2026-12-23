@@ -2255,13 +2255,13 @@ fn tc_024_literal_operands_are_classified_by_value_kind_and_constants_stop_typed
     // other generated constant.
     let add = function_body(lib, &symbol(&oracles, 1051));
     assert!(
-        add.contains("rt::DecimalType::new(")
+        add.contains("rt::DecimalType::from_bounds(")
             && add.contains(".map_err(|_| OracleStop::InvalidConstant)?"),
         "{add}"
     );
     let decimal_constants = lib
         .lines()
-        .filter(|line| line.contains("rt::DecimalType::new("))
+        .filter(|line| line.contains("rt::DecimalType::from_bounds("))
         .collect::<Vec<_>>();
     assert!(!decimal_constants.is_empty());
     for line in decimal_constants {
