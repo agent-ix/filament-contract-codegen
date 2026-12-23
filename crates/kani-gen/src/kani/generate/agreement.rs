@@ -29,14 +29,14 @@ impl Domain {
             (Self::Sub, [(al, ah), (bl, bh)]) => {
                 al.checked_sub(*bh).is_some() && ah.checked_sub(*bl).is_some()
             }
-            // Products attain their extrema at corners. Check operand width even for 0*x.
+            // Products of i64 operands fit in i128. Keep the operation in i128 so the generated
+            // oracle agrees with the exact owner result even when the product exceeds i64.
             (Self::I64Product, [(al, ah), (bl, bh)]) => {
                 operands
                     .iter()
                     .all(|&(l, h)| i64::try_from(l).is_ok() && i64::try_from(h).is_ok())
-                    && [*al, *ah]
-                        .iter()
-                        .all(|a| [*bl, *bh].iter().all(|b| i64::try_from(a * b).is_ok()))
+                    && al <= ah
+                    && bl <= bh
             }
             _ => false,
         }
@@ -114,7 +114,7 @@ mod tests {
         assert!(expression("integer.negate", &[d], "x", "").is_none());
         let wide = (i128::from(i64::MIN), i128::from(i64::MAX));
         assert!(expression("integer.mul", &[wide, one], "x", "y").is_some());
-        assert!(expression("integer.mul", &[wide, (-1, 1)], "x", "y").is_none());
+        assert!(expression("integer.mul", &[wide, wide], "x", "y").is_some());
         assert!(expression("integer.mul", &[d, zero], "x", "y").is_none());
         for key in [
             "integer.div",

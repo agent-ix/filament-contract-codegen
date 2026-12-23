@@ -169,7 +169,7 @@ impl KaniScalarNativeReceipt {
 ///
 /// The frozen code catalog is available at the crate root:
 /// ```
-/// use filament_contract_codegen::{
+/// use filament_codegen_kani_run::kani::run::scalar::{
 ///     SCALAR_NATIVE_CODE_INVALID_REQUEST,
 ///     SCALAR_NATIVE_CODE_ARTIFACT_PACKAGE,
 ///     SCALAR_NATIVE_CODE_SNAPSHOT_IO,
@@ -198,7 +198,7 @@ impl KaniScalarNativeReceipt {
 ///
 /// Downstream consumers must leave room for future error variants:
 /// ```compile_fail,E0004
-/// use filament_contract_codegen::KaniScalarNativeError as E;
+/// use filament_codegen_kani_run::kani::run::scalar::KaniScalarNativeError as E;
 /// fn exhaustive(error: E) {
 ///     match error {
 ///         E::InvalidRequest(_) | E::ArtifactPackage(_) | E::Snapshot(_) | E::Kani(_)
@@ -208,7 +208,9 @@ impl KaniScalarNativeReceipt {
 /// }
 /// ```
 /// ```
-/// use filament_contract_codegen::{KaniScalarNativeError as E, KaniScalarNativeErrorClass as C};
+/// use filament_codegen_kani_run::kani::run::scalar::{
+///     KaniScalarNativeError as E, KaniScalarNativeErrorClass as C,
+/// };
 /// fn consumer(error: E) -> &'static str {
 ///     let _ = match &error { E::InvalidRequest(_) => true, _ => false };
 ///     match error.class() { C::CompletionRefusal => error.code(), C::EnvironmentFault => error.code() }

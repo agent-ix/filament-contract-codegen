@@ -70,18 +70,30 @@ fn is_name_only_fixture_wire(wire: &Value) -> bool {
 /// the consuming-use rows of its named claims.
 pub fn author_reader_rows(wire: &mut Value) {
     author_name_only_operand_rows(wire);
-    if let Some(checked_term_data) = wire
-        .get_mut("checked_term_data")
-        .and_then(Value::as_object_mut)
-    {
-        checked_term_data
-            .entry("clause_population_bounds".to_owned())
-            .or_insert_with(|| serde_json::json!([]));
-        checked_term_data
-            .entry("clause_population_domains".to_owned())
-            .or_insert_with(|| serde_json::json!([]));
+    let name_only = is_name_only_fixture_wire(wire);
+    if name_only || wire.get("checked_term_data").is_some_and(Value::is_object) {
+        let checked_term_data = wire
+            .as_object_mut()
+            .expect("fixture wire is an object")
+            .entry("checked_term_data".to_owned())
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .expect("checked-term fixture sidecar is an object");
+        for field in [
+            "equality_decisions",
+            "protocol_locations",
+            "dispatch_tables",
+            "probabilistic_claims",
+            "body_locations",
+            "clause_population_bounds",
+            "clause_population_domains",
+        ] {
+            checked_term_data
+                .entry(field.to_owned())
+                .or_insert_with(|| serde_json::json!([]));
+        }
     }
-    if is_name_only_fixture_wire(wire) {
+    if name_only {
         author_empty_population_domain_rows(wire);
         filament_contract_model::test_support::author_use_locations(wire, |declaration| {
             serde_json::from_value(declaration.clone())
