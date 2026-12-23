@@ -50,17 +50,22 @@ fn frame_link(
         user.path().join("src/lib.rs"),
         "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) {} }",
     ).unwrap();
+    let relation = format!(
+        r#"
+profile link = "filament.model.complete/v1";
+abstraction Bindings using link {{
+    type Bank::Account to "Account" {{ balance to "balance"{}; audit to "audit"{}; }};
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
+}}
+"#,
+        twin.integer_field_view("balance"),
+        twin.integer_field_view("audit"),
+    );
     let link = bound_link::link_for(
         twin,
         clause,
-        r#"
-profile link = "filament.model.complete/v1";
-abstraction Bindings using link {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
-    population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-}
-"#,
+        &relation,
         user.path(),
     );
     (user, link)

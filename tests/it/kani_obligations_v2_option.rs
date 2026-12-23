@@ -84,6 +84,19 @@ fn rule_link(
     method: &str,
     parameters: &str,
 ) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let parameters = if parameters.contains("amount to \"amount\"")
+        && !parameters.contains("amount to \"amount\" means")
+    {
+        parameters.replace(
+            "amount to \"amount\"",
+            &format!(
+                "amount to \"amount\" means {}",
+                twin.amount_parameter_view()
+            ),
+        )
+    } else {
+        parameters.to_owned()
+    };
     capture_recipe::bound_link::link_for(
         twin,
         "BalanceNeverDrops",
@@ -96,7 +109,7 @@ abstraction Bindings using links {
 }
 "#
         .replace("METHOD", method)
-        .replace("PARAMETERS", parameters)
+        .replace("PARAMETERS", &parameters)
         .replace("BALANCE_VIEW", &twin.integer_field_view("balance"))
         .replace("AUDIT_VIEW", &twin.integer_field_view("audit")),
         std::path::Path::new(concat!(

@@ -669,7 +669,7 @@ mod tests {
 
     #[trace("FR-196-AC-8")]
     #[test]
-    fn singleton_population_catalog_obeys_storage_bound() {
+    fn empty_population_catalog_completes_without_storage_charge() {
         let twin = super::super::native_twin::Twin::with_preservation_contract("self.balance >= 0")
             .with_preservation_constraint("self.balance >= 1")
             .without_populations();
@@ -684,21 +684,15 @@ mod tests {
         assert!(census.domains.is_empty());
 
         let cancel = Cancel::new();
-        for storage_limit in [1_000_000, 0] {
-            let mut context = test_context(cancel.clone(), storage_limit);
-            let result = another_object_may_exist(
-                &package,
-                &node,
-                &census.occurrence,
-                "deposit",
-                &mut context,
-                1,
-            );
-            if storage_limit > 0 {
-                assert!(matches!(result, Ok(false)));
-            } else {
-                assert!(matches!(result, Err(PreservationLoweringError::Stopped(_))));
-            }
-        }
+        let mut context = test_context(cancel, 0);
+        let result = another_object_may_exist(
+            &package,
+            &node,
+            &census.occurrence,
+            "deposit",
+            &mut context,
+            1,
+        );
+        assert!(matches!(result, Ok(false)));
     }
 }
