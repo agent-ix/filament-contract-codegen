@@ -1036,7 +1036,8 @@ fn sample_scope_peak(
     let Some(scope) = scope else {
         return;
     };
-    if let Ok(resident_bytes) = source.resident_bytes(launcher, &scope.path) {
+    // A sample that observed no resident member is no figure: a zero is never recorded.
+    if let Ok(resident_bytes @ 1..) = source.resident_bytes(launcher, &scope.path) {
         *peak = Some((*peak).map_or(resident_bytes, |current| current.max(resident_bytes)));
     }
 }
@@ -2384,6 +2385,30 @@ mod tests {
             Some("process_group_rss")
         );
         assert_eq!(completed.memory.peak_resident_bytes, Some(7));
+    }
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn a_sample_that_observed_no_resident_member_records_no_peak() {
+        let owners = owners_with_memory_readings(vec![0]);
+        let mut command = Command::new("sh");
+        command.arg("-c").arg("sleep 1");
+        let completed = run_bounded_launcher_with_memory_limit(
+            command,
+            Duration::from_secs(10),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(1024 * 1024 * 1024),
+        )
+        .unwrap();
+        assert!(
+            matches!(completed.outcome, LaunchOutcome::Completed { .. }),
+            "real memory-scoped launch did not complete: {:?}",
+            completed.outcome
+        );
+        assert_eq!(completed.memory.peak_resident_bytes, None);
     }
 
     #[trace("FR-028-AC-21", "TC-039")]

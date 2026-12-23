@@ -53,6 +53,13 @@ pub struct IntegerParameter {
     pub locus: SourceRegion,
 }
 
+impl IntegerParameter {
+    /// Whether the retained `0` argument witness lies in the checked domain.
+    pub(super) fn admits_zero(&self) -> bool {
+        (self.lower..=self.upper).contains(&0)
+    }
+}
+
 pub(super) struct Field<'a> {
     pub representation: IntegerRepresentation,
     pub location: &'a ExpressionLocation,
@@ -317,7 +324,7 @@ impl<'a, R: Rules> Projection<'a, R> {
         self.term(node, Observation::Post)
     }
 
-    #[implements("FR-059-AC-7")]
+    #[implements("FR-059-AC-7", "FR-059-AC-8")]
     pub(super) fn lower_precondition(
         mut self,
         node: CheckedNode<'a>,
@@ -345,7 +352,8 @@ impl<'a, R: Rules> Projection<'a, R> {
             field: field.representation,
             location: field.location.clone(),
             condition,
-            holds_for_zero,
+            holds_for_zero: holds_for_zero
+                && field.parameter.iter().all(IntegerParameter::admits_zero),
             parameter: field.parameter,
         })
     }
@@ -405,10 +413,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                     && integer(node.at(*left).value_type())
                     && integer(node.at(*right).value_type()) =>
             {
-                let Some((parameter_index, lower, upper)) = self
-                    .parameter
-                    .as_ref()
-                    .map(|(index, _, lower, upper)| (*index, *lower, *upper))
+                let Some(parameter_index) = self.parameter.as_ref().map(|(index, ..)| *index)
                 else {
                     return Err(self.unsupported(node, Unsupported::Term));
                 };
@@ -418,7 +423,8 @@ impl<'a, R: Rules> Projection<'a, R> {
                 {
                     return Err(self.unsupported(node, Unsupported::Term));
                 }
-                self.precondition_holds_for_zero = Some((lower..=upper).contains(&0));
+                // `amount <= balance` holds at the zero witness.
+                self.precondition_holds_for_zero = Some(true);
                 let left = self.term(node.at(*left), observation)?;
                 let right = self.term(node.at(*right), observation)?;
                 (Rule::LessOrEqual, format!("({left} <= {right})"))

@@ -785,7 +785,7 @@ fn write_observer(
         .collect::<Vec<_>>()
         .join(", ");
     let completed_value = match representation {
-        ScalarIntegerRepresentation::General => "value",
+        ScalarIntegerRepresentation::General => "decimal(&value)?",
         ScalarIntegerRepresentation::Native => "value.value()",
     };
     let stop_arms = match representation {
@@ -822,6 +822,13 @@ fn next_i64(arguments: &mut impl Iterator<Item = String>) -> Result<i64, Box<dyn
 fn next_u64(arguments: &mut impl Iterator<Item = String>) -> Result<u64, Box<dyn std::error::Error>> {{
  Ok(next_argument(arguments)?.parse()?)
 }}
+// Spells an integer for the protocol under its own unlimited owners, apart from the observed run.
+fn decimal(value: &rt::Integer) -> Result<String, std::io::Error> {{
+ let bounds = rt::Bounds::new(rt::ValueLimits {{ integer_bits: u64::MAX, decimal_digits: u64::MAX, scale_expansion: u64::MAX, text_input_bytes: u64::MAX, text_scalars: u64::MAX, normalized_scalars: u64::MAX, unit_edges: u64::MAX, value_occurrences: u64::MAX }}, rt::Cancel::new());
+ let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
+ let text = value.to_decimal_text(&bounds, &storage).map_err(|stop| std::io::Error::other(format!("{{stop:?}}")))?;
+ Ok(text.as_str().to_owned())
+}}
 fn needed(value: rt::Needed) -> (&'static str, u64) {{
  match value {{
   rt::Needed::Exact(n) => ("exact", n),
@@ -829,7 +836,7 @@ fn needed(value: rt::Needed) -> (&'static str, u64) {{
   rt::Needed::Unrepresentable => ("unrepresentable", 0),
  }}
 }}
-fn write_stop(stop: rt::Stop) {{
+fn write_stop(stop: rt::Stop) -> Result<(), std::io::Error> {{
  match stop {{
   rt::Stop::ValueLimit {{ limit, bound, needed: size }} => {{
    let (kind, amount) = needed(size);
@@ -845,9 +852,9 @@ fn write_stop(stop: rt::Stop) {{
    rt::Undefined::SumOutOfDomain => "sum_out_of_domain",
    rt::Undefined::MalformedNumber => "malformed_number",
   }}),
-  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V2\trefused\tinteger_out_of_domain\t{{}}\t{{}}", target.lower(), target.upper()),
-  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::DivisionOutOfDomain {{ domain, member }})) => println!("IR791_NATIVE_V2\trefused\tdivision_out_of_domain\t{{}}\t{{}}\t{{}}", domain.lower(), domain.upper(), match member {{ rt::DivisionMember::Quotient => "quotient", rt::DivisionMember::Remainder => "remainder" }}),
-  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::ModuloOutOfDomain {{ domain }})) => println!("IR791_NATIVE_V2\trefused\tmodulo_out_of_domain\t{{}}\t{{}}", domain.lower(), domain.upper()),
+  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V2\trefused\tinteger_out_of_domain\t{{}}\t{{}}", decimal(target.lower())?, decimal(target.upper())?),
+  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::DivisionOutOfDomain {{ domain, member }})) => println!("IR791_NATIVE_V2\trefused\tdivision_out_of_domain\t{{}}\t{{}}\t{{}}", decimal(domain.lower())?, decimal(domain.upper())?, match member {{ rt::DivisionMember::Quotient => "quotient", rt::DivisionMember::Remainder => "remainder" }}),
+  rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::ModuloOutOfDomain {{ domain }})) => println!("IR791_NATIVE_V2\trefused\tmodulo_out_of_domain\t{{}}\t{{}}", decimal(domain.lower())?, decimal(domain.upper())?),
   rt::Stop::Physical(rt::PhysicalStop::WorkspaceLimit {{ class, bound, requested }}) => {{
    let (kind, amount) = needed(requested);
    let class = match class {{ rt::StorageClass::Workspace => "workspace", rt::StorageClass::Builder => "builder", rt::StorageClass::Pending => "pending", rt::StorageClass::Retained => "retained", rt::StorageClass::Cache => "cache" }};
@@ -860,6 +867,7 @@ fn write_stop(stop: rt::Stop) {{
   }}
   rt::Stop::Semantic(_) => println!("IR791_NATIVE_V2\tunsupported"),
  }}
+ Ok(())
 }}
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
  let mut arguments = std::env::args().skip(1);
@@ -874,7 +882,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
  let result = generated::{}({}, &bounds, &storage);
  match result {{
    Ok(rt::Outcome::Completed(value)) => println!("IR791_NATIVE_V2\tcompleted\t{{}}", {completed_value}),
-   Ok(rt::Outcome::Stopped(stop)) => write_stop(stop),
+   Ok(rt::Outcome::Stopped(stop)) => write_stop(stop)?,
 {stop_arms}
  }}
  let used = bounds.limits();
@@ -1533,7 +1541,7 @@ mod tests {
         )
         .expect("production manifest");
         fs::write(snapshot.path().join("src/lib.rs"), oracle).expect("production oracle");
-        let owner_lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock");
+        let owner_lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
         for directory in [snapshot.path().to_owned(), snapshot.path().join("observer")] {
             fs::copy(&owner_lock, directory.join("Cargo.lock")).expect("seeded owner lock");
             let output = Command::new("cargo")
@@ -1595,9 +1603,9 @@ mod tests {
         fs::write(
             root.join("src/lib.rs"),
             "pub enum OracleStop { IllTyped(String), InvalidConstant, OperandWidth }\n\
-             pub fn oracle(value: &filament_exact::Integer, _bounds: &filament_exact::Bounds, _storage: &filament_exact::StorageBudget)\n\
+             pub fn oracle(_value: &filament_exact::Integer, _bounds: &filament_exact::Bounds, _storage: &filament_exact::StorageBudget)\n\
              -> Result<filament_exact::Outcome<filament_exact::Integer>, OracleStop> {\n\
-             Ok(filament_exact::Outcome::Completed(value.clone())) }\n",
+             Ok(filament_exact::Outcome::Completed(filament_exact::Integer::from(7_i64))) }\n",
         )
         .unwrap();
         write_observer(
@@ -1733,14 +1741,11 @@ mod tests {
                 .iter()
                 .find(|node| node["id"] == exact_package["id"])
                 .unwrap();
-            assert_eq!(
-                node["features"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|feature| feature == "test-support"),
-                observer
-            );
+            assert!(!node["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature == "test-support"));
             if observer {
                 let targets = package["targets"].as_array().unwrap();
                 assert_eq!(targets.len(), 1);

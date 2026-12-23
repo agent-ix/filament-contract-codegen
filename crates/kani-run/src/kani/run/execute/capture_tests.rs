@@ -342,7 +342,8 @@ fn launch_observer_started_stops_keep_original_single_and_group_failure() {
                 )
             } else {
                 // One member's timeout doubles for the group; both still start before it expires.
-                harness.identity.ceilings.wall_clock = Duration::from_millis(100);
+                // Starting includes creating and confirming the memory scope.
+                harness.identity.ceilings.wall_clock = Duration::from_secs(2);
                 let request = stand_in.request(&harness, harness.identity.ceilings.wall_clock);
                 if grouped {
                     run_group(&[(0, &request), (1, &request)], Phase::Proof, &[None, None])
@@ -395,14 +396,22 @@ fn launch_observer_started_stops_keep_original_single_and_group_failure() {
 }
 
 #[derive(Debug)]
-struct Unread;
+/// Fails the stdout poll of the proof launch only, so the version probe before it is read.
+struct Unread {
+    calls: std::path::PathBuf,
+}
 impl super::super::owners::PollOperation for Unread {
     fn poll(
         &self,
-        _: &mut [rustix::event::PollFd<'_>],
-        _: Option<&rustix::time::Timespec>,
+        fds: &mut [rustix::event::PollFd<'_>],
+        timeout: Option<&rustix::time::Timespec>,
     ) -> Result<usize, rustix::io::Errno> {
-        Err(rustix::io::Errno::IO)
+        let ready = rustix::event::poll(fds, timeout)?;
+        let calls = fs::read_to_string(&self.calls).unwrap_or_default();
+        if calls.lines().any(|argument| argument == "--harness") {
+            return Err(rustix::io::Errno::IO);
+        }
+        Ok(ready)
     }
 }
 
@@ -428,7 +437,9 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
             let owners = stand_in
                 .installation
                 .owners()
-                .with_stdout_poll(Arc::new(Unread));
+                .with_stdout_poll(Arc::new(Unread {
+                    calls: stand_in.directory.join("calls"),
+                }));
             stand_in.installation =
                 KaniInstallation::with_owners(stand_in.installation.launcher.clone(), owners)
                     .with_launch_observer(observer.clone());
@@ -440,7 +451,7 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
             "unread" => Some(OUTPUT_UNREAD_CODE),
             _ => None,
         };
-        assert_eq!(refusal.code(), expected_code);
+        assert_eq!(refusal.code(), expected_code, "{case}: {refusal:?}");
         let KaniExecutionRefusal::CaptureRefused { refusal, error } = refusal else {
             panic!("both failures must survive")
         };

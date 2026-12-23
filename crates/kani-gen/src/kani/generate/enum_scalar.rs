@@ -11,9 +11,10 @@
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2, CheckedTerm};
 use filament_exact::{
     compare_native_enum, Bounds, Cancel, ComparisonOperator, EnumMember, EnumShape, IllTypedCause,
-    NativeEnum, Outcome, StorageBudget,
+    NativeEnum, NativeEnumRefusal, Outcome, SemanticStop, Stop, StorageBudget,
 };
 use fsl_replay_spine::admitted::AdmittedContext;
+use ix_trace_rs::implements;
 
 use super::{
     outcome::UnsupportedObligation,
@@ -364,6 +365,7 @@ fn unsupported(declaration: &CheckedNodeId, refusal: &OwnerEnumRefusal) -> EnumS
 /// Run `from_member` over `shape` and each checked member, in declared order, after requiring that
 /// `shape` is the owner-admitted shape. A shape or member list the generator derived, renamed or
 /// rebuilt is not the owner's, so a minted identity yields no carrier.
+#[implements("FR-049-AC-3")]
 pub(super) fn admit_carriers(
     shape: &EnumShape,
     members: &[EnumMember],
@@ -378,8 +380,14 @@ pub(super) fn admit_carriers(
     members
         .iter()
         .map(|member| {
-            NativeEnum::from_member(declaration, shape, member, bounds, storage)
-                .map_err(EnumScalarRefusal::Stopped)
+            NativeEnum::from_member(declaration, shape, member, bounds, storage).map_err(|stop| {
+                match stop {
+                    Stop::Semantic(SemanticStop::NativeEnum(
+                        NativeEnumRefusal::MemberNotInShape,
+                    )) => EnumScalarRefusal::MemberNotInShape,
+                    stop => EnumScalarRefusal::Stopped(stop),
+                }
+            })
         })
         .collect()
 }
@@ -794,7 +802,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .collect::<Vec<_>>();
         assert!(matches!(
             admit_carriers(&level.shape, &minted, &level.shape, 0, &bounds, &storage),
-            Err(EnumScalarRefusal::Stopped(_))
+            Err(EnumScalarRefusal::MemberNotInShape)
         ));
     }
 
@@ -844,7 +852,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .collect::<Vec<_>>();
         assert!(matches!(
             admit_carriers(&level.shape, &reordered, &level.shape, 0, &bounds, &storage),
-            Err(EnumScalarRefusal::Stopped(_))
+            Err(EnumScalarRefusal::MemberNotInShape)
         ));
     }
 

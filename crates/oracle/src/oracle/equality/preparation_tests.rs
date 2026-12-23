@@ -119,10 +119,11 @@ fn emitted_preparation_retains_native_errors_and_semantic_precedence() {
     )
     .unwrap();
     let manifest = format!(
-        "{}\n[dev-dependencies]\nfsv-failing-allocator = {{ {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\n",
+        "{}\n[dev-dependencies]\nfsv-failing-allocator = {{ {} }}\nfilament-exact = {{ {}, features = [\"test-support\"] }}\nfsl-foundation = {{ {} }}\n",
         crate::core::profile::equality_oracle_crate_manifest("equality-native-preparation"),
         crate::core::profile::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
-        crate::core::profile::EXACT_DEPENDENCY_SOURCE
+        crate::core::profile::EXACT_DEPENDENCY_SOURCE,
+        crate::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE
     );
     fs::write(scratch.join("Cargo.toml"), manifest).unwrap();
     fs::copy(root.join("../../Cargo.lock"), scratch.join("Cargo.lock")).unwrap();
@@ -173,7 +174,7 @@ const NATIVE_CHECKS: &str = r#"
 mod native_checks {
 use super::*;
 use std::cell::Cell;
-use sv::{StorageUnit, TypeCheckError};
+use sv::TypeCheckError;
 #[global_allocator]
 static ALLOCATOR: fsv_failing_allocator::FailingAllocator = fsv_failing_allocator::FailingAllocator;
 thread_local! { static DENY_AT_BOUNDARY: Cell<Option<usize>> = const { Cell::new(None) }; }
@@ -189,55 +190,57 @@ fn owners() -> (exact::Bounds, exact::StorageBudget) {
 }
 #[test]
 fn preparation_preserves_owner_errors_and_semantics() {
-    let (compile_bounds, compile_storage) = owners();
+    let compile_bounds = exact::Bounds::new(fsl_foundation::setting::default_value_limits(), exact::Cancel::new());
+    let compile_storage = exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
         &compile_bounds,
         fsl_foundation::exec::StorageOwner::new(compile_storage, "test.equality_preparation"),
     );
-    let compiled = filament_codegen_core::core::fsl_replay::compile_admitted(fsl_replay_spine::spine::compile::CompileRequest::new(fsl_replay_spine::spine::compile::CompileUnit {
-        source: fsl_foundation::SourceIdentity::new("test", "equality-preparation.native"),
+    let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(fsl_replay::CompileUnit {
+        source: fsl_replay::SourceIdentity::new("test", "equality-preparation.native"),
         package_name: "equality-native-preparation".to_owned(), path: "equality-preparation.native",
         bytes: include_bytes!("../source.native"),
-    }, &fsl_model_intake::ModelPackageInput::new(), &fsl_replay_spine::spine::DependencyInput::default(), fsl_replay_base::limits::spine_limits::StageLimits::default(), fsl_replay_base::bounds::ReplayLimits::default()), &exec).unwrap();
+    }, &fsl_replay::ModelPackageInput::new(), &fsl_replay::DependencyInput::default(), fsl_replay::StageLimits::default(), fsl_replay::ReplayLimits::default()), &exec).unwrap();
     let context = compiled.context();
     let direct_environment = sv::TypeEnvironment::default();
-    fsv_failing_allocator::arm(0);
     let (bounds, storage) = owners();
+    fsv_failing_allocator::arm(0);
     let expected = direct_environment.try_check_type(&exact::ValueType::Boolean, &bounds, &storage);
     let direct_bytes = fsv_failing_allocator::disarm();
-    let Err(TypeCheckError::Allocation(expected)) = expected else { panic!("real owner type-walk denial"); };
+    let Err(TypeCheckError::Stopped(expected)) = expected else { panic!("real owner type-walk denial"); };
     assert!(direct_bytes.is_some_and(|bytes| bytes > 0));
-    assert_eq!(expected.unit(), StorageUnit::AdditionalElements);
-    assert_eq!(expected.amount(), 1);
+    assert!(matches!(expected, exact::Stop::Physical(exact::PhysicalStop::Allocation { .. })), "{expected:?}");
     // Both left-native and right-native denial run through the actual emitted constructor.
     for allowed in [0, 1] {
+        let (bounds, storage) = owners();
         DENY_AT_BOUNDARY.with(|slot| slot.set(Some(allowed)));
-        let result = environment_component(Some(context));
+        let result = environment_component(Some(context), &bounds, &storage);
         let denied = fsv_failing_allocator::disarm();
         assert_eq!(denied, direct_bytes);
-        let Err(EnvironmentError::TypeCheck(TypeCheckError::Allocation(actual))) = result else { panic!("native error must stop preparation without a capability"); };
+        let Err(EnvironmentError::Stopped(actual)) = result else { panic!("native error must stop preparation without a capability"); };
         assert_eq!(actual, expected);
     }
-    let prepared = environment_component(Some(context)).unwrap();
+    let prepared = environment_component(Some(context), &bounds, &storage).unwrap();
     let left = exact::Value::Boolean(true);
     let right = exact::Value::Boolean(false);
     let actual = oracle_component(&prepared, &left, &right, &bounds, &storage);
     let checked = direct_environment.check_equality(sv::EqualityOperator::Equal, sv::EqualityOperand::typed(exact::ValueType::Boolean), sv::EqualityOperand::typed(exact::ValueType::Boolean), &filament_semantic_value::enumeration::EnumMemberIndex::default(), &bounds, &storage).unwrap();
     assert_eq!(actual, checked.evaluate(&direct_environment, &left, &right, &bounds, &storage));
     assert_eq!(actual, exact::Outcome::Completed(false));
-    let point = context.composites().find(|declaration| declaration.qualified_name().last().unwrap().as_str() == "Point").unwrap().key().clone();
-    let other = context.composites().find(|declaration| declaration.qualified_name().last().unwrap().as_str() == "OtherPoint").unwrap().key().clone();
+    let key = |name: &str| context.composites().find(|declaration| declaration.qualified_name().last().unwrap().as_str() == name).unwrap().key().clone();
+    let point = key("Point");
+    let other = key("OtherPoint");
     let missing = exact::ValueType::Composite(point);
     let wrong = sv::TypeEnvironment::bounded([sv::CompositeDeclaration::new(other, "OtherPoint", sv::CompositeShape::Record(vec![sv::FieldDeclaration::new("x", exact::ValueType::Boolean, exact::Presence::Required)]))], [], Default::default(), &bounds, &storage).unwrap();
     for environment in [sv::TypeEnvironment::default(), wrong] {
         let Err(TypeCheckError::Refused(expected)) = environment.try_check_type(&missing, &bounds, &storage) else { panic!("real owner missing-key cause"); };
-        let mut private_fault = environment_component(Some(context)).unwrap();
+        let mut private_fault = environment_component(Some(context), &bounds, &storage).unwrap();
         private_fault.environment = environment;
-        private_fault.left_source = missing.clone();
+        private_fault.left_source = missing.checked_copy(&bounds, &storage).unwrap();
         private_fault.left_target = None;
         // Left consumes its root reservation and refuses. A right walk would hit this denial.
         fsv_failing_allocator::arm(1);
-        let retained = comparison_type_refusal(&private_fault.environment, &private_fault.left_source, &private_fault.right_source);
+        let retained = comparison_type_refusal(&private_fault.environment, &private_fault.left_source, &private_fault.right_source, &bounds, &storage);
         let denied = fsv_failing_allocator::disarm();
         assert_eq!(denied, None, "left semantic refusal prevents the right native failure");
         private_fault.type_refusal = retained.unwrap();
@@ -250,7 +253,7 @@ fn preparation_preserves_owner_errors_and_semantics() {
         assert_eq!(refused, exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedTypeCheckRejected { cause: expected.cause } }))));
         private_fault.binding = "different";
         assert_eq!(oracle_component(&private_fault, &left, &right, &bounds, &storage), exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant { cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed }))));
-        let right_refusal = comparison_type_refusal(&private_fault.environment, &exact::ValueType::Boolean, &private_fault.left_source).unwrap();
+        let right_refusal = comparison_type_refusal(&private_fault.environment, &exact::ValueType::Boolean, &private_fault.left_source, &bounds, &storage).unwrap();
         assert_eq!(right_refusal, Some(expected));
     }
 }

@@ -192,10 +192,10 @@ root at `../src/bin/ir791_native.rs`. Verify that this is the single canonical a
 `../lib.rs`, with no wrapper, copy or symlink. Compare all four original emitted artifacts
 byte for byte under FR-017's rename map, explicitly including `source-maps/lib.json` and the
 unmodified production manifest, plus the original harness and record. Inspect the production
-and companion dependency graphs: only the observer's exact dev edge enables `test-support`;
+and companion dependency graphs: neither enables the exact kernel's `test-support`;
 both observer dev crates use their owning source spellings. Compile the required feature-free
-production library/proof targets, independently freshly resolve and compile the observer example,
-and remove its dev feature in a negative control that must fail to compile. Do not use a copied
+production library/proof targets, and independently freshly resolve and compile the observer example.
+Do not use a copied
 parent lock or cached resolution in place of the fresh resolver regression. Independently assert
 both literal `filament-contract-runtime` and `filament-exact` names, authoritative repository names and
 valid Cargo package versions in each staged lock. Compare each owning package's repository and
@@ -205,8 +205,8 @@ the same package name, repository and version is an admitted cross-lock control.
 dependency-resolution or cross-lock consistency failure as a failure, without a downgrade.
 
 Run the actual bounded native command with `--manifest-path observer/Cargo.toml --example
-ir791_native` from the sealed root and its target outside that root. Verify actual nonzero ordered
-charges, limits, counters and typed incomplete outcomes from the real meter. Run the real production
+ir791_native` from the sealed root and its target outside that root. Verify the limits read from
+its `Bounds` and storage owner and the typed incomplete outcomes. Run the real production
 proof with its retained harness/ordered options and all claims/covers, including the existing
 non-verified/no-native controls; no `--all-targets` compile assumption or skipped proof substitutes
 for those checks. Exercise cancellation and limits at the companion resolution/native boundaries

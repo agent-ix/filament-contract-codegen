@@ -691,6 +691,42 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
     ));
 }
 
+#[trace("FR-059-AC-8")]
+#[test]
+fn refuses_an_outside_zero_withdrawal_parameter_without_a_selected_precondition() {
+    let source = withdrawal_unit(
+        "amount <= self.balance",
+        "self.balance = pre(self.balance) - amount",
+    )
+    .replace(
+        "amount to \"amount\" means Int[0, 100]",
+        "amount to \"amount\" means Int[1, 100]",
+    );
+    let package = package_from_withdrawal_with_amount_lower(&source, 1);
+    let post = occurrence(&package, "Debited");
+    let post_bindings = bindings(&package, &post);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
+        withdrawal_implementation("let balance = &mut self.balance; *balance -= amount;"),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        item_refusal(generate_test(post_request(
+            &package,
+            &post,
+            &post_bindings,
+            &root
+        ))),
+        VerusItemRefusal::Postcondition {
+            reason: UnsupportedPostcondition::ReceiverInhabitant,
+            ..
+        }
+    ));
+}
+
 fn item_refusal(result: Result<VerusArtifact, VerusGenerationError>) -> VerusItemRefusal {
     match result.expect_err("generation must refuse") {
         VerusGenerationError::Refused(VerusGenerationRefusal::Item(refusal)) => *refusal,
@@ -1033,7 +1069,11 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
         if elements.len() == 1 && elements[0].package == "example/config-version")
     );
 
-    let without_field = RELATION.replace("versionNumber to \"number\";", "parent to \"parent\";");
+    let without_field = RELATION.replace(
+        "versionNumber to \"number\" means Int[0, 1000];",
+        "parent to \"parent\" means Reference<Config::ConfigVersion>;",
+    );
+    assert_ne!(without_field, RELATION, "the field mapping is removed");
     let source = unit(CLAUSE, &without_field);
     let package = package_from(&source);
     let item = occurrence(&package, "VersionAdvances");
@@ -1082,7 +1122,7 @@ fn preserves_export_field_target_and_exact_representation_refusals() {
     .expect_err("the resolver identifies the missing linked function");
     assert_eq!(
         error.code,
-        filament_codegen_rule_function::ResolveCode::InvalidFunction
+        filament_codegen_rule_function::ResolveCode::MethodOutsideTypeFile
     );
     assert_eq!(error.element, "store::Version::attempt_update");
     assert!(error.to_string().contains("store::Version::attempt_update"));
