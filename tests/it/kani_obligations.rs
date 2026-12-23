@@ -2136,6 +2136,23 @@ fn write_failing_launcher(path: &Path) {
     write_script_launcher(path, "printf 'error: unexpected argument\\n' >&2\nexit 1\n");
 }
 
+/// The shell line by which a stand-in launcher answers the runner's `--version` probe with the
+/// pinned Kani and CBMC releases.
+pub(crate) fn version_answer() -> String {
+    let policy = include_str!("../../tools/kani-toolchain.mk");
+    let pin = |key: &str| {
+        policy
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(" := "))
+            .expect("the Kani toolchain policy pins the release")
+    };
+    format!(
+        "[ \"$1\" = --version ] && {{ printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC {}\\n'; exit 0; }}\n",
+        pin("KANI_VERSION"),
+        pin("CBMC_VERSION"),
+    )
+}
+
 /// A launcher script that runs `body` (after exiting at once when probed), installed at `path`
 /// once it can be started.
 #[cfg(unix)]
@@ -2144,7 +2161,10 @@ fn write_script_launcher(path: &Path, body: &str) {
 
     fs::write(
         path,
-        format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{}{body}",
+            version_answer()
+        ),
     )
     .unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();

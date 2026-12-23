@@ -1140,7 +1140,10 @@ fn run_with_launcher(
     let launcher = directory.join("cargo-kani");
     std::fs::write(
         &launcher,
-        format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{}{body}",
+            crate::kani_obligations::version_answer()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();

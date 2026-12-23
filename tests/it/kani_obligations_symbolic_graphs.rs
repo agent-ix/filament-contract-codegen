@@ -8,22 +8,22 @@
 //! its application to the population of the edge type (QSL-1904); a package without the link
 //! refuses typed, and the field-edge tests below assert whichever side the FSL under test is on.
 
-use crate::scratch_crate::{TemporaryDirectory, runtime_dependency, write_manifest};
+use crate::scratch_crate::{runtime_dependency, write_manifest, TemporaryDirectory};
 use filament_contract_codegen::{
-    GraphAccessorRefusal, GraphUnsupportedReason, KaniExecutableHarness, KaniExecutionEvidence,
-    KaniExecutionRequest, KaniGraphObligationHarness, KaniInstallation, KaniObligationOutcome,
-    KaniObligationRequest, KaniRunOutcome, ObligationDisposition, ObligationItem, ProofCeilings,
-    UnsupportedObligation, execute_kani_obligation, negotiate_kani_obligations,
+    execute_kani_obligation, negotiate_kani_obligations, GraphAccessorRefusal,
+    GraphUnsupportedReason, KaniExecutableHarness, KaniExecutionEvidence, KaniExecutionRequest,
+    KaniGraphObligationHarness, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
+    KaniRunOutcome, ObligationDisposition, ObligationItem, ProofCeilings, UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
 };
 use fsl_replay::{
-    CallSiteInputs, ClauseName, DependencyInput, Identifier, SourceIdentity, call_site,
+    call_site, CallSiteInputs, ClauseName, DependencyInput, Identifier, SourceIdentity,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{fs, path::PathBuf, time::Duration};
 
 /// One FSL-emitted and IR-admitted graph package.
@@ -64,20 +64,20 @@ fn document_with(kids_upper: Option<u64>) -> Value {
         relation("loop", 1, Some(1), true)
     ]);
     // A parameter the operation clauses can name as a second reference operand.
-    let mut target = document["types"][1]["fields"]
+    let mut goal = document["types"][1]["fields"]
         .as_array()
         .unwrap()
         .iter()
         .find(|field| field["name"] == "next")
         .unwrap()
         .clone();
-    target["identity"] = json!("ix://ir268.test/domain/Node/visit/target");
-    target["name"] = json!("target");
-    target["origin"]["generated"]["inputIdentities"] =
-        json!(["ix://ir268.test/domain/Node/visit/target"]);
+    goal["identity"] = json!("ix://ir268.test/domain/Node/visit/goal");
+    goal["name"] = json!("goal");
+    goal["origin"]["generated"]["inputIdentities"] =
+        json!(["ix://ir268.test/domain/Node/visit/goal"]);
     document["types"][1]["operations"] = json!([{
         "identity": "ix://ir268.test/domain/Node/visit", "name": "visit",
-        "params": [target], "pre": [], "post": [],
+        "params": [goal], "pre": [], "post": [],
         "origin": {"source": {"sourceIdentity": "ix://ir268.test/spec", "path": "spec.fspec", "startLine": 1, "startColumn": 1}},
         "frame": {"modifies": [], "creates": [], "deletes": []}
     }]);
@@ -341,12 +341,10 @@ fn the_population_maximum_is_the_authored_bound_including_zero_and_one() {
         let authored = authored("invariant", "not reaches(self, self, kids)", Some(maximum));
         let harness = emitted(&authored.package, &[0]);
         assert_eq!(harness.identity.maximum_population, maximum);
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains(&format!("object_count <= {maximum}_i64"))
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains(&format!("object_count <= {maximum}_i64")));
     }
 }
 
@@ -700,7 +698,7 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
     for form in ["precondition", "postcondition"] {
         let authored = authored(
             form,
-            "reaches(self, target, kids) implies reaches(self, target, kids)",
+            "reaches(self, goal, kids) implies reaches(self, goal, kids)",
             Some(3),
         );
         assert!(
@@ -714,7 +712,7 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
     // The location check still comes first: a path naming no reachability is `MissingClaim`.
     let authored = authored(
         "precondition",
-        "reaches(self, target, kids) implies reaches(self, target, kids)",
+        "reaches(self, goal, kids) implies reaches(self, goal, kids)",
         Some(3),
     );
     assert!(refused_with(
@@ -723,12 +721,10 @@ fn operation_clause_graph_claims_settle_unsupported_with_no_harness() {
     ));
     // A claim over `self` for both operands forces start and target equal.
     let same = fixture("not reaches(self, self, kids)");
-    assert!(
-        emitted(&same.package, &[0])
-            .rust
-            .contents
-            .contains("start == target")
-    );
+    assert!(emitted(&same.package, &[0])
+        .rust
+        .contents
+        .contains("start == target"));
 }
 
 /// Graph location errors remain prior to the imported-operation refusal.
@@ -922,7 +918,10 @@ fn graph_run_evidence_preserves_every_ordered_identity_option() {
     let launcher = scratch.path.join("cargo-kani");
     fs::write(
         &launcher,
-        "#!/bin/sh\n[ \"$1\" = --version ] && exit 1\nprintf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+        format!(
+            "#!/bin/sh\n{}printf '%s\\n' \"$@\" > arguments.txt\nexit 1\n",
+            crate::kani_obligations::version_answer()
+        ),
     )
     .unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
@@ -949,11 +948,9 @@ fn graph_run_evidence_preserves_every_ordered_identity_option() {
     let options = &harness.identity.options;
     assert_eq!(&received[1..=options.len()], options.as_slice());
     assert!(options.windows(2).any(|pair| pair == ["--unwind", "8"]));
-    assert!(
-        options
-            .windows(2)
-            .any(|pair| pair == ["--solver", "cadical"])
-    );
+    assert!(options
+        .windows(2)
+        .any(|pair| pair == ["--solver", "cadical"]));
     assert!(!harness.identity.witness_options.is_empty());
     assert_eq!(evidence.unwind, harness.identity.unwind);
     assert_eq!(evidence.solver, harness.identity.solver);
