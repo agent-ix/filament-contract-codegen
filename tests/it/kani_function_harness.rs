@@ -621,12 +621,10 @@ fn generated_harness_declines_undecodable_nested_evidence() {
     }
 
     let payload = serde_json::to_string(&request).expect("serialization supports the depth");
-    assert!(
-        KaniFunctionRequest::from_embedded(&payload)
-            .expect_err("the host decoder limits nesting")
-            .to_string()
-            .contains("recursion limit exceeded")
-    );
+    assert!(KaniFunctionRequest::from_embedded(&payload)
+        .expect_err("the host decoder limits nesting")
+        .to_string()
+        .contains("recursion limit exceeded"));
     let bounds = filament_exact::Bounds::new(
         filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
         filament_exact::Cancel::new(),

@@ -2,7 +2,7 @@
 //! The reference reconstructs the law, member and bounded domain from the lowered claim.
 use super::{LoweredScalarClaim, ScalarOperation};
 use crate::kani::{
-    abi::{KaniPrimitiveType, KaniSolver, i64_literal},
+    abi::{i64_literal, KaniPrimitiveType, KaniSolver},
     generate::{
         outcome::{KaniObligationRequest, UnsupportedObligation},
         record::{harness_path, record},

@@ -3,10 +3,7 @@
 use std::{fs, num::NonZeroU64, path::PathBuf, time::Duration};
 
 use filament_contract_codegen::{
-    InvalidObligationItem, KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
-    KaniInstallation, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome,
-    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationKind, ProofCeilings,
-    RequirementOccurrence, UnsupportedObligation, execute_kani_concrete_playback,
+    execute_kani_concrete_playback,
     kani::{
         generate::checked_rule::{
             CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
@@ -15,8 +12,12 @@ use filament_contract_codegen::{
     },
     negotiate_kani_obligations,
     replay::{
-        CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits, compile_package,
+        compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
     },
+    InvalidObligationItem, KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
+    KaniInstallation, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome,
+    KaniV2ClauseObligationHarness, ObligationDisposition, ObligationKind, ProofCeilings,
+    RequirementOccurrence, UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -27,8 +28,8 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::trace;
 
 use super::kani_obligations_v2_clause_controls::{
-    HOST_KANI, ScratchCrate, append_inside_module, assert_two_phase_falsified, host_source,
-    run_installed,
+    append_inside_module, assert_two_phase_falsified, host_source, run_installed, ScratchCrate,
+    HOST_KANI,
 };
 use filament_contract_codegen::kani::generate::outcome::V2ClauseControlReason;
 
@@ -209,12 +210,10 @@ fn unused_parameters_keep_their_declared_order_and_full_domains() {
         .find("kani::cover!(domain_0 && domain_1,")
         .unwrap();
     assert!(cover < harness.rust.contents.find("assert!(clause_holds").unwrap());
-    assert!(
-        harness
-            .record
-            .contents
-            .contains("certifies no user Rust implementation")
-    );
+    assert!(harness
+        .record
+        .contents
+        .contains("certifies no user Rust implementation"));
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
@@ -225,12 +224,10 @@ fn checked_growth_controls_render_only_the_machine_expression() {
         assert_eq!(harness.identity.arguments[0].minimum, 0);
         assert_eq!(harness.identity.arguments[0].maximum, 255);
         assert!(!harness.rust.contents.contains("filament_exact"));
-        assert!(
-            harness
-                .rust
-                .contents
-                .contains(V2_VALUE_CLAUSE_ASSERTION_MESSAGE)
-        );
+        assert!(harness
+            .rust
+            .contents
+            .contains(V2_VALUE_CLAUSE_ASSERTION_MESSAGE));
     }
 }
 
@@ -239,12 +236,10 @@ fn checked_growth_controls_render_only_the_machine_expression() {
 fn a_closed_value_clause_has_one_empty_assignment() {
     let harness = fixture("function Growth using v(): Boolean pure { 1 < 2 }").harness();
     assert!(harness.identity.arguments.is_empty());
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("kani::cover!(matches!((), ()),")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("kani::cover!(matches!((), ()),"));
 }
 
 #[trace("TC-030", "FR-019-AC-55")]
@@ -379,12 +374,11 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(run.evidence.kind, Some(ObligationKind::ValueClause));
     assert_eq!(run.evidence.value_clause, healthy.identity.value_clause);
-    assert!(
-        run.evidence
-            .checks
-            .iter()
-            .any(|check| format!("{:?}", check.status) == "Satisfied")
-    );
+    assert!(run
+        .evidence
+        .checks
+        .iter()
+        .any(|check| format!("{:?}", check.status) == "Satisfied"));
 
     let broken = fixture(BROKEN).harness();
     let scratch = ScratchCrate::new_native("ir1674-broken-growth", &broken.rust.contents);

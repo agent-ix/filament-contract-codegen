@@ -22,12 +22,12 @@ use filament_contract_model::{CheckedPackageLockV2, CheckedPackageV2, ContractSo
 use filament_exact::NodeKey;
 use filament_exact::{Bounds, Stop, StorageBudget};
 use filament_semantic_value::provenance::OccurrenceKey;
-use fsl_foundation::InvalidQualifiedName;
 use fsl_foundation::exec::{Exec, StorageOwner};
+use fsl_foundation::InvalidQualifiedName;
 use fsl_package::ObligationIdentity;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
-use fsl_replay::{ReplayRefusal, ReplayRequestWire, decode_replay_request};
+use fsl_replay::{decode_replay_request, ReplayRefusal, ReplayRequestWire};
 use fsl_replay_base::{
     bounds::ReplayLimits,
     outcome::call_site_refusal::{CallSiteRefusal, OperationName},
@@ -52,10 +52,10 @@ use crate::{
     },
     replay::{
         e9::FrameReplayRequest,
-        function::{DependencyLockError, ProvidedDocument, ReplayInputs, render_witness},
-        obligation::{ObligationIdentityError, frame_identity, frame_kind},
+        function::{render_witness, DependencyLockError, ProvidedDocument, ReplayInputs},
+        obligation::{frame_identity, frame_kind, ObligationIdentityError},
         state_clause::{IntegerValue, ObjectRef, SnapshotLink, SnapshotPopulation},
-        witness::{DecodeFailure, decode_playback},
+        witness::{decode_playback, DecodeFailure},
     },
 };
 

@@ -9,14 +9,13 @@
 
 use crate::exact_scalar_generation::invokes_panicking_macro;
 use filament_contract_codegen::{
-    CallPointKind, ClaimDisposition, ExactFunctionItem, ExactFunctionRefusal,
-    FunctionScheduleDeclaration, FunctionScheduleDisposition,
-    FunctionScheduleGenerationError as ScheduleError, FunctionScheduleItem, FunctionScheduleLimits,
-    FunctionScheduleOperand as ScheduleOperand, FunctionScheduleParameter,
-    FunctionScheduleRefusal as ScheduleRefusal, FunctionScheduledOperation,
-    GeneratedExactFunctionClaim, UpstreamBlocker,
     generate_exact_function_oracles as generate_exact_function_oracles_impl,
-    generate_function_schedules, generate_function_schedules_with_limits,
+    generate_function_schedules, generate_function_schedules_with_limits, CallPointKind,
+    ClaimDisposition, ExactFunctionItem, ExactFunctionRefusal, FunctionScheduleDeclaration,
+    FunctionScheduleDisposition, FunctionScheduleGenerationError as ScheduleError,
+    FunctionScheduleItem, FunctionScheduleLimits, FunctionScheduleOperand as ScheduleOperand,
+    FunctionScheduleParameter, FunctionScheduleRefusal as ScheduleRefusal,
+    FunctionScheduledOperation, GeneratedExactFunctionClaim, UpstreamBlocker,
 };
 use filament_contract_model::CheckedPackageV2;
 use ix_trace_rs::trace;
@@ -96,7 +95,7 @@ fn generate_exact_function_oracles(
 )]
 #[test]
 fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::{fs, process::Command};
 
     const COUNT: u32 = 129;
@@ -478,12 +477,10 @@ fn tc_031_ac34_public_strict_reader_chain_generates_compilable_flat_schedule() {
             .find(|declaration| declaration.function_node_id == function.function_node_id)
             .expect("generated function has its caller binding");
         assert_eq!(declaration.parameters.len(), 2, "{} arity", function.name);
-        assert!(
-            declaration
-                .parameters
-                .iter()
-                .all(|parameter| parameter.type_node_id == ids.resolve(&code_id(T_INTEGER)))
-        );
+        assert!(declaration
+            .parameters
+            .iter()
+            .all(|parameter| parameter.type_node_id == ids.resolve(&code_id(T_INTEGER))));
         let parameter_instructions = function
             .schedule
             .instructions
@@ -1326,7 +1323,7 @@ fn disposition_for(
 #[test]
 fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
     use crate::common::byte_ceiling::{
-        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
+        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
     };
     use filament_contract_model::{CheckedNodeId, CheckedPackageLimit, CompleteLoweringRecordV2};
 
@@ -1403,12 +1400,10 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
         .lower(&combined_nodes, &profile, &bounds, &storage)
         .expect("bounded combined lowering completes");
     assert_eq!(admitted_lowering.records.len(), combined_nodes.len());
-    assert!(
-        admitted_lowering
-            .records
-            .iter()
-            .all(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. }))
-    );
+    assert!(admitted_lowering
+        .records
+        .iter()
+        .all(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. })));
     assert_eq!(
         admitted_lowering
             .package
@@ -1424,7 +1419,7 @@ fn tc_031_ac23_byte_ceiling_has_failed_records_and_no_contract_package() {
 #[test]
 fn tc_031_ac23_small_shared_chain_lowers_with_complete_closures() {
     use crate::common::byte_ceiling::{
-        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
+        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
     };
     use filament_contract_model::CompleteLoweringRecordV2;
 
@@ -2075,12 +2070,10 @@ fn tc_031_ambiguous_function_name_refuses_both_and_does_not_corrupt_indices() {
             "{claim:?}"
         );
     }
-    assert!(
-        combined
-            .location_map
-            .iter()
-            .all(|entry| entry.function != "dup")
-    );
+    assert!(combined
+        .location_map
+        .iter()
+        .all(|entry| entry.function != "dup"));
     let sibling = combined
         .claim_map
         .items
@@ -2262,12 +2255,10 @@ impl DuplicateNodeFixture {
                 !location_json.contains(&format!("{name:?}")),
                 "{name} is in location-map.json"
             );
-            assert!(
-                oracles
-                    .location_map
-                    .iter()
-                    .all(|entry| entry.function != *name)
-            );
+            assert!(oracles
+                .location_map
+                .iter()
+                .all(|entry| entry.function != *name));
         }
         for code in &self.duplicate_items {
             assert!(

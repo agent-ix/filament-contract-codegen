@@ -7,11 +7,11 @@
 use std::collections::BTreeSet;
 
 use filament_contract_codegen::{
-    BackendProfile, Candidate, Candidates, CapabilityKind, Cause, Dynamics, EvidenceKind,
-    ExtentClassification, ExtentDomain, FairnessKind, ItemRequirements, KaniRequestInput, Mode,
-    NegotiationDescriptor, ObligationForm, ProviderOrigin, Reduction, RequestItem,
-    RequestedEvidence, RequestedKind, Requirement, SettlementDisposition, StateGraphForm,
-    negotiate_item as negotiate_item_bounded,
+    negotiate_item as negotiate_item_bounded, BackendProfile, Candidate, Candidates,
+    CapabilityKind, Cause, Dynamics, EvidenceKind, ExtentClassification, ExtentDomain,
+    FairnessKind, ItemRequirements, KaniRequestInput, Mode, NegotiationDescriptor, ObligationForm,
+    ProviderOrigin, Reduction, RequestItem, RequestedEvidence, RequestedKind, Requirement,
+    SettlementDisposition, StateGraphForm,
 };
 use filament_exact::PathSegment;
 use fsl_replay::{DomainKey, DomainKind, NodeKey};

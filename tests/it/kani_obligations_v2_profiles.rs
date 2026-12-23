@@ -12,11 +12,11 @@ use std::{path::PathBuf, time::Instant};
 
 use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
+    execute_kani_obligation, negotiate_kani_native_obligations, parse_assertion_playback,
     KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation,
     KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
     ObligationDisposition, ObligationItem, ObligationKind, ProofCeilings, StateClauseHarness,
-    StateClauseReplay, UnsupportedObligation, execute_kani_obligation,
-    negotiate_kani_native_obligations, parse_assertion_playback,
+    StateClauseReplay, UnsupportedObligation,
 };
 use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;
@@ -24,7 +24,7 @@ use fsl_replay::{ReplayResult, WitnessSettlement, WitnessValue};
 use ix_trace_rs::trace;
 
 use super::kani_obligations_state_frame::native_twin::Twin;
-use super::kani_obligations_v2_clause_controls::{ScratchCrate, subject_module};
+use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
 
 const UNWIND: u32 = 8;
 const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
@@ -321,11 +321,9 @@ fn an_unadmitted_modulo_sibling_refuses_before_oracle_rendering() {
     else {
         panic!("the request is emitted");
     };
-    assert!(
-        v2_clause_harnesses
-            .iter()
-            .all(|harness| harness.identity.clause != post)
-    );
+    assert!(v2_clause_harnesses
+        .iter()
+        .all(|harness| harness.identity.clause != post));
 }
 
 #[trace("FR-038-AC-4", "TC-025")]
@@ -422,11 +420,9 @@ fn assert_sibling_refused(twin: &Twin) {
     else {
         panic!("the request is emitted");
     };
-    assert!(
-        v2_clause_harnesses
-            .iter()
-            .all(|harness| harness.identity.clause != post)
-    );
+    assert!(v2_clause_harnesses
+        .iter()
+        .all(|harness| harness.identity.clause != post));
 }
 
 #[trace("FR-015-AC-43", "TC-025")]
@@ -903,10 +899,8 @@ fn assert_postcondition_falsified(label: &str, profile: &Twin) {
     let values =
         decode_v2_clause_falsification(&harness, &parsed, crate::unbounded_decode_limits())
             .expect("the playback decodes inside the drawn domains");
-    let [
-        (balance_name, WitnessValue::Integer(balance)),
-        (amount_name, WitnessValue::Integer(amount)),
-    ] = values.as_slice()
+    let [(balance_name, WitnessValue::Integer(balance)), (amount_name, WitnessValue::Integer(amount))] =
+        values.as_slice()
     else {
         panic!("one pre-state balance then one amount: {values:?}");
     };

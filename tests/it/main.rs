@@ -304,17 +304,23 @@ pub(crate) fn assert_terminal_option(
 
 #[macro_export]
 macro_rules! assert_terminal_result_eq {
-    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{ $crate::assert_terminal_result($actual, $expected) }};
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
+        $crate::assert_terminal_result($actual, $expected)
+    }};
 }
 
 #[macro_export]
 macro_rules! assert_terminal_option_eq {
-    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{ $crate::assert_terminal_option($actual.as_ref(), $expected.as_ref()) }};
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
+        $crate::assert_terminal_option($actual.as_ref(), $expected.as_ref())
+    }};
 }
 
 #[macro_export]
 macro_rules! assert_terminal_value_eq {
-    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{ $crate::assert_terminal_value(&$actual, &$expected) }};
+    ($actual:expr, $expected:expr $(, $($message:tt)+)?) => {{
+        $crate::assert_terminal_value(&$actual, &$expected)
+    }};
 }
 
 #[path = "../common/empty_model_packages.rs"]

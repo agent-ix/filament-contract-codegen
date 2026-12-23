@@ -6,8 +6,8 @@ use fsl_model_intake::ModelPackageInput;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::FrameReplayResult;
 use fsl_replay::{
-    CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal, ReplayRequestWire,
-    prepare_frame_replay_selection,
+    prepare_frame_replay_selection, CallerLimits, FrameReplayPreparationRefusal, ReplayRefusal,
+    ReplayRequestWire,
 };
 use fsl_replay_base::{
     bounds::ReplayLimits,

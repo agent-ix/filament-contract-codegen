@@ -203,9 +203,7 @@ fn kani_item_violations(kani: &str) -> Vec<&'static str> {
         }
     }
     if kani.matches("TypeEnvironment::").count()
-        != kani
-            .matches("TypeEnvironment::bounded(")
-            .count()
+        != kani.matches("TypeEnvironment::bounded(").count()
     {
         violations.push("a TypeEnvironment built other than by bounded");
     }
@@ -247,10 +245,7 @@ fn kani_items_rebuild_from_descriptors_through_genuine_constructors() {
         "fnkani_factory_same(){CheckedPackageV2::read(b,l,e);}fnunused()",
     );
     assert!(kani_item_violations(&reader).contains(&"CheckedPackageV2"));
-    let prebuilt = kani.replace(
-        "TypeEnvironment::bounded(",
-        "TypeEnvironment::new(",
-    );
+    let prebuilt = kani.replace("TypeEnvironment::bounded(", "TypeEnvironment::new(");
     assert!(!kani_item_violations(&prebuilt).is_empty());
     let verdict = kani.replace(
         "fnkani_factory_same()",

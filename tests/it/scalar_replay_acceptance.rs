@@ -5,12 +5,12 @@
 //! Native controls only: no Kani proof or backend falsification.
 
 use super::kani_obligations::boolean_implies_scalar;
-use super::scalar_playback::{ReplayFixture, replay_fixture, routed_implies_fixture, transcript};
+use super::scalar_playback::{replay_fixture, routed_implies_fixture, transcript, ReplayFixture};
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    CompletedScalarReplay, KaniRunOutcome, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
-    ScalarBuildError, TerminalPairError, scalar_run_terminal_value,
+    scalar_run_terminal_value, CompletedScalarReplay, KaniRunOutcome, ScalarAuthorityError,
+    ScalarBuildError, TerminalPairError, SCALAR_PLAYBACK_BYTES,
 };
 use filament_exact::{
     Bounds, Cancel, Integer, IntegerInterval, PathSegment, StorageBudget, StorageClass,

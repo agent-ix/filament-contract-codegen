@@ -24,7 +24,7 @@ use fsl_replay_base::{
         Certification, DeclineCode, InconclusiveCause, ProofBasis, ProofRefusalCause,
         TerminalValue, UnavailabilityCause,
     },
-    result::{DisagreementCause, ReplayResult, WitnessSettlement, terminal_data::IncompleteCause},
+    result::{terminal_data::IncompleteCause, DisagreementCause, ReplayResult, WitnessSettlement},
 };
 use ix_trace_rs::implements;
 

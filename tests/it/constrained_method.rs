@@ -160,13 +160,11 @@ fn constrained_method_request_preserves_explicit_and_default_unwind() {
 
     let explicit = emit_method_with_policy(&request, KaniUnwind::Explicit(8)).unwrap();
     assert_eq!(explicit.identity().unwind, KaniUnwind::Explicit(8));
-    assert!(
-        explicit
-            .identity()
-            .options
-            .windows(2)
-            .any(|pair| pair == ["--unwind", "8"])
-    );
+    assert!(explicit
+        .identity()
+        .options
+        .windows(2)
+        .any(|pair| pair == ["--unwind", "8"]));
 
     request.maximum_steps = 8;
     assert_eq!(
@@ -178,13 +176,11 @@ fn constrained_method_request_preserves_explicit_and_default_unwind() {
     let default = emit_method_with_policy(&request, KaniUnwind::ToolchainDefault).unwrap();
     assert_eq!(default.identity().unwind, KaniUnwind::ToolchainDefault);
     assert_eq!(default.identity().maximum_steps, 8);
-    assert!(
-        !default
-            .identity()
-            .options
-            .iter()
-            .any(|argument| { argument == "--unwind" || argument == "--default-unwind" })
-    );
+    assert!(!default
+        .identity()
+        .options
+        .iter()
+        .any(|argument| { argument == "--unwind" || argument == "--default-unwind" }));
     assert_eq!(
         serde_json::to_value(default.identity()).unwrap()["unwind"],
         serde_json::json!("toolchain_default")
@@ -318,11 +314,8 @@ fn native_conditions_stop_the_method_without_becoming_a_boundary() {
             "{stop}"
         );
     }
-    assert!(
-        text.contains(
-            "Err(safety::ClauseStop::Undefined) => panic!(\"undefined safety evaluation\")"
-        )
-    );
+    assert!(text
+        .contains("Err(safety::ClauseStop::Undefined) => panic!(\"undefined safety evaluation\")"));
     assert!(!text.contains("filament_exact::Outcome::Completed(false)"));
 }
 
@@ -574,12 +567,10 @@ fn boolean_and_partial_conditions_use_the_owner_oracle_and_unbounded_domains_ref
         let request = request(&f, &initial, &bindings);
         let method = emit_method(&request).expect("Boolean and partial integer owner conditions");
         if condition == "self.n mod self.aux = 0" {
-            assert!(
-                method
-                    .rust()
-                    .contents
-                    .contains("undefined constraint evaluation")
-            );
+            assert!(method
+                .rust()
+                .contents
+                .contains("undefined constraint evaluation"));
         }
         // FSL's owner evaluator at `n = 1`, `aux = 2`: `1 mod 2 = 0` is false, so a constant-true
         // owner would fail here. A zero `aux` is outside the `Positive` type, so the owner's
@@ -594,12 +585,10 @@ fn boolean_and_partial_conditions_use_the_owner_oracle_and_unbounded_domains_ref
         if condition == "self.n mod self.aux = 0" {
             // CG's own rendering: the modulo takes the left operand, then the right, then the
             // domain, so an operand swap fails here.
-            assert!(
-                method
-                    .rust()
-                    .contents
-                    .contains("rt::modulo(left, right, &domain, bounds, storage)")
-            );
+            assert!(method
+                .rust()
+                .contents
+                .contains("rt::modulo(left, right, &domain, bounds, storage)"));
         }
     }
     for slot in ["unread-field", "uncalled-parameter", "uncalled-result"] {

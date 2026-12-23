@@ -3,9 +3,9 @@
 use filament_contract_codegen::checked_function_key;
 use filament_contract_codegen::oracle::operator_catalog::IntegerOperator;
 use filament_contract_codegen::{
-    ClaimDisposition, EqualityOperatorKind, ExactFunctionBody, ExactFunctionDeclaration,
-    ExactFunctionItem, FunctionParameter,
-    generate_exact_function_oracles as generate_exact_function_oracles_impl,
+    generate_exact_function_oracles as generate_exact_function_oracles_impl, ClaimDisposition,
+    EqualityOperatorKind, ExactFunctionBody, ExactFunctionDeclaration, ExactFunctionItem,
+    FunctionParameter,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -15,9 +15,8 @@ use filament_eval::FamilyOutcome;
 use filament_exact::{Integer, IntegerArithmetic, IntegerInterval, Outcome, Value};
 use filament_semantic_value::object_closure::ObjectClosure;
 use fsl_replay::{
-    ApplicationEnvironment, CompileUnit, DependencyInput, LibraryName, ReplayLimits,
-    SourceIdentity, StageLimits, SuppliedLibrary,
-    acquire_checked_closure as acquire_checked_closure_impl,
+    acquire_checked_closure as acquire_checked_closure_impl, ApplicationEnvironment, CompileUnit,
+    DependencyInput, LibraryName, ReplayLimits, SourceIdentity, StageLimits, SuppliedLibrary,
 };
 use ix_trace_rs::trace;
 
@@ -1603,15 +1602,13 @@ fn operand_type_refusal_retains_the_original_v2_frame() {
         .find(|node| node.node_id == call.argument_node_ids[0])
         .expect("original add argument");
     let bounded = argument.semantic_type.clone();
-    assert!(
-        package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .any(|node| node.node_id == bounded
-                && node.node_tag.as_ref() == "bounded_domain"
-                && node.semantic_form.as_ref() == "integer_range")
-    );
+    assert!(package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .any(|node| node.node_id == bounded
+            && node.node_tag.as_ref() == "bounded_domain"
+            && node.semantic_form.as_ref() == "integer_range"));
     let mut declaration = declared_source_body(
         &package,
         "add",

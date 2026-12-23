@@ -23,15 +23,14 @@ use filament_exact::{Bounds, Identifier, Origin, Role, StorageBudget};
 use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::declaration::EqualityOperator;
 use filament_semantic_value::provenance::OccurrenceKey;
-use fsl_foundation::QualifiedName;
 use fsl_foundation::bound::ProofBound;
 use fsl_foundation::exec::{Exec, StorageOwner};
+use fsl_foundation::QualifiedName;
 use fsl_replay::replay_composite_parity;
 use fsl_replay::{
-    BoundEntries, CompositeEvidence, CompositeIdentity, CompositeParityClaim, Domain,
-    FalsifiedParity, OperandIdentity, ParityArgument, ParityPreimage, ReplayRequestWire,
-    VerifiedShadow, VerifiedShadowReport, compile_admitted, parity_obligation,
-    settle_verified_shadow,
+    compile_admitted, parity_obligation, settle_verified_shadow, BoundEntries, CompositeEvidence,
+    CompositeIdentity, CompositeParityClaim, Domain, FalsifiedParity, OperandIdentity,
+    ParityArgument, ParityPreimage, ReplayRequestWire, VerifiedShadow, VerifiedShadowReport,
 };
 use fsl_replay_base::limits::spine_limits::{StageLimits, StageLimitsExt};
 use fsl_replay_base::{
@@ -43,9 +42,9 @@ use fsl_replay_spine::spine::call_site::value_identity::IdentityEncodeError;
 use fsl_replay_spine::{
     admitted::{AdmittedContext, AdmittedRefusal},
     spine::{
-        DependencyInput,
         compile::{CompileRequest, CompileUnit},
         lifecycle::EmittedUnit,
+        DependencyInput,
     },
 };
 use fsl_semantics_model::model::intake::ReadFailure;
@@ -53,8 +52,8 @@ use fsl_semantics_model::model::normalize::ModelRefusal;
 
 use super::{
     composite::{
-        CompositeReportError, VerifiedShadowSettlement, composite_parity_terminal_value,
-        verified_shadow_terminal_value,
+        composite_parity_terminal_value, verified_shadow_terminal_value, CompositeReportError,
+        VerifiedShadowSettlement,
     },
     function::{DependencyLockError, LockedSource, ReplayInputs},
 };

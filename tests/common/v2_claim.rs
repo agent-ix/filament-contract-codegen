@@ -1,9 +1,9 @@
 //! A matching V2 clause claim for tests that do not exercise FR-015-AC-48 themselves.
 
 use filament_contract_codegen::{
-    KaniObligationRequest, ObligationDisposition, ObligationItem, ObligationKind,
-    RequirementOccurrence, UnsupportedObligation, V2ClauseObligationClaim,
-    V2ClauseObligationRecord, negotiate_kani_obligations,
+    negotiate_kani_obligations, KaniObligationRequest, ObligationDisposition, ObligationItem,
+    ObligationKind, RequirementOccurrence, UnsupportedObligation, V2ClauseObligationClaim,
+    V2ClauseObligationRecord,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageV2, CheckedTerm,

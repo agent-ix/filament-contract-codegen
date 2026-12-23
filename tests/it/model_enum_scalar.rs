@@ -5,8 +5,8 @@
 mod fixture;
 
 use filament_contract_codegen::{
-    ClaimDisposition, EXACT_SCALAR_CRATE_NAME, ExactScalarOperation, derive_exact_scalar_items,
-    generate_exact_scalar_oracles,
+    derive_exact_scalar_items, generate_exact_scalar_oracles, ClaimDisposition,
+    ExactScalarOperation, EXACT_SCALAR_CRATE_NAME,
 };
 use filament_exact::ComparisonOperator;
 use filament_specification::{ACME_COLORS_COMPARISON_SOURCE, ACME_COLORS_DOMAIN_PACKAGE};
@@ -16,8 +16,8 @@ use ix_trace_rs::trace;
 #[test]
 fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
     use filament_contract_codegen::{
-        EnumCapability, EnumScalarOutcome, EnumScalarRefusal, EnumScalarRequest,
-        generate_enum_scalar_harness,
+        generate_enum_scalar_harness, EnumCapability, EnumScalarOutcome, EnumScalarRefusal,
+        EnumScalarRequest,
     };
 
     let source = "language \"ix:native\" edition \"1-draft\";\n\
@@ -33,11 +33,9 @@ fn model_selected_enum_harnesses_authenticate_complete_empty_invariant_forms() {
     );
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
-    assert!(
-        package
-            .type_invariant_form_rows()
-            .is_some_and(<[_]>::is_empty)
-    );
+    assert!(package
+        .type_invariant_form_rows()
+        .is_some_and(<[_]>::is_empty));
     let changed_source = source.replace("localSame", "renamedLocalSame");
     let (other, _) = fixture::compile(&changed_source, ACME_COLORS_DOMAIN_PACKAGE);
     assert_eq!(

@@ -14,13 +14,13 @@ use std::{
 
 use filament_exact::{Bounds, Cancel};
 use fsl_eval::context::{EvalContext, StorageSettings};
-use fsl_foundation::RequestIndex;
 use fsl_foundation::budget::OutputAdmission;
+use fsl_foundation::RequestIndex;
 use ix_trace_rs::implements;
 
 use super::{
-    ProcessLimits, ProcessRun, SolverRunError, SolverStatus, captured_alethe_proof, next_attempt,
-    run_query_bytes,
+    captured_alethe_proof, next_attempt, run_query_bytes, ProcessLimits, ProcessRun,
+    SolverRunError, SolverStatus,
 };
 
 /// FSL's authenticated provider item/target selection and encoded query.
@@ -545,7 +545,7 @@ pub fn run_scalar_query<'selection, 'request>(
 
 #[cfg(test)]
 mod tests {
-    use super::{SolverStatus, captured_proof_range};
+    use super::{captured_proof_range, SolverStatus};
     use ix_trace_rs::trace;
     use std::ffi::OsString;
 

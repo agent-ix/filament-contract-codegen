@@ -176,11 +176,9 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
         for (member, values) in members.iter().zip([
             vec![],
             vec![exact::Value::Boolean(true)],
-            vec![
-                record
-                    .checked_copy(&bounds, &storage)
-                    .expect("bounded record copy"),
-            ],
+            vec![record
+                .checked_copy(&bounds, &storage)
+                .expect("bounded record copy")],
         ]) {
             let value = environment
                 .union(
@@ -191,16 +189,14 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
                     &storage,
                 )
                 .expect("every member constructs");
-            assert!(
-                environment
-                    .admits(
-                        &ValueType::Composite(actual.key().clone()),
-                        &value,
-                        &bounds,
-                        &storage
-                    )
-                    .expect("owner binding admitted")
-            );
+            assert!(environment
+                .admits(
+                    &ValueType::Composite(actual.key().clone()),
+                    &value,
+                    &bounds,
+                    &storage
+                )
+                .expect("owner binding admitted"));
             let operand_left = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
             let operand_right = EqualityOperand::typed(ValueType::Composite(actual.key().clone()));
             let checked = environment
@@ -224,16 +220,14 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     let other = declaration(&context, "Other");
     assert_ne!(shape.key(), other.key());
     assert_ne!(shape.node(), other.node());
-    assert!(
-        !environment
-            .admits(
-                &ValueType::Composite(other.key().clone()),
-                &nested[0],
-                &bounds,
-                &storage
-            )
-            .expect("membership runs")
-    );
+    assert!(!environment
+        .admits(
+            &ValueType::Composite(other.key().clone()),
+            &nested[0],
+            &bounds,
+            &storage
+        )
+        .expect("membership runs"));
     let wrap = declaration(&context, "Wrap");
     let members = wrap.union_members().expect("Wrap members");
     assert_eq!(
@@ -246,17 +240,15 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
     for (index, member) in members.iter().enumerate() {
         let values = match index {
             0 => vec![],
-            1 => vec![
-                environment
-                    .union(
-                        shape.key().clone(),
-                        shape.union_members().unwrap()[1].variant(),
-                        vec![exact::Value::Boolean(true)],
-                        &bounds,
-                        &storage,
-                    )
-                    .expect("shape flag"),
-            ],
+            1 => vec![environment
+                .union(
+                    shape.key().clone(),
+                    shape.union_members().unwrap()[1].variant(),
+                    vec![exact::Value::Boolean(true)],
+                    &bounds,
+                    &storage,
+                )
+                .expect("shape flag")],
             _ => vec![
                 environment
                     .union(
@@ -287,16 +279,14 @@ fn union_closure_seals_owner_members_and_admits_each_nested_payload() {
                 &storage,
             )
             .expect("nested Union payload");
-        assert!(
-            environment
-                .admits(
-                    &ValueType::Composite(wrap.key().clone()),
-                    &value,
-                    &bounds,
-                    &storage
-                )
-                .expect("nested membership")
-        );
+        assert!(environment
+            .admits(
+                &ValueType::Composite(wrap.key().clone()),
+                &value,
+                &bounds,
+                &storage
+            )
+            .expect("nested membership"));
     }
     let unsealed = TypeEnvironment::bounded(
         closure.composites.values().map(|item| {

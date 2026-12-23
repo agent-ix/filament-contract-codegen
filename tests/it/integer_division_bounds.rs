@@ -401,7 +401,9 @@ fn generated_values(modulo_only: bool) {
         let expected_outcome = if expected == "undefined" {
             "rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))".to_owned()
         } else {
-            format!("rt::Outcome::Completed(rt::Integer::from({expected:?}.parse::<i128>().unwrap()))")
+            format!(
+                "rt::Outcome::Completed(rt::Integer::from({expected:?}.parse::<i128>().unwrap()))"
+            )
         };
         writeln!(
             native,

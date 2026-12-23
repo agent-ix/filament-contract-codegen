@@ -15,16 +15,16 @@ use ix_trace_rs::implements;
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
 use super::union::{self, NominalUnion};
 use super::{
-    Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause, MachineScalar,
-    ResultPostcondition, ScalarObligationArgument, StateRead, Statement, TuplePosition, TupleShape,
-    UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField, binding, expression,
+    binding, expression, Init, KaniPrimitiveType, LetBinding, LetType, LoweredV2Clause,
+    MachineScalar, ResultPostcondition, ScalarObligationArgument, StateRead, Statement,
+    TuplePosition, TupleShape, UnsupportedObligation, V2ClauseObligationClaim, V2ClauseStateField,
 };
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOptionLeaf};
 use crate::kani::{
     generate::outcome::{TypeInvariantAttribution, TypeInvariantRefusal, TypeInvariantSlot},
     generate::rule_function::{
-        RuleFunctionLink, check_declaring_object, check_receiver_object, crate_path, fits_width,
-        link_error,
+        check_declaring_object, check_receiver_object, crate_path, fits_width, link_error,
+        RuleFunctionLink,
     },
     identity::{InvariantPreservationInput, ObligationKind},
 };

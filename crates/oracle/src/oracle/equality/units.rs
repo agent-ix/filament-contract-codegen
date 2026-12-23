@@ -27,12 +27,12 @@ mod tests {
     use filament_codegen_core::core::fsl_replay::compile_admitted;
     use filament_exact::{Integer, Quantity, Rational, ValueType};
     use filament_semantic_value::declaration::TypeEnvironment;
-    use fsl_foundation::SourceIdentity;
     use fsl_foundation::exec::{Exec, StorageOwner};
+    use fsl_foundation::SourceIdentity;
     use fsl_replay_base::{bounds::ReplayLimits, limits::spine_limits::StageLimits};
     use fsl_replay_spine::spine::{
-        DependencyInput,
         compile::{CompileRequest, CompileUnit},
+        DependencyInput,
     };
     use ix_trace_rs::trace;
 
@@ -79,10 +79,9 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
             .find(|unit| unit.qualified_name().last().unwrap().as_str() == "km")
             .expect("the declared but unused kilometre unit");
         assert_ne!(m.id(), km.id());
-        assert!(
-            m.converts_to(km, &bounds, &storage)
-                .expect("bounded conversion")
-        );
+        assert!(m
+            .converts_to(km, &bounds, &storage)
+            .expect("bounded conversion"));
         assert!(original.units().get(m.id()).is_none());
         let one = Rational::from_parts(
             &Integer::from(1_i64),

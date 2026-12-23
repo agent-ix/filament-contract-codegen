@@ -4,21 +4,21 @@ use ix_trace_rs::trace;
 use std::collections::BTreeMap;
 
 use filament_contract_codegen::{
-    ContractDriverResultSelection, ContractRequestPosition, GenerationContexts,
-    KaniGenerationContext, KaniObligationOutcome, KaniObligationRequest, KindOutput,
-    ObligationDisposition, ObligationItem, RequirementGuard, RequirementOccurrence,
-    RequirementRecordInput, RequirementRecordMismatch, RequirementRecords, RoutedGeneration,
-    RoutedGenerationError, RoutedGenerationItem, RoutedRequirement, UnsupportedObligation,
     derive_exact_scalar_items as derive_exact_scalar_items_impl,
     generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl, generate_routed,
-    negotiate_kani_obligations, routed_contract_lowering_profile,
+    negotiate_kani_obligations, routed_contract_lowering_profile, ContractDriverResultSelection,
+    ContractRequestPosition, GenerationContexts, KaniGenerationContext, KaniObligationOutcome,
+    KaniObligationRequest, KindOutput, ObligationDisposition, ObligationItem, RequirementGuard,
+    RequirementOccurrence, RequirementRecordInput, RequirementRecordMismatch, RequirementRecords,
+    RoutedGeneration, RoutedGenerationError, RoutedGenerationItem, RoutedRequirement,
+    UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies,
     ContractOccurrenceKeyV1, ContractPackageReadResult, ContractPackageV1, ContractPackageWireV1,
 };
-use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
+use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 
 use crate::kani_obligations::package;
 use crate::routed_generation::{admitted_routing_input, route};
@@ -158,10 +158,8 @@ fn fsl_package_with(
 ) -> CheckedPackageV2 {
     let path = format!("{name}.native");
     let cancel = filament_exact::Cancel::new();
-    let bounds = filament_exact::Bounds::new(
-        fsl_foundation::setting::default_value_limits(),
-        cancel,
-    );
+    let bounds =
+        filament_exact::Bounds::new(fsl_foundation::setting::default_value_limits(), cancel);
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -1476,13 +1474,11 @@ fn a_refused_guard_leaves_its_supported_sibling_untouched() {
     );
     let (supported, harness) = settle_at(&scenario, 0);
     assert_eq!(supported["disposition"], "supported");
-    assert!(
-        harness
-            .expect("the unguarded sibling keeps its harness")
-            .identity
-            .guard_inputs
-            .is_empty()
-    );
+    assert!(harness
+        .expect("the unguarded sibling keeps its harness")
+        .identity
+        .guard_inputs
+        .is_empty());
     let (refused, harness) = settle_at(&scenario, 1);
     assert!(harness.is_none());
     assert_eq!(refused["reason"]["code"], "path_guard_not_lowered");

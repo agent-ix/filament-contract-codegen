@@ -45,7 +45,7 @@ pub use filament_codegen_oracle::oracle::{
 pub mod checked_package_evidence;
 #[cfg(test)]
 pub use crate::core::contract_package::{
-    ContractDriverResultSelection, ContractRequestPosition, routed_contract_lowering_profile,
+    routed_contract_lowering_profile, ContractDriverResultSelection, ContractRequestPosition,
 };
 #[cfg(test)]
 pub use filament_codegen_kani_run::kani::output::playback::WitnessDecodeLimits;
@@ -59,10 +59,10 @@ pub use filament_codegen_replay::replay::{
 };
 #[cfg(test)]
 pub use routed::generate::{
-    GenerationContexts, KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
+    generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
+    KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
-    RoutedItemConstructionError, RoutedItemOutput, generate_routed, generate_routed_admitted,
-    generate_routed_native,
+    RoutedItemConstructionError, RoutedItemOutput,
 };
 #[cfg(test)]
 pub use routed::vocabulary::{

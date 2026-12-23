@@ -4,16 +4,15 @@
 
 use super::kani_obligations::boolean_implies_scalar;
 use super::scalar_playback::{
-    ReplayFixture, replay_fixture, replay_fixture_with_extra, transcript,
+    replay_fixture, replay_fixture_with_extra, transcript, ReplayFixture,
 };
 use super::scalar_replay_binding::{context, observe, plan};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
+    run_terminal_value, scalar_ir_outcome_terminal_value, scalar_run_terminal_value,
     CompletedScalarReplay, KaniInconclusiveReason, KaniRunOutcome, LockedSource,
-    OriginalScalarContext, ReplayInputs, SCALAR_PLAYBACK_BYTES, ScalarAuthorityError,
-    ScalarBuildError, ScalarSentRequest, TerminalPairError, VerifiedScalarSend,
-    WitnessDecodeLimits, run_terminal_value, scalar_ir_outcome_terminal_value,
-    scalar_run_terminal_value,
+    OriginalScalarContext, ReplayInputs, ScalarAuthorityError, ScalarBuildError, ScalarSentRequest,
+    TerminalPairError, VerifiedScalarSend, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_contract_model::CheckedPackageReadLimits;
@@ -293,7 +292,7 @@ fn denies_wildcards(function: &syn::ItemFn) -> bool {
 #[trace("TC-047", "FR-032-AC-21", "FR-032-AC-24")]
 #[test]
 fn step_10_terminal_map_is_an_exhaustive_match_returning_the_fsl_terminal_value() {
-    use syn::{Expr, ExprMatch, ExprMethodCall, Item, visit::Visit};
+    use syn::{visit::Visit, Expr, ExprMatch, ExprMethodCall, Item};
     #[derive(Default)]
     struct Scan {
         matches: usize,
@@ -1043,11 +1042,8 @@ fn scalar_identity_source_is_allowed(text: &str) -> bool {
                         let mut segments = vec![ident.unraw().to_string()];
                         let mut start = at;
                         while start >= 3 {
-                            let [
-                                TokenTree::Ident(prefix),
-                                TokenTree::Punct(first),
-                                TokenTree::Punct(second),
-                            ] = &tokens[start - 3..start]
+                            let [TokenTree::Ident(prefix), TokenTree::Punct(first), TokenTree::Punct(second)] =
+                                &tokens[start - 3..start]
                             else {
                                 break;
                             };

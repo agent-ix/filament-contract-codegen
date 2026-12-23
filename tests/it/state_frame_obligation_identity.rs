@@ -7,21 +7,21 @@
 //! sites mint, taken from the twin.
 
 use filament_contract_codegen::{
+    generate_state_frame_obligations, negotiate_kani_obligations, parse_state_clause_falsification,
     FrameReplayError, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, ObligationItem,
     ReplaySettlement, StateClauseHarnessMember, StateClauseReplayError, StateFrameHarness,
     StateFrameIdentity, StateFrameObligations, StateFrameRefusal, StateFrameRequest,
     StateFrameRole, StateFrameRoleIdentities, StateFrameRoleIdentitiesError,
-    generate_state_frame_obligations, negotiate_kani_obligations, parse_state_clause_falsification,
 };
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{InvocationIdentityCause, ReplayLimits, ReplayRequestRefusal};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::{
-    Fixture, emitted_fixture, frame_harness,
-    native_twin::{Twin, playback_text},
-    replay_of, run_of,
+    emitted_fixture, frame_harness,
+    native_twin::{playback_text, Twin},
+    replay_of, run_of, Fixture,
 };
 use crate::common::state_frame_identities as ids;
 
@@ -359,10 +359,9 @@ fn tc_025_negotiation_carries_each_items_identity_and_compares_none() {
         "equal identities change no disposition"
     );
     assert_eq!(same.len(), 2);
-    assert!(
-        same.iter()
-            .all(|harness| harness.identity.obligation == shared)
-    );
+    assert!(same
+        .iter()
+        .all(|harness| harness.identity.obligation == shared));
 
     // Classification reads no identity: the records are the same for any identity.
     let other = ids::frame();

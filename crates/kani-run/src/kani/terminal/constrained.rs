@@ -141,8 +141,8 @@ pub fn classify_constrained_method<'a>(
     evidence: &'a ConstrainedBackendEvidence,
     owner: &'a ConstrainedOwnerObservation<'a>,
 ) -> Result<ConstrainedMethodResult<'a>, ConstrainedBindingRefusal> {
-    use ConstrainedMethodStatus as S;
     use filament_codegen_core::core::fsl_replay::ClauseEvaluation as O;
+    use ConstrainedMethodStatus as S;
     if &evidence.method != owner.method {
         return Err(ConstrainedBindingRefusal::Method);
     }

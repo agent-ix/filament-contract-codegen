@@ -10,21 +10,21 @@ use std::{
 };
 
 use crate::replay::{
-    CompileUnit, DependencyInput, RefinementQueryKind, RefinementQueryRequest,
-    RefinementQuerySubject, RefinementUniverse, ReplayLimits, StageLimits, acquire_checked_closure,
-    encode_refinement_query,
+    acquire_checked_closure, encode_refinement_query, CompileUnit, DependencyInput,
+    RefinementQueryKind, RefinementQueryRequest, RefinementQuerySubject, RefinementUniverse,
+    ReplayLimits, StageLimits,
 };
 use filament_exact::{Bounds, Cancel, NodeKey};
 use fsl_eval::context::{EvalContext, StorageSettings};
-use fsl_foundation::{SourceIdentity, ident::PopulationName};
+use fsl_foundation::{ident::PopulationName, SourceIdentity};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::{
-    RefinementExpected, RefinementHandoffError, RefinementRole, RefinementRun, refinement_handoff,
+    refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole, RefinementRun,
 };
-use crate::routed::smt::{QuerySelection, run_solver_query};
+use crate::routed::smt::{run_solver_query, QuerySelection};
 use filament_process_runner::process::ProcessLimits;
 
 const ABSTRACT: &str = "ir1120.test/abstract";
@@ -433,7 +433,7 @@ fn source_refinement_with_zero_step_rows_has_only_base() {
 #[trace("TC-059", "FR-045-AC-7")]
 #[test]
 fn production_refinement_preserves_encoding_refusal_and_cancellation() {
-    use crate::routed::smt::refinement_driver::{RefinementPreparationError, prepare_refinement};
+    use crate::routed::smt::refinement_driver::{prepare_refinement, RefinementPreparationError};
     with_source_request(1, false, false, true, |request, eval, cancel| {
         let refusal = prepare_refinement(request, eval, cancel);
         assert!(
@@ -767,8 +767,8 @@ fn production_refinement_executes_one_nonzero_step() {
 #[test]
 fn production_refinement_retains_completed_records_after_a_later_mechanism_error() {
     use crate::routed::smt::{
+        refinement_driver::{prepare_refinement, RefinementExecutionError},
         SolverRunError,
-        refinement_driver::{RefinementExecutionError, prepare_refinement},
     };
     use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
     use std::os::unix::fs::PermissionsExt;

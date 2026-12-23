@@ -17,12 +17,12 @@ use filament_contract_model::{
     ContractSourceKeyV1,
 };
 use fsl_replay::{
-    DependencyInput, Domain, DomainKey, DomainKind, EqualityOperator, FiniteBound,
-    InconclusiveCause, Integer, NodeKey, OperandIdentity, Origin, ParityArgument,
-    ParityBoundRefusal, ParityPreimage, PathSegment, ProofBound, Refinement, ReplayLimits,
-    ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch, SourceIdentity,
-    StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow, VerifiedShadowResult,
-    compile_package, parity_obligation,
+    compile_package, parity_obligation, DependencyInput, Domain, DomainKey, DomainKind,
+    EqualityOperator, FiniteBound, InconclusiveCause, Integer, NodeKey, OperandIdentity, Origin,
+    ParityArgument, ParityBoundRefusal, ParityPreimage, PathSegment, ProofBound, Refinement,
+    ReplayLimits, ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch,
+    SourceIdentity, StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow,
+    VerifiedShadowResult,
 };
 use ix_trace_rs::trace;
 
@@ -831,17 +831,15 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
     let package = checked(SOURCE);
     let (node, occurrence) =
         application_with_operator(&package, "ne_same", "filament.op.structural.ne");
-    let bounds = vec![
-        ProofBound::new(
-            DomainKey::Node {
-                node: node_key(&package, &first_child(&package, &node, &occurrence)),
-                path: vec![0],
-            },
-            Some(DomainKind::Integer),
-            integer_bound(0, 9),
-        )
-        .unwrap(),
-    ];
+    let bounds = vec![ProofBound::new(
+        DomainKey::Node {
+            node: node_key(&package, &first_child(&package, &node, &occurrence)),
+            path: vec![0],
+        },
+        Some(DomainKind::Integer),
+        integer_bound(0, 9),
+    )
+    .unwrap()];
     let mut bounds = bounds;
     bounds.push(
         ProofBound::new(
@@ -878,12 +876,10 @@ fn original_ne_self_comparison_keeps_two_positional_arguments() {
             panic!("bounds")
         };
         assert_eq!(entries.entries().len(), 1);
-        assert!(
-            entries
-                .entries()
-                .iter()
-                .all(|entry| matches!(entry.domain(), DomainKey::Node { .. }))
-        );
+        assert!(entries
+            .entries()
+            .iter()
+            .all(|entry| matches!(entry.domain(), DomainKey::Node { .. })));
     }
     let report = request
         .settle_verified(VerifiedShadow {
@@ -1291,10 +1287,12 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         .parity_packet(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the checked claim supplies another packet");
     wrong_target.replay_target = fsl_replay::ReplayTargetMembers::function(
-        fsl_replay::QualifiedName::new(vec![
-            fsl_replay::Identifier::construct("g".to_owned(), &bounds, &storage)
-                .expect("valid function name"),
-        ])
+        fsl_replay::QualifiedName::new(vec![fsl_replay::Identifier::construct(
+            "g".to_owned(),
+            &bounds,
+            &storage,
+        )
+        .expect("valid function name")])
         .expect("valid function selection"),
     );
     assert!(matches!(

@@ -4,18 +4,17 @@
 //! the run's outcome; the installed-backend half is in `composite_shadow_kani.rs`.
 
 use super::composite_equality_agreement::fixture;
-use super::composite_equality_closure::{Corpus, corpus};
+use super::composite_equality_closure::{corpus, Corpus};
 use super::composite_playback_decode::{flags, harness_path, transcript_for};
-use super::composite_shadow::{FLAGS_EQUAL, entry, item_of, parameter_nodes};
+use super::composite_shadow::{entry, item_of, parameter_nodes, FLAGS_EQUAL};
 use super::terminal_map::synthetic_evidence;
 use filament_contract_codegen::{
-    CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
+    generate_composite_shadow, parse_assertion_playback, proof_strength,
+    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
+    shadow_harness_bounds, CompositeBuildError, CompositeDriverObservation, CompositeShadowError,
     CompositeShadowSettlement, DriverFalsification, KaniInconclusiveReason, KaniRunOutcome,
     KaniShadowHarness, LockedSource, ParityReport, ProofSubject, RefinementClass,
     RefinementSummary, ReplayInputs, ShadowClaim, ShadowOperand, ShadowRoute, WitnessDecodeLimits,
-    generate_composite_shadow, parse_assertion_playback, proof_strength,
-    reconstruct_composite_operands, refinement_state, settle_composite_shadow,
-    shadow_harness_bounds,
 };
 use filament_contract_codegen::{KaniExecutionEvidence, SymbolicArgumentBounds, SymbolicBounds};
 use filament_contract_model::{CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits};

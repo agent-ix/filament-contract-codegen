@@ -4,15 +4,15 @@
 use std::{cell::RefCell, collections::BTreeSet, mem::size_of};
 
 use filament_canonical::{
-    Error as CanonicalError, Limits, Node, NodeRef, Reservation, ReservationDenied,
-    ReservationRequest, Sink, encode_with_reservation,
+    encode_with_reservation, Error as CanonicalError, Limits, Node, NodeRef, Reservation,
+    ReservationDenied, ReservationRequest, Sink,
 };
 use filament_codegen_core::core::ir::traversal;
 use filament_contract_model::{
-    ApplicationOperator, BorrowedTypeInvariantForm, CheckedMemberType, CheckedModelOperation,
-    CheckedNodeComparisonError, CheckedNodeId, CheckedPackageV2, CheckedReferenceTraversalError,
-    CheckedTerm, CheckedTraversalBudget, LeasedVec, LiteralKind, NativeJoinLocus,
-    NativeJoinLocusSource, PackageReadStage, TypeInvariantFormRow, compare_checked_node_ids,
+    compare_checked_node_ids, ApplicationOperator, BorrowedTypeInvariantForm, CheckedMemberType,
+    CheckedModelOperation, CheckedNodeComparisonError, CheckedNodeId, CheckedPackageV2,
+    CheckedReferenceTraversalError, CheckedTerm, CheckedTraversalBudget, LeasedVec, LiteralKind,
+    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, TypeInvariantFormRow,
 };
 use filament_exact::Stop;
 use ix_trace_rs::implements;

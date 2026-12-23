@@ -15,12 +15,12 @@ use ix_trace_rs::trace;
 use std::{collections::BTreeSet, fs, ops::Deref, path::PathBuf, process::Command};
 
 use crate::common::panic_scan::{non_test_code, panic_tokens_in};
-use crate::scratch_crate::{TemporaryDirectory, runtime_dependency};
+use crate::scratch_crate::{runtime_dependency, TemporaryDirectory};
 use filament_contract_codegen::{
-    COMPOSITE_EQUALITY_CRATE_NAME, ClaimDisposition, CompositeEqualityClaim, CompositeEqualityItem,
-    CompositeEqualityOracles, CompositeEqualityRefusal, ContractRequestPosition,
-    EqualityOperandDescriptor, EqualityOperatorKind, RecordedSchedule, UpstreamBlocker,
-    generate_composite_equality_oracles,
+    generate_composite_equality_oracles, ClaimDisposition, CompositeEqualityClaim,
+    CompositeEqualityItem, CompositeEqualityOracles, CompositeEqualityRefusal,
+    ContractRequestPosition, EqualityOperandDescriptor, EqualityOperatorKind, RecordedSchedule,
+    UpstreamBlocker, COMPOSITE_EQUALITY_CRATE_NAME,
 };
 use filament_contract_model::{
     CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause,
@@ -496,7 +496,12 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
     let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap();
     let document_id = |position: usize| {
         frame
-            .document_value_with_identity_bounds(&nodes[position]["node_id"], filament_semantic_value::identity_limits::IdentityLimits::default(), &bounds, &storage)
+            .document_value_with_identity_bounds(
+                &nodes[position]["node_id"],
+                filament_semantic_value::identity_limits::IdentityLimits::default(),
+                &bounds,
+                &storage,
+            )
             .expect("document-held identity from the original holding row")
     };
     let case_position = nodes
@@ -517,7 +522,12 @@ fn tc_029_ac32_direct_control_case_refusal_preserves_healthy_equality_sibling() 
             node["node_tag"] == "value"
                 && node["semantic_form"] == "literal"
                 && frame
-                    .document_value_with_identity_bounds(&node["semantic_type"], filament_semantic_value::identity_limits::IdentityLimits::default(), &bounds, &storage)
+                    .document_value_with_identity_bounds(
+                        &node["semantic_type"],
+                        filament_semantic_value::identity_limits::IdentityLimits::default(),
+                        &bounds,
+                        &storage,
+                    )
                     .unwrap()
                     == integer_type
         })
@@ -773,14 +783,12 @@ fn tc_029_ac24_recursive_list_and_tree_items_emit_one_oracle_each() {
             .unwrap();
         assert_eq!(
             claim.declaration_runtime_keys,
-            vec![
-                actual
-                    .key()
-                    .to_identity_text(&composite_bounds(), &composite_storage())
-                    .expect("bounded declaration identity")
-                    .as_str()
-                    .to_owned()
-            ]
+            vec![actual
+                .key()
+                .to_identity_text(&composite_bounds(), &composite_storage())
+                .expect("bounded declaration identity")
+                .as_str()
+                .to_owned()]
         );
         let lib = contents(&oracles, "src/lib.rs");
         assert_eq!(lib.matches("pub fn oracle_").count(), 1);
@@ -937,7 +945,7 @@ fn refused(claim: &CompositeEqualityClaim) -> &CompositeEqualityRefusal {
 #[test]
 fn tc_029_ac20_byte_ceiling_has_failed_records_and_no_contract_package() {
     use crate::common::byte_ceiling::{
-        LARGEST_CEILING, limits_under, lowered_package_length, measuring_profile,
+        limits_under, lowered_package_length, measuring_profile, LARGEST_CEILING,
     };
     const REQUESTS: u32 = 40;
 
@@ -1536,11 +1544,9 @@ fn tc_029_ac7_each_family_gets_its_own_distinct_blocker() {
         }
     ));
     for node in [M_BARE, F_BARE, S_BARE, T_BARE, E_CALL] {
-        assert!(
-            claims_for(&oracles, node)
-                .iter()
-                .all(|claim| matches!(claim.result, ClaimDisposition::Refused { .. }))
-        );
+        assert!(claims_for(&oracles, node)
+            .iter()
+            .all(|claim| matches!(claim.result, ClaimDisposition::Refused { .. })));
     }
 }
 
@@ -1782,12 +1788,10 @@ fn tc_029_ac11_two_operators_over_one_node_get_distinct_symbols_and_are_caller_d
                 }
             );
         }
-        assert!(
-            oracles
-                .claim_map
-                .blocked
-                .contains(&UpstreamBlocker::OperationIdentityNotConsumed)
-        );
+        assert!(oracles
+            .claim_map
+            .blocked
+            .contains(&UpstreamBlocker::OperationIdentityNotConsumed));
 
         let lib = contents(&oracles, "src/lib.rs");
         let mut functions: Vec<&str> = lib
@@ -2574,21 +2578,15 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
             .collect();
         assert!(!environments.is_empty());
         for function in environments {
-            assert!(
-                function
-                    .signature
-                    .contains("Result<PreparedEqualityEnvironment<'ctx>, EnvironmentError>")
-            );
-            assert!(
-                function
-                    .signature
-                    .contains("Option<&'ctx fsl_replay::AdmittedContext>")
-            );
-            assert!(
-                function
-                    .body
-                    .contains("EnvironmentError::ContextPackageMismatch")
-            );
+            assert!(function
+                .signature
+                .contains("Result<PreparedEqualityEnvironment<'ctx>, EnvironmentError>"));
+            assert!(function
+                .signature
+                .contains("Option<&'ctx fsl_replay::AdmittedContext>"));
+            assert!(function
+                .body
+                .contains("EnvironmentError::ContextPackageMismatch"));
             // The owner's refusal and its stop stay distinct: `?` carries both through the
             // emitted `From<sv::EnvironmentError>`.
             assert!(function.body.contains(
@@ -2679,41 +2677,31 @@ fn tc_029_ac17_emitted_reconstruction_is_typed_and_refused_never_unwrapped() {
 fn tc_029_ac17_the_structural_checker_names_each_departure() {
     let wrong_return =
         "fn rebuild_interval(a: &str) -> exact::IntegerInterval {\n    todo_body\n}\n";
-    assert!(
-        structural_violations(wrong_return)
-            .iter()
-            .any(|violation| violation.contains("does not return Result"))
-    );
+    assert!(structural_violations(wrong_return)
+        .iter()
+        .any(|violation| violation.contains("does not return Result")));
 
     let unpropagated = "fn rebuild_text() -> Result<rt::TextType, ReconstructionError> {\n    Err(ReconstructionError::Text)\n}\n\
                         fn composites_x() -> Result<Vec<u8>, ReconstructionError> {\n    let t = rebuild_text();\n    Ok(Vec::new())\n}\n";
-    assert!(
-        structural_violations(unpropagated)
-            .iter()
-            .any(|violation| violation.contains("not followed by `?`"))
-    );
+    assert!(structural_violations(unpropagated)
+        .iter()
+        .any(|violation| violation.contains("not followed by `?`")));
 
     let silent_match = "fn rebuild_text() -> Result<rt::TextType, ReconstructionError> {\n    Err(ReconstructionError::Text)\n}\n\
                         fn composites_x() -> Result<Vec<u8>, ReconstructionError> {\n    let t = match rebuild_text() {\n        Ok(t) => t,\n        Err(_) => rt::TextType::unbounded(),\n    };\n    Ok(Vec::new())\n}\n";
-    assert!(
-        structural_violations(silent_match)
-            .iter()
-            .any(|violation| violation.contains("not followed by `?`"))
-    );
+    assert!(structural_violations(silent_match)
+        .iter()
+        .any(|violation| violation.contains("not followed by `?`")));
 
     let inline_constructor = "fn composites_x() -> Result<Vec<u8>, ReconstructionError> {\n    let t = rt::TextType::new(0, 1, p);\n    Ok(Vec::new())\n}\n";
-    assert!(
-        structural_violations(inline_constructor)
-            .iter()
-            .any(|violation| violation.contains("outside a reconstruction helper"))
-    );
+    assert!(structural_violations(inline_constructor)
+        .iter()
+        .any(|violation| violation.contains("outside a reconstruction helper")));
 
     let inline_parse = "fn oracle_x() -> u8 {\n    \"1\".parse()\n}\n";
-    assert!(
-        structural_violations(inline_parse)
-            .iter()
-            .any(|violation| violation.contains(".parse("))
-    );
+    assert!(structural_violations(inline_parse)
+        .iter()
+        .any(|violation| violation.contains(".parse(")));
 
     let helper = |name: &str, body: &str| {
         format!("fn {name}(a: u64) -> Result<rt::X, ReconstructionError> {{\n    {body}\n}}\n")
@@ -2722,29 +2710,23 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
         "rebuild_text",
         "rt::TextType::new(a).map_err(|_| ReconstructionError::Cardinality)",
     );
-    assert!(
-        structural_violations(&wrong_variant)
-            .iter()
-            .any(|violation| violation.contains("exactly ReconstructionError::Text"))
-    );
+    assert!(structural_violations(&wrong_variant)
+        .iter()
+        .any(|violation| violation.contains("exactly ReconstructionError::Text")));
     let silent_widen = helper(
         "rebuild_cardinality",
         "exact::CardinalityBound::new(a, 1).or_else(|_| exact::CardinalityBound::new(0, u64::MAX)).map_err(|_| ReconstructionError::Cardinality)",
     );
-    assert!(
-        structural_violations(&silent_widen)
-            .iter()
-            .any(|violation| violation.contains("`or_else`"))
-    );
+    assert!(structural_violations(&silent_widen)
+        .iter()
+        .any(|violation| violation.contains("`or_else`")));
     let swallowed = helper(
         "rebuild_rational",
         "Ok(rt::RationalDomain::new(a).ok().unwrap_or_default()) // map_err(|_| ReconstructionError::Rational)",
     );
-    assert!(
-        structural_violations(&swallowed)
-            .iter()
-            .any(|violation| violation.contains("`.ok(`"))
-    );
+    assert!(structural_violations(&swallowed)
+        .iter()
+        .any(|violation| violation.contains("`.ok(`")));
     let good = helper(
         "rebuild_text",
         "rt::TextType::new(a).map_err(|_| ReconstructionError::Text)",
@@ -2763,7 +2745,8 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
 #[trace("FR-018-AC-19", "TC-029")]
 #[test]
 fn tc_029_ac19_the_equality_generator_source_holds_no_panic_token() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/oracle/src/oracle/equality/mod.rs");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/oracle/src/oracle/equality/mod.rs");
     let source = fs::read_to_string(path).expect("read the generator source");
     let code = non_test_code(&source);
     // The scan must have removed the test module and nothing before it: the last generator

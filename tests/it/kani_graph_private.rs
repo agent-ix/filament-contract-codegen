@@ -24,21 +24,20 @@
 //! run them; run them with the command above inside the flock and the memory scope.
 
 use crate::{
-    DocumentLabel, GraphReplayAddress, GraphReplayInputs, KaniObligationOutcome,
-    KaniObligationRequest, LockedSource, ObligationItem, ProvidedDocument, ReplayInputs,
-    StateClauseReplay, WitnessDecodeLimits,
     core::artifact::Artifact,
     kani::{
         classify::KaniRunOutcome,
         identity::KaniGraphObligationHarness,
         output::playback::parse_assertion_playback,
         run::{
-            execute::{KaniExecutionRequest, execute_kani_obligation},
+            execute::{execute_kani_obligation, KaniExecutionRequest},
             tool::KaniInstallation,
         },
         test_support::proof_ceilings::proof_ceilings_with_wall_clock,
     },
-    negotiate_kani_obligations,
+    negotiate_kani_obligations, DocumentLabel, GraphReplayAddress, GraphReplayInputs,
+    KaniObligationOutcome, KaniObligationRequest, LockedSource, ObligationItem, ProvidedDocument,
+    ReplayInputs, StateClauseReplay, WitnessDecodeLimits,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -46,12 +45,12 @@ use filament_contract_model::{
 };
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{
-    AnchorKind, ClauseName, DEFAULT_REPLAY_INPUT_BYTES, DependencyInput, DisagreementCause,
-    Identifier, ReplayLimits, ReplayResult, SelectedAnchor, SourceIdentity, WitnessSettlement,
-    call_site,
+    call_site, AnchorKind, ClauseName, DependencyInput, DisagreementCause, Identifier,
+    ReplayLimits, ReplayResult, SelectedAnchor, SourceIdentity, WitnessSettlement,
+    DEFAULT_REPLAY_INPUT_BYTES,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{fs, path::PathBuf, time::Duration};
 
 pub(crate) const DOMAIN: &str = "ir268.test/domain";

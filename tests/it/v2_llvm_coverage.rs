@@ -1,10 +1,10 @@
 //! V2 clause population and LLVM probe observations from admitted checked packages.
 
 use filament_contract_codegen::{
-    V2_COVERAGE_FORMAT, V2_COVERAGE_SCHEMA, V2ClauseCoverageInput, analyze_v2_llvm_coverage,
+    analyze_v2_llvm_coverage, V2ClauseCoverageInput, V2_COVERAGE_FORMAT, V2_COVERAGE_SCHEMA,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 
@@ -206,13 +206,11 @@ fn every_admitted_clause_requires_its_own_generated_source_map_and_export() {
     let row = report(&package, &inputs);
     assert_eq!(row["state"], "complete", "{row}");
     assert_eq!(row["clauses"].as_array().unwrap().len(), 4);
-    assert!(
-        row["clauses"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|clause| clause["expected_consequents"] == 0)
-    );
+    assert!(row["clauses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|clause| clause["expected_consequents"] == 0));
 
     inputs.pop();
     let row = report(&package, &inputs);
@@ -262,12 +260,10 @@ fn changed_map_census_and_missing_probe_refuse_all_classifications() {
     assert_eq!(row["state"], "invalid_input");
     assert_eq!(row["clauses"], json!([]));
     assert_eq!(row["diagnostics"][0]["code"], "map_mismatch");
-    assert!(
-        row["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("{:?}", inputs[0].node_id))
-    );
+    assert!(row["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("{:?}", inputs[0].node_id)));
 
     let (package, mut inputs) = fixture("self.balance >= 0 implies self.balance <= 1000");
     let mut map: Value = serde_json::from_slice(inputs[0].source_map).unwrap();

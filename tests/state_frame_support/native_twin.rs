@@ -13,23 +13,23 @@
 use super::model;
 
 use filament_contract_codegen::{
-    DependencyLock, DocumentLabel, FrameReplay, FrameReplayError, FrameReplayInputs,
-    InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs, SelectedFrameItem,
-    SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity, StateObjectAddress,
-    parse_assertion_playback,
+    parse_assertion_playback, DependencyLock, DocumentLabel, FrameReplay, FrameReplayError,
+    FrameReplayInputs, InvariantReplayInputs, LockedSource, ProvidedDocument, ReplayInputs,
+    SelectedFrameItem, SelectedFrameTarget, StateClauseReplayInputs, StateFrameIdentity,
+    StateObjectAddress,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult, ExecutionPoint,
 };
 use fsl_replay::{
-    AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection, CallSiteUnit, ClaimedChange,
-    ClauseName, ClauseSite, CompileRequest, CompileUnit, DEFAULT_REPLAY_INPUT_BYTES,
+    call_site, compile_package, AnchorKind, CallSiteInputs, CallSiteRefusal, CallSiteSelection,
+    CallSiteUnit, ClaimedChange, ClauseName, ClauseSite, CompileRequest, CompileUnit,
     DependencyInput, DocumentRef, FrameReplayResult, Identifier, OccurrenceKey, OperationName,
     OperationSite, ReplayLimits, ReplayRefusal, SelectedAnchor, SelectedObject, SourceIdentity,
-    StageLimits, WitnessEnvelope, call_site, compile_package,
+    StageLimits, WitnessEnvelope, DEFAULT_REPLAY_INPUT_BYTES,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:state-frame-twin";
@@ -1776,7 +1776,8 @@ impl Twin {
                         declaration["constraints"]
                             .as_array()?
                             .iter()
-                            .find(|constraint| constraint["keyword"] == keyword)?["operands"]["value"]
+                            .find(|constraint| constraint["keyword"] == keyword)?["operands"]
+                            ["value"]
                             .as_str()?
                             .parse::<i64>()
                             .ok()

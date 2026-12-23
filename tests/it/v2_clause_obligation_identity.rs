@@ -6,10 +6,10 @@
 //! generator, so a cross-check that ignored the clause would fail these tests.
 
 use filament_contract_codegen::{
-    KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
-    ObligationDisposition, ObligationItem, ObligationKind, RequirementOccurrence,
-    UnsupportedObligation, V2ClauseClaimField, V2ClauseObligationClaim, V2ClauseObligationRecord,
-    V2ClauseParameter, V2ClauseRead, negotiate_kani_native_obligations, negotiate_kani_obligations,
+    negotiate_kani_native_obligations, negotiate_kani_obligations, KaniObligationOutcome,
+    KaniObligationRequest, KaniV2ClauseObligationHarness, ObligationDisposition, ObligationItem,
+    ObligationKind, RequirementOccurrence, UnsupportedObligation, V2ClauseClaimField,
+    V2ClauseObligationClaim, V2ClauseObligationRecord, V2ClauseParameter, V2ClauseRead,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_exact::{NodeKey, PathSegment};
@@ -340,13 +340,11 @@ fn a_correct_claim_is_accepted_whatever_identifiers_the_harness_generates() {
         3,
         "crate::subject::deposit",
     ));
-    assert!(
-        emitted
-            .identity
-            .state_fields
-            .iter()
-            .all(|field| field.identifier != "balance")
-    );
+    assert!(emitted
+        .identity
+        .state_fields
+        .iter()
+        .all(|field| field.identifier != "balance"));
 }
 
 fn refuses(fixture: &Fixture, changed: &V2ClauseObligationClaim, field: V2ClauseClaimField) {

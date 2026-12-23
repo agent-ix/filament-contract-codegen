@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::KaniInvariantProofEvidence;
 use crate::kani::output::playback::{
-    PlaybackRefusal, WitnessDecodeLimits, parse_assertion_playback,
+    parse_assertion_playback, PlaybackRefusal, WitnessDecodeLimits,
 };
 
 #[derive(Debug)]

@@ -5,18 +5,18 @@
 
 use crate::common::proof_ceilings::proof_ceilings;
 use filament_contract_codegen::{
-    Candidate, ContractDriverResultSelection, ContractRequestPosition, DecodeFailure,
-    GenerationContexts, KaniGenerationContext, KaniScalarObligationHarness, KindOutput,
-    ProviderOrigin, RoutedGenerationItem, SCALAR_PLAYBACK_BYTES, ScalarObligationIdentity,
-    ScalarOriginalLimitsError, decode_scalar_falsification, generate_routed,
-    parse_assertion_playback, routed_contract_lowering_profile,
+    decode_scalar_falsification, generate_routed, parse_assertion_playback,
+    routed_contract_lowering_profile, Candidate, ContractDriverResultSelection,
+    ContractRequestPosition, DecodeFailure, GenerationContexts, KaniGenerationContext,
+    KaniScalarObligationHarness, KindOutput, ProviderOrigin, RoutedGenerationItem,
+    ScalarObligationIdentity, ScalarOriginalLimitsError, SCALAR_PLAYBACK_BYTES,
 };
 use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
     ContractPackageReadResult, ContractPackageWireV1,
 };
-use fsl_replay::{DependencyInput, ReplayLimits, SourceIdentity, StageLimits, compile_package};
+use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 use ix_trace_rs::trace;
 
 fn decode_from_transcript(
@@ -806,18 +806,14 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
             value_occurrences: u64::MAX,
         }
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("let bounds = rt::Bounds::new(rt::ValueLimits {")
-    );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("rt::StorageBudget::new(rt::StorageClass::Workspace,")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("let bounds = rt::Bounds::new(rt::ValueLimits {"));
+    assert!(harness
+        .rust
+        .contents
+        .contains("rt::StorageBudget::new(rt::StorageClass::Workspace,"));
     assert_eq!(
         harness
             .identity
@@ -827,12 +823,10 @@ fn original_renderer_limits_are_retained_with_genuine_routed_source() {
             .collect::<Vec<_>>(),
         [(0, 9), (1, 1)]
     );
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("exact >= i128::from(0_i64) && exact <= i128::from(10_i64)")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("exact >= i128::from(0_i64) && exact <= i128::from(10_i64)"));
 }
 
 #[trace("FR-032-AC-3")]

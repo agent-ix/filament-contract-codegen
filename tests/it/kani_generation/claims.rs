@@ -5,11 +5,11 @@ mod census;
 use std::{collections::BTreeSet, fs, path::Path};
 
 use crate::{kani_obligations, scratch_crate::TemporaryDirectory};
-use census::{Claim, Compiled, Control, Refusal, controls};
+use census::{controls, Claim, Compiled, Control, Refusal};
 use filament_contract_codegen::{
-    Artifact, KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence, KaniExecutionRequest,
-    KaniInstallation, KaniRunOutcome, KaniScalarObligationHarness, execute_kani_obligation,
-    execute_kani_obligations,
+    execute_kani_obligation, execute_kani_obligations, Artifact, KaniCheckClass, KaniCheckStatus,
+    KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
+    KaniScalarObligationHarness,
 };
 use ix_trace_rs::trace;
 
@@ -81,11 +81,9 @@ fn current_claim_comes_from_authored_admitted_v2_implication() {
     assert!(harness.rust.contents.contains(
         "fn expected_boolean_implication(left: bool, right: bool) -> bool {\n(!left || right)"
     ));
-    assert!(
-        declared
-            .module
-            .contains(harness.identity.module_symbol.as_str())
-    );
+    assert!(declared
+        .module
+        .contains(harness.identity.module_symbol.as_str()));
     assert!(declared.end > declared.start);
     let mut renamed = harness.clone();
     renamed.rust.contents = renamed.rust.contents.replace(&declared.module, "unclaimed");
@@ -398,12 +396,10 @@ fn current_generated_claim_has_fresh_compiled_roots_and_falsifying_control() {
         shared, reviewed,
         "every observed shared helper needs its own source control"
     );
-    assert!(
-        healthy
-            .checks
-            .iter()
-            .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied)
-    );
+    assert!(healthy
+        .checks
+        .iter()
+        .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied));
     assert_eq!(
         compiled.qualify(&[], &healthy.checks),
         Err(Refusal::EmptyClaims)
@@ -439,12 +435,10 @@ fn current_generated_claim_has_fresh_compiled_roots_and_falsifying_control() {
         panic!("second module must falsify independently")
     };
     kani_obligations::assert_implication_false_left_playback(second_playback);
-    assert!(
-        second_healthy
-            .checks
-            .iter()
-            .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied)
-    );
+    assert!(second_healthy
+        .checks
+        .iter()
+        .any(|c| c.class == KaniCheckClass::Cover && c.status == KaniCheckStatus::Satisfied));
 
     let second_shared = second_compiled.shared_helpers(&second_claim).unwrap();
     assert_eq!(second_shared, reviewed);

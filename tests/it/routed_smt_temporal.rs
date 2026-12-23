@@ -22,17 +22,17 @@ use fsl_foundation::{
     source::SourceIdentity,
 };
 use fsl_model_intake::ModelPackageInput;
-use fsl_replay::{TerminalRecord, encode_smt_query, settle::TerminalRecordCrossCheck};
+use fsl_replay::{encode_smt_query, settle::TerminalRecordCrossCheck, TerminalRecord};
 use fsl_replay_base::{
     certificate::{
         closure::vocabulary::CertificateRequest,
         subject::vocabulary::{CheckedSubject, SubjectBinding, SubjectPackage},
     },
-    limits::{CertificateCheckLimits, spine_limits::SpineLimits},
+    limits::{spine_limits::SpineLimits, CertificateCheckLimits},
     model_check::{identity::node_occurrence, item::CheckItem},
     proof_result::{
-        Certification, CrossCheck, CrossCheckRun, CrossCheckVerdict, InconclusiveCause, ProofBasis,
-        RecordedWarningView, TerminalValue, certificate_rule::CertificateRule,
+        certificate_rule::CertificateRule, Certification, CrossCheck, CrossCheckRun,
+        CrossCheckVerdict, InconclusiveCause, ProofBasis, RecordedWarningView, TerminalValue,
     },
 };
 use fsl_replay_certificate_check::certificate::{
@@ -43,8 +43,8 @@ use fsl_replay_spine::spine::{self, DependencyInput, ParseRequest};
 use ix_trace_rs::trace;
 
 use super::{
-    OutputAdmission, TemporalProofQuery, TemporalSmtProofResult, map_proof_outcome,
-    project_fsl_settlement, run_and_settle_temporal_smt_proof,
+    map_proof_outcome, project_fsl_settlement, run_and_settle_temporal_smt_proof, OutputAdmission,
+    TemporalProofQuery, TemporalSmtProofResult,
 };
 use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun};
 use crate::routed::smt::SolverStatus;
@@ -428,28 +428,26 @@ impl TemporalRequestFixture {
                 },
                 emit: fsl_package::EmitLimits::new(1 << 20),
             },
-            proof_bounds: vec![
-                ProofBound::new(
-                    DomainKey::Node {
-                        node: NodeKey::construct(
-                            "test/temporal-smt".to_owned(),
-                            vec![
-                                PathSegment::Text("relation".to_owned()),
-                                PathSegment::Text("population".to_owned()),
-                                PathSegment::Text("ix://test/temporal-smt/gadgets".to_owned()),
-                            ],
-                            0,
-                            &bounds,
-                            &storage,
-                        )
-                        .expect("the population identity is a valid node key"),
-                        path: Vec::new(),
-                    },
-                    Some(DomainKind::Population),
-                    FiniteBound::Cardinality { maximum: 1 },
-                )
-                .expect("the proof subject has a finite population bound"),
-            ],
+            proof_bounds: vec![ProofBound::new(
+                DomainKey::Node {
+                    node: NodeKey::construct(
+                        "test/temporal-smt".to_owned(),
+                        vec![
+                            PathSegment::Text("relation".to_owned()),
+                            PathSegment::Text("population".to_owned()),
+                            PathSegment::Text("ix://test/temporal-smt/gadgets".to_owned()),
+                        ],
+                        0,
+                        &bounds,
+                        &storage,
+                    )
+                    .expect("the population identity is a valid node key"),
+                    path: Vec::new(),
+                },
+                Some(DomainKind::Population),
+                FiniteBound::Cardinality { maximum: 1 },
+            )
+            .expect("the proof subject has a finite population bound")],
             reference_budget: None,
         }
     }
@@ -549,12 +547,10 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
         settlement.queries[0].kind(),
         SmtQueryKind::Unrolling { depth: 3 }
     );
-    assert!(
-        settlement
-            .queries
-            .iter()
-            .all(|query| { query.status() == SolverStatus::Unsat && query.process().started })
-    );
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| { query.status() == SolverStatus::Unsat && query.process().started }));
     assert_eq!(settlement.queries[0].query_bytes(), expected_query);
     assert!(settlement.outcome.certificate.is_none());
     assert_eq!(
@@ -1123,12 +1119,10 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         panic!("an Unsat run with a captured proof reaches FSL: {result:?}");
     };
     assert_eq!(settlement.queries.len(), 1);
-    assert!(
-        settlement
-            .queries
-            .iter()
-            .all(|query| query.proof_bytes().is_some())
-    );
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.proof_bytes().is_some()));
     assert!(matches!(
         settlement.terminal(),
         &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {

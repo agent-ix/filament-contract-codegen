@@ -4,9 +4,9 @@ use filament_codegen_rule_function::{IntegerRange, ResolvedUnion};
 use ix_trace_rs::implements;
 
 use super::{
-    ClauseInput, ClauseLeaf, Init, KaniPrimitiveType, ScalarObligationArgument, Statement,
-    SymbolicBounds, UnsupportedObligation, V2ClauseArgumentGroup, V2ClauseObligationIdentity,
-    V2ClauseUnionPayloadMember, binding, expression,
+    binding, expression, ClauseInput, ClauseLeaf, Init, KaniPrimitiveType,
+    ScalarObligationArgument, Statement, SymbolicBounds, UnsupportedObligation,
+    V2ClauseArgumentGroup, V2ClauseObligationIdentity, V2ClauseUnionPayloadMember,
 };
 use crate::kani::abi::i64_literal;
 use crate::kani::generate::rule_function::{crate_path, fits_width};

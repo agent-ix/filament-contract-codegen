@@ -1789,9 +1789,7 @@ fn render_step(
     for bound in &step.scope {
         source.push_str(&format!("bound_{}, ", bound.binder));
     }
-    source.push_str(&format!(
-        ");\n    bounds.poll().map_err({stop_mapper})?;\n"
-    ));
+    source.push_str(&format!(");\n    bounds.poll().map_err({stop_mapper})?;\n"));
     match &step.term {
         StepTerm::Boolean(value) => source.push_str(&format!("    Ok({value})\n")),
         StepTerm::RecursionBound {

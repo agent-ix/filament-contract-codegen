@@ -21,13 +21,13 @@ use crate::{
     core::ir::scalar_bounds::{
         COLLECTION_BOUNDS_MEMBERS, INTEGER_RANGE_MEMBERS, TEXT_BOUNDS_MEMBERS,
     },
-    kani::abi::{KaniSolver, i64_literal, readable_component},
+    kani::abi::{i64_literal, readable_component, KaniSolver},
     kani::generate::outcome::{DerivedDomain, KaniObligationRequest, UnsupportedObligation},
     kani::generate::record::{harness_path, record},
     kani::identity::{
         KaniScalarObligationHarness, ScalarObligationArgument, ScalarObligationIdentity,
     },
-    oracle::scalar::{ExactScalarClaim, GeneratedScalarClaim, lower::OperandRange},
+    oracle::scalar::{lower::OperandRange, ExactScalarClaim, GeneratedScalarClaim},
 };
 use filament_exact::DivisionProfile;
 
@@ -739,16 +739,12 @@ mod native_selection_tests {
             );
             assert_eq!(decision.operands.len(), operands.len());
             assert!(claim.oracle_source.contains("nx::NativeIntegerPlan::new"));
-            assert!(
-                claim
-                    .oracle_source
-                    .contains("nx::evaluate_native_integer_non_division")
-            );
-            assert!(
-                !claim
-                    .oracle_source
-                    .contains("nx::evaluate_native_integer_arithmetic")
-            );
+            assert!(claim
+                .oracle_source
+                .contains("nx::evaluate_native_integer_non_division"));
+            assert!(!claim
+                .oracle_source
+                .contains("nx::evaluate_native_integer_arithmetic"));
         }
     }
 

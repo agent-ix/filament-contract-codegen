@@ -349,9 +349,8 @@ fn check_object_key(
     let Some(id) = package.structural_key(object) else {
         return Err(link_error(ResolveCode::WrongSelection, name));
     };
-    let key =
-        fsl_package::wire_id::structural_key(id, bounds, storage)
-            .map_err(|error| wire_id_error(error, name))?;
+    let key = fsl_package::wire_id::structural_key(id, bounds, storage)
+        .map_err(|error| wire_id_error(error, name))?;
     if &key == expected {
         Ok(())
     } else {

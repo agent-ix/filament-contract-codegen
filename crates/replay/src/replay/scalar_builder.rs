@@ -12,7 +12,7 @@ use fsl_replay_base::{bounds::ReplayLimits, result::ReplaySource, target::Reques
 use ix_trace_rs::implements;
 
 use super::{
-    composite_builder::{CompositeBuildError, OriginalReplayContext, origin, wire_node},
+    composite_builder::{origin, wire_node, CompositeBuildError, OriginalReplayContext},
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
     witness::DecodeFailure,

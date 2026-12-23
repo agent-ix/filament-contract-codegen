@@ -1,11 +1,10 @@
 //! Driver-owned native scalar controls: no Kani proof or backend falsification credit.
 use super::scalar_playback::{
-    ReplayFixture, replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript,
+    replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript, ReplayFixture,
 };
 use filament_contract_codegen::{
-    CompletedScalarReplay, LockedSource, OriginalScalarContext, ReplayInputs,
-    SCALAR_PLAYBACK_BYTES, ScalarBuildError, ScalarDriverObservation, ScalarReplayPlan,
-    WitnessDecodeLimits,
+    CompletedScalarReplay, LockedSource, OriginalScalarContext, ReplayInputs, ScalarBuildError,
+    ScalarDriverObservation, ScalarReplayPlan, WitnessDecodeLimits, SCALAR_PLAYBACK_BYTES,
 };
 use filament_contract_model::CheckedPackageReadLimits;
 use filament_exact::{Bounds, Cancel, Integer, StorageBudget, StorageClass};

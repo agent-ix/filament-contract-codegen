@@ -13,23 +13,23 @@ use std::{
 };
 
 use filament_contract_codegen::{
-    KaniInstallation, KaniRefinementRequest, KaniShadowHarness, RefinementBudget, RefinementClass,
-    RefinementEvidence, RefinementOutcome, RefinementVersions, execute_kani_refinement,
-    plan_refinement,
+    execute_kani_refinement, plan_refinement, KaniInstallation, KaniRefinementRequest,
+    KaniShadowHarness, RefinementBudget, RefinementClass, RefinementEvidence, RefinementOutcome,
+    RefinementVersions,
 };
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::composite_equality_agreement::fixture;
-use super::composite_equality_closure::{Corpus, corpus, generated, wide_corpus};
+use super::composite_equality_closure::{corpus, generated, wide_corpus, Corpus};
 use super::composite_shadow::{
-    DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL, generate,
+    generate, DUO_EQUAL, FLAGS_EQUAL, FLAGS_NOT_EQUAL, NESTED_OPTION_EQUAL, OPTION_EQUAL,
 };
 use super::exact_scalar_agreement::{
     agreement_dev_dependencies, composite_manifest_for_shared_target,
 };
 use super::scratch_crate::{
-    TemporaryDirectory, agreement_target, lock_agreement_build, resolve_seeded_lock,
+    agreement_target, lock_agreement_build, resolve_seeded_lock, TemporaryDirectory,
 };
 
 /// The subject the generated program names: the oracle crate's own environment and oracle

@@ -15,8 +15,8 @@ use crate::{
         identity::ScalarIntegerRepresentation,
         run::{
             execute::{
-                KaniExecutionEvidence, KaniExecutionRefusal, KaniExecutionRequest, KaniGroupRun,
-                execute_kani_obligation, execute_kani_obligations,
+                execute_kani_obligation, execute_kani_obligations, KaniExecutionEvidence,
+                KaniExecutionRefusal, KaniExecutionRequest, KaniGroupRun,
             },
             harness::KaniExecutableHarness,
         },

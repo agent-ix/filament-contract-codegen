@@ -28,8 +28,8 @@ use crate::{
     },
     oracle::checked_graph::CheckedGraph,
     oracle::scalar::{
-        EXACT_SCALAR_CRATE_NAME,
         lower::{operand_form, operand_own_bound},
+        EXACT_SCALAR_CRATE_NAME,
     },
 };
 

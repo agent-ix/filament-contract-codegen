@@ -7,25 +7,25 @@
 //! re-exports, so the `Declined` code arm is built through `fsl-replay` alone.
 
 use filament_contract_codegen::{
-    DecodeFailure, DependencyLock, DependencyLockError, DocumentError, EvidenceFailureCause,
-    FrameReplayError, KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason,
-    KaniRunOutcome, KaniSolver, LockedSource, MemoryObservation, ModelError,
-    ObligationIdentityError, OperationDeclaration, PreStateFault, ProofCeilings, ReplayInputs,
-    ReplayPackage, ReplayPackageError, ReplaySettlement, ReplayVerdict, ScopeMember,
-    SelectedTargetMember, SpineReplayError, StateClauseReplay, StateClauseReplayError,
-    StateFrameRefusal, TerminalPairError, ir_outcome_terminal_value, run_terminal_value,
+    ir_outcome_terminal_value, run_terminal_value, DecodeFailure, DependencyLock,
+    DependencyLockError, DocumentError, EvidenceFailureCause, FrameReplayError,
+    KaniExecutionEvidence, KaniFailureCause, KaniInconclusiveReason, KaniRunOutcome, KaniSolver,
+    LockedSource, MemoryObservation, ModelError, ObligationIdentityError, OperationDeclaration,
+    PreStateFault, ProofCeilings, ReplayInputs, ReplayPackage, ReplayPackageError,
+    ReplaySettlement, ReplayVerdict, ScopeMember, SelectedTargetMember, SpineReplayError,
+    StateClauseReplay, StateClauseReplayError, StateFrameRefusal, TerminalPairError,
 };
 use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
 use filament_exact::CancelCause;
 use filament_semantic_value::catalog::{Category, InternalFault};
 use fsl_replay::{
-    AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
+    std001_code, AdmissionFailure, CallSiteRefusal, Certification, ClauseName, Code, DeclineCode,
     DependencyInput, DependencyInputRefusal, DisagreementCause, FieldName, FrameCounterexample,
     Identifier, ImportedFunctionName, IncompleteCause, InconclusiveCause, LibraryName,
     MalformedTranscript, OperationName, ProofBasis, ProofRefusalCause, QualifiedName, ReplayLimits,
     ReplayRefusal, ReplayResultVerdict as Verdict, ReplayTargetMembers, SourceIdentity,
     StateClauseCounterexample, Std001Code, SuppliedLibrary, TerminalValue, UnavailabilityCause,
-    Witness, WitnessEnvelope, WitnessFailure, WitnessPacket, std001_code,
+    Witness, WitnessEnvelope, WitnessFailure, WitnessPacket,
 };
 use ix_trace_rs::trace;
 
@@ -1318,7 +1318,7 @@ fn tc_041_no_outcome_maps_to_tested() {
 #[trace("FR-030-AC-7", "TC-041")]
 #[test]
 fn tc_041_the_map_is_one_match_over_the_pair_with_no_wildcard_arm() {
-    use syn::{Expr, ExprMatch, Item, Pat, visit::Visit};
+    use syn::{visit::Visit, Expr, ExprMatch, Item, Pat};
 
     #[derive(Default)]
     struct Matches<'a>(Vec<&'a ExprMatch>);

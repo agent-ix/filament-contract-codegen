@@ -5,12 +5,12 @@ use filament_contract_codegen as cg;
 use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use fsl_analyze::analyze::{
-    AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines, analyze_items, value_item,
+    analyze_items, value_item, AnalysisSettlement, DispositionDiagnostic, DispositionKind, Engines,
 };
 use fsl_analyze::value_check::ValueRequest;
 use fsl_foundation::{
-    BackendId, RequestIndex, SourceIdentity,
     budget::{OutputAdmission, OutputAdmissionLimits},
+    BackendId, RequestIndex, SourceIdentity,
 };
 use fsl_package::CheckedPackage;
 use fsl_replay::value_check::ValueTarget;
@@ -18,8 +18,8 @@ use fsl_route::{BackendDescriptor, Candidate, ManifestMembers, ProviderOrigin, R
 use ix_trace_rs::trace;
 use serde_json::json;
 use std::sync::{
-    Arc,
     atomic::{AtomicUsize, Ordering},
+    Arc,
 };
 
 fn negotiate_item(
@@ -223,7 +223,7 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
 
     use filament_semantic_value::provenance::OccurrenceKey;
     use fsl_analyze::analyze::{
-        ClaimItem, ItemForm, ItemOptions, TemporalItem, checked_model_subject,
+        checked_model_subject, ClaimItem, ItemForm, ItemOptions, TemporalItem,
     };
     use fsl_analyze::model_check::smt::BoundSmtProofRequest;
     use fsl_foundation::RequestIndex;
@@ -345,12 +345,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         !settlement.queries.is_empty(),
         "the solver settlement contains at least one query"
     );
-    assert!(
-        settlement
-            .queries
-            .iter()
-            .all(|query| query.process().started)
-    );
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.process().started));
 }
 
 fn descriptor() -> BackendDescriptor {

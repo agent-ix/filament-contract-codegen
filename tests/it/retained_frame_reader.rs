@@ -10,12 +10,12 @@ use filament_exact::{Cancel, CancelCause, Identifier, Origin, Role};
 use filament_semantic_value::catalog::Category;
 use fsl_package::{ModelIdentity, ObligationIdentity};
 use fsl_replay::{
-    CallerLimits, CanonicalAssignment, ClaimedChange, DeclaredDomain, DisagreementCause, DomainKey,
-    DomainKind, EnvelopeSource, EvaluatedValue, FiniteBound, FrameChange,
-    FrameReplayAssociationReason, FrameReplayPreparationRefusal, FrameReplayResult,
-    InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound, ReplayOverBinding,
-    ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness, WitnessSettlement,
-    WitnessValue, prepare_frame_replay_selection,
+    prepare_frame_replay_selection, CallerLimits, CanonicalAssignment, ClaimedChange,
+    DeclaredDomain, DisagreementCause, DomainKey, DomainKind, EnvelopeSource, EvaluatedValue,
+    FiniteBound, FrameChange, FrameReplayAssociationReason, FrameReplayPreparationRefusal,
+    FrameReplayResult, InputSettlement, Integer, OccurrenceKey, ProfileSelection, ProofBound,
+    ReplayOverBinding, ReplayRequestRefusal, ReplayResult, ReplaySource, TracePosition, Witness,
+    WitnessSettlement, WitnessValue,
 };
 use ix_trace_rs::trace;
 
