@@ -1251,7 +1251,7 @@ fn linked_remove_one_preserves_opposite_signed_zero() {
     assert!(harness
         .rust
         .contents
-        .contains("membership_equal(probe, value)"));
+        .contains("membership_equal(execution, probe, value)"));
     let executable = Executable::compile_for_remove_one_signed_zero(&harness);
     let output = executable.run("signed-zero-remove-one", "", "");
     assert!(

@@ -8074,7 +8074,7 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
 #[trace("FR-017-AC-70", "TC-035")]
 #[test]
 fn tc_035_forbidden_frame_workspace_bound_is_the_generation_requirement() {
-    use filament_exact::{Needed, PhysicalStop};
+    use filament_exact::{Needed, PhysicalStop, Stop};
     let fixture = capture_recipe::ForbiddenFrame::new();
     let mut required = 0;
     loop {

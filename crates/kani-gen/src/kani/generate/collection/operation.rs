@@ -593,7 +593,7 @@ fn scalar_condition(
                 match value.domain {
                     CollectionElementIdentity::Boolean => value.binding.clone(),
                     CollectionElementIdentity::Integer { .. } => {
-                        format!("filament_exact::Integer::from({})", value.binding)
+                        format!("&filament_exact::Integer::from({})", value.binding)
                     }
                 }
             } else {
@@ -621,7 +621,7 @@ fn scalar_condition(
             ..
         } => {
             let value = value.as_str()?.parse::<i64>().ok()?;
-            Some(format!("filament_exact::Integer::from({value}_i64)"))
+            Some(format!("&filament_exact::Integer::from({value}_i64)"))
         }
         CheckedTerm::Application {
             operation,
@@ -660,8 +660,9 @@ fn scalar_condition(
                 })?;
                 return match context.fields[index].bounds {
                     SymbolicBounds::Boolean => Some(format!("boolean(&{current}.field_{index})")),
+                    // Integer operands are references: exact integers are not `Clone`.
                     SymbolicBounds::Integer { .. } => {
-                        Some(format!("integer(&{current}.field_{index}).clone()"))
+                        Some(format!("integer(&{current}.field_{index})"))
                     }
                     SymbolicBounds::Sequence { .. } => None,
                 };
