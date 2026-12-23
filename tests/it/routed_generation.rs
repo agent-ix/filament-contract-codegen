@@ -6,16 +6,15 @@
 use std::sync::OnceLock;
 
 use filament_contract_codegen::{
-    BackendKind, Candidate, ClaimDerivationRefusal, ClaimDisposition,
-    ContractDriverResultSelection, ContractRequestPosition, ContractScalarError,
+    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl,
+    generate_routed as generate_routed_impl, negotiate_kani_obligations,
+    routed_contract_lowering_profile, BackendKind, Candidate, ClaimDerivationRefusal,
+    ClaimDisposition, ContractDriverResultSelection, ContractRequestPosition, ContractScalarError,
     ExactScalarRefusal, GenerationContexts, InvalidObligationItem, KaniGenerationContext,
     KaniObligationError, KaniObligationOutcome, KaniObligationRequest, KaniScalarObligationHarness,
     KindOutput, NegotiationDescriptor, ObligationDisposition, ObligationItem, ObligationRecord,
     OracleGenerationError, ProviderOrigin, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, UnsupportedObligation,
-    generate_exact_scalar_oracles as generate_exact_scalar_oracles_impl,
-    generate_routed as generate_routed_impl, negotiate_kani_obligations,
-    routed_contract_lowering_profile,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits,
@@ -36,7 +35,7 @@ fn owner_pair() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
             filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
             filament_exact::Cancel::new(),
         ),
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
     )
 }
 
@@ -1693,12 +1692,10 @@ fn tc_033_fsl_shaped_plain_operands_refuse_and_selected_narrowing_generates() {
         "{record:#?}"
     );
     let harness = harness.expect("selected first narrow generates");
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("exact >= i128::from(10_i64) && exact <= i128::from(29_i64);")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("exact >= i128::from(10_i64) && exact <= i128::from(29_i64);"));
 }
 
 const NESTED_QSL_SOURCE: &str = "language \"ix:native\" edition \"1-draft\";\n\
@@ -1714,10 +1711,8 @@ fn compile_with_owners(
     request: fsl_replay::CompileRequest<'_>,
 ) -> Result<fsl_replay::EmittedUnit, fsl_replay::ReplayRefusal> {
     let cancel = filament_exact::Cancel::new();
-    let bounds = filament_exact::Bounds::new(
-        fsl_foundation::setting::default_value_limits(),
-        cancel,
-    );
+    let bounds =
+        filament_exact::Bounds::new(fsl_foundation::setting::default_value_limits(), cancel);
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let exec = fsl_foundation::exec::Exec::route_root(
@@ -2343,12 +2338,10 @@ fn tc_033_fsl_shaped_literal_and_consumer_refusals_have_no_harness() {
         ObligationDisposition::Supported { .. }
     ));
     let harness = harness.expect("selected own narrow generates");
-    assert!(
-        harness
-            .rust
-            .contents
-            .contains("exact >= i128::from(0_i64) && exact <= i128::from(11_i64);")
-    );
+    assert!(harness
+        .rust
+        .contents
+        .contains("exact >= i128::from(0_i64) && exact <= i128::from(11_i64);"));
 }
 
 /// The corpus package with the nodes derivation refuses, and the claims of what it derives.
@@ -2590,15 +2583,13 @@ fn tc_033_quantity_conversion_requires_authenticated_operation_views() {
         &contexts,
     )
     .expect("source-backed package generates the quantity claim");
-    assert!(
-        authenticated
-            .claim_map
-            .as_ref()
-            .expect("quantity claim map")
-            .items
-            .iter()
-            .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_)))
-    );
+    assert!(authenticated
+        .claim_map
+        .as_ref()
+        .expect("quantity claim map")
+        .items
+        .iter()
+        .all(|claim| matches!(claim.result, ClaimDisposition::Generated(_))));
     let claim = authenticated
         .claim_map
         .as_ref()

@@ -7,7 +7,7 @@ macro_rules! generation_context {
                 filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
                 filament_exact::Cancel::new(),
             ),
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1_000_000),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
         )
     };
 }
