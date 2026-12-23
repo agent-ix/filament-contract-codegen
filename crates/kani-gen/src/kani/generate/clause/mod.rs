@@ -5877,7 +5877,7 @@ mod machine_integer_exact_agreement_tests {
         assert_eq!((lower, upper), (2, 200));
         assert_eq!(
             expression,
-            "((i128::from(amount_current) + 1_i128) * 2_i128)"
+            "(((i128::from(amount_current) + 1_i128) as i128) * (2_i128 as i128))"
         );
     }
 
@@ -5987,7 +5987,12 @@ mod machine_integer_exact_agreement_tests {
             };
             assert_eq!(
                 expression,
-                format!("(i128::from(left_current) {operator} i128::from(right_current))"),
+                if identity == "filament.op.integer.mul" {
+                    "((i128::from(left_current) as i128) * (i128::from(right_current) as i128))"
+                        .to_owned()
+                } else {
+                    format!("(i128::from(left_current) {operator} i128::from(right_current))")
+                },
                 "a wrong translation of {identity} fails this generated-expression control"
             );
             for left in &values {
