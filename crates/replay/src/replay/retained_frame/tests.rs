@@ -334,11 +334,9 @@ fn equal_value_limits_cannot_exceed_the_callers_named_grant() {
     compare_metadata(&request, &packet, &Cancel::new()).unwrap();
     assert!(matches!(
         admit_budgets(&request, &caller, &Cancel::new()),
-        Err(RetainedFrameReplayError::Budget {
-            setting,
-            requested: 5,
-            granted: 4,
-        }) if setting == "value_occurrences"
+        Err(RetainedFrameReplayError::Collision(
+            RetainedFrameMember::ValueLimits
+        ))
     ));
     caller.value.value_occurrences = 5;
     admit_budgets(&request, &caller, &Cancel::new()).unwrap();
