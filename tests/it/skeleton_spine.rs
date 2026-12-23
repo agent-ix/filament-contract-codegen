@@ -19,8 +19,7 @@ use filament_contract_codegen::{
     KaniObligationIdentity, KaniPrimitiveType, KaniSolver, LockedSource, ModuleSymbol,
     ObligationBinding, ObligationKind, Playback, ReplayE9Result, ReplayInputs, ReplayPackage,
     ReplayPackageError, ReplayParameter, ReplaySettlement, ReplayVerdict, SpineReplayError,
-    WitnessDecodeLimits,
-    parse_assertion_playback, replay_settlement, run_terminal_value,
+    WitnessDecodeLimits, parse_assertion_playback, replay_settlement, run_terminal_value,
 };
 use filament_contract_model::{
     ClauseId, ClauseRef, IntegerDomain, OverflowPolicy, RequirementRef, SourceSpan,
@@ -153,9 +152,8 @@ fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
     }
 }
 
-/// Build a request for a selected function by binding the direct test identity to its parameters.
-/// `ReplayPackage::request` derives the identity slot from that binding.
-fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::ReplayRequestWire {
+/// The direct test identity, its arguments renamed to the selected function's parameters.
+fn identity_for(package: &ReplayPackage) -> KaniObligationIdentity {
     let mut identity = spine_identity();
     let template = identity.arguments[0].clone();
     identity.arguments = package
@@ -166,6 +164,21 @@ fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::Repl
             ..template.clone()
         })
         .collect();
+    identity
+}
+
+/// Retains the proof identity `ReplayPackage::request` checks, as a proving run does.
+fn bound(package: ReplayPackage) -> ReplayPackage {
+    let identity = identity_for(&package);
+    package
+        .with_kani_identity(&identity)
+        .expect("the retained proof identity binds the native twin")
+}
+
+/// Build a request for a selected function from the identity [`bound`] retained.
+/// `ReplayPackage::request` derives the identity slot from that binding.
+fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::ReplayRequestWire {
+    let identity = identity_for(package);
     let witness = match &source {
         ReplaySource::Witness(witness) => witness.clone(),
         ReplaySource::Input(_) => {
@@ -193,15 +206,10 @@ fn request_of(package: &ReplayPackage, source: ReplaySource) -> fsl_replay::Repl
 
 /// Compiles the hand-mirrored native twin `source` and locates `function` in it.
 fn compile_native_twin(source: &str, function: &str) -> ReplayPackage {
-    let package = ReplayPackage::new(inputs(source, Vec::new()), function)
-        .expect("the native twin compiles and declares the function");
-    if function == FUNCTION {
-        package
-            .with_kani_identity(&spine_identity())
-            .expect("the retained proof identity binds the native twin")
-    } else {
-        package
-    }
+    bound(
+        ReplayPackage::new(inputs(source, Vec::new()), function)
+            .expect("the native twin compiles and declares the function"),
+    )
 }
 
 /// Replays `values` against `native`, the FSL source compiled and recompiled.
@@ -577,7 +585,7 @@ fn tc_026_the_request_package_reference_carries_the_lock_dependencies() {
                 &bounds,
                 &storage,
             )
-                .expect("nonempty range"),
+            .expect("nonempty range"),
         )
         .expect("integer range pairs with integer"),
     );
@@ -587,7 +595,7 @@ fn tc_026_the_request_package_reference_carries_the_lock_dependencies() {
             .expect("declared domain copies under fixture owners"),
     );
     let expected_stage_limits = lock_inputs.stage_limits.clone();
-    let package = ReplayPackage::new(lock_inputs, FUNCTION).expect("the twin compiles");
+    let package = bound(ReplayPackage::new(lock_inputs, FUNCTION).expect("the twin compiles"));
     let wire = request_of(&package, ReplaySource::Input(Vec::new()));
 
     assert_eq!(wire.stage_limits, expected_stage_limits);
@@ -724,7 +732,7 @@ fn replay_q(
 fn tc_026_a_unit_importing_a_locked_dependency_replays_to_a_reproduced_verdict() {
     let (lock_inputs, _) = importing_inputs(&units_library(BIG));
     let package =
-        ReplayPackage::new(lock_inputs, "q").expect("the unit compiles with its dependency");
+        bound(ReplayPackage::new(lock_inputs, "q").expect("the unit compiles with its dependency"));
     let wire = request_of(&package, ReplaySource::Input(Vec::new()));
     assert_eq!(wire.dependencies.len(), 1);
 
@@ -765,7 +773,7 @@ fn tc_026_a_changed_dependency_selection_is_refused_before_replay() {
     extra.source = locked("lib-extra", b"an unselected dependency source");
     lock_inputs.dependencies.push(extra);
     let package =
-        ReplayPackage::new(lock_inputs, "q").expect("the unit compiles with its dependency");
+        bound(ReplayPackage::new(lock_inputs, "q").expect("the unit compiles with its dependency"));
     let base = request_of(&package, ReplaySource::Input(Vec::new()));
     assert_eq!(base.dependencies.len(), 2);
 
@@ -889,11 +897,13 @@ fn tc_026_a_held_producer_identity_rejects_changed_claim_members() {
 #[trace("FR-016-AC-18", "TC-026")]
 #[test]
 fn tc_026_fsl_refuses_a_dependency_the_unit_does_not_select() {
-    let package = ReplayPackage::new(
-        inputs(&native_source(VIOLATING_TWIN), vec![dependency_lock()]),
-        FUNCTION,
-    )
-    .expect("the twin compiles");
+    let package = bound(
+        ReplayPackage::new(
+            inputs(&native_source(VIOLATING_TWIN), vec![dependency_lock()]),
+            FUNCTION,
+        )
+        .expect("the twin compiles"),
+    );
     let refusal = replay_falsification(
         "module::proof",
         "balance-never-grows",

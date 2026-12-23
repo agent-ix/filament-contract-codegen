@@ -146,8 +146,8 @@ fn step_10_settlement_wraps_the_genuine_report_result_and_reads_the_fr032_table(
             ("agrees", TerminalValue::Inconclusive(cause)) => {
                 assert!(matches!(cause, InconclusiveCause::ScalarAgrees(_)))
             }
-            ("diverged" | "fault", TerminalValue::Failed) => {}
-            ("incomplete", TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)) => {}
+            // A native run that is incomplete or faulted is a generator fault (FR-032-AC-21).
+            ("diverged" | "incomplete" | "fault", TerminalValue::Failed) => {}
             other => panic!("{label}: unexpected class {other:?}"),
         }
     }

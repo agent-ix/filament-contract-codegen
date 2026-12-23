@@ -1124,7 +1124,8 @@ fn copy_node_key(
                     .filter(|segment| matches!(segment, PathSegmentView::Node(_)))
                     .count();
                 let start = built.len().saturating_sub(child_count);
-                let mut children = built.split_off(start).into_iter().rev();
+                // `built` holds the children in segment order: the first is entered first.
+                let mut children = built.split_off(start).into_iter();
                 let path = segments
                     .into_iter()
                     .map(|segment| match segment {
