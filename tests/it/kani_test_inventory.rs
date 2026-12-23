@@ -34,6 +34,7 @@ const CURRENT_KANI_FILTERS: &[&str] = &[
     "shadow_kani",
     "native_constant_divisor_8_bit",
     "native_div_floor_mutants",
+    "generator_window_mutant_is_falsified",
 ];
 const PRIVATE_KANI_LIB_FILTERS: &[&str] = &[
     "kani_render_private",

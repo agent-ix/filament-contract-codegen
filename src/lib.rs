@@ -11,6 +11,7 @@ extern crate self as filament_contract_codegen;
 
 #[cfg(any(test, feature = "test-support"))]
 /// Shared native frame capture recipe; enables no backend or production generation route.
+#[path = "../tests/common/state_frame_capture_support.rs"]
 pub mod state_frame_capture_support;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -57,7 +58,7 @@ mod kani_terminal_private;
 pub use filament_codegen_core::core;
 pub use filament_codegen_core::publication;
 /// Roadmap tool choices and source-derived proof status for the FSL catalog.
-pub mod proof_coverage;
+pub use filament_codegen_core::proof_coverage;
 /// Kani harness generation, execution, and output reading.
 pub mod kani {
     pub use filament_codegen_kani_gen::kani::{abi, census, generate, identity, tractability};

@@ -267,7 +267,7 @@ fn canonical_identity<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, LiveBou
     let value = serde_json::to_value(value).map_err(|error| {
         LiveBoundCoverageError::Unsupported(format!("identity serialization failed: {error}"))
     })?;
-    filament_canonical::to_vec(&value, filament_canonical::Limits::new(1 << 20)).map_err(|error| {
+    filament_codegen_core::core::canonical::content_bytes(&value).map_err(|error| {
         LiveBoundCoverageError::Unsupported(format!("identity canonicalization failed: {error}"))
     })
 }

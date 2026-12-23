@@ -28,6 +28,7 @@ const EXPECTED_KANI_FILTERS: [&str; 12] = [
     "shadow_kani",
     "native_constant_divisor_8_bit",
     "native_div_floor_mutants",
+    "generator_window_mutant_is_falsified",
 ];
 
 struct Sandbox {

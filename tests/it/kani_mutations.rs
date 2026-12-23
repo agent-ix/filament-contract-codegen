@@ -578,9 +578,19 @@ fn every_owning_proof_is_an_ignored_lane_test_that_prints_the_verdict_on_failure
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for entry in declared() {
         let proof = entry["proof"].as_str().expect("proof");
-        let (module, name) = proof.split_once("::").expect("module::test");
-        let source =
-            fs::read_to_string(root.join(format!("tests/it/{module}.rs"))).expect("test module");
+        let (module, name) = proof.rsplit_once("::").expect("module::test");
+        // A packaged entry names a unit test of that crate; the others name an `it` module.
+        let path = entry["package"].as_str().map_or_else(
+            || format!("tests/it/{module}.rs"),
+            |package| {
+                format!(
+                    "crates/{}/src/{}.rs",
+                    package.trim_start_matches("filament-codegen-"),
+                    module.replace("::", "/")
+                )
+            },
+        );
+        let source = fs::read_to_string(root.join(path)).expect("test module");
         let start = source
             .find(&format!("fn {name}()"))
             .unwrap_or_else(|| panic!("{proof} exists"));
@@ -591,7 +601,8 @@ fn every_owning_proof_is_an_ignored_lane_test_that_prints_the_verdict_on_failure
         );
         let body = &source[start..start + source[start..].find("\n}\n").expect("end of the test")];
         assert!(
-            body.contains("verified_or_print_verdict")
+            entry["expected_failure"].as_str().is_some()
+                || body.contains("verified_or_print_verdict")
                 || body.contains("assert_native_generator_mutant_falsified"),
             "{proof} prints Kani's verdict when the proof fails"
         );

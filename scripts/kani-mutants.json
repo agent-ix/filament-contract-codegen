@@ -28,14 +28,14 @@
   },
   {
     "file": "crates/kani-gen/src/kani/generate/scalar/division.rs",
-    "anchor": "DivisionProfile::Truncating => \"if a >= 0 { (0, reach) } else { (-reach, 0) }\",",
-    "replacement": "DivisionProfile::Truncating => \"(0, reach)\",",
+    "anchor": "rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}",
+    "replacement": "rt::divide(rt::DivisionProfile::Euclidean, rt::DivisionMember::{member}",
     "proof": "integer_division_harness::native_div_truncating_generator_window_mutant_is_falsified"
   },
   {
     "file": "crates/kani-gen/src/kani/generate/scalar/division.rs",
-    "anchor": "DivisionProfile::Euclidean => \"(0, reach)\",",
-    "replacement": "DivisionProfile::Euclidean => \"if a >= 0 { (0, reach) } else { (-reach, 0) }\",",
+    "anchor": "rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}",
+    "replacement": "rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::{member}",
     "proof": "integer_division_harness::native_div_euclidean_generator_window_mutant_is_falsified"
   }
 ]

@@ -21,29 +21,47 @@ use ix_trace_rs::trace;
 /// Every family the inspection drives, with the one source file that emits it. A file in this
 /// table is a file the scan allows to spell a proof attribute.
 const FAMILIES: [(&str, &str); 9] = [
-    ("scalar", "kani/generate/render.rs"),
-    ("v2 precondition", "kani/generate/render.rs"),
-    ("state clause", "kani/generate/render.rs"),
-    ("frame effect", "kani/generate/render.rs"),
+    ("scalar", "crates/kani-gen/src/kani/generate/render.rs"),
+    (
+        "v2 precondition",
+        "crates/kani-gen/src/kani/generate/render.rs",
+    ),
+    (
+        "state clause",
+        "crates/kani-gen/src/kani/generate/render.rs",
+    ),
+    (
+        "frame effect",
+        "crates/kani-gen/src/kani/generate/render.rs",
+    ),
     (
         "corpus graph",
-        "kani/generate/corpus/bounded_kani_corpus.rs",
+        "crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs",
     ),
-    ("symbolic collection", "kani/generate/render.rs"),
+    (
+        "symbolic collection",
+        "crates/kani-gen/src/kani/generate/render.rs",
+    ),
     (
         "whole-object precondition",
-        "kani/generate/render/collection_operation.rs",
+        "crates/kani-gen/src/kani/generate/render/collection_operation.rs",
     ),
     (
         "whole-object postcondition",
-        "kani/generate/render/collection_operation.rs",
+        "crates/kani-gen/src/kani/generate/render/collection_operation.rs",
     ),
-    ("bounded shadow", "kani/generate/render/shadow.rs"),
+    (
+        "bounded shadow",
+        "crates/kani-gen/src/kani/generate/render/shadow.rs",
+    ),
 ];
 
 /// Test code the scan skips whole: `kani/test_support.rs` has no `#[cfg(test)]` of its own, its
 /// gate is the `mod` declaration in `kani/mod.rs`.
-const TEST_CODE_FILES: [&str; 2] = ["kani/test_support.rs", "kani/generate/shadow/tests.rs"];
+const TEST_CODE_FILES: [&str; 2] = [
+    "crates/kani-run/src/kani/test_support.rs",
+    "crates/kani-gen/src/kani/generate/shadow/tests.rs",
+];
 
 fn is_path(path: &syn::Path, segments: [&str; 2]) -> bool {
     path.segments
@@ -190,11 +208,17 @@ fn tc_025_the_cover_inspection_rejects_a_misplaced_duplicated_or_missing_cover()
 /// driven file with more spellings than this has a template no entry point above drives; raise
 /// the count only together with a driver and a family in `FAMILIES`.
 const PROOF_TEMPLATES: [(&str, usize); 5] = [
-    ("kani/generate/render.rs", 3),
-    ("kani/generate/render/constrained.rs", 1),
-    ("kani/generate/render/collection_operation.rs", 1),
-    ("kani/generate/corpus/bounded_kani_corpus.rs", 1),
-    ("kani/generate/render/shadow.rs", 1),
+    ("crates/kani-gen/src/kani/generate/render.rs", 3),
+    ("crates/kani-gen/src/kani/generate/render/constrained.rs", 1),
+    (
+        "crates/kani-gen/src/kani/generate/render/collection_operation.rs",
+        1,
+    ),
+    (
+        "crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs",
+        1,
+    ),
+    ("crates/kani-gen/src/kani/generate/render/shadow.rs", 1),
 ];
 
 /// `literal` as the compiler reads it with respect to `\` line continuations: each backslash
@@ -314,7 +338,7 @@ fn tc_025_no_proof_attribute_is_spelled_outside_what_the_inspection_drives() {
     let driven: BTreeSet<&str> = FAMILIES
         .iter()
         .map(|(_, file)| *file)
-        .chain(["kani/generate/render/constrained.rs"])
+        .chain(["crates/kani-gen/src/kani/generate/render/constrained.rs"])
         .collect();
     let counted: BTreeSet<&str> = PROOF_TEMPLATES.iter().map(|(file, _)| *file).collect();
     assert_eq!(driven, counted, "every counted file has a driven family");
@@ -336,11 +360,11 @@ fn tc_025_frame_renderer_owns_every_non_corpus_kani_spelling() {
     let mut outside = Vec::new();
     for (file, text) in source_files() {
         if TEST_CODE_FILES.contains(&file.as_str())
-            || file == "kani/generate/render.rs"
-            || file == "kani/generate/render/collection_operation.rs"
-            || file == "kani/generate/render/constrained.rs"
-            || file == "kani/generate/render/shadow.rs"
-            || file == "kani/generate/corpus/bounded_kani_corpus.rs"
+            || file == "crates/kani-gen/src/kani/generate/render.rs"
+            || file == "crates/kani-gen/src/kani/generate/render/collection_operation.rs"
+            || file == "crates/kani-gen/src/kani/generate/render/constrained.rs"
+            || file == "crates/kani-gen/src/kani/generate/render/shadow.rs"
+            || file == "crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs"
         {
             continue;
         }

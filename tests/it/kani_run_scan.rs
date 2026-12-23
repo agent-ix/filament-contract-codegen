@@ -219,7 +219,7 @@ mod tests {
 #[trace("FR-017-AC-67", "FR-028-AC-21", "TC-043", "TC-039")]
 #[test]
 fn the_launch_path_source_has_no_linux_only_or_sandbox_construct() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/kani/run/mod.rs");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/kani-run/src/kani/run/mod.rs");
     let files = reachable_files(&root);
     assert!(
         files.len() >= 8,

@@ -136,7 +136,7 @@ KANI_LOCK ?= /tmp/agent-e-heavy-build.lock
 # Falsified mutants, 331 s and 7.2 GB scope peak), about 8 minutes together. Run the reproducers by
 # name with --ignored (see
 # docs/qualification/ir854-general-route-division-measurements.md).
-KANI_FILTERS := kani_obligations kani_obligations_symbolic_domains skeleton_spine kani_stdout_capture bounded_kani_corpus kani_generation kani_batching enum_scalar_harness float_scalar_harness shadow_kani native_constant_divisor_8_bit native_div_floor_mutants
+KANI_FILTERS := kani_obligations kani_obligations_symbolic_domains skeleton_spine kani_stdout_capture bounded_kani_corpus kani_generation kani_batching enum_scalar_harness float_scalar_harness shadow_kani native_constant_divisor_8_bit native_div_floor_mutants generator_window_mutant_is_falsified
 KANI_TEST := $(CARGO) test $(LOCKED) -j 4 --test it --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_FILTERS)
 KANI_PRIVATE_LIB_FILTERS := kani_render_private kani_graph_private kani_graph_field_private kani_graph_domain_private
 KANI_PRIVATE_TEST := $(CARGO) test $(LOCKED) -j 4 --lib --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_PRIVATE_LIB_FILTERS)

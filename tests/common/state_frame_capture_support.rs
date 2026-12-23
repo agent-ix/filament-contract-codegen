@@ -1,14 +1,14 @@
 //! Default-off downstream access to the same native frame recipe used by TC-035.
 
-#[path = "../tests/state_frame_support/model.rs"]
+#[path = "../state_frame_support/model.rs"]
 #[allow(dead_code)]
 mod model;
-#[path = "../tests/state_frame_support/native_twin.rs"]
+#[path = "../state_frame_support/native_twin.rs"]
 #[allow(dead_code)]
 mod native_twin;
-#[path = "../tests/state_frame_support/capture.rs"]
+#[path = "../state_frame_support/capture.rs"]
 mod recipe;
-#[path = "../tests/state_frame_support/subject.rs"]
+#[path = "../state_frame_support/subject.rs"]
 #[allow(dead_code)]
 mod subject;
 

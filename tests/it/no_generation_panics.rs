@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use filament_contract_codegen::{
-    CapabilityKind, Cause, ClaimDisposition, ItemSettlement, KaniObligationOutcome,
-    KaniObligationRequest, ObligationDisposition, ObligationItem, SettlementDisposition,
-    UnsupportedObligation, negotiate_kani_obligations,
+    negotiate_kani_obligations, CapabilityKind, Cause, ClaimDisposition, ItemSettlement,
+    KaniObligationOutcome, KaniObligationRequest, ObligationDisposition, ObligationItem,
+    SettlementDisposition, UnsupportedObligation,
 };
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
@@ -20,22 +20,22 @@ use crate::common::panic_scan::{non_test_code_outside_literals, panic_tokens_in}
 use crate::kani_obligations::{admitted_scalar_claims, scalar_package};
 
 /// The corpus file formerly holding the dated exception (NFR-005 Scope, IR-746).
-const CORPUS: &str = "src/kani/generate/corpus/bounded_kani_corpus.rs";
+const CORPUS: &str = "crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs";
 
 /// Files holding measured sites and source locations named by the applicable criteria.
 const MUST_SCAN: [&str; 12] = [
-    "src/oracle/function/mod.rs",
-    "src/kani/generate/scalar.rs",
+    "crates/oracle/src/oracle/function/mod.rs",
+    "crates/kani-gen/src/kani/generate/scalar.rs",
     CORPUS,
-    "src/routed/capability.rs",
-    "src/routed/generate.rs",
-    "src/evidence/v2_llvm.rs",
-    "src/evidence/live_coverage.rs",
-    "src/oracle/scalar/mod.rs",
-    "src/oracle/scalar/derive.rs",
-    "src/oracle/scalar/lower.rs",
-    "src/oracle/scalar/render.rs",
-    "src/oracle/equality/mod.rs",
+    "crates/routed/src/routed/capability.rs",
+    "crates/routed/src/routed/generate.rs",
+    "crates/oracle/src/evidence/llvm.rs",
+    "crates/routed/src/routed/live_coverage.rs",
+    "crates/oracle/src/oracle/scalar/mod.rs",
+    "crates/oracle/src/oracle/scalar/derive.rs",
+    "crates/oracle/src/oracle/scalar/lower.rs",
+    "crates/oracle/src/oracle/scalar/render.rs",
+    "crates/oracle/src/oracle/equality/mod.rs",
 ];
 
 /// The fewest files the walk must read.
@@ -56,9 +56,25 @@ fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every Rust file of the root facade, the process runner and each workspace crate.
+fn implementation_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("process-runner/src"), &mut files);
+    let mut crates: Vec<PathBuf> = fs::read_dir(root.join("crates"))
+        .expect("read the crates directory")
+        .map(|entry| entry.expect("read a crate entry").path())
+        .collect();
+    crates.sort();
+    for directory in crates {
+        rust_files(&directory.join("src"), &mut files);
+    }
+    files
+}
+
 /// True when the module file `file` is declared by its parent under `#[cfg(test)]`: a line
 /// `mod <name>;` (with any visibility) whose attribute lines include `#[cfg(test)]`.
-fn declared_under_cfg_test(file: &Path) -> bool {
+pub(crate) fn declared_under_cfg_test(file: &Path) -> bool {
     // A path attribute may name a test module differently from its file stem.
     // Resolve that actual declaration rather than exempting files by naming convention.
     fn path_module_is_test(
@@ -151,12 +167,13 @@ fn declared_under_cfg_test(file: &Path) -> bool {
     parents
         .iter()
         .filter(|parent| parent.as_path() != file)
-        .filter_map(|parent| fs::read_to_string(parent).ok())
-        .any(|parent_source| {
+        .filter_map(|parent| Some((parent, fs::read_to_string(parent).ok()?)))
+        .any(|(parent, parent_source)| {
             let mut gated = false;
             for line in parent_source.lines().map(str::trim) {
                 if line.starts_with("#[") {
-                    gated |= line.starts_with("#[cfg(test)]");
+                    gated |= line.starts_with("#[cfg(test)]")
+                        || line.starts_with("#[cfg(any(test, feature = \"test-support\"))]");
                     continue;
                 }
                 let declares = line
@@ -165,7 +182,8 @@ fn declared_under_cfg_test(file: &Path) -> bool {
                     .is_some_and(|(prefix, declared)| {
                         declared.trim() == name && (prefix.is_empty() || prefix.starts_with("pub"))
                     });
-                if declares && gated {
+                // A module declared inside a test-only module is test code too.
+                if declares && (gated || declared_under_cfg_test(parent)) {
                     return true;
                 }
                 gated = false;
@@ -223,20 +241,28 @@ fn function_body(code: &str, name: &str) -> Option<std::ops::Range<usize>> {
 /// that only that function's own body holds, so a locator that returned an empty or wrong range
 /// would fail the scan instead of passing it vacuously.
 const INDEX_FREE_BODIES: [(&str, &str, &str); 5] = [
-    ("src/routed/generate.rs", "generate_kani", "route_records("),
-    ("src/routed/generate.rs", "route_records", "pair_records("),
     (
-        "src/routed/generate.rs",
+        "crates/routed/src/routed/generate.rs",
+        "generate_kani",
+        "route_records(",
+    ),
+    (
+        "crates/routed/src/routed/generate.rs",
+        "route_records",
+        "pair_records(",
+    ),
+    (
+        "crates/routed/src/routed/generate.rs",
         "rewrite_duplicate_position",
         "KaniDuplicatePositionOutOfRange",
     ),
     (
-        "src/evidence/v2_llvm.rs",
+        "crates/oracle/src/evidence/llvm.rs",
         "analyze_v2_llvm_coverage",
         "check_output_size(",
     ),
     (
-        "src/evidence/live_coverage.rs",
+        "crates/routed/src/routed/live_coverage.rs",
         "run_live_v2_numeric_coverage",
         "validate_v2_run_identity(",
     ),
@@ -328,8 +354,7 @@ fn bare() { abort() }
 #[test]
 fn tc_042_ac1_src_holds_no_panic_token() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    let files = implementation_files(&root);
 
     let mut scanned = BTreeSet::new();
     let mut exempt = BTreeSet::new();
@@ -360,7 +385,7 @@ fn tc_042_ac1_src_holds_no_panic_token() {
     }
 
     assert!(
-        exempt.contains("src/kani/test_support.rs"),
+        exempt.contains("crates/kani-run/src/kani/test_support.rs"),
         "the `#[cfg(test)]` file is exempt: {exempt:?}"
     );
     for required in MUST_SCAN {
@@ -388,8 +413,7 @@ fn tc_042_ac1_src_holds_no_panic_token() {
 #[test]
 fn tc_023_canonical_encoding_has_one_source_boundary() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
+    let files = implementation_files(&root);
     let mut core_seen = false;
     for file in files {
         if declared_under_cfg_test(&file) {
@@ -400,7 +424,7 @@ fn tc_023_canonical_encoding_has_one_source_boundary() {
         let code = non_test_code_outside_literals(&source);
         assert!(!code.contains("fn deterministic_json"), "{relative}");
         assert!(!code.contains("fn artifact("), "{relative}");
-        if relative == "src/core/canonical.rs" {
+        if relative == "crates/core/src/core/canonical.rs" {
             core_seen = true;
             assert!(code.contains("filament_canonical::to_vec("));
             assert!(code.contains("filament_canonical::sha256("));
