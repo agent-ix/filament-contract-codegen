@@ -280,6 +280,7 @@ impl SourceBuilder {
     }
 
     #[implements("FR-031-AC-26")]
+    #[implements("FR-031-AC-26")]
     fn body(&mut self, operation: &ExactScalarOperation) -> Result<Body, OracleGenerationError> {
         Ok(match operation {
             ExactScalarOperation::Boolean { operator, right_may_stop } => {
