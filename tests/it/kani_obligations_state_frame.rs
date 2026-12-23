@@ -1370,10 +1370,10 @@ fn native_v2_precondition_keeps_original_parameter_bounds_and_ordering() {
         .expect("the native clause harness is valid Rust syntax");
 }
 
-/// The native proof oracle preserves the kernel's typed stop; the general oracle is the control.
+/// The native proof oracle classifies typed stops without retaining runtime payloads; the general oracle is the control.
 #[trace("TC-025", "FR-015-AC-145", "FR-015-AC-146")]
 #[test]
-fn native_clause_oracle_stop_preserves_typed_runtime_stops() {
+fn native_clause_oracle_stop_is_a_payload_free_copy_kind() {
     let (package, clause) =
         Twin::with_bounded_amount_implication().emitted_package("BalanceNeverDrops");
     let native = generate_v2_clause_native_oracle(&package, &clause).expect("native eligible");
@@ -1381,28 +1381,31 @@ fn native_clause_oracle_stop_preserves_typed_runtime_stops() {
     syn::parse_file(&native.source).expect("native oracle is valid Rust");
     let stop = &native.source[native.source.find("pub enum ClauseStop").unwrap()..];
     let stop = &stop[..stop.find('}').unwrap()];
-    assert!(stop.contains("Runtime(rt::Stop)"), "typed runtime stop: {stop}");
+    assert!(!stop.contains('('), "no variant carries a payload: {stop}");
     assert!(
         native
             .source
-            .contains("#[derive(Debug, Eq, PartialEq)]\npub enum ClauseStop")
+            .contains("#[derive(Clone, Copy, Debug, Eq, PartialEq)]\npub enum ClauseStop")
     );
     assert!(
         native
             .source
             .contains("-> Result<bool, ClauseStop> {\n    value_")
     );
-    assert!(native.source.contains("ClauseStop::Runtime"));
+    assert!(!native.source.contains("ClauseStop::Runtime"));
     assert_eq!(
-        native.source.matches("core::mem::forget(reason);").count(),
-        0,
-        "typed runtime stops retain their complete cause"
+        native.source.matches("core::mem::forget(stop);").count(),
+        1,
+        "the classifier discards the complete runtime payload after classification"
     );
-    assert!(native.source.contains("map_err(ClauseStop::Runtime)"));
+    assert!(native.source.contains("ClauseStop::Undefined"));
+    assert!(native.source.contains("ClauseStop::IntegerOutOfDomain"));
+    assert!(native.source.contains("ClauseStop::Refused"));
+    assert!(native.source.contains("ClauseStop::Incomplete"));
+    assert!(native.source.contains("ClauseStop::InvalidConstant"));
+    assert!(native.source.contains("Err(classify_stop(stop))"));
+    assert!(native.source.contains("map_err(classify_stop)"));
     assert!(native.source.contains("map_err(|_| ClauseStop::Oracle)"));
-    assert!(native.source.contains(
-        "rt::Outcome::Stopped(stop) => Err(ClauseStop::Runtime(stop))"
-    ));
     // Boolean equality on the native path is a generation-time fact plus the kernel.
     assert!(
         native

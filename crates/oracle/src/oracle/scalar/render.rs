@@ -279,7 +279,7 @@ impl SourceBuilder {
         ))
     }
 
-    #[implements("FR-031-AC-26")]
+    #[implements("FR-014-AC-2")]
     #[implements("FR-031-AC-26")]
     fn body(&mut self, operation: &ExactScalarOperation) -> Result<Body, OracleGenerationError> {
         Ok(match operation {
@@ -680,7 +680,7 @@ mod tests {
     use super::OracleOutput;
     use ix_trace_rs::trace;
 
-    #[trace("FR-031-AC-26")]
+    #[trace("FR-014-AC-2")]
     #[test]
     fn quantity_arithmetic_keeps_the_unit_inside_its_outcome() {
         assert_eq!(
