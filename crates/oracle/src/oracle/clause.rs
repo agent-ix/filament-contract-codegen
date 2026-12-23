@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
-    ClauseTerm,
+    ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
+    read_clause,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -1711,6 +1711,7 @@ fn child_call(
 }
 
 #[implements("FR-015-AC-182")]
+#[implements("FR-014-AC-57")]
 fn render_step(
     source: &mut String,
     plan: &[Step],
@@ -1779,7 +1780,7 @@ fn render_step(
                 source.push_str(&format!("    Ok(rt::Integer::from({expression}))\n"));
             } else {
                 source.push_str(&format!(
-                    "    rt::Integer::parse_canonical(\"{value}\", bounds, storage).map_err(ClauseStop::Runtime)\n"
+                    "    match rt::Integer::parse_canonical(\"{value}\", bounds, storage) {{\n        Ok(value) => Ok(value),\n        Err(rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling)) => Err(ClauseStop::InvalidConstant),\n        Err(stop) => Err(ClauseStop::Runtime(stop)),\n    }}\n"
                 ));
             }
         }
@@ -2051,12 +2052,14 @@ mod tests {
             .unwrap_or_else(|_| panic!("{value} is inside [{low}, {high}]"));
             assert!(matches!(&edge[0].term, StepTerm::Integer(kept) if kept == value));
         }
-        assert!(lower(
-            &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
-            &BTreeMap::new(),
-            &mut Vec::new()
-        )
-        .is_err());
+        assert!(
+            lower(
+                &narrow("9223372036854775808", Some((0, i128::from(i64::MAX)))),
+                &BTreeMap::new(),
+                &mut Vec::new()
+            )
+            .is_err()
+        );
 
         for refused in [
             narrow("-1", Some((0, 1000))),

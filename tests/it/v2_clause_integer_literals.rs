@@ -79,9 +79,17 @@ fn public_large_literals_keep_arbitrary_precision_parse() {
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(
             generated.source.contains(&format!(
-                "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+                "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
             )),
             "large literal lost its parse fallback: {spelling}"
+        );
+        assert!(generated.source.contains(
+            "Err(rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling)) => Err(ClauseStop::InvalidConstant)"
+        ));
+        assert!(
+            generated
+                .source
+                .contains("Err(stop) => Err(ClauseStop::Runtime(stop))")
         );
     }
 }
@@ -95,8 +103,11 @@ fn public_negated_positive_two_to_63_keeps_its_child_and_owner_call() {
     assert!(
         generated
             .source
-            .contains("\"9223372036854775808\".parse().map_err(|_| ClauseStop::InvalidConstant)")
+            .contains("rt::Integer::parse_canonical(\"9223372036854775808\", bounds, storage)")
     );
+    assert!(generated.source.contains(
+        "Err(rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling)) => Err(ClauseStop::InvalidConstant)"
+    ));
     assert!(!generated.source.contains("Integer::from(i64::MIN)"));
     assert!(
         generated
@@ -226,8 +237,16 @@ fn reader_admitted_large_values_keep_general_parse_without_narrowing() {
         };
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(generated.source.contains(&format!(
-            "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+            "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
         )));
+        assert!(generated.source.contains(
+            "Err(rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling)) => Err(ClauseStop::InvalidConstant)"
+        ));
+        assert!(
+            generated
+                .source
+                .contains("Err(stop) => Err(ClauseStop::Runtime(stop))")
+        );
     }
 }
 
@@ -265,8 +284,16 @@ fn noncanonical_literal_admission_and_runtime_fallback_remain_distinct() {
         );
         let generated = generate_v2_clause_oracle(&package, &clause).unwrap();
         assert!(generated.source.contains(&format!(
-            "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
+            "rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"
         )));
+        assert!(generated.source.contains(
+            "Err(rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling)) => Err(ClauseStop::InvalidConstant)"
+        ));
+        assert!(
+            generated
+                .source
+                .contains("Err(stop) => Err(ClauseStop::Runtime(stop))")
+        );
         assert!(!generated.source.contains("Integer::from("));
     }
 }
@@ -409,9 +436,7 @@ fn original_parameter_precondition_regenerates_with_unchanged_proof_semantics() 
     assert_eq!(source.matches("kani::cover!(").count(), 1);
     assert!(source.contains("matches!(outcome, Ok(rt::Outcome::Completed(true)))"));
     assert!(
-        source.contains(
-            "rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), meter"
-        )
+        source.contains("rt::order_numbers(rt::OrderingOperator::Less, rt::OrderedOperands::Integers(left, right), bounds, storage)")
     );
     assert_eq!(source.matches(": u64::MAX,").count(), 10);
     eprintln!("PUBLIC_PARAMETER_PROOF_BEGIN\n{source}PUBLIC_PARAMETER_PROOF_END");
