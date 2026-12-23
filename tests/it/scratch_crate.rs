@@ -340,7 +340,8 @@ mod tests {
             .find_map(|line| line.strip_prefix("source = \""))
             .and_then(|rest| rest.strip_suffix('"'))
             .expect("the runtime entry has a source")
-            .to_owned()
+            // The lock percent-encodes the branch name; `cargo metadata` does not.
+            .replace("%2F", "/")
     }
 
     /// Architecture evidence: AD-004 L-11.

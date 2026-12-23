@@ -225,7 +225,8 @@ fn the_launch_path_source_has_no_linux_only_or_sandbox_construct() {
         files.len() >= 8,
         "the scan reaches the launch path files, found {files:?}"
     );
-    for name in ["launch.rs", "owners.rs", "memory.rs", "execute.rs"] {
+    // Launching and memory containment live in the process-runner crate, outside this scan.
+    for name in ["execute.rs", "tool.rs", "versions.rs", "scalar.rs"] {
         assert!(
             files.iter().any(|file| file.ends_with(name)),
             "{name} is scanned"

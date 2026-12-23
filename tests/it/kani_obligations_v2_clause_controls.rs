@@ -1613,7 +1613,7 @@ const LINKED_INVARIANT_RELATION: &str = r#"
 abstraction Bindings using links {
     type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::deposit" receiver "self" (amount to "amount" means Int[0, 1000]);
+    operation Bank::Account::deposit to "Account::deposit" receiver "self" (amount to "amount");
 }
 "#;
 

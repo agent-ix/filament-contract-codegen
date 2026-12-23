@@ -383,9 +383,24 @@ mod host {
         let (bounds, storage) = owners();
         @SYMBOL@(&rt::Integer::from(a), &rt::Integer::from(b), &bounds, &storage)
     }
-    fn domain() -> Box<rt::IntegerInterval> {
-        let (bounds, storage) = owners();
-        Box::new(rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage).unwrap())
+    /// The result domain as the kernel itself carries it in a real refusal.
+    fn domain() -> rt::StorageBox<rt::IntegerInterval> {
+        for a in @AL@_i64..=@AH@_i64 {
+            for b in @BL@_i64..=@BH@_i64 {
+                let Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(refusal)))) = run(a, b) else {
+                    continue;
+                };
+                let carried = match refusal {
+                    rt::Refusal::DivisionOutOfDomain { domain, .. } | rt::Refusal::ModuloOutOfDomain { domain } => domain,
+                    rt::Refusal::IntegerOutOfDomain { target } => target,
+                    other => panic!("a domain refusal {other:?}"),
+                };
+                let (bounds, storage) = owners();
+                assert_eq!(*carried, rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage).unwrap());
+                return carried;
+            }
+        }
+        panic!("a pair is refused with its domain")
     }
     #[test]
     fn real_outcomes_agree_and_wrong_outcomes_disagree() {

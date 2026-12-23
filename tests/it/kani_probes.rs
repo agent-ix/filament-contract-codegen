@@ -261,7 +261,7 @@ fn native_probe_link(op: NativeOp, bits: u32) -> filament_contract_codegen::Owne
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    type Bank::Account to "Account" { balance to "balance"BALANCE_VIEW; audit to "audit"AUDIT_VIEW; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means AMOUNT_VIEW);
 }

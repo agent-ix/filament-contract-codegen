@@ -392,13 +392,10 @@ pub(crate) fn source_files() -> BTreeMap<String, String> {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = BTreeMap::new();
-    walk(root, "src/", &root.join("src"), &mut files);
-    walk(
-        root,
-        "process-runner/",
-        &root.join("process-runner/src"),
-        &mut files,
-    );
+    let facade = root.join("src");
+    walk(&facade, "src/", &facade, &mut files);
+    let runner = root.join("process-runner/src");
+    walk(&runner, "process-runner/src/", &runner, &mut files);
     for crate_name in [
         "core",
         "oracle",

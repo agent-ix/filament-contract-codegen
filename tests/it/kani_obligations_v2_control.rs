@@ -2749,7 +2749,7 @@ fn kani_crate_from(label: &str, rust: &str, subject_body: &str) -> ScratchCrate 
 
 fn stop_of_oracle_at(label: &str, rust: &str, amount: i64) -> String {
     let test = format!(
-        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let outcome = oracle_clause(&nx::NativeInteger::new({amount}_i128), true);\n        println!(\"STOP {{outcome:?}}\");\n    }}\n}}\n"
+        "\n#[cfg(test)]\nmod stop_probe {{\n    use super::*;\n    #[test]\n    fn stop_at() {{\n        let bounds = filament_exact::Bounds::new(filament_exact::ValueLimits {{ integer_bits: 1000, decimal_digits: 1000, scale_expansion: 1000, text_input_bytes: 1000, text_scalars: 1000, normalized_scalars: 1000, unit_edges: 1000, value_occurrences: 1000 }}, filament_exact::Cancel::new());\n        let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);\n        let outcome = oracle_clause(&nx::NativeInteger::new({amount}_i128), true, &bounds, &storage);\n        println!(\"STOP {{outcome:?}}\");\n    }}\n}}\n"
     );
     let scratch = ScratchCrate::new(label, &format!("{rust}{test}"), None);
     let (success, output) = scratch.host_test("stop_probe::stop_at");

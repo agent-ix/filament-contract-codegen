@@ -1715,18 +1715,34 @@ impl Twin {
     /// in their model type.
     #[allow(dead_code)]
     pub fn amount_needs_view(&self) -> bool {
+        self.needs_parameter_view("deposit")
+    }
+
+    /// The `means` clause an abstraction writes for the first parameter of `operation`, or
+    /// nothing when FSL takes the meaning from the model type.
+    #[allow(dead_code)]
+    pub fn operation_parameter_view(&self, operation: &str) -> String {
+        if self.needs_parameter_view(operation) {
+            format!(" means {}", self.parameter_view(operation))
+        } else {
+            String::new()
+        }
+    }
+
+    fn needs_parameter_view(&self, name: &str) -> bool {
         let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let types = document["types"].as_array().expect("domain types");
         let declaration_of = |identity: &Value| types.iter().find(|ty| &ty["identity"] == identity);
         let mut declaration = declaration_of(&json!(account_type()))
             .and_then(|account| account["operations"].as_array())
-            .and_then(|operations| operations.iter().find(|op| op["name"] == "deposit"))
+            .and_then(|operations| operations.iter().find(|op| op["name"] == name))
             .and_then(|operation| operation["params"].as_array())
             .and_then(|parameters| parameters.first())
             .and_then(|parameter| declaration_of(&parameter["typeRef"]));
         while let Some(current) = declaration {
             if current["kind"] != "option" {
-                return current["kind"]["name"] == "value_type";
+                // FSL takes the meaning of a record or tuple from its model type.
+                return current["kind"]["name"] == "value_type" && current["scalar"].is_string();
             }
             declaration = declaration_of(&current["inner"]);
         }
@@ -1735,6 +1751,10 @@ impl Twin {
 
     /// The authored FSL value type for the first operation parameter of this fixture.
     pub fn amount_parameter_view(&self) -> String {
+        self.parameter_view("deposit")
+    }
+
+    fn parameter_view(&self, name: &str) -> String {
         let document: Value = serde_json::from_slice(&self.domain).expect("domain document");
         let types = document["types"].as_array().expect("domain types");
         let account = types
@@ -1746,12 +1766,12 @@ impl Twin {
             .and_then(|operations| {
                 operations
                     .iter()
-                    .find(|operation| operation["name"] == "deposit")
+                    .find(|operation| operation["name"] == name)
             })
             .and_then(|operation| operation["params"].as_array())
             .and_then(|parameters| parameters.first())
             .and_then(|parameter| parameter["typeRef"].as_str())
-            .expect("amount parameter type");
+            .expect("operation parameter type");
         fn view(type_ref: &str, types: &[Value]) -> String {
             let declaration = types
                 .iter()

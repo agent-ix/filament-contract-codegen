@@ -2013,7 +2013,7 @@ fn the_guarded_native_harness_is_thin_and_ends_with_its_cover() {
             tail[0].starts_with("let cover_reached: bool = completed;"),
             "{tail:?}"
         );
-        assert_eq!(tail[1], "core::mem::forget(meter);");
+        assert_eq!(tail[1], "core::mem::forget(execution_owner);");
         assert_eq!(tail[2], "core::mem::forget(outcome);");
         assert!(
             tail[3].starts_with("kani::cover!(cover_reached, "),

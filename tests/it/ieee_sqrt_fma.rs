@@ -359,7 +359,7 @@ fn native_checks(calls: &str) -> String {
 #[cfg(test)]
 mod native {
 use filament_exact as rt;
-type Oracle<'a> = &'a dyn Fn(&[rt::IeeeValue], &rt::Bounds, &rt::StorageBudget) -> Result<rt::Outcome<rt::IeeeResult>, rt::IllTyped>;
+type Oracle<'a> = &'a dyn Fn(&[rt::IeeeValue], &rt::Bounds, &rt::StorageBudget) -> Result<rt::Outcome<rt::IeeeResult>, String>;
 
 fn owners() -> (rt::Bounds, rt::StorageBudget) {
     (
@@ -523,7 +523,7 @@ fn generated_sqrt_and_fma_agree_with_the_owner_and_stop_on_wrong_width() {
                     .collect::<Vec<_>>()
                     .join(", ");
                 calls.push_str(&format!(
-                    "let {module} = |operands: &[rt::IeeeValue], bounds: &rt::Bounds, storage: &rt::StorageBudget| crate::{module}::{symbol}({arguments}, bounds, storage);\n"
+                    "let {module} = |operands: &[rt::IeeeValue], bounds: &rt::Bounds, storage: &rt::StorageBudget| crate::{module}::{symbol}({arguments}, bounds, storage).map_err(|stop| format!(\"{{stop:?}}\"));\n"
                 ));
                 calls.push_str(&format!(
                     "width_stops(\"{key}\", {}, {arity}, &{module});\n",

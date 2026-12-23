@@ -672,10 +672,7 @@ fn the_record_retains_declaration_operator_encoding_unwind_and_options() {
         identity["enumScalar"]["declaration"]["path"],
         serde_json::json!(["Level"])
     );
-    assert_eq!(
-        identity["unwind"],
-        serde_json::json!({"kind": "explicit", "bound": 1})
-    );
+    assert_eq!(identity["unwind"], serde_json::json!(1));
     assert_eq!(identity["solver"], "cadical");
     assert_eq!(
         identity["options"].as_array().unwrap().len(),

@@ -1953,7 +1953,7 @@ fn checked_rule_deposit_link(
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    type Bank::Account to "Account" { balance to "balance"BALANCE_VIEW; audit to "audit"AUDIT_VIEW; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
@@ -2466,9 +2466,9 @@ fn amount_link(twin: &Twin, method: &str) -> filament_contract_codegen::OwnedRul
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; }};
+    type Bank::Account to "Account" {{ balance to "balance"BALANCE_VIEW; audit to "audit"AUDIT_VIEW; }};
     population Bank::accounts to "accounts";
-    operation Bank::Account::deposit to "Account::{method}" receiver "self" (amount to "amount" means Int[0, 1000]);
+    operation Bank::Account::deposit to "Account::{method}" receiver "self" (amount to "amount"DEPOSIT_VIEW);
 }}
 "#
     );
@@ -4140,7 +4140,7 @@ fn out_of_line_link(
         r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "account::Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    type Bank::Account to "account::Account" { balance to "balance"BALANCE_VIEW; audit to "audit"AUDIT_VIEW; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "account::Account::deposit" receiver "self" ();
 }
@@ -5706,7 +5706,7 @@ fn selected_two_level_inherited_frame_uses_effective_fields_and_explicit_rust_na
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    type Bank::Account to "Account" { balance to "balance"BALANCE_VIEW; audit to "audit"AUDIT_VIEW; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
@@ -5808,7 +5808,7 @@ abstraction Bindings using links {
     let missing_audit_mapping = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
-    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; };
+    type Bank::Account to "Account" { balance to "balance"BALANCE_VIEW; };
     population Bank::accounts to "accounts";
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
 }
@@ -8685,10 +8685,10 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
             } else {
                 "rt::Integer::from(value)"
             };
-            let arguments = if index == 2 {
-                "&audit_value, &balance_value, "
-            } else {
-                "&balance_value, "
+            let arguments = match index {
+                2 => "&audit_value, &balance_value, ",
+                3.. => "",
+                _ => "&balance_value, ",
             };
             let expected = match index {
                 0 => "balance >= 0",
@@ -8698,20 +8698,26 @@ fn fsl_invariant_emitted_oracles_execute_healthy_mutant_and_two_field_conditions
                 4 => "false",
                 _ => unreachable!(),
             };
-            let evaluation = if index >= 3 {
-                format!("assert_eq!(oracle_clause(), {expected});")
+            let completed = if native {
+                "Ok(actual)"
             } else {
-                let completed = if native {
-                    "Ok(actual)"
-                } else {
-                    "Ok(rt::Outcome::Completed(actual))"
-                };
-                format!(
-                    "let outcome = oracle_clause({arguments}&bounds, &storage); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");"
-                )
+                "Ok(rt::Outcome::Completed(actual))"
+            };
+            let evaluation = format!(
+                "let outcome = oracle_clause({arguments}&bounds, &storage); assert!(matches!(outcome, {completed} if actual == ({expected})), \"actual generated invariant oracle disagrees: {{outcome:?}}\");"
+            );
+            // A native harness is a thin proof body over an independent machine expression, so
+            // the emitted oracle it stands beside is compiled from its own emitted source.
+            let native_oracle = if native {
+                generate_v2_clause_native_oracle(&package, &clause)
+                    .expect("native invariant oracle")
+                    .source
+            } else {
+                String::new()
             };
             source.push_str(&format!(r#"
 mod case_{index}_{native} {{
+{native_oracle}
 {artifact}
 pub fn check() {{
     let convert = |value: i64| {carrier};
@@ -8871,7 +8877,7 @@ fn generated_native_boolean_equality_matches_the_typed_route() {
             native.source
         ));
         cases.push_str(&format!(
-            "    check(sv::EqualityOperator::{operator}, &|l, r, bounds, storage| generated_{index}::{helper}(l, r, bounds, storage).map_err(|stop| format!(\"{{stop:?}}\")));\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
+            "    check(sv::EqualityOperator::{operator}, &|l, r, bounds, storage| generated_{index}::{helper}(l, r, bounds, storage).map_err(|stop| format!(\"{{stop:?}}\")).and_then(|outcome| kind(&outcome)));\n    stop_kind(generated_{index}::oracle_clause);\n    println!(\"CLASSIFY {{:?}}\", generated_{index}::classify_out_of_domain());\n"
         ));
     }
     source.push_str(r#"
@@ -9078,10 +9084,10 @@ mod invariant_preservation {
                     r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
-    type Bank::Account to "Account" {{ balance to "balance" means Int[0, 1000]; }};
+    type Bank::Account to "Account" {{ balance to "balance"BALANCE_VIEW; }};
     {populations}
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
-    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount" means Int[0, 1000]);
+    operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount"TRANSFER_VIEW);
 }}
 "#
                 ),

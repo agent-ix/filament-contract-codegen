@@ -312,7 +312,7 @@ fn rebuilt_debug(name: &str, expressions: &[String]) -> String {
     )
     .expect("scratch manifest");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
         directory.join("Cargo.lock"),
     )
     .expect("seed the lock");

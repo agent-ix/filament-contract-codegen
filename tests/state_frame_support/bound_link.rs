@@ -9,6 +9,9 @@ use export_link::export_from_source;
 
 use super::native_twin::Twin;
 
+/// `relation` may name `BALANCE_VIEW`, `AUDIT_VIEW`, `DEPOSIT_VIEW`, `TRANSFER_VIEW` and
+/// `WITHDRAW_VIEW`; each takes the `means` clause of that field or operation parameter in
+/// `twin`'s domain.
 pub fn link_for(
     twin: &Twin,
     clause: &str,
@@ -24,6 +27,22 @@ pub fn link_for(
         .trim_start()
         .split_once('\n')
         .expect("linked fixture has a profile and an abstraction");
+    let mut abstraction = abstraction.to_owned();
+    for (placeholder, field) in [("BALANCE_VIEW", "balance"), ("AUDIT_VIEW", "audit")] {
+        if abstraction.contains(placeholder) {
+            abstraction = abstraction.replace(placeholder, &twin.integer_field_view(field));
+        }
+    }
+    for (placeholder, operation) in [
+        ("DEPOSIT_VIEW", "deposit"),
+        ("TRANSFER_VIEW", "transfer"),
+        ("WITHDRAW_VIEW", "withdraw"),
+    ] {
+        if abstraction.contains(placeholder) {
+            abstraction =
+                abstraction.replace(placeholder, &twin.operation_parameter_view(operation));
+        }
+    }
     let source = format!("{language}\n{profile}\n{body}\n{abstraction}");
     let link = export_from_source(identity, name, &source, domain, &[clause], user_crate)
         .pop()
