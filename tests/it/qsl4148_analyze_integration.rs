@@ -682,10 +682,13 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
         _cancel: &filament_exact::Cancel,
-    ) -> (
-        fsl_route::routing::RouteDisposition,
-        Option<DispositionDiagnostic>,
-    ) {
+    ) -> Result<
+        (
+            fsl_route::routing::RouteDisposition,
+            Option<DispositionDiagnostic>,
+        ),
+        filament_exact::Stop,
+    > {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let candidates = match candidates {
             fsl_route::CandidateOutcome::Candidates(set) => cg::Candidates::Set(
@@ -748,7 +751,7 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
                 fsl_route::routing::RouteDisposition::InvalidRequest
             }
         };
-        (disposition, None)
+        Ok((disposition, None))
     }
 }
 
