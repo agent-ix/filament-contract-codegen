@@ -19,7 +19,8 @@ relationships:
 
 - The repository shall define the **Kani-touching set** as the changed paths matching
   `src/kani/**`, `src/oracle/**`, `src/routed/**`, `src/replay/**`, `src/core/**`,
-  `src/publication/**`, `tests/it/kani_*.rs`, `tests/it/skeleton_spine.rs`,
+  `src/publication/**`, `crates/core/src/**`, `crates/kani-gen/src/**`, `crates/kani-run/src/**`,
+  `crates/oracle/src/**`, `crates/replay/src/**`, `crates/routed/src/**`, `tests/it/kani_*.rs`, `tests/it/skeleton_spine.rs`,
   `tests/it/bounded_kani_corpus.rs`, `tests/it/scratch_crate.rs`,
   `tests/exact_scalar_support/package.rs`, `tests/checked_package_support/base.rs`,
   `tests/checked_package_support/rekey.rs`,

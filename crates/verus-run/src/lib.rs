@@ -2640,7 +2640,7 @@ fn execute(
         arguments,
         stdin: Vec::new(),
         limits: ProcessLimits {
-            input_bytes: NonZeroUsize::new(1).expect("one is nonzero"),
+            input_bytes: NonZeroUsize::MIN,
             wall_clock: limits.wall_clock,
             output_bytes: limits.output_bytes,
             memory_bytes: Some(limits.memory_bytes),
@@ -2759,12 +2759,10 @@ fn classify_verification_completion(
             let diagnostics = selected_error_diagnostics(stderr, staged_source_path, &target_lines);
             if let Some(diagnostic) = diagnostics
                 .iter()
-                .find(|diagnostic| solver_resource_limit_diagnostic(diagnostic).is_some())
+                .find_map(|diagnostic| solver_resource_limit_diagnostic(diagnostic))
             {
                 return VerusRunOutcome::Incomplete {
-                    cause: VerusIncompleteCause::SolverResourceLimit {
-                        diagnostic: solver_resource_limit_diagnostic(diagnostic).unwrap(),
-                    },
+                    cause: VerusIncompleteCause::SolverResourceLimit { diagnostic },
                 };
             }
             if let Some(obligation) = diagnostics

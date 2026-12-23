@@ -39,8 +39,6 @@ const DOMAIN_SIZE: usize = 1001;
 const IR917_MIXED_CONDITION: &str =
     "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)";
 const HEALTHY_SUBJECT: &str = "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 1 <= 1000)";
-/// The message of the machine-integer harness's produced-result assertion.
-const MACHINE_RESULT_CHECK: &str = "the produced V2 result agrees with the machine-integer clause";
 /// The compiled-subject `+ 2` mutant: it disagrees with the clause at `amount = 999` alone.
 const PLUS_TWO_SUBJECT: &str = "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)";
 const EXACT_SITE: &str = "left.0.checked_add(right.0)";
@@ -102,7 +100,7 @@ const ENUMERATION_TEST: &str = r#"
 /// that value and must fail the produced-result assertion by its message.
 fn playback_test() -> String {
     format!(
-        "    #[test]\n    #[should_panic(expected = \"{MACHINE_RESULT_CHECK}\")]\n    fn playback_999() {{\n        crate::kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], 999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
+        "    #[test]\n    #[should_panic(expected = \"{RESULT_CHECK}\")]\n    fn playback_999() {{\n        crate::kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], 999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
     )
 }
 
@@ -1066,7 +1064,7 @@ fn tc_025_real_kani_runner_verifies_the_healthy_clause() {
 fn tc_025_real_kani_runner_falsifies_the_exact_999_subject_mutant_at_999() {
     let (scratch, harness) = kani_crate("ir1509-kani-plus-two", None, PLUS_TWO_SUBJECT);
     let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, MACHINE_RESULT_CHECK);
+    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![999]);
 }
 
@@ -1076,7 +1074,7 @@ fn tc_025_real_kani_runner_falsifies_the_exact_999_subject_mutant_at_999() {
 fn tc_025_real_kani_runner_falsifies_the_helper_mutant_by_the_produced_result_comparison() {
     let (scratch, harness) = kani_crate("ir1509-kani-helper", Some(&HELPER_FALSE), HEALTHY_SUBJECT);
     let run = run_installed(&scratch, &harness);
-    let _ = assert_two_phase_falsified(&run, &harness, MACHINE_RESULT_CHECK);
+    let _ = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
 }
 
 // ---- the public playback entry over a launcher stand-in (FR-017-AC-60) ---------------------
@@ -1267,7 +1265,7 @@ fn the_playback_entry_launches_only_for_the_sealed_artifact_with_one_appended_te
 /// no panic.
 fn kani_playback_test(name: &str, expect_result_panic: bool, subject_preamble: bool) -> String {
     let attribute = if expect_result_panic {
-        format!("    #[should_panic(expected = \"{MACHINE_RESULT_CHECK}\")]\n")
+        format!("    #[should_panic(expected = \"{RESULT_CHECK}\")]\n")
     } else {
         String::new()
     };
@@ -1461,7 +1459,7 @@ fn tc_027_kani_playback_at_999_fails_the_result_assertion_under_the_plus_two_sub
     let (scratch, harness) = kani_crate("ir917-playback-plus-two", None, PLUS_TWO_SUBJECT);
     // The separate unconstrained two-phase run of the same sealed artifact comes first.
     let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, MACHINE_RESULT_CHECK);
+    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
     assert_eq!(values, vec![999]);
 
     let name = "playback_999_result";
@@ -1475,7 +1473,7 @@ fn tc_027_kani_playback_at_999_fails_the_result_assertion_under_the_plus_two_sub
     );
     assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
     assert!(
-        format!("{stdout}{stderr}").contains(MACHINE_RESULT_CHECK),
+        format!("{stdout}{stderr}").contains(RESULT_CHECK),
         "the panic names the generated result assertion:\n{stdout}\n{stderr}"
     );
     assert_eq!(memory.source.as_deref(), Some("process_group_rss"));

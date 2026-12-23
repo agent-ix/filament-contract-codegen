@@ -471,11 +471,11 @@ fn constructor_resource_stops_never_become_declaration_rejections() {
 
 #[trace("TC-057", "FR-042-AC-2", "FR-021-AC-40")]
 #[test]
-fn primitive_membership_has_no_storage_failure_execution_credit() {
+fn primitive_membership_storage_denial_stays_a_typed_stop() {
     let package = package();
     let dependencies = DependencyInput::default();
     // The test copy gives the shipped membership walk a zero-byte storage
-    // owner: any reservation would stop instead of completing.
+    // owner, which denies the walk's own reservation.
     let boolean = with_context(|context| {
         membership_no_storage::oracle_bool_eq(
             source(&dependencies),
@@ -491,10 +491,23 @@ fn primitive_membership_has_no_storage_failure_execution_credit() {
     assert!(
         matches!(
             &boolean.outcome,
-            FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(true)))
+            FamilyOutcome::Evaluated(Outcome::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit {
+                    class: StorageClass::Builder,
+                    bound: 0,
+                    ..
+                }
+            )))
         ),
-        "no reservation for Boolean membership: {:?}",
+        "Boolean membership reservation: {:?}",
         boolean.outcome
+    );
+    assert_eq!(
+        boolean.location,
+        Some(Location::root(Origin::Body {
+            function: "bool_eq".into(),
+            index: 1
+        }))
     );
     let integer = with_context(|context| {
         membership_no_storage::oracle_add(
@@ -514,10 +527,15 @@ fn primitive_membership_has_no_storage_failure_execution_credit() {
     assert!(
         matches!(
             &integer.outcome,
-            FamilyOutcome::Evaluated(Outcome::Completed(Value::Integer(value)))
-                if *value == Integer::from(3_i64)
+            FamilyOutcome::Evaluated(Outcome::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit {
+                    class: StorageClass::Builder,
+                    bound: 0,
+                    ..
+                }
+            )))
         ),
-        "no reservation for Integer membership: {:?}",
+        "Integer membership reservation: {:?}",
         integer.outcome
     );
 }

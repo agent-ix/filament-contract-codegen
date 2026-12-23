@@ -37,19 +37,10 @@ AC-40 in IR-709's generated producer migration.
    `Err(EnvironmentFailure)` must never enter the `Ok(false)` cause arm.
    Execute both Boolean and Integer primitive result bodies with a zero-byte
    storage budget given to the membership call in the test-only emitted copy,
-   and assert the original completed values: any request would stop with
-   `WorkspaceLimit`, so these primitive walks allocate nothing. This is **inspection with no
-   Allocation/Capacity execution credit**, not a storage-failure test.
-   The first shipped body family whose real checker-issued result type and
-   completed value make membership request storage activates
-   [IR-1235](https://linear.app/agent-ix/issue/IR-1235). In that family's delivery,
-   deny a real request through the storage budget, retaining the complete typed
-   `WorkspaceLimit` stop, charge prefix and location through the unchanged
-   emitted guard, and verify Allocation/Capacity by inspection of the
-   `eval::settle` arm. No fake
-   request/failure, substituted result type, production hook or unrelated new
-   body family is permitted. Merely allocating the result value does not count
-   if its membership walk still reserves nothing.
+   and assert the typed Builder `WorkspaceLimit` stop: the walk reserves
+   storage, and the denial reaches the caller through the unchanged emitted
+   guard with no completion and no checked-invariant cause. Verify Allocation
+   and Capacity stops by inspection of the `eval::settle` arm.
 
 3. Use a
    checker-admitted source with real nominal declarations to exercise the

@@ -276,7 +276,7 @@ unconstrained clause proof, mutant Falsified verdict and in-domain witness.
    expected-panic playback. Require the selected test's observed pass line and
    sole compatible summary in both; the mutant's test must execute the same
    sealed generated result assertion and identify its message
-   `the produced V2 result agrees with the machine-integer clause`. An assumption or cover
+   `the produced V2 Boolean result agrees with the independent checked condition`. An assumption or cover
    failure cannot satisfy this control. Bind the mutant's restored sealed
    generated source and body, identity record, clause identity
    and native expectation to TC-025 step 11's unconstrained mutant run.

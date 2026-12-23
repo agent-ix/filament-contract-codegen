@@ -1051,9 +1051,20 @@ fn launch_with_policy(
                     error,
                 })
             })?;
+            let mut launch = launch;
+            // A launcher ended by a signal, with its scope torn down and no exhaustion evidence,
+            // is a launch with no verdict and not a failed enforcement (FR-028-AC-24, AC-25).
+            if matches!(
+                launch.outcome,
+                LaunchOutcome::MemoryObservationFailed {
+                    terminating_signal: Some(_),
+                    ..
+                }
+            ) {
+                launch.memory_stop = None;
+            }
             #[cfg(test)]
             let launch = {
-                let mut launch = launch;
                 if let Some(sampled_bytes) = request.installation.forced_memory_stop_for_test() {
                     launch.memory_stop = Some(crate::kani::run::launch::MemoryStop::Exceeded {
                         resident_bytes: sampled_bytes,
@@ -2152,6 +2163,14 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
         LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
             Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail })
         }
+        LaunchOutcome::MemoryObservationFailed {
+            terminating_signal: Some(_),
+            ..
+        } => Ok(Concluded::Completed {
+            exited_successfully: false,
+            exit_code: None,
+            streams: CapturedStreams::default(),
+        }),
         LaunchOutcome::MemoryObservationFailed { detail, .. } => {
             Err(KaniExecutionRefusal::MemoryEnforcementFailed { detail })
         }

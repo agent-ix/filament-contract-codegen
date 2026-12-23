@@ -506,7 +506,7 @@ referenced operators and an inline Boolean literal. Other V2 controls retain the
 
     Run the installed backend over the healthy clause and, in a separate run of
     the same clause, mutate the compiled subject's consequent to `amount + 2 <= 1000`. Require the
-    mutant `Falsified` on `the produced V2 result agrees with the machine-integer clause` with
+    mutant `Falsified` on `the produced V2 Boolean result agrees with the independent checked condition` with
     in-domain playback `amount = 999`. Retain the sealed generated source and body, identity
     record, clause identity and native expectation for TC-027 step 5, which owns
     FR-015-AC-41's deterministic `amount_current = 999` playback through the public

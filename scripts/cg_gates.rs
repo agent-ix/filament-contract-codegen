@@ -71,6 +71,12 @@ fn touches_kani(path: &str) -> bool {
         "src/replay/",
         "src/core/",
         "src/publication/",
+        "crates/core/src/",
+        "crates/kani-gen/src/",
+        "crates/kani-run/src/",
+        "crates/oracle/src/",
+        "crates/replay/src/",
+        "crates/routed/src/",
         "tests/state_frame_support/",
     ];
     const EXACT: &[&str] = &[

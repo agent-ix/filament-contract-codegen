@@ -496,7 +496,15 @@ fn tc_024_tc187_quantity_oracles_agree() {
     assert_arithmetic_ill_typed("U03", &run);
     let run = agree_arithmetic(rt::unit_tuple([4, 0, 0, 2, 1]), add, (2, "m"), (3, "m"));
     assert_eq!(*completed(&run, "U19").0.magnitude(), rt::ratio(5, 1));
-    let run = agree_arithmetic(rt::unit_tuple([4, 0, 0, 2, 1]), add, (1, "cm"), (2, "cm"));
+    let run = agree_arithmetic(
+        ValueLimits {
+            unit_edges: 0,
+            ..rt::UNLIMITED
+        },
+        add,
+        (1, "cm"),
+        (2, "cm"),
+    );
     assert_eq!(*completed(&run, "U24").0.magnitude(), rt::ratio(3, 1));
     assert_vectors_since("TC-187 U03/U19/U24 sums", mark, 3);
 
@@ -504,7 +512,7 @@ fn tc_024_tc187_quantity_oracles_agree() {
 
     let multiply = Arithmetic::Multiply;
     let run = agree_arithmetic(
-        rt::unit_tuple([20, 0, 2, 2, 1]),
+        rt::unit_tuple([20, 0, 0, 2, 2]),
         multiply,
         (1, "cm"),
         (1, "in"),
@@ -515,7 +523,7 @@ fn tc_024_tc187_quantity_oracles_agree() {
     );
     // FR-014-AC-6: the 19-bit result fits bound 19, where FSpec stops.
     let run = agree_arithmetic(
-        rt::unit_tuple([19, 0, 2, 2, 1]),
+        rt::unit_tuple([19, 0, 0, 2, 2]),
         multiply,
         (1, "cm"),
         (1, "in"),
@@ -526,7 +534,7 @@ fn tc_024_tc187_quantity_oracles_agree() {
     );
     for bits in [13, 18] {
         let run = agree_arithmetic(
-            rt::unit_tuple([bits, 0, 2, 2, 1]),
+            rt::unit_tuple([bits, 0, 0, 2, 2]),
             multiply,
             (1, "cm"),
             (1, "in"),
@@ -552,18 +560,18 @@ fn tc_024_tc187_quantity_oracles_agree() {
             ..
         }))
     ));
-    let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 1]), (0, "m"), "0");
+    let run = agree_power(rt::UNLIMITED, (0, "m"), "0");
     let (one, unit) = completed(&run, "U21 0^0");
     assert_eq!(*one.magnitude(), rt::ratio(1, 1));
     assert!(unit.unit().dimension().is_dimensionless());
-    let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 0]), (0, "m"), "-1");
+    let run = agree_power(rt::UNLIMITED, (0, "m"), "-1");
     assert!(matches!(
         run.0,
         Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
             filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero)
         )))
     ));
-    let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 0]), (0, "m"), "-1");
+    let run = agree_power(rt::UNLIMITED, (0, "m"), "-1");
     assert!(matches!(
         run.0,
         Ok(Outcome::Stopped(filament_exact::Stop::Semantic(
@@ -1038,7 +1046,10 @@ fn tc_024_tc187_u20_composed_offsets_decide_affinity() {
 fn tc_024_tc187_u27_division_by_zero_precedes_every_edge() {
     let mark = vectors_run();
     let undefined = agree_arithmetic(
-        rt::unit_tuple([1, 0, 0, 2, 0]),
+        ValueLimits {
+            unit_edges: 0,
+            ..rt::UNLIMITED
+        },
         Arithmetic::Divide,
         (1, "cm"),
         (0, "cm"),
@@ -1523,21 +1534,21 @@ fn exact_quantity_conversion_vectors_agree() {
             "U10",
             f.qi(100, "cm"),
             "m",
-            rt::unit_tuple([8, 0, 1, 1, 1]),
+            rt::unit_tuple([8, 0, 0, 1, 1]),
             Some(rt::ratio(1, 1)),
         ),
         (
             "U15",
             f.qi(1, "in"),
             "cm",
-            rt::unit_tuple([15, 0, 2, 1, 1]),
+            rt::unit_tuple([15, 0, 2, 2, 1]),
             Some(rt::ratio(127, 50)),
         ),
         (
             "U15 denied edge",
             f.qi(1, "in"),
             "cm",
-            rt::unit_tuple([7, 0, 1, 1, 1]),
+            rt::unit_tuple([15, 0, 2, 1, 1]),
             None,
         ),
         (
@@ -1579,14 +1590,14 @@ fn exact_quantity_conversion_vectors_agree() {
             "U26",
             f.qi(1, "u2"),
             "u1",
-            rt::unit_tuple([6, 0, 3, 1, 1]),
+            rt::unit_tuple([6, 0, 0, 3, 1]),
             Some(rt::ratio(-9, 1)),
         ),
         (
             "U26 denied edge",
             f.qi(1, "u2"),
             "u1",
-            rt::unit_tuple([6, 0, 2, 1, 1]),
+            rt::unit_tuple([6, 0, 0, 2, 1]),
             None,
         ),
     ] {

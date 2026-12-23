@@ -137,9 +137,11 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
             let bounds = if row["limits"].is_null() {
                 support::rt_side::UNLIMITED
             } else {
-                support::rt_side::unit_tuple(std::array::from_fn(|i| {
-                    row["limits"][i].as_u64().unwrap()
-                }))
+                // Published order is L(bits, digits, edges, occurrences, work
+                // units, result units) with scale_expansion 0; value limits
+                // carry neither work nor result units.
+                let limit = |i: usize| row["limits"][i].as_u64().unwrap();
+                support::rt_side::unit_tuple([limit(0), limit(1), 0, limit(2), limit(3)])
             };
             agree2! { limits: bounds, setup: {}, direct: |bounds, storage| convert_quantity(source,target.unit(),&carried_target,bounds,storage), generated: |bounds, storage| project(generated::convert(source,&target,bounds,storage),&expected_type), };
             let observed = support::rt_side::with_owners(bounds, |bounds, storage| {
@@ -197,7 +199,7 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                     bound,
                     needed: _,
                 }) => {
-                    assert_eq!(expected["disposition"], "incomplete", "{id}");
+                    assert_eq!(expected["disposition"], "incomplete", "{id}: {limit:?}");
                     assert_eq!(
                         limit.as_str(),
                         expected["limit_kind"].as_str().unwrap(),
