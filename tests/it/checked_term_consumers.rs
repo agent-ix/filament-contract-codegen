@@ -9,12 +9,12 @@ use std::path::Path;
 use syn::visit::{self, Visit};
 
 const CONSUMERS: [&str; 6] = [
-    "src/oracle/equality/mod.rs",
-    "src/oracle/function/mod.rs",
-    "src/oracle/scalar/mod.rs",
-    "src/oracle/scalar/derive.rs",
-    "src/oracle/scalar/lower.rs",
-    "src/oracle/scalar/render.rs",
+    "crates/oracle/src/oracle/equality/mod.rs",
+    "crates/oracle/src/oracle/function/mod.rs",
+    "crates/oracle/src/oracle/scalar/mod.rs",
+    "crates/oracle/src/oracle/scalar/derive.rs",
+    "crates/oracle/src/oracle/scalar/lower.rs",
+    "crates/oracle/src/oracle/scalar/render.rs",
 ];
 
 fn test_only(attributes: &[syn::Attribute]) -> bool {
