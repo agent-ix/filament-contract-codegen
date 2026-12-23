@@ -192,8 +192,9 @@ generator. The composite family's own run is TC-025 steps 29 to 36.
     confirmed, or a signal has neither systemd `oom-kill` nor a readable positive OOM counter, the
     process runner tears down the scope and returns `MemoryObservationFailed`. Where a signal ended
     the launcher and the teardown was confirmed, Kani records `Inconclusive(NoVerdict)` and a
-    refinement records an end by signal (FR-028-AC-24, FR-028-AC-25); every other case Kani refuses
-    as `MemoryEnforcementFailed`. Neither persists report checks or publishes a verdict. If the
+    refinement records an end by signal (FR-028-AC-24, FR-028-AC-25); a report the launcher exported
+    before the signal still classifies the Kani run (FR-028-AC-25). Every other case Kani refuses
+    as `MemoryEnforcementFailed`, persists no report checks and publishes no verdict. If the
     teardown cannot be confirmed, the typed refusal retains the cleanup uncertainty.
     Missing optional RSS evidence alone is recorded as absent and does not imply host-capability
     refusal. Version mismatches yield `ToolVersionMismatch` and leave the proof marker absent.

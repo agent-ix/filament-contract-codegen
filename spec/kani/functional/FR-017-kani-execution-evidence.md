@@ -263,7 +263,8 @@ Text-admission identity rather than claiming a checked node or contract role.
   complete after a memory-group OOM. If the tool ends by signal, the runner classifies memory
   exhaustion only when systemd reports `Result=oom-kill` or an observed scope OOM-kill counter is
   positive. Otherwise, where the teardown is confirmed, the run is `Inconclusive` with `NoVerdict`
-  (FR-028-AC-25); where it is not, the run is refused as a memory observation failure.
+  (FR-028-AC-25) unless the tool exported a report first, which classifies it; where it is not, the
+  run is refused as a memory observation failure.
 - If the witness phase's failed non-unwinding checks, taken as (class, source location) pairs,
   equal the proof phase's failed non-unwinding checks and Kani printed a counterexample block
   headed for the harness path, then the generator shall classify the run as falsified and retain

@@ -86,6 +86,9 @@ pub enum LaunchOutcome {
         /// The signal that ended the launcher on its own with no memory exhaustion evidence and a
         /// confirmed teardown (FR-028-AC-24); `None` for every other failed observation.
         terminating_signal: Option<i32>,
+        /// The two streams of a launcher that reports a terminating signal, each whole; empty for
+        /// every other failed observation.
+        streams: CapturedStreams,
     },
     /// The caller-owned handle stopped the run with this retained source.
     Cancelled { source: CancelCause },
@@ -746,12 +749,26 @@ fn run_monitored_with(
                 LaunchOutcome::MemoryObservationFailed {
                     detail: detail.clone(),
                     terminating_signal: None,
+                    streams: CapturedStreams::default(),
                 }
             }
-            MemoryStop::ObservationFailed { detail } => LaunchOutcome::MemoryObservationFailed {
-                detail: detail.clone(),
-                terminating_signal: reaped.signal().filter(|_| unevidenced_end),
-            },
+            MemoryStop::ObservationFailed { detail } => {
+                let terminating_signal = reaped.signal().filter(|_| unevidenced_end);
+                // A stream that was not read whole is not evidence, so it is left empty.
+                let whole = |bytes: Option<Vec<u8>>, failure: &Option<CaptureFailure>| {
+                    bytes
+                        .filter(|_| terminating_signal.is_some() && failure.is_none())
+                        .unwrap_or_default()
+                };
+                LaunchOutcome::MemoryObservationFailed {
+                    detail: detail.clone(),
+                    terminating_signal,
+                    streams: CapturedStreams {
+                        stdout: whole(partial_stdout.take(), &stdout_failure),
+                        stderr: whole(partial_stderr.take(), &stderr_failure),
+                    },
+                }
+            }
         };
         return Ok(SharedLaunch {
             outcome,
@@ -806,6 +823,7 @@ fn run_monitored_with(
             LaunchOutcome::MemoryObservationFailed {
                 detail,
                 terminating_signal: None,
+                streams: CapturedStreams::default(),
             }
         }
     };

@@ -8084,7 +8084,8 @@ fn tc_025_real_kani_proves_allowed_and_forbidden_frame_effects_and_a_mutated_fra
 }
 
 /// The forbidden fixture's workspace bound is its generation's requirement, not a margin. The
-/// requirement is found by raising the bound to what each stop asks for.
+/// requirement is found by raising the bound to what each stop asks for, whether generation
+/// itself stops or the frame is refused because resolving its link stopped.
 #[trace("FR-017-AC-70", "TC-035")]
 #[test]
 fn tc_035_forbidden_frame_workspace_bound_is_the_generation_requirement() {
@@ -8092,30 +8093,23 @@ fn tc_035_forbidden_frame_workspace_bound_is_the_generation_requirement() {
     let fixture = capture_recipe::ForbiddenFrame::new();
     let mut required = 0;
     loop {
-        match fixture.obligations(SMALL_FRAME_CEILINGS, required) {
+        let stop = match fixture.obligations(SMALL_FRAME_CEILINGS, required) {
             Ok(Ok(_)) => break,
-            Err(KaniObligationError::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                requested: Needed::Exact(requested),
-                ..
-            }))) => {
-                assert!(requested > required);
-                required = requested;
+            Ok(Err(filament_contract_codegen::StateFrameRefusal::RuleFunction { source })) => {
+                source.stop
             }
-            // Rule-function resolution reports the same stop inside its typed refusal.
-            Ok(Err(StateFrameRefusal::RuleFunction { source })) => {
-                let Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                    requested: Needed::Exact(requested),
-                    ..
-                })) = source.stop
-                else {
-                    panic!("generation under {required} bytes: {source:?}");
-                };
-                assert!(requested > required);
-                required = requested;
-            }
-            Ok(Err(refusal)) => panic!("generation under {required} bytes: {refusal:?}"),
-            Err(error) => panic!("generation under {required} bytes: {error:?}"),
-        }
+            Err(KaniObligationError::Stopped(stop)) => Some(stop),
+            other => panic!("generation under {required} bytes: {:?}", other.err()),
+        };
+        let Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            requested: Needed::Exact(requested),
+            ..
+        })) = stop
+        else {
+            panic!("generation under {required} bytes: {stop:?}");
+        };
+        assert!(requested > required);
+        required = requested;
     }
     assert_eq!(required, capture_recipe::FORBIDDEN_FRAME_WORKSPACE_BYTES);
 }

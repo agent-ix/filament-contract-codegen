@@ -1194,14 +1194,19 @@ fn timed_out_before_launch() -> BoundedLaunch {
     }
 }
 
-/// Reads the report `launch` exported to `report_path` when it completed, then removes that file
-/// whatever the read found: only this run's own file is removed.
+/// Reads the report `launch` exported to `report_path` when it completed or a signal ended it, then
+/// removes that file whatever the read found: only this run's own file is removed. A report that
+/// states `out_of_memory` classifies the run however Kani was killed (FR-028-AC-25).
 fn take_report(
     launch: &LaunchOutcome,
     report_path: &Path,
 ) -> Result<Option<Vec<u8>>, KaniReportRefusal> {
     let report = match launch {
-        LaunchOutcome::Completed { .. } => read_report(report_path),
+        LaunchOutcome::Completed { .. }
+        | LaunchOutcome::MemoryObservationFailed {
+            terminating_signal: Some(_),
+            ..
+        } => read_report(report_path),
         LaunchOutcome::Cancelled { .. }
         | LaunchOutcome::TimedOut
         | LaunchOutcome::MemoryLimitExceeded
@@ -2165,11 +2170,12 @@ fn settle(launch: LaunchOutcome) -> Result<Concluded, KaniExecutionRefusal> {
         }
         LaunchOutcome::MemoryObservationFailed {
             terminating_signal: Some(_),
+            streams,
             ..
         } => Ok(Concluded::Completed {
             exited_successfully: false,
             exit_code: None,
-            streams: CapturedStreams::default(),
+            streams,
         }),
         LaunchOutcome::MemoryObservationFailed { detail, .. } => {
             Err(KaniExecutionRefusal::MemoryEnforcementFailed { detail })
@@ -2221,12 +2227,14 @@ fn memory_stop_outcome(memory_stop: &Option<MemoryStop>) -> Option<LaunchOutcome
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
                 terminating_signal: None,
+                streams: CapturedStreams::default(),
             })
         }
         Some(MemoryStop::ObservationFailed { detail }) => {
             Some(LaunchOutcome::MemoryObservationFailed {
                 detail: detail.clone(),
                 terminating_signal: None,
+                streams: CapturedStreams::default(),
             })
         }
         None => None,
@@ -7036,6 +7044,48 @@ printf '%s' "$!" > "$CALLS.child"
                     KaniRunOutcome::Inconclusive {
                         reason: KaniInconclusiveReason::NoVerdict
                     }
+                );
+                assert_eq!(evidence.exit_code, None);
+            }
+
+            /// A launcher killed by a signal keeps what it printed, so the diagnostic record
+            /// names the phase it died in, and a report it exported first still classifies the
+            /// run (FR-028-AC-25).
+            #[trace("FR-028-AC-25", "FR-017-AC-33", "TC-039")]
+            #[test]
+            fn a_signal_end_keeps_its_streams_and_its_exported_report() {
+                let harness = proofs();
+                let solving = format!("{BANNER}{CHECKING}Solving with CaDiCaL 3.0.0\n");
+
+                let killed = StandIn::scaffold("env-kill-in-solver");
+                killed.set_streams(&solving, "");
+                killed.install(&format!(
+                    "cat '{}/stdout'\nkill -9 $$",
+                    killed.directory.display()
+                ));
+                let evidence = run(&killed, &harness);
+                assert_eq!(
+                    evidence.outcome,
+                    KaniRunOutcome::Inconclusive {
+                        reason: KaniInconclusiveReason::NoVerdict
+                    }
+                );
+                let record = diagnostics(&evidence);
+                assert_eq!(record.phase, KaniFailurePhase::Solver);
+                assert!(record.stdout.text.contains("Solving with CaDiCaL 3.0.0"));
+
+                let reported = StandIn::scaffold("env-kill-after-report");
+                let exported = reported.directory.join("report.json");
+                fs::write(&exported, failing_with("out_of_memory")).unwrap();
+                reported.install(&format!(
+                    "cp '{}' \"$last\"\nkill -9 $$",
+                    exported.display()
+                ));
+                let evidence = run(&reported, &harness);
+                assert_eq!(evidence.outcome, NO_COUNTEREXAMPLE);
+                assert_eq!(
+                    wire(&evidence)["failureCause"],
+                    json!({ "kind": "out_of_memory" })
                 );
                 assert_eq!(evidence.exit_code, None);
             }

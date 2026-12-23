@@ -1308,7 +1308,10 @@ mod tests {
             crate::routed::capability::take_package_classifier_indices(),
             vec![2]
         );
-        assert!(crate::oracle::function::take_function_preflight_indices().is_empty());
+        assert_eq!(
+            crate::oracle::function::take_function_preflight_indices(),
+            vec![2]
+        );
         assert_eq!(crate::oracle::function::take_function_preflight_reads(), 0);
     }
 

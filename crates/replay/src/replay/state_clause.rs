@@ -1094,6 +1094,7 @@ fn packet_from_envelope(
     })
 }
 
+#[implements("FR-024-AC-12")]
 fn copy_node_key(
     key: &filament_exact::NodeKey,
     bounds: &filament_exact::Bounds,
@@ -1809,6 +1810,36 @@ mod tests {
             .expect("the manifest has a dependencies table");
         assert!(!dependencies.contains("sha2 ="));
         assert!(!dependencies.contains("sha2="));
+    }
+
+    /// FR-024-AC-12: the node the envelope is rebuilt with is the `ClauseSite` node, so a copy
+    /// keeps every child in its segment.
+    #[trace("FR-024-AC-12", "TC-035")]
+    #[test]
+    fn tc_035_a_copied_node_key_keeps_its_child_nodes_in_order() {
+        use filament_exact::{NodeKey, PathSegment};
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 16);
+        let key = |path, ordinal| {
+            NodeKey::construct("graph".to_owned(), path, ordinal, &bounds, &storage)
+                .expect("a small key is admitted")
+        };
+        let child =
+            |name: &str| PathSegment::Node(key(vec![PathSegment::Text(name.to_owned())], 0));
+        let parent = key(
+            vec![
+                child("left"),
+                PathSegment::Text("between".to_owned()),
+                child("right"),
+            ],
+            1,
+        );
+        let copy = copy_node_key(&parent, &bounds, &storage).expect("the key is copied");
+        assert_eq!(copy, parent);
     }
 
     fn packet() -> WitnessPacket<StateClauseCounterexample> {

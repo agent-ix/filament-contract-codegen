@@ -22,7 +22,8 @@ reference from FSpec; CQ-E10, CQ-E15 and CQ-E26 expect a work-unit stop and are
 not run. Generated and direct FSV results agree. Until STD-805 is resolved,
 CQ-E07, CQ-E08, CQ-E11, CQ-E12, CQ-E13 and CQ-E14 assert the owner's
 value-limit stop instead of FSpec's disposition (FR-014-AC-65); the other
-executed vectors assert FSpec's. The reader-admitted fixture does not credit original
+executed vectors assert FSpec's. The excepted six, without CQ-E11, also assert
+FSpec's disposition at unlimited value limits. The reader-admitted fixture does not credit original
 source-to-generated IR-842 integration execution.
 
 ## Test Procedure
@@ -133,6 +134,8 @@ composition executes, not from these direct generated/runtime assertions.
    limits. Assert the vector's expected value, loss, refusal or incomplete
    record, the target unit and retained `CarriedQuantityType`.
    For the six vectors FR-014-AC-65 excepts, assert the owner's stop instead.
+   Run each of them except CQ-E11 again at unlimited value limits and assert
+   FSpec's disposition.
    Include an incompatible-unit control that is refused as ill typed.
    At the private seam, a mismatched operation mode and malformed carrier
    refuse derivation without changing a valid sibling (FR-014-AC-62..65).

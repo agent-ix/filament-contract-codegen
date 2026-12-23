@@ -134,7 +134,7 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                 row["source"]["unit"].as_str().unwrap(),
             );
             let source = fixture.resolve(&source);
-            let bounds = if row["limits"].is_null() {
+            let published = if row["limits"].is_null() {
                 support::rt_side::UNLIMITED
             } else {
                 // Published order is L(bits, digits, edges, occurrences, work
@@ -143,13 +143,6 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                 let limit = |i: usize| row["limits"][i].as_u64().unwrap();
                 support::rt_side::unit_tuple([limit(0), limit(1), 0, limit(2), limit(3)])
             };
-            agree2! { limits: bounds, setup: {}, direct: |bounds, storage| convert_quantity(source,target.unit(),&carried_target,bounds,storage), generated: |bounds, storage| project(generated::convert(source,&target,bounds,storage),&expected_type), };
-            let observed = support::rt_side::with_owners(bounds, |bounds, storage| {
-                project(
-                    generated::convert(source, &target, bounds, storage),
-                    &expected_type,
-                )
-            });
             // FR-014-AC-65: rows where the locked owner differs from FSpec.
             let owner_stop = match id {
                 "CQ-E07" | "CQ-E08" => Some((LimitKind::ScaleExpansion, 2)),
@@ -158,78 +151,96 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                 "CQ-E13" | "CQ-E14" => Some((LimitKind::DecimalDigits, 1)),
                 _ => None,
             };
-            if let Some((kind, size)) = owner_stop {
-                assert!(
-                    matches!(
-                        observed,
-                        Ok(Outcome::Stopped(filament_exact::Stop::ValueLimit {
-                            limit,
-                            bound: 0,
-                            needed: Needed::Exact(needed),
-                        })) if limit == kind && needed == size
-                    ),
-                    "{id}: {observed:?}"
-                );
-                return;
-            }
-            let expected = &row["expected"];
-            match observed.expect("compatible quantity dimensions") {
-                Outcome::Completed(conversion) => {
-                    assert_eq!(expected["disposition"], "completed", "{id}");
-                    assert_eq!(conversion.unit(), target.unit(), "{id}: target unit");
-                    match conversion.value() {
-                        ConvertedValue::Exact(value) => {
-                            assert_eq!(
-                                spelling_of(value.numerator()),
-                                expected["numerator"].as_str().unwrap(),
-                                "{id}"
-                            );
-                            assert_eq!(
-                                spelling_of(value.denominator()),
-                                expected["denominator"].as_str().unwrap(),
-                                "{id}"
-                            );
-                        }
-                        ConvertedValue::Decimal(result) => {
-                            assert_eq!(
-                                spelling_of(result.value().representation().coefficient()),
-                                expected["coefficient"].to_string(),
-                                "{id}"
-                            );
-                            assert_eq!(
-                                u64::from(result.value().representation().scale()),
-                                expected["scale"].as_u64().unwrap(),
-                                "{id}"
-                            );
-                            assert_eq!(loss_json(result.loss()), expected["loss"], "{id}");
-                        }
-                        ConvertedValue::Integer { value, placed } => {
-                            assert_eq!(spelling_of(value), expected["integer"].to_string(), "{id}");
-                            assert_eq!(loss_json(placed.loss()), expected["loss"], "{id}");
+            // An excepted row runs again at unlimited limits, where FSpec's
+            // disposition applies. CQ-E11's disposition is itself a limit stop,
+            // and an unlimited scale would materialize 10^4294967295.
+            let unlimited_pass =
+                (owner_stop.is_some() && id != "CQ-E11").then_some(support::rt_side::UNLIMITED);
+            for (pass, bounds) in std::iter::once(published).chain(unlimited_pass).enumerate() {
+                agree2! { limits: bounds, setup: {}, direct: |bounds, storage| convert_quantity(source,target.unit(),&carried_target,bounds,storage), generated: |bounds, storage| project(generated::convert(source,&target,bounds,storage),&expected_type), };
+                let observed = support::rt_side::with_owners(bounds, |bounds, storage| {
+                    project(
+                        generated::convert(source, &target, bounds, storage),
+                        &expected_type,
+                    )
+                });
+                if let Some((kind, size)) = owner_stop.filter(|_| pass == 0) {
+                    assert!(
+                        matches!(
+                            observed,
+                            Ok(Outcome::Stopped(filament_exact::Stop::ValueLimit {
+                                limit,
+                                bound: 0,
+                                needed: Needed::Exact(needed),
+                            })) if limit == kind && needed == size
+                        ),
+                        "{id}: {observed:?}"
+                    );
+                    continue;
+                }
+                let expected = &row["expected"];
+                match observed.expect("compatible quantity dimensions") {
+                    Outcome::Completed(conversion) => {
+                        assert_eq!(expected["disposition"], "completed", "{id}");
+                        assert_eq!(conversion.unit(), target.unit(), "{id}: target unit");
+                        match conversion.value() {
+                            ConvertedValue::Exact(value) => {
+                                assert_eq!(
+                                    spelling_of(value.numerator()),
+                                    expected["numerator"].as_str().unwrap(),
+                                    "{id}"
+                                );
+                                assert_eq!(
+                                    spelling_of(value.denominator()),
+                                    expected["denominator"].as_str().unwrap(),
+                                    "{id}"
+                                );
+                            }
+                            ConvertedValue::Decimal(result) => {
+                                assert_eq!(
+                                    spelling_of(result.value().representation().coefficient()),
+                                    expected["coefficient"].to_string(),
+                                    "{id}"
+                                );
+                                assert_eq!(
+                                    u64::from(result.value().representation().scale()),
+                                    expected["scale"].as_u64().unwrap(),
+                                    "{id}"
+                                );
+                                assert_eq!(loss_json(result.loss()), expected["loss"], "{id}");
+                            }
+                            ConvertedValue::Integer { value, placed } => {
+                                assert_eq!(
+                                    spelling_of(value),
+                                    expected["integer"].to_string(),
+                                    "{id}"
+                                );
+                                assert_eq!(loss_json(placed.loss()), expected["loss"], "{id}");
+                            }
                         }
                     }
+                    Outcome::Stopped(filament_exact::Stop::Semantic(
+                        filament_exact::SemanticStop::Refused(reason),
+                    )) => {
+                        assert_eq!(expected["disposition"], "refused", "{id}");
+                        assert_eq!(reason.code(), expected["code"].as_str(), "{id}");
+                        assert_eq!(reason.cause(), expected["cause"].as_str(), "{id}");
+                    }
+                    Outcome::Stopped(filament_exact::Stop::ValueLimit {
+                        limit,
+                        bound,
+                        needed: _,
+                    }) => {
+                        assert_eq!(expected["disposition"], "incomplete", "{id}: {limit:?}");
+                        assert_eq!(
+                            limit.as_str(),
+                            expected["limit_kind"].as_str().unwrap(),
+                            "{id}"
+                        );
+                        assert_eq!(bound, expected["limit"].as_u64().unwrap(), "{id}");
+                    }
+                    other => panic!("{id}: unexpected outcome {other:?}"),
                 }
-                Outcome::Stopped(filament_exact::Stop::Semantic(
-                    filament_exact::SemanticStop::Refused(reason),
-                )) => {
-                    assert_eq!(expected["disposition"], "refused", "{id}");
-                    assert_eq!(reason.code(), expected["code"].as_str(), "{id}");
-                    assert_eq!(reason.cause(), expected["cause"].as_str(), "{id}");
-                }
-                Outcome::Stopped(filament_exact::Stop::ValueLimit {
-                    limit,
-                    bound,
-                    needed: _,
-                }) => {
-                    assert_eq!(expected["disposition"], "incomplete", "{id}: {limit:?}");
-                    assert_eq!(
-                        limit.as_str(),
-                        expected["limit_kind"].as_str().unwrap(),
-                        "{id}"
-                    );
-                    assert_eq!(bound, expected["limit"].as_u64().unwrap(), "{id}");
-                }
-                other => panic!("{id}: unexpected outcome {other:?}"),
             }
         }));
         if result.is_err() {

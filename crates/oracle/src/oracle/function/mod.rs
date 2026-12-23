@@ -2260,7 +2260,7 @@ pub fn checked_integer_function_application_is_supported_with_graph(
     {
         return Ok(false);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, _, request_index)) = admitted {
         FUNCTION_PREFLIGHT_INDICES.with(|indices| indices.borrow_mut().push(request_index));
     }
