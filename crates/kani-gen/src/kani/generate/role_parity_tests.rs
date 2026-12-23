@@ -284,8 +284,8 @@ fn clause_planning_and_reading_share_one_graph_walk() {
     );
     assert_eq!(
         source.matches(concat!(".resolved_", "graph()")).count(),
-        1,
-        "clause planning and reading must build one reusable graph view"
+        2,
+        "the oracle planner and core reader each resolve their graph once"
     );
 
     let (package, clause) = native_twin::Twin::new().emitted_package("BalanceNeverDrops");

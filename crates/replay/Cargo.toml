@@ -34,7 +34,6 @@ fsl-semantics-model = { version = "0.1.0", git = "https://github.com/agent-ix/fi
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.151"
-sha2 = "0.10.9"
 filament-codegen-core = { path = "../core" }
 filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-kani-run = { path = "../kani-run" }

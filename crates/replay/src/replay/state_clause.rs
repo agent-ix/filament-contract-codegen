@@ -1795,7 +1795,7 @@ mod tests {
                 "the production source names `{banned}`"
             );
         }
-        let manifest = include_str!("../../../../Cargo.toml");
+        let manifest = include_str!("../../Cargo.toml");
         let dependencies = manifest
             .split("[dependencies]")
             .nth(1)

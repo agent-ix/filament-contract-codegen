@@ -12,12 +12,7 @@ pub use filament_codegen_kani_gen::kani::identity::StateFrameIdentity;
 pub use filament_codegen_kani_run::kani::output::playback::{
     parse_assertion_playback, WitnessDecodeLimits,
 };
-static CALL_SITE_CONTEXT: std::sync::OnceLock<fsl_replay::CallSiteContext> =
-    std::sync::OnceLock::new();
-/// Returns the parser context reused by this process entry point.
-pub fn call_site_context() -> &'static fsl_replay::CallSiteContext {
-    CALL_SITE_CONTEXT.get_or_init(fsl_replay::CallSiteContext::new)
-}
+pub use replay::call_site_context;
 
 pub use filament_codegen_core::core;
 pub use filament_codegen_kani_gen::kani as kani_gen;

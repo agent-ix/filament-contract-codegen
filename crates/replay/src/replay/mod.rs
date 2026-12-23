@@ -8,6 +8,14 @@
 // crate-owned boundary; types with narrower owners are imported from those owners directly.
 pub use filament_codegen_core::core::fsl_replay::*;
 
+static CALL_SITE_CONTEXT: std::sync::OnceLock<fsl_replay::CallSiteContext> =
+    std::sync::OnceLock::new();
+
+/// Returns the parser context reused by this process entry point.
+pub fn call_site_context() -> &'static fsl_replay::CallSiteContext {
+    CALL_SITE_CONTEXT.get_or_init(fsl_replay::CallSiteContext::new)
+}
+
 #[cfg(test)]
 mod facade_boundary_tests {
     use std::{fs, path::Path};

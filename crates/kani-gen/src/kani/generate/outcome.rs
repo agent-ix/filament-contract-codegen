@@ -2160,7 +2160,7 @@ mod tests {
                 "refusal": {
                     "arm": "failed",
                     "node_id": {"package": "state-frame-test", "path": ["node-1"], "ordinal": 0},
-                    "limit_kind": "work",
+                    "limit_kind": "bytes",
                     "limit": 10,
                     "consumed": 11,
                 },
