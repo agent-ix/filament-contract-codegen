@@ -8,7 +8,7 @@ use filament_contract_model::{
     CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use filament_eval::{
-    Body, BodyFactory, ChildRequest, Evaluation, FamilyOutcome, Resume, Transition,
+    Body, BodyFactory, CallFailure, ChildRequest, Evaluation, FamilyOutcome, Resume, Transition,
 };
 use filament_exact::{Bounds, Cancel, Integer, NodeKey, Outcome, Stop, Value, ValueLimits};
 use filament_semantic_value::catalog::InternalFault;
@@ -18,7 +18,9 @@ use fsl_foundation::{
     exec::{Exec, StorageOwner},
     SourceIdentity,
 };
-use fsl_replay_engine::application::{NestedCallOccurrence, NestedCallSiteRefusal};
+use fsl_replay_engine::application::{
+    ApplicationBeginRefusal, NestedCallOccurrence, NestedCallSiteRefusal,
+};
 use fsl_replay_spine::spine::compile::CompileUnit;
 use ix_trace_rs::trace;
 use std::sync::Arc;
@@ -875,7 +877,7 @@ fn own_and_imported_callers_charge_their_checked_nested_site() {
             &origins,
             filament_eval::StorageLimits::default(),
         );
-        let stopped = apply_checked_function(
+        let refused = apply_checked_function(
                 source(),
                 &unit,
                 caller_package,
@@ -910,15 +912,13 @@ fn own_and_imported_callers_charge_their_checked_nested_site() {
                     })
                 },
             )
-            .expect("the same checked child site is admitted before execution")
-            .expect("cancellation is an evaluation stop");
+            .expect_err("a cancelled caller is refused when the application begins");
         assert!(matches!(
-            stopped.outcome,
-            FamilyOutcome::Evaluated(Outcome::Stopped(Stop::Cancelled {
-                cause: filament_exact::CancelCause::Requested
-            }))
+            refused,
+            CheckedFunctionError::ApplicationBeginRefused(ApplicationBeginRefusal::Call(
+                CallFailure::Cancelled(filament_exact::CancelCause::Requested)
+            ))
         ));
-        assert_eq!(cancelled_exec.stop_record(None).steps, 1);
     }
 }
 

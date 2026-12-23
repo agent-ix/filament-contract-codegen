@@ -2401,12 +2401,17 @@ mod tests {
             "--1",
         ] {
             let source = integer_leaf(spelling);
-            assert!(
-                source.contains(&format!(
-                    "\"{spelling}\".parse().map_err(|_| ClauseStop::InvalidConstant)"
-                )),
-                "original fallback changed for {spelling:?}: {source}"
-            );
+            for part in [
+                format!("rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"),
+                "rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,"
+                    .to_owned(),
+                "stop => ClauseStop::Runtime(stop),".to_owned(),
+            ] {
+                assert!(
+                    source.contains(&part),
+                    "kernel parse fallback changed for {spelling:?}: {source}"
+                );
+            }
             assert!(!source.contains("Integer::from("));
             assert!(!source.contains("meter.charge"));
         }

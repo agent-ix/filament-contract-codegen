@@ -155,7 +155,7 @@ pub(super) fn annotate(
     })
 }
 
-#[implements("FR-059-AC-2", "FR-059-AC-3", "FSpec-FR-350-AC-8")]
+#[implements("FR-059-AC-2", "FR-059-AC-3", "FR-059-AC-8", "FSpec-FR-350-AC-8")]
 fn checked_inhabitant(
     root: &Path,
     resolved: &ResolvedFunction,
@@ -180,7 +180,13 @@ fn checked_inhabitant(
             return Err(unsupported(Unsupported::InexactIntegerRepresentation));
         }
     }
-    if !resolved.single_field_receiver || !(range.lower..=range.upper).contains(&0) {
+    if !resolved.single_field_receiver
+        || !(range.lower..=range.upper).contains(&0)
+        || !field
+            .parameter
+            .iter()
+            .all(lower::IntegerParameter::admits_zero)
+    {
         return Err(unsupported(Unsupported::ReceiverInhabitant));
     }
     Ok(ReceiverInhabitant {

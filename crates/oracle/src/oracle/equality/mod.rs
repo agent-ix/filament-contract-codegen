@@ -2812,7 +2812,10 @@ mod tests {
         >,
         filament_codegen_core::core::fsl_replay::AdmittedRefusal,
     > {
-        let (bounds, storage) = reader_context();
+        // The large fixtures' compile needs more live storage than the generation-time reader grants.
+        let (bounds, _) = reader_context();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
         let exec = fsl_foundation::exec::Exec::route_root(
             &bounds,
             fsl_foundation::exec::StorageOwner::new(storage, "test.compile"),
@@ -4460,9 +4463,14 @@ mod tests {
         let scratch = crate::core::test_support::discover_scratch("oracle-equality-deep");
         std::fs::create_dir_all(scratch.join("src")).expect("scratch source directory");
         std::fs::create_dir_all(scratch.join("tests")).expect("scratch test directory");
+        // The recompiling test drives the compiler, so it needs the execution owner.
         std::fs::write(
             scratch.join("Cargo.toml"),
-            equality_oracle_crate_manifest(COMPOSITE_EQUALITY_CRATE_NAME),
+            format!(
+                "{}\n[dev-dependencies]\nfsl-foundation = {{ {} }}\n",
+                equality_oracle_crate_manifest(COMPOSITE_EQUALITY_CRATE_NAME),
+                crate::core::profile::FSL_FOUNDATION_DEPENDENCY_SOURCE
+            ),
         )
         .expect("scratch manifest");
         std::fs::write(scratch.join("deep.native"), &original_source)
@@ -4486,34 +4494,35 @@ fn deep_matches_shallow() {
         fsl_foundation::setting::default_value_limits(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, __OUTPUT_BYTES___u64);
+    // Live compile storage, which exceeds the emitted-output allowance for this fixture.
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
     let exec = fsl_foundation::exec::Exec::route_root(
         &bounds,
         fsl_foundation::exec::StorageOwner::new(storage, "test.deep_compile"),
     );
-    let admitted = filament_codegen_core::core::fsl_replay::compile_admitted(
-        fsl_replay_spine::spine::compile::CompileRequest::new(
-            fsl_replay_spine::spine::compile::CompileUnit {
-                source: fsl_foundation::SourceIdentity::new("test", "deep.native"),
+    let admitted = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("test", "deep.native"),
                 package_name: "deep".to_owned(),
                 path: "deep.native",
                 bytes: source,
             },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &fsl_replay_spine::spine::DependencyInput::default(),
+            &fsl_replay::ModelPackageInput::new(),
+            &fsl_replay::DependencyInput::default(),
             {
             let bytes = u64::try_from(source.len()).expect("finite retained source bytes");
             let tokens = bytes.checked_add(1).expect("finite byte-derived token allowance plus EOF");
             let nodes = (__RECORDS___u64).checked_mul(8).and_then(|n| n.checked_add(32))
                 .expect("finite fixed-record grammar node allowance");
-            fsl_replay_base::limits::spine_limits::StageLimits::default()
+            fsl_replay::StageLimits::default()
                 .with_named("emit.output_bytes", __OUTPUT_BYTES___u64)
                 .and_then(|limits| limits.with_named("s1.input_bytes", bytes))
                 .and_then(|limits| limits.with_named("s1.tokens", tokens))
                 .and_then(|limits| limits.with_named("s1.nodes", nodes))
                 .expect("public fixed-fixture intake settings")
             },
-            fsl_replay_base::bounds::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
+            fsl_replay::ReplayLimits::default().with_input_bytes(u64::try_from(source.len()).unwrap()),
         ),
         &exec,
     ).expect("same retained source must admit independently");
@@ -4527,9 +4536,6 @@ fn deep_matches_shallow() {
         let key = |name: &str| context.composites().find(|declaration|
             declaration.qualified_name().iter().map(|part| part.as_str()).eq([name])
         ).expect("original source declaration").key().clone();
-        let deep = environment_test0(Some(context)).expect("deep genuine prepared environment");
-        let deep_value = deep.environment.record(key("Chain0"), vec![]).expect("absent optional field");
-        let shallow_key = key("Shallow");
         let bounds = exact::Bounds::new(exact::ValueLimits {
             integer_bits: u64::MAX, decimal_digits: u64::MAX,
             scale_expansion: u64::MAX, text_input_bytes: u64::MAX,
@@ -4537,12 +4543,15 @@ fn deep_matches_shallow() {
             unit_edges: u64::MAX, value_occurrences: u64::MAX,
         }, exact::Cancel::new());
         let storage = exact::StorageBudget::new(exact::StorageClass::Retained, u64::MAX);
+        let deep = environment_test0(Some(context), &bounds, &storage).expect("deep genuine prepared environment");
+        let deep_value = deep.environment.record(key("Chain0"), vec![], &bounds, &storage).expect("absent optional field");
+        let shallow_key = key("Shallow");
         let shallow = sv::TypeEnvironment::bounded(vec![sv::CompositeDeclaration::new(
             shallow_key.clone(), "Shallow", sv::CompositeShape::Record(vec![sv::FieldDeclaration::new(
                 "next", exact::ValueType::Boolean, exact::Presence::Optional,
             )]),
         )], core::iter::empty::<sv::ObjectTypeDeclaration>(), sv::TypeEnvironmentLimits::default(), &bounds, &storage).expect("shallow environment");
-        let shallow_value = shallow.record(shallow_key.clone(), vec![]).expect("absent optional field");
+        let shallow_value = shallow.record(shallow_key.clone(), vec![], &bounds, &storage).expect("absent optional field");
         let actual = oracle_test0(&deep, &deep_value, &deep_value, &bounds, &storage);
         let expected = shallow.check_equality(
             sv::EqualityOperator::Equal,

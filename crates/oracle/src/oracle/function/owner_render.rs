@@ -638,11 +638,13 @@ mod tests {
         assert!(source.contains("exact::evaluate_integer_arithmetic"));
         assert!(source.contains("environment.check_equality"));
         assert!(source.contains("impl Body for Invocation"));
-        assert!(source.contains("selected_nested_call_site(declaring_package"));
+        let dense = source.split_whitespace().collect::<String>();
+        assert!(dense.contains("selected_nested_call_site(declaring_package,"));
         assert!(source.contains("Transition::Call(ChildRequest"));
         assert!(!source.contains("Location::at("));
         assert!(!source.contains("filament_contract_runtime"));
-        assert!(!source.contains("rt::"));
+        // `application_support::` is the one path that merely ends in `rt`.
+        assert!(!source.replace("application_support::", "").contains("rt::"));
     }
 
     #[test]

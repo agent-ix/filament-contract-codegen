@@ -3343,6 +3343,7 @@ mod tests {
     use crate::kani::identity::V2ClauseObligationClaim;
     use fsl_foundation::QualifiedName;
     use fsl_replay_spine::spine::call_site::call_site;
+    use fsl_semantics::check::AbstractionKey;
 
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -3490,8 +3491,13 @@ abstraction Bindings using link {
     operation Bank::Account::deposit to "Ledger::result" receiver "self" () result means Int[0, 1000];
 }
 "#;
-        let generate = |twin: linked_twin::Twin| {
-            let link = bound_link::link_for(&twin, "DepositResult", relation, user.path());
+        let generate = |twin: linked_twin::Twin, export_receiver: bool| {
+            let mut link = bound_link::link_for(&twin, "DepositResult", relation, user.path());
+            if !export_receiver {
+                link.bound
+                    .bindings
+                    .retain(|(key, _)| !matches!(key, AbstractionKey::Object(_)));
+            }
             let (package, clause) = twin.emitted_package("DepositResult");
             let claim = claim_for(&package, &clause);
             let item = ObligationItem::V2Clause {
@@ -3511,7 +3517,10 @@ abstraction Bindings using link {
             )
             .unwrap()
         };
-        let outcome = generate(linked_twin::Twin::with_bounded_result_postcondition());
+        let outcome = generate(
+            linked_twin::Twin::with_bounded_result_postcondition(),
+            false,
+        );
         assert!(
             matches!(
                 &outcome.records()[0].disposition,
@@ -3522,10 +3531,31 @@ abstraction Bindings using link {
             "{:?}",
             outcome.records()[0].disposition
         );
+        // A clause that reads no state still gets the exported receiver.
+        let outcome = generate(linked_twin::Twin::with_bounded_result_postcondition(), true);
+        let KaniObligationOutcome::Emitted {
+            v2_clause_harnesses,
+            ..
+        } = &outcome
+        else {
+            panic!("the result-only clause generates: {:?}", outcome.records());
+        };
+        let [harness] = v2_clause_harnesses.as_slice() else {
+            panic!("expected one result-only harness");
+        };
+        assert!(
+            harness
+                .rust
+                .contents
+                .contains("::filament_user_crate::Ledger::result(&mut linked_state)"),
+            "{}",
+            harness.rust.contents
+        );
         let outcome = generate(
             linked_twin::Twin::with_bounded_result_postcondition_condition(
                 "result >= 0 and self.balance >= 0",
             ),
+            true,
         );
         let KaniObligationOutcome::Emitted {
             v2_clause_harnesses,

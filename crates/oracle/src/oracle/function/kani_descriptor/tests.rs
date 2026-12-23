@@ -6,6 +6,8 @@ use filament_exact::{
     RationalDomain, RoundingMode, TextProfile, TextType, UnitId, ValueType, VariantId,
 };
 use ix_trace_rs::trace;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
@@ -293,8 +295,17 @@ fn variant_name(value: &ValueType) -> &'static str {
     }
 }
 
-/// The scratch crate that rebuilds every rendered expression and prints each value's `Debug`.
-fn rebuilt_debug(name: &str, expressions: &[String]) -> String {
+/// A value's kind and structural hash. Its `Debug` names only the kind outside the kernel's own
+/// test build, so it cannot tell two bounds apart.
+fn description(value: &ValueType) -> String {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    format!("{value:?}:{:016x}", hasher.finish())
+}
+
+/// The scratch crate that rebuilds every rendered expression and prints each value's
+/// [`description`].
+fn rebuilt_descriptions(name: &str, expressions: &[String]) -> String {
     let base = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
         std::path::PathBuf::from,
@@ -319,7 +330,7 @@ fn rebuilt_debug(name: &str, expressions: &[String]) -> String {
     std::fs::write(
         directory.join("src/main.rs"),
         format!(
-            "use filament_exact as exact;\nfn rebuilt<T, E>(result: Result<T, E>) -> T {{ match result {{ Ok(value) => value, Err(_) => panic!(\"rebuild failed\") }} }}\nfn main() {{\n    let bounds = &exact::Bounds::new(exact::ValueLimits {{ {limits} }}, exact::Cancel::new());\n    let storage = &exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 28);\n    let values: Vec<exact::ValueType> = vec![{}];\n    for value in &values {{ print!(\"{{value:?}}\\u{{1f}}\"); }}\n}}\n",
+            "use filament_exact as exact;\nfn rebuilt<T, E>(result: Result<T, E>) -> T {{ match result {{ Ok(value) => value, Err(_) => panic!(\"rebuild failed\") }} }}\nfn main() {{\n    let bounds = &exact::Bounds::new(exact::ValueLimits {{ {limits} }}, exact::Cancel::new());\n    let storage = &exact::StorageBudget::new(exact::StorageClass::Workspace, 1 << 28);\n    let values: Vec<exact::ValueType> = vec![{}];\n    for value in &values {{ let mut hasher = std::collections::hash_map::DefaultHasher::new(); std::hash::Hash::hash(value, &mut hasher); print!(\"{{value:?}}:{{:016x}}\\u{{1f}}\", std::hash::Hasher::finish(&hasher)); }}\n}}\n",
             expressions.join(",\n        "),
             limits = crate::oracle::function::kani_harness::body_limit_fields()
         ),
@@ -352,7 +363,8 @@ fn rebuilt_debug(name: &str, expressions: &[String]) -> String {
 }
 
 /// FR-021-AC-44: the renderer covers every `ValueType` variant, and each rendered expression
-/// rebuilds, through the public constructors alone, a value whose `Debug` equals the original.
+/// rebuilds, through the public constructors alone, a value whose description equals the
+/// original's.
 #[trace("TC-031", "FR-021-AC-44")]
 #[test]
 fn every_value_type_variant_rebuilds_from_its_rendered_descriptor() {
@@ -366,15 +378,15 @@ fn every_value_type_variant_rebuilds_from_its_rendered_descriptor() {
     for expression in &expressions {
         syn::parse_str::<syn::Expr>(expression).expect("rendered descriptor is an expression");
     }
-    let printed = rebuilt_debug("all", &expressions);
+    let printed = rebuilt_descriptions("all", &expressions);
     let rebuilt: Vec<&str> = printed.trim_end_matches('\u{1f}').split('\u{1f}').collect();
     assert_eq!(rebuilt.len(), values.len());
     for (value, rebuilt) in values.iter().zip(rebuilt) {
-        assert_eq!(format!("{value:?}"), rebuilt, "{}", variant_name(value));
+        assert_eq!(description(value), rebuilt, "{}", variant_name(value));
     }
 }
 
-/// The round trip can fail: a renderer that drops a part yields a value with a different `Debug`.
+/// The round trip can fail: a renderer that drops a part yields a differently described value.
 #[trace("TC-031", "FR-021-AC-44")]
 #[test]
 fn the_round_trip_distinguishes_a_dropped_part() {
@@ -382,9 +394,9 @@ fn the_round_trip_distinguishes_a_dropped_part() {
     let expression = value_type(&original).expect("renders");
     let mutated = expression.replace("\"9\"", "\"8\"");
     assert_ne!(expression, mutated, "the mutation changed the rendering");
-    let printed = rebuilt_debug("mutated", &[mutated]);
+    let printed = rebuilt_descriptions("mutated", &[mutated]);
     assert_ne!(
-        format!("{original:?}"),
+        description(&original),
         printed.trim_end_matches('\u{1f}'),
         "a changed bound rebuilds a different value"
     );

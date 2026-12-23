@@ -192,10 +192,10 @@ root at `../src/bin/ir791_native.rs`. Verify that this is the single canonical a
 `../lib.rs`, with no wrapper, copy or symlink. Compare all four original emitted artifacts
 byte for byte under FR-017's rename map, explicitly including `source-maps/lib.json` and the
 unmodified production manifest, plus the original harness and record. Inspect the production
-and companion dependency graphs: only the observer's exact dev edge enables `test-support`;
+and companion dependency graphs: neither enables the exact kernel's `test-support`;
 both observer dev crates use their owning source spellings. Compile the required feature-free
-production library/proof targets, independently freshly resolve and compile the observer example,
-and remove its dev feature in a negative control that must fail to compile. Do not use a copied
+production library/proof targets, and independently freshly resolve and compile the observer example.
+Do not use a copied
 parent lock or cached resolution in place of the fresh resolver regression. Independently assert
 both literal `filament-contract-runtime` and `filament-exact` names, authoritative repository names and
 valid Cargo package versions in each staged lock. Compare each owning package's repository and
@@ -205,8 +205,8 @@ the same package name, repository and version is an admitted cross-lock control.
 dependency-resolution or cross-lock consistency failure as a failure, without a downgrade.
 
 Run the actual bounded native command with `--manifest-path observer/Cargo.toml --example
-ir791_native` from the sealed root and its target outside that root. Verify actual nonzero ordered
-charges, limits, counters and typed incomplete outcomes from the real meter. Run the real production
+ir791_native` from the sealed root and its target outside that root. Verify the limits read from
+its `Bounds` and storage owner and the typed incomplete outcomes. Run the real production
 proof with its retained harness/ordered options and all claims/covers, including the existing
 non-verified/no-native controls; no `--all-targets` compile assumption or skipped proof substitutes
 for those checks. Exercise cancellation and limits at the companion resolution/native boundaries
@@ -426,16 +426,14 @@ generated library bytes, generated artifact path, selected scalar identity, sele
 operand count and operand value outside its retained range. Each inconsistent request must return
 a typed mismatch/refusal, produce no receipt, and leave a launch marker absent. For the limits
 control, first run the same generated harness, artifacts and operand `[4]` with the normal request
-limits; require Kani `Verified`, native `Outcome::Completed(5)`, and the exact request limits in the
-receipt and meter observation. Then change only `result_units` to `0` and repeat against the same
-generated staged bytes. Require Kani `Verified` again, the same staged path and byte set as the
-`Completed(5)` receipt, and `Outcome::Incomplete` with `limit_kind = ResultUnits`, `limit = 0`,
-`consumed = 0`, `next_charge = 1`, and charge point `IntegerArithmeticResultRetain`. The meter
-observation must report zero consumed result units and no admitted result-retain charge. In both
-runs, assert that the exact supplied `ScalarLimits`, the limit value observed at meter
-initialization, and the receipt's returned limits agree. This proves supplied-to-used-to-returned
-equality while the same staged artifact bytes are retained across distinct native outcomes; it does not
-assert that either request matches the upstream generation context.
+`ValueLimits`; require Kani `Verified`, native `Outcome::Completed(5)`, and the exact request limits
+in the receipt's bounds observation. Then change only `integer_bits` to `0` and repeat against the
+same generated staged bytes. Require Kani `Verified` again, the same staged path and byte set as the
+`Completed(5)` receipt, and the typed `Stop::ValueLimit` with `limit = LimitKind::IntegerBits` and
+`bound = 0`. In both runs, require the supplied `ValueLimits` to equal the limits the native
+invocation used and the receipt returned. This proves supplied-to-used-to-returned equality while the
+same staged artifact bytes are retained across distinct native outcomes; it does not assert that
+either request matches the upstream generation context.
 For a two-operand scalar identity, change only the
 operand order and confirm the receipt retains the exact changed order; it must not be possible to
 reuse an earlier receipt as evidence for the reordered request. The mandatory AC-31 binary runs
