@@ -406,7 +406,9 @@ fn original_bindings(
 ) -> Result<BoundItem, VerusGenerationError> {
     export_bindings(package, std::slice::from_ref(occurrence), bounds, storage)?
         .pop()
-        .expect("one export per requested occurrence")
+        .ok_or_else(|| VerusItemRefusal::UnknownOccurrence {
+            occurrence: occurrence.clone(),
+        })?
         .map_err(|refusal| VerusItemRefusal::Export {
             refusal,
             locus: locus.clone(),
@@ -465,7 +467,9 @@ fn original_precondition_bindings(
 ) -> Result<BoundItem, VerusGenerationError> {
     export_bindings(package, std::slice::from_ref(occurrence), bounds, storage)?
         .pop()
-        .expect("one export per requested occurrence")
+        .ok_or_else(|| VerusItemRefusal::PreconditionUnknownOccurrence {
+            occurrence: occurrence.clone(),
+        })?
         .map_err(|refusal| VerusItemRefusal::PreconditionExport {
             occurrence: occurrence.clone(),
             refusal,

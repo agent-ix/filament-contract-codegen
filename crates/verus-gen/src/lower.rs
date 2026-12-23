@@ -323,12 +323,10 @@ impl<'a, R: Rules> Projection<'a, R> {
         node: CheckedNode<'a>,
     ) -> Result<LoweredPrecondition, VerusGenerationError> {
         let root_location = node.location().clone();
+        let Some(occurrence) = self.precondition.clone() else {
+            return Err(self.unsupported(node, Unsupported::Clause));
+        };
         let condition = self.term(node, Observation::Pre)?;
-        let occurrence = self
-            .precondition
-            .as_ref()
-            .expect("precondition projection retains its selected occurrence")
-            .clone();
         let root_locus = self
             .owner
             .region(&root_location)
@@ -365,22 +363,14 @@ impl<'a, R: Rules> Projection<'a, R> {
         observation: Observation,
     ) -> Result<String, VerusGenerationError> {
         let (rule, exact) = match node.kind() {
-            NodeKind::Connective(
-                op @ (Connective::And | Connective::Implies),
-                ConnectiveOrigin::Authored,
-                left,
-                right,
-            ) => {
-                let (rule, token) = match op {
-                    Connective::And => (Rule::And, "&&"),
-                    Connective::Implies => (Rule::Implies, "==>"),
-                    Connective::Or => unreachable!(),
-                };
-                (
-                    rule,
-                    self.binary(node.at(*left), token, node.at(*right), observation)?,
-                )
-            }
+            NodeKind::Connective(Connective::And, ConnectiveOrigin::Authored, left, right) => (
+                Rule::And,
+                self.binary(node.at(*left), "&&", node.at(*right), observation)?,
+            ),
+            NodeKind::Connective(Connective::Implies, ConnectiveOrigin::Authored, left, right) => (
+                Rule::Implies,
+                self.binary(node.at(*left), "==>", node.at(*right), observation)?,
+            ),
             NodeKind::Not(operand) => (
                 Rule::Not,
                 format!("(!{})", self.term(node.at(*operand), observation)?),
@@ -415,14 +405,20 @@ impl<'a, R: Rules> Projection<'a, R> {
                     && integer(node.at(*left).value_type())
                     && integer(node.at(*right).value_type()) =>
             {
-                if !is_local_parameter(node.at(*left), self.parameter.as_ref().unwrap().0)
+                let Some((parameter_index, lower, upper)) = self
+                    .parameter
+                    .as_ref()
+                    .map(|(index, _, lower, upper)| (*index, *lower, *upper))
+                else {
+                    return Err(self.unsupported(node, Unsupported::Term));
+                };
+                if !is_local_parameter(node.at(*left), parameter_index)
                     || !matches!(node.at(*right).kind(), NodeKind::Attribute { reference, optional: false, derefed: false, .. }
                         if matches!(node.at(*reference).kind(), NodeKind::Local(0)))
                 {
                     return Err(self.unsupported(node, Unsupported::Term));
                 }
-                let (_, _, lower, upper) = self.parameter.as_ref().unwrap();
-                self.precondition_holds_for_zero = Some((*lower..=*upper).contains(&0));
+                self.precondition_holds_for_zero = Some((lower..=upper).contains(&0));
                 let left = self.term(node.at(*left), observation)?;
                 let right = self.term(node.at(*right), observation)?;
                 (Rule::LessOrEqual, format!("({left} <= {right})"))
@@ -475,7 +471,9 @@ impl<'a, R: Rules> Projection<'a, R> {
                 }
             }
             NodeKind::Local(index) if self.parameter.is_some() && integer(node.value_type()) => {
-                let (parameter_index, rust_name, _, _) = self.parameter.as_ref().unwrap();
+                let Some((parameter_index, rust_name, _, _)) = self.parameter.as_ref() else {
+                    return Err(self.unsupported(node, Unsupported::Term));
+                };
                 if index != parameter_index {
                     return Err(self.unsupported(node, Unsupported::Term));
                 }
@@ -603,7 +601,11 @@ impl<'a, R: Rules> Projection<'a, R> {
                 parameter: None,
             });
         }
-        Ok(read(mapping.as_str(), observation))
+        match observation {
+            Observation::Pre => Ok(read_entry(mapping.as_str())),
+            Observation::Post => Ok(read_exit(mapping.as_str())),
+            Observation::Current => Err(self.unsupported(node, Unsupported::Observation)),
+        }
     }
 
     fn unsupported(&self, node: CheckedNode<'_>, reason: Unsupported) -> VerusGenerationError {
@@ -737,10 +739,10 @@ fn integer(ty: &ValueType) -> bool {
     matches!(ty, ValueType::Integer | ValueType::Int(_))
 }
 
-pub(super) fn read(field: &str, phase: Observation) -> String {
-    match phase {
-        Observation::Pre => format!("(::vstd::prelude::old(self).{field} as ::vstd::prelude::int)"),
-        Observation::Post => format!("(final(self).{field} as ::vstd::prelude::int)"),
-        Observation::Current => unreachable!("only operation observations reach rendering"),
-    }
+pub(super) fn read_entry(field: &str) -> String {
+    format!("(::vstd::prelude::old(self).{field} as ::vstd::prelude::int)")
+}
+
+pub(super) fn read_exit(field: &str) -> String {
+    format!("(final(self).{field} as ::vstd::prelude::int)")
 }

@@ -16,7 +16,9 @@ use filament_contract_codegen::{
 use filament_contract_model::CheckedNodeId;
 use ix_trace_rs::trace;
 
-use crate::common::panic_scan::{non_test_code_outside_literals, panic_tokens_in};
+use crate::common::panic_scan::{
+    non_test_code_outside_literals, panic_tokens_in, TEST_SUPPORT_ATTRIBUTES,
+};
 use crate::kani_obligations::{admitted_scalar_claims, scalar_package};
 
 /// The corpus file formerly holding the dated exception (NFR-005 Scope, IR-746).
@@ -72,8 +74,19 @@ fn implementation_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// True when the module file `file` is declared by its parent under `#[cfg(test)]`: a line
-/// `mod <name>;` (with any visibility) whose attribute lines include `#[cfg(test)]`.
+/// Whether the predicate of a `cfg` attribute, as tokens, makes what it gates test code: `test`,
+/// or the `test-support` feature with or without `any(test, ..)` around it, and nothing wider.
+fn is_test_predicate(predicate: &str) -> bool {
+    let spelled: String = predicate.split_whitespace().collect();
+    matches!(
+        spelled.as_str(),
+        "test" | "feature=\"test-support\"" | "any(test,feature=\"test-support\")"
+    )
+}
+
+/// True when the module file `file` is declared by its parent as test code: a `mod <name>;` (with
+/// any visibility), or a `#[path]` module naming it, under `#[cfg(test)]` or a `test-support`
+/// gate.
 pub(crate) fn declared_under_cfg_test(file: &Path) -> bool {
     // A path attribute may name a test module differently from its file stem.
     // Resolve that actual declaration rather than exempting files by naming convention.
@@ -91,7 +104,7 @@ pub(crate) fn declared_under_cfg_test(file: &Path) -> bool {
                 || module.attrs.iter().any(|attribute| {
                     attribute.path().is_ident("cfg")
                         && matches!(&attribute.meta,
-                    syn::Meta::List(list) if list.tokens.to_string() == "test")
+                    syn::Meta::List(list) if is_test_predicate(&list.tokens.to_string()))
                 });
             let path = module.attrs.iter().find_map(|attribute| {
                 if !attribute.path().is_ident("path") {
@@ -173,7 +186,9 @@ pub(crate) fn declared_under_cfg_test(file: &Path) -> bool {
             for line in parent_source.lines().map(str::trim) {
                 if line.starts_with("#[") {
                     gated |= line.starts_with("#[cfg(test)]")
-                        || line.starts_with("#[cfg(any(test, feature = \"test-support\"))]");
+                        || TEST_SUPPORT_ATTRIBUTES
+                            .iter()
+                            .any(|gate| line.starts_with(gate));
                     continue;
                 }
                 let declares = line
@@ -345,6 +360,47 @@ fn bare() { abort() }
     );
     for dropped in ["assert", "panic", "expect", "comment"] {
         assert!(!code.contains(dropped), "`{dropped}` survived in:\n{code}");
+    }
+}
+
+/// What a `test-support` gate governs is removed, and so is the `expect` of a lint attribute; a
+/// panic token at a site production builds too is still found, whether it follows a gated
+/// variant, field, arm or function, or sits under a gate that also admits another predicate.
+#[trace("NFR-005-AC-1", "TC-042")]
+#[test]
+fn tc_042_ac1_the_scan_exempts_test_support_gates_and_still_catches_production_sites() {
+    let exempt = "\
+#[cfg(feature = \"test-support\")]
+#[doc(hidden)]
+pub fn a<T>(t: T) -> Result<T, E> { t.unwrap() }
+#[cfg(any(test, feature = \"test-support\"))]
+mod support { fn s() { panic!() } }
+struct S {
+    #[cfg(feature = \"test-support\")]
+    seen: Map<u8, u8>,
+}
+#[expect(clippy::result_large_err, reason = \"r\")]
+fn b() {}
+";
+    let code = non_test_code_outside_literals(exempt);
+    assert_eq!(panic_tokens_in(&code), Vec::<String>::new(), "{code}");
+
+    for production in [
+        "enum E { #[cfg(feature = \"test-support\")] F, }\nfn p() { a.unwrap() }\n",
+        "struct S {\n#[cfg(feature = \"test-support\")]\nf: u8,\n}\nfn p() { a.unwrap() }\n",
+        "fn p() { match e {\n#[cfg(feature = \"test-support\")]\nF => false,\n_ => a.unwrap(),\n} }\n",
+        "#[cfg(any(test, feature = \"test-support\"))]\nfn t() {}\nfn p() { a.unwrap() }\n",
+        "#[cfg(any(test, feature = \"other\"))]\nfn p() { a.unwrap() }\n",
+        "#[cfg(any(test, feature = \"test-support\", unix))]\nfn p() { a.unwrap() }\n",
+        "#[cfg(not(feature = \"test-support\"))]\nfn p() { a.unwrap() }\n",
+        "#[cfg(not(test))]\nfn p() { a.unwrap() }\n",
+    ] {
+        let code = non_test_code_outside_literals(production);
+        assert_eq!(
+            panic_tokens_in(&code),
+            vec!["unwrap".to_owned()],
+            "{production}"
+        );
     }
 }
 

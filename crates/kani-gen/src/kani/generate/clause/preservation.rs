@@ -160,7 +160,7 @@ fn lower(
     };
     let mut body = Vec::new();
     let mut arguments = Vec::new();
-    let fields = linked.draw_fields(&mut body, &[]);
+    let fields = linked.draw_fields(&mut body, &[])?;
     let mut playback_inputs = linked.preservation_input_fields();
     // A pointwise constraint must hold for the receiver and for any other object of its type.
     // Draw one arbitrary peer only when the admitted population census proves one may exist.
@@ -180,7 +180,7 @@ fn lower(
         .unwrap_or(false);
     let other_fields = if other_object {
         let other_fields =
-            linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field");
+            linked.draw_fields_with_prefix(&mut body, &[], "preservation_other_field")?;
         playback_inputs
             .extend(linked.preservation_input_fields_for(InvariantPreservationObject::Other));
         Some(other_fields)

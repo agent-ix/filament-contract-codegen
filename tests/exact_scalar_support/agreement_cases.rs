@@ -513,7 +513,18 @@ fn tc_024_tc187_quantity_oracles_agree() {
         *completed(&run, "U28").0.magnitude(),
         rt::ratio(127, 500_000)
     );
-    for bits in [13, 19] {
+    // FR-014-AC-6: the 19-bit result fits bound 19, where FSpec stops.
+    let run = agree_arithmetic(
+        rt::unit_tuple([19, 0, 2, 2, 1]),
+        multiply,
+        (1, "cm"),
+        (1, "in"),
+    );
+    assert_eq!(
+        *completed(&run, "U28 at 19").0.magnitude(),
+        rt::ratio(127, 500_000)
+    );
+    for bits in [13, 18] {
         let run = agree_arithmetic(
             rt::unit_tuple([bits, 0, 2, 2, 1]),
             multiply,
@@ -524,7 +535,7 @@ fn tc_024_tc187_quantity_oracles_agree() {
             matches!(arithmetic_outcome(&run), Ok(Outcome::Stopped(rt::Stop::ValueLimit { limit: rt::LimitKind::IntegerBits, bound, .. })) if bound == bits)
         );
     }
-    assert_vectors_since("TC-187 U28 products", mark, 3);
+    assert_vectors_since("TC-187 U28 products", mark, 4);
 
     let mark = vectors_run();
 
@@ -737,13 +748,13 @@ fn agree_arithmetic(
     agree2! {
         limits: bounds,
         setup: { let f = fixture(); let (a, b) = (f.qi(left.0, left.1), f.qi(right.0, right.1)); },
-        direct: |b, s| operation.direct(f.resolve(&a), f.resolve(&b), b, s),
-        generated: |b, s| operation.generated(f.resolve(&a), f.resolve(&b), b, s),
+        direct: |bounds, storage| operation.direct(f.resolve(&a), f.resolve(&b), bounds, storage),
+        generated: |bounds, storage| operation.generated(f.resolve(&a), f.resolve(&b), bounds, storage),
     };
     let f = rt::fixture();
     let (a, b) = (f.qi(left.0, left.1), f.qi(right.0, right.1));
-    let outcome = rt::with_owners(bounds, |b, s| {
-        operation.direct(f.resolve(&a), f.resolve(&b), b, s)
+    let outcome = rt::with_owners(bounds, |bounds, storage| {
+        operation.direct(f.resolve(&a), f.resolve(&b), bounds, storage)
     });
     (outcome,)
 }
@@ -1533,28 +1544,35 @@ fn exact_quantity_conversion_vectors_agree() {
             "U22 m2",
             compound_source(&mut f, 4, &[("m", 2)]),
             "m2",
-            rt::unit_tuple([3, 0, 0, 1, 1]),
+            rt::unit_tuple([17, 0, 0, 1, 1]),
             Some(rt::ratio(4, 1)),
         ),
         (
             "U22 cm2",
             compound_source(&mut f, 4, &[("m", 2)]),
             "cm2",
-            rt::unit_tuple([17, 0, 1, 1, 1]),
+            rt::unit_tuple([17, 0, 0, 1, 1]),
+            Some(rt::ratio(40000, 1)),
+        ),
+        (
+            "U22 cm2 at 16",
+            compound_source(&mut f, 4, &[("m", 2)]),
+            "cm2",
+            rt::unit_tuple([16, 0, 0, 1, 1]),
             Some(rt::ratio(40000, 1)),
         ),
         (
             "U22 denied bits",
             compound_source(&mut f, 4, &[("m", 2)]),
             "cm2",
-            rt::unit_tuple([16, 0, 1, 1, 1]),
+            rt::unit_tuple([15, 0, 0, 1, 1]),
             None,
         ),
         (
             "U25 second",
             compound_source(&mut f, 1, &[("kg", 1), ("m", 2), ("s", -2)]),
             "J",
-            rt::unit_tuple([1, 0, 0, 1, 1]),
+            rt::UNLIMITED,
             Some(rt::ratio(1, 1)),
         ),
         (
@@ -1598,7 +1616,7 @@ fn exact_quantity_conversion_vectors_agree() {
                         run.0,
                         Ok(Outcome::Stopped(rt::Stop::ValueLimit {
                             limit: rt::LimitKind::IntegerBits,
-                            bound: 16,
+                            bound: 15,
                             ..
                         }))
                     ),
@@ -1688,7 +1706,7 @@ fn exact_quantity_conversion_vectors_agree() {
             ..
         }))
     ));
-    assert_eq!(vectors_run() - before, 15, "every conversion row ran");
+    assert_eq!(vectors_run() - before, 16, "every conversion row ran");
 }
 
 /// Dimension identity mismatches remain typed refusals under bounded execution.

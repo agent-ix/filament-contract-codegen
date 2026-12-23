@@ -112,14 +112,18 @@ pub(super) enum LinkedClauseRefusal {
 }
 
 impl LinkedClauseRefusal {
-    pub(super) fn from_binding(refusal: UnsupportedObligation) -> Self {
+    /// The retained form of a link-binding refusal. A refusal binding does not retain comes back
+    /// as the error, so the caller settles the item with it.
+    pub(super) fn from_binding(
+        refusal: UnsupportedObligation,
+    ) -> Result<Self, UnsupportedObligation> {
         match refusal {
-            UnsupportedObligation::RuleFunction { source } => Self::RuleFunction(source),
+            UnsupportedObligation::RuleFunction { source } => Ok(Self::RuleFunction(source)),
             UnsupportedObligation::TypeInvariant { operation, reason } => {
-                Self::TypeInvariant { operation, reason }
+                Ok(Self::TypeInvariant { operation, reason })
             }
-            UnsupportedObligation::RenderFailed => Self::RenderFailed,
-            _ => unreachable!("clause link binding produced an unrelated refusal"),
+            UnsupportedObligation::RenderFailed => Ok(Self::RenderFailed),
+            unrelated => Err(unrelated),
         }
     }
 
@@ -989,29 +993,25 @@ fn refuse_if_not_tractable(
         }
         Err(crate::oracle::clause::V2ClauseError::Refused(_)) => return Ok(()),
     };
-    refuse_clause_features(
-        clause,
-        oracle,
-        widths
-            .into_iter()
-            .map(
-                |(operation_id, bits, divisor_constant, profile)| OperationWidth {
-                    operation_id,
-                    bits,
-                    divisor_constant,
-                    division_profile: profile.map(|profile| match profile {
-                        "truncating" => IntegerDivisionProfile::Truncating,
-                        "floor" => IntegerDivisionProfile::Floor,
-                        "euclidean" => IntegerDivisionProfile::Euclidean,
-                        _ => unreachable!("division profile feature is a known exact profile"),
-                    }),
-                },
-            )
-            .collect(),
-        route,
-        decider,
-    )
-    .map_err(Into::into)
+    let widths = widths
+        .into_iter()
+        .map(|(operation_id, bits, divisor_constant, profile)| {
+            let division_profile = match profile {
+                None => None,
+                Some("truncating") => Some(IntegerDivisionProfile::Truncating),
+                Some("floor") => Some(IntegerDivisionProfile::Floor),
+                Some("euclidean") => Some(IntegerDivisionProfile::Euclidean),
+                Some(_) => return Err(UnsupportedObligation::RenderFailed),
+            };
+            Ok(OperationWidth {
+                operation_id,
+                bits,
+                divisor_constant,
+                division_profile,
+            })
+        })
+        .collect::<Result<_, UnsupportedObligation>>()?;
+    refuse_clause_features(clause, oracle, widths, route, decider).map_err(Into::into)
 }
 
 fn refuse_clause_features(
@@ -4266,7 +4266,7 @@ fn render_result_postcondition(
     };
     let mut body = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &[]);
+    let state_fields = linked.draw_fields(&mut body, &[])?;
     let mut arguments = Vec::new();
     let mut oracle_bindings = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
@@ -4541,7 +4541,7 @@ fn render_result_postcondition_machine(
     let expectation = lowered.native_expectation.as_deref().ok_or_else(refusal)?;
     let mut body = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &[]);
+    let state_fields = linked.draw_fields(&mut body, &[])?;
     let mut arguments = Vec::new();
     let mut native_aliases = BTreeSet::new();
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
@@ -4742,7 +4742,7 @@ fn render_state_postcondition(
     let mut body = Vec::new();
     let mut arguments = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &state.reads);
+    let state_fields = linked.draw_fields(&mut body, &state.reads)?;
     let mut drawn_parameters = signature.parameters.iter().collect::<Vec<_>>();
     if !lowered.argument_groups.is_empty() || lowered.result_union.is_some() {
         drawn_parameters.sort_by(|left, right| left.name.cmp(&right.name));
@@ -5103,7 +5103,7 @@ fn render_postcondition(
     let maximum = i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
     let mut body = Vec::new();
     let linked = lowered.linked()?;
-    let state_fields = linked.draw_fields(&mut body, &[]);
+    let state_fields = linked.draw_fields(&mut body, &[])?;
     let mut arguments = vec![ScalarObligationArgument {
         identifier: symbolic.to_owned(),
         minimum,

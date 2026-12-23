@@ -39,7 +39,10 @@ const DOMAIN_SIZE: usize = 1001;
 const IR917_MIXED_CONDITION: &str =
     "result = ((amount < 1000 implies amount + 1 <= 1000) and self.balance >= 0)";
 const HEALTHY_SUBJECT: &str = "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 1 <= 1000)";
-const ARITHMETIC_MESSAGE: &str = "arithmetic subterm agrees with independent i128 expectation";
+/// The message of the machine-integer harness's produced-result assertion.
+const MACHINE_RESULT_CHECK: &str = "the produced V2 result agrees with the machine-integer clause";
+/// The compiled-subject `+ 2` mutant: it disagrees with the clause at `amount = 999` alone.
+const PLUS_TWO_SUBJECT: &str = "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)";
 const EXACT_SITE: &str = "left.0.checked_add(right.0)";
 const HELPER_SITE: &str =
     "    if antecedent {\n        consequent()\n    } else {\n        R::from(true)\n    }";
@@ -95,22 +98,11 @@ const ENUMERATION_TEST: &str = r#"
     }
 "#;
 
-/// The sealed-artifact playback at `amount_current = 999`: the unchanged subject returns
-/// normally, then the sealed harness body runs on that value and must fail the generated
-/// arithmetic assertion by its message.
+/// The sealed-artifact playback at `amount_current = 999`: the sealed harness body runs on
+/// that value and must fail the produced-result assertion by its message.
 fn playback_test() -> String {
-    playback_test_with(true)
-}
-
-/// The playback test, with or without the preamble that first runs the compiled subject at 999.
-fn playback_test_with(subject_preamble: bool) -> String {
-    let preamble = if subject_preamble {
-        "        assert!(crate::subject::check(999), \"the unchanged subject returns normally at 999\");\n"
-    } else {
-        ""
-    };
     format!(
-        "    #[test]\n    #[should_panic(expected = \"{ARITHMETIC_MESSAGE}\")]\n    fn playback_999() {{\n{preamble}        crate::kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], 999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
+        "    #[test]\n    #[should_panic(expected = \"{MACHINE_RESULT_CHECK}\")]\n    fn playback_999() {{\n        crate::kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], 999_i64.to_le_bytes().to_vec()], prove_clause);\n    }}\n"
     )
 }
 
@@ -726,7 +718,7 @@ fn the_helper_mutant_fails_every_value_from_zero() {
 
 #[trace("FR-015-AC-132", "FR-017-AC-64", "TC-025")]
 #[test]
-fn the_kernel_mutants_fail_through_the_generated_probe_at_0_through_999() {
+fn the_kernel_mutants_do_not_reach_the_machine_integer_harness() {
     let harness = fixture();
     for (label, mutation) in [
         ("ir1509-enum-kernel-plus-one", &PLUS_ONE),
@@ -734,12 +726,12 @@ fn the_kernel_mutants_fail_through_the_generated_probe_at_0_through_999() {
     ] {
         let record = enumerate(label, &harness, HEALTHY_SUBJECT, Some(mutation));
         assert!(record.sequence_exact, "{label}");
-        assert_eq!(record.checked, DOMAIN_SIZE, "{label}");
         assert_eq!(
-            record.failing_inputs,
-            (0..=999).collect::<Vec<_>>(),
+            (record.checked, record.passed),
+            (DOMAIN_SIZE, DOMAIN_SIZE),
             "{label}"
         );
+        assert!(record.failing_inputs.is_empty(), "{label}");
     }
 }
 
@@ -814,7 +806,7 @@ fn a_record_renderer_that_prints_a_banned_token_fails_the_wording_check() {
 
 #[trace("FR-015-AC-151", "FR-015-AC-41", "TC-025")]
 #[test]
-fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the_plus_one_kernel() {
+fn the_sealed_playback_at_999_fails_the_result_assertion_under_the_plus_two_subject_mutant() {
     let harness = fixture();
     let regenerated = fixture();
     assert_eq!(regenerated.rust.contents, harness.rust.contents);
@@ -824,15 +816,17 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
     let appended = playback_test();
     let with_test = append_inside_module(sealed, &appended);
     assert_eq!(remove_appended(&with_test, &appended), *sealed);
-    let lib = format!(
-        "{}{HOST_KANI}{}{}",
-        host_source(&with_test),
-        subject_module(HEALTHY_SUBJECT),
-        linked_account_module()
-    );
+    let lib = |subject: &str| {
+        format!(
+            "{}{HOST_KANI}{}{}",
+            host_source(&with_test),
+            subject_module(subject),
+            linked_account_module()
+        )
+    };
 
-    // The plus-one owner mutant: the playback test passes by the arithmetic assertion's message.
-    let mutant = ScratchCrate::new("ir1509-playback-plus-one", &lib, Some(&PLUS_ONE));
+    // The plus-two subject mutant: the playback test passes by the result assertion's message.
+    let mutant = ScratchCrate::new("ir1509-playback-plus-two", &lib(PLUS_TWO_SUBJECT), None);
     let (success, output) = mutant.host_test("playback_999");
     assert!(success, "{output}");
     assert!(
@@ -841,13 +835,13 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
     );
     assert!(output.contains("1 passed; 0 failed"), "{output}");
 
-    // The control: the unmutated owner does not fail the arithmetic assertion, so the same
+    // The control: the healthy subject does not fail the result assertion, so the same
     // expected-panic test fails.
-    let healthy = ScratchCrate::new("ir1509-playback-healthy", &lib, None);
+    let healthy = ScratchCrate::new("ir1509-playback-healthy", &lib(HEALTHY_SUBJECT), None);
     let (success, output) = healthy.host_test("playback_999");
     assert!(
         !success,
-        "the healthy owner must fail the playback control: {output}"
+        "the healthy subject must fail the playback control: {output}"
     );
     assert!(
         output.contains("playback_999 - should panic ... FAILED"),
@@ -855,38 +849,6 @@ fn the_sealed_playback_at_999_fails_the_generated_arithmetic_assertion_under_the
     );
     assert!(
         output.contains("test did not panic as expected"),
-        "{output}"
-    );
-
-    // A mutant that fails some other check does not satisfy it. The compiled-subject `+ 2` mutant
-    // runs the sealed harness body without the preamble, so it reaches the produced-result
-    // comparison, which is not the expected arithmetic assertion.
-    let appended = playback_test_with(false);
-    let with_bare_test = append_inside_module(sealed, &appended);
-    assert_eq!(remove_appended(&with_bare_test, &appended), *sealed);
-    let other_lib = format!(
-        "{}{HOST_KANI}{}{}",
-        host_source(&with_bare_test),
-        subject_module(
-            "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)"
-        ),
-        linked_account_module()
-    );
-    let other = ScratchCrate::new("ir1509-playback-other-check", &other_lib, None);
-    let (success, output) = other.host_test("playback_999");
-    assert!(!success, "{output}");
-    assert!(
-        output.contains(
-            "the produced V2 Boolean result agrees with the independent checked condition"
-        ),
-        "the +2 subject fails the produced-result comparison: {output}"
-    );
-    assert!(
-        output.contains("playback_999 - should panic ... FAILED"),
-        "{output}"
-    );
-    assert!(
-        output.contains("panic did not contain expected string"),
         "{output}"
     );
 }
@@ -1102,39 +1064,10 @@ fn tc_025_real_kani_runner_verifies_the_healthy_clause() {
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
 fn tc_025_real_kani_runner_falsifies_the_exact_999_subject_mutant_at_999() {
-    let (scratch, harness) = kani_crate(
-        "ir1509-kani-plus-two",
-        None,
-        "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)",
-    );
+    let (scratch, harness) = kani_crate("ir1509-kani-plus-two", None, PLUS_TWO_SUBJECT);
     let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
+    let values = assert_two_phase_falsified(&run, &harness, MACHINE_RESULT_CHECK);
     assert_eq!(values, vec![999]);
-}
-
-#[trace("FR-015-AC-151", "FR-015-AC-41", "FR-017-AC-63", "TC-025")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn tc_025_real_kani_runner_falsifies_the_plus_one_kernel_mutant_by_the_arithmetic_probe() {
-    let (scratch, harness) = kani_crate(
-        "ir1509-kani-kernel-plus-one",
-        Some(&PLUS_ONE),
-        HEALTHY_SUBJECT,
-    );
-    let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, ARITHMETIC_MESSAGE);
-    assert!(values.iter().all(|value| *value < 1000), "{values:?}");
-}
-
-#[trace("FR-015-AC-151", "FR-015-AC-41", "FR-017-AC-63", "TC-025")]
-#[test]
-#[ignore = "kani lane: run serially through `make kani`"]
-fn tc_025_real_kani_runner_falsifies_the_left_only_kernel_mutant_by_the_arithmetic_probe() {
-    let (scratch, harness) =
-        kani_crate("ir1509-kani-kernel-left", Some(&LEFT_ONLY), HEALTHY_SUBJECT);
-    let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, ARITHMETIC_MESSAGE);
-    assert!(values.iter().all(|value| *value < 1000), "{values:?}");
 }
 
 #[trace("FR-015-AC-151", "FR-015-AC-119", "FR-017-AC-63", "TC-025")]
@@ -1143,7 +1076,7 @@ fn tc_025_real_kani_runner_falsifies_the_left_only_kernel_mutant_by_the_arithmet
 fn tc_025_real_kani_runner_falsifies_the_helper_mutant_by_the_produced_result_comparison() {
     let (scratch, harness) = kani_crate("ir1509-kani-helper", Some(&HELPER_FALSE), HEALTHY_SUBJECT);
     let run = run_installed(&scratch, &harness);
-    let _ = assert_two_phase_falsified(&run, &harness, RESULT_CHECK);
+    let _ = assert_two_phase_falsified(&run, &harness, MACHINE_RESULT_CHECK);
 }
 
 // ---- the public playback entry over a launcher stand-in (FR-017-AC-60) ---------------------
@@ -1219,7 +1152,7 @@ fn the_playback_entry_launches_only_for_the_sealed_artifact_with_one_appended_te
     use filament_contract_codegen::KaniExecutionRefusal as Refusal;
     let harness = fixture();
     let sealed = &harness.rust.contents;
-    let name = "playback_999_arithmetic";
+    let name = "playback_999_result";
     let appended = kani_playback_test(name, true, true);
     let test_name = format!("{}::{name}", harness.identity.module_symbol);
     let with_test = append_inside_module(sealed, &appended);
@@ -1330,10 +1263,11 @@ fn the_playback_entry_launches_only_for_the_sealed_artifact_with_one_appended_te
 // ---- Kani-backed concrete playback at 999 (FR-017-AC-60) ---------------------------------
 
 /// The Kani playback test: the real `kani` crate replays the bytes of 999 through the sealed
-/// harness body. `expected` is the arithmetic assertion's message, or absent for the healthy run.
-fn kani_playback_test(name: &str, expect_arithmetic_panic: bool, subject_preamble: bool) -> String {
-    let attribute = if expect_arithmetic_panic {
-        format!("    #[should_panic(expected = \"{ARITHMETIC_MESSAGE}\")]\n")
+/// harness body. A failing run expects the result assertion's message; a healthy run expects
+/// no panic.
+fn kani_playback_test(name: &str, expect_result_panic: bool, subject_preamble: bool) -> String {
+    let attribute = if expect_result_panic {
+        format!("    #[should_panic(expected = \"{MACHINE_RESULT_CHECK}\")]\n")
     } else {
         String::new()
     };
@@ -1523,18 +1457,17 @@ fn tc_027_kani_playback_at_999_passes_the_healthy_clause() {
 #[trace("FR-017-AC-60", "FR-015-AC-41", "FR-017-AC-63", "TC-027")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
-fn tc_027_kani_playback_at_999_fails_the_arithmetic_assertion_under_the_plus_one_owner_mutant() {
-    let (scratch, harness) =
-        kani_crate("ir917-playback-plus-one", Some(&PLUS_ONE), HEALTHY_SUBJECT);
+fn tc_027_kani_playback_at_999_fails_the_result_assertion_under_the_plus_two_subject_mutant() {
+    let (scratch, harness) = kani_crate("ir917-playback-plus-two", None, PLUS_TWO_SUBJECT);
     // The separate unconstrained two-phase run of the same sealed artifact comes first.
     let run = run_installed(&scratch, &harness);
-    let values = assert_two_phase_falsified(&run, &harness, ARITHMETIC_MESSAGE);
-    assert!(values.iter().all(|value| *value < 1000), "{values:?}");
+    let values = assert_two_phase_falsified(&run, &harness, MACHINE_RESULT_CHECK);
+    assert_eq!(values, vec![999]);
 
-    let name = "playback_999_arithmetic";
-    let appended = kani_playback_test(name, true, true);
+    let name = "playback_999_result";
+    let appended = kani_playback_test(name, true, false);
     let (succeeded, _, stdout, stderr, memory) =
-        run_installed_playback(&scratch, &harness, HEALTHY_SUBJECT, name, &appended);
+        run_installed_playback(&scratch, &harness, PLUS_TWO_SUBJECT, name, &appended);
     assert!(succeeded, "{stdout}");
     assert!(
         stdout.contains(&format!("{name} - should panic ... ok")),
@@ -1542,8 +1475,8 @@ fn tc_027_kani_playback_at_999_fails_the_arithmetic_assertion_under_the_plus_one
     );
     assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
     assert!(
-        format!("{stdout}{stderr}").contains(ARITHMETIC_MESSAGE),
-        "the panic names the generated arithmetic assertion:\n{stdout}\n{stderr}"
+        format!("{stdout}{stderr}").contains(MACHINE_RESULT_CHECK),
+        "the panic names the generated result assertion:\n{stdout}\n{stderr}"
     );
     assert_eq!(memory.source.as_deref(), Some("process_group_rss"));
     assert!(memory.peak_resident_bytes.is_some_and(|peak| peak > 0));
@@ -1552,35 +1485,15 @@ fn tc_027_kani_playback_at_999_fails_the_arithmetic_assertion_under_the_plus_one
 #[trace("FR-017-AC-60", "TC-027")]
 #[test]
 #[ignore = "kani lane: run serially through `make kani`"]
-fn tc_027_kani_playback_at_999_controls_do_not_satisfy_the_arithmetic_expectation() {
-    // The unmutated owner does not fail the arithmetic assertion at 999.
-    let name = "playback_999_arithmetic";
-    let (scratch, harness) = kani_crate("ir917-playback-control-owner", None, HEALTHY_SUBJECT);
+fn tc_027_kani_playback_at_999_healthy_subject_does_not_satisfy_the_failure_expectation() {
+    let name = "playback_999_result";
+    let (scratch, harness) = kani_crate("ir917-playback-control-healthy", None, HEALTHY_SUBJECT);
     let appended = kani_playback_test(name, true, true);
     let (succeeded, _, stdout, _, _) =
         run_installed_playback(&scratch, &harness, HEALTHY_SUBJECT, name, &appended);
     assert!(!succeeded, "{stdout}");
     assert!(
         stdout.contains("test did not panic as expected"),
-        "{stdout}"
-    );
-
-    // The compiled-subject `+ 2` mutant reaches the produced-result comparison, not the
-    // arithmetic assertion.
-    let other = "filament_contract_runtime::operators::implies_short_circuit(amount < 1000, || amount + 2 <= 1000)";
-    let (scratch, harness) = kani_crate("ir917-playback-control-subject", None, other);
-    let appended = kani_playback_test(name, true, false);
-    let (succeeded, _, stdout, _, _) =
-        run_installed_playback(&scratch, &harness, other, name, &appended);
-    assert!(!succeeded, "{stdout}");
-    assert!(
-        stdout.contains(
-            "the produced V2 Boolean result agrees with the independent checked condition"
-        ),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("panic did not contain expected string"),
         "{stdout}"
     );
 }

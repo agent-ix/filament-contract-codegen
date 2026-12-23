@@ -70,6 +70,7 @@ composition executes, not from these direct generated/runtime assertions.
    outcome, admitted charges and consumed counters with direct runtime
    execution, including the outcome of denying each admitted charge in turn.
    No TC-187 vector is compared with the FSL value authority here (FR-014-AC-47).
+   The exceptions to FSpec's disposition are U22 at `integer_bits` 16 and U28 at `integer_bits` 19, which complete with the exact value; assert the stop one bit under the actual result, at 15 and 18 (FR-014-AC-6).
    U06 and U11 are a Contract Runtime unit-graph admission check (Contract Runtime FR-012-AC-4, TC-033), not oracle agreement.
    For quantity vectors, obtain every generated and direct operand through
    actual FSV `UnitTable::resolve` or `UnitScope::resolve`. Compare generated

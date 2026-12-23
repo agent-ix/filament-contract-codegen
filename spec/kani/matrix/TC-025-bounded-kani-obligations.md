@@ -504,22 +504,14 @@ referenced operators and an inline Boolean literal. Other V2 controls retain the
     `numeric.narrow` wrapper around literal `1` through FR-014-AC-54, without
     treating it as an arbitrary conversion or adding an admission charge.
 
-    Run the installed backend over the healthy clause and, in separate runs of
-    the same clause, mutate the `+` arithmetic executed by the embedded clause
-    oracle (or the authoritative kernel operation it calls) to return
-    `left + right + 1` and `left`. Require both unconstrained installed-Kani
-    mutants to be `Falsified` on the independent native assertion with typed
-    in-domain playback, without requiring the backend to select a particular
-    witness. Retain the plus-one mutant's sealed generated source and body,
-    identity record, oracle bytes, clause identity and native expectation for
-    TC-027 step 5, which owns FR-015-AC-41's deterministic
-    `amount_current = 999` playback through the public
-    `execute_kani_concrete_playback` entry (FR-017-AC-60). That control must
-    execute the actual generated independent arithmetic assertion against the
-    same patched authoritative owner, attribute its failure to that assertion,
-    and restore the full sealed rust artifact after removing the appended test.
-    A mutation confined to a hand-written compiled subject or a harness probe
-    does not satisfy this control (FR-015-AC-40, FR-015-AC-41).
+    Run the installed backend over the healthy clause and, in a separate run of
+    the same clause, mutate the compiled subject's consequent to `amount + 2 <= 1000`. Require the
+    mutant `Falsified` on `the produced V2 result agrees with the machine-integer clause` with
+    in-domain playback `amount = 999`. Retain the sealed generated source and body, identity
+    record, clause identity and native expectation for TC-027 step 5, which owns
+    FR-015-AC-41's deterministic `amount_current = 999` playback through the public
+    `execute_kani_concrete_playback` entry (FR-017-AC-60). The harness calls no Exact code
+    (FR-038), so no Exact kernel mutant is a control.
     Each unconstrained mutant run is the two-phase run of FR-017-AC-63 (IR-1022): its witness
     phase needs the trace mode. On the meter harness the traced refusal-order mutant peaked at
     19,671,392,256 B on a Peter-authorised 40 GiB probe and exhausted 16 GiB with no verdict (cited from
@@ -1032,7 +1024,8 @@ with the required author `make kani-gate`; independent review and final acceptan
     and the antecedent `amount <= 1000` gives {1000}; in an isolated filament-contract-runtime
     checkout, the body of `implies_short_circuit` returning `false` gives all 1001 values; in an
     isolated filament-exact checkout, `left.0.checked_add(right.0)` rewritten to
-    `left.0.checked_add(right.0)?.checked_add(1)` and, separately, to `Some(left.0)` each give exactly {0, 1, ..., 999} through the generated probe. Run an
+    `left.0.checked_add(right.0)?.checked_add(1)` and, separately, to `Some(left.0)` each leave
+    `failing_inputs` empty, because the harness calls no Exact code (FR-038). Run an
     enumeration that omits 999 and one that visits 998 twice and omits 999, and require each to
     fail the sequence check. Check the printed record and the status column of the FR-015-AC-132
     and FR-017-AC-64 rows of `tests.md` for the tokens listed in FR-017-AC-64 (none may appear)
@@ -1191,19 +1184,15 @@ with the required author `make kani-gate`; independent review and final acceptan
     `execute_kani_obligation` over a crate holding the sealed artifact and the `crate::subject` module.
     Healthy: require `Verified` from one proof-phase launch. Then one run per mutant, each requiring
     `Falsified` from the witness phase with the proof phase nested, `concrete-playback` only in the witness
-    vector, equal ceilings across phases, one harness path and an in-domain playback: in an isolated
-    copy of the locked filament-exact checkout `left.0.checked_add(right.0)` rewritten to
-    `left.0.checked_add(right.0)?.checked_add(1)` and separately to `Some(left.0)` (failing check: the
-    generated arithmetic assertion, playback below 1000); in the compiled subject the consequent
+    vector, equal ceilings across phases, one harness path and an in-domain playback: in the compiled subject the consequent
     `amount + 2 <= 1000` (the produced-result comparison, playback exactly 999); in an isolated copy of
     the locked filament-contract-runtime checkout the body of `implies_short_circuit` returning `false` (the
     produced-result comparison). Append the 999 playback test inside the generated module before its
     closing brace, require that removing the appended bytes restores the sealed artifact exactly and that
-    regeneration reproduces the artifact and record, run it on the host against the plus-one kernel mutant
-    and require it to pass as an expected panic on the generated arithmetic assertion's message; run the
-    same test against the unmutated owner and the `amount + 2` subject and require each to fail. Executed
-    verdicts are in `docs/qualification/ir1509-kani-clause-controls.md`. Require the `amount + 2` playback
-    control to fail at the produced-result comparison, not at a preamble. The Kani-backed playback through
+    regeneration reproduces the artifact and record, run it on the host against the `amount + 2` subject
+    and require it to pass as an expected panic on the produced-result assertion's message; run the
+    same test against the healthy subject and require it to fail. Executed
+    verdicts are in `docs/qualification/ir1509-kani-clause-controls.md`. The Kani-backed playback through
     `execute_kani_concrete_playback` is TC-027 step 5 (FR-017-AC-60, IR-917; `docs/qualification/ir917-kani-playback.md`).
     PLANNED: the subject compiled by the pipeline. The FSL carrier is delivered and the body of the fixture's
     `deposit` operation is read as a function node (`the_fsl_source_of_the_clause_fixture_carries_the_deposit_body_as_a_function_node`);

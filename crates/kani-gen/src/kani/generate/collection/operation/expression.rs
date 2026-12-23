@@ -68,11 +68,23 @@ impl Layout {
                 i64_literal(*minimum),
                 i64_literal(*maximum),
             ),
-            Self::Collection { .. } => format!(
+            Self::Collection {
+                kind,
+                element,
+                minimum,
+                maximum,
+            } => format!(
                 "filament_exact::ValueType::collection({}, &execution.bounds, &execution.storage)?",
-                self.collection_type().expect("collection layout"),
+                Self::collection_type_of(kind, element, *minimum, *maximum),
             ),
         }
+    }
+
+    fn collection_type_of(kind: &str, element: &Self, minimum: u64, maximum: u64) -> String {
+        format!(
+            "filament_exact::CollectionType::new(filament_exact::CollectionKind::{kind}, {}, Some(filament_exact::CardinalityBound::new({minimum}, {maximum}).map_err(|_| invalid_value())?))",
+            element.type_expression(),
+        )
     }
 
     fn collection_type(&self) -> Option<String> {
@@ -85,10 +97,7 @@ impl Layout {
         else {
             return None;
         };
-        Some(format!(
-            "filament_exact::CollectionType::new(filament_exact::CollectionKind::{kind}, {}, Some(filament_exact::CardinalityBound::new({minimum}, {maximum}).map_err(|_| invalid_value())?))",
-            element.type_expression(),
-        ))
+        Some(Self::collection_type_of(kind, element, *minimum, *maximum))
     }
 }
 

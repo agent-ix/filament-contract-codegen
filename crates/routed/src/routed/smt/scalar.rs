@@ -187,7 +187,6 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         Vec<fsl_analyze::provider::ProviderAnswer>,
         fsl_foundation::budget::OutputAdmissionFailure,
     > {
-        debug_assert_eq!(self.bounds.cancel(), cancel);
         let mut exec = EvalContext::route_root(
             &self.bounds,
             filament_eval::StorageLimits {

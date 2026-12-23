@@ -23,7 +23,7 @@ relationships:
   `tests/it/bounded_kani_corpus.rs`, `tests/it/scratch_crate.rs`,
   `tests/exact_scalar_support/package.rs`, `tests/checked_package_support/base.rs`,
   `tests/checked_package_support/rekey.rs`,
-  `tests/state_frame_support/**`, `schemas/kani-*.schema.json`,
+  `tests/state_frame_support/**`, `tools/kani-toolchain.mk`, `schemas/kani-*.schema.json`,
   `schemas/generated-rust-kani-*.schema.json`, `Cargo.toml` and
   `Cargo.lock`.
 - The `make kani-scope` target shall classify changed paths supplied for the candidate. For a

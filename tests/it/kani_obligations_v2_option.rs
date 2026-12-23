@@ -1545,7 +1545,7 @@ fn tc_068_a_nested_option_leaf_in_an_admitted_record_keeps_its_typed_refusal() {
     let link = rule_link(
         &twin,
         "deposit_by_amount_result",
-        "amount to \"amount\", other to \"other\"",
+        "amount to \"amount\", other to \"other\" means Option<Int[0, 1000]>",
     );
     let Err(UnsupportedObligation::OptionNotLowered { reason, detail, .. }) =
         negotiate_package_with_link(&package, &clause, link.as_link())

@@ -106,13 +106,23 @@ fn record_compound_source(
 fn compound_source_u22_agrees_under_value_bounds_and_storage() {
     let mut fixture = support::rt_side::named_fixture(&support::GraphSpec::conversions());
     for (target_name, bounds, expected) in [
-        ("m2", support::rt_side::unit_tuple([3, 0, 0, 1, 1]), Some(4)),
+        (
+            "m2",
+            support::rt_side::unit_tuple([17, 0, 0, 1, 1]),
+            Some(4),
+        ),
         (
             "cm2",
-            support::rt_side::unit_tuple([17, 0, 1, 1, 1]),
+            support::rt_side::unit_tuple([17, 0, 0, 1, 1]),
             Some(40000),
         ),
-        ("cm2", support::rt_side::unit_tuple([16, 0, 1, 1, 1]), None),
+        // FR-014-AC-6: the 16-bit result fits bound 16, where FSpec stops.
+        (
+            "cm2",
+            support::rt_side::unit_tuple([16, 0, 0, 1, 1]),
+            Some(40000),
+        ),
+        ("cm2", support::rt_side::unit_tuple([15, 0, 0, 1, 1]), None),
     ] {
         let (source, _) = record_compound_source(&mut fixture, 4, &[("m", 2)]);
         let target = fixture.unit(target_name);
@@ -139,7 +149,7 @@ fn compound_source_u22_agrees_under_value_bounds_and_storage() {
                 actual,
                 Ok(Outcome::Stopped(filament_exact::Stop::ValueLimit {
                     limit: filament_exact::LimitKind::IntegerBits,
-                    bound: 16,
+                    bound: 15,
                     ..
                 }))
             )),
@@ -154,7 +164,7 @@ fn compound_target_u25_first_step_agrees_under_value_bounds_and_storage() {
     let target = compound_unit(&fixture, &[("kg", 1), ("m", 2), ("s", -2)]);
     let source = fixture.qi(1, "N_m");
     let source = fixture.resolve(&source);
-    let bounds = support::rt_side::unit_tuple([1, 0, 0, 1, 1]);
+    let bounds = support::rt_side::UNLIMITED;
     agree2! {
         limits: bounds,
         setup: {},

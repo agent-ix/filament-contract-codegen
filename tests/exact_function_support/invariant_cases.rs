@@ -8,8 +8,8 @@ use filament_exact::{
     Refusal, Stop, StorageBudget, StorageClass, Value, ValueType,
 };
 use filament_exact_function_oracles::application_support::{
-    CheckedFunctionResources, CheckedFunctionSource, checked_function_declarations,
-    select_checked_callable,
+    checked_function_declarations, select_checked_callable, CheckedFunctionResources,
+    CheckedFunctionSource,
 };
 use filament_semantic_value::{
     declaration::{DeclarationCause, EnvironmentError, EnvironmentFailure, TypeEnvironmentLimits},
@@ -20,8 +20,8 @@ use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_foundation::exec::{Exec as RouteExec, StorageOwner};
 use fsl_foundation::setting::default_value_limits;
 use fsl_replay::{
-    CompileUnit, DependencyInput, ModelPackageInput, ReplayLimits, SourceIdentity, StageLimits,
-    acquire_checked_closure,
+    acquire_checked_closure, CompileUnit, DependencyInput, ModelPackageInput, ReplayLimits,
+    SourceIdentity, StageLimits,
 };
 use ix_trace_rs::trace;
 
@@ -136,6 +136,11 @@ fn source(dependencies: &DependencyInput) -> CheckedFunctionSource<'_> {
         body_resources: resources(),
     }
 }
+fn string_value(text: &str) -> Value {
+    let (bounds, storage) = owners();
+    Value::string(text, &bounds, &storage).unwrap()
+}
+
 fn nominal_value() -> Value {
     let package = package();
     let acquired = acquired();
@@ -362,14 +367,13 @@ fn authentic_owner_declarations_construct_once_and_duplicate_keeps_original_diag
         .collect::<Vec<_>>()
         .join(".");
     assert_eq!(invalid.declaration, original_name);
-    let value = nominal_value();
     let dependencies = DependencyInput::default();
     let rejection = with_context(|context| {
         duplicate::oracle_eq(
             source(&dependencies),
             &package,
             &package,
-            vec![value.clone(), value.clone()],
+            vec![nominal_value(), nominal_value()],
             objects(),
             context.exec_mut(),
         )
@@ -391,7 +395,7 @@ fn authentic_owner_declarations_construct_once_and_duplicate_keeps_original_diag
             source(&dependencies),
             &package,
             &package,
-            vec![value.clone(), value],
+            vec![nominal_value(), nominal_value()],
             objects(),
             context.exec_mut(),
         )
@@ -409,7 +413,6 @@ fn authentic_owner_declarations_construct_once_and_duplicate_keeps_original_diag
 fn constructor_resource_stops_never_become_declaration_rejections() {
     let package = package();
     let dependencies = DependencyInput::default();
-    let value = nominal_value();
     let result_location = Some(Location::root(Origin::Body {
         function: "eq".into(),
         index: 0,
@@ -419,7 +422,7 @@ fn constructor_resource_stops_never_become_declaration_rejections() {
             source(&dependencies),
             &package,
             &package,
-            vec![value.clone(), value.clone()],
+            vec![nominal_value(), nominal_value()],
             objects(),
             context.exec_mut(),
         )
@@ -446,7 +449,7 @@ fn constructor_resource_stops_never_become_declaration_rejections() {
             source(&dependencies),
             &package,
             &package,
-            vec![value.clone(), value],
+            vec![nominal_value(), nominal_value()],
             objects(),
             context.exec_mut(),
         )
@@ -559,10 +562,7 @@ fn native_operand_kind_guard_uses_its_exact_cause_without_a_body_charge() {
             &acquired,
             &selected,
             &resources(),
-            vec![
-                Value::String(String::from("wrong kind").into()),
-                Value::Boolean(true),
-            ],
+            vec![string_value("wrong kind"), Value::Boolean(true)],
             &mut live,
             context.exec_mut(),
         )

@@ -440,9 +440,6 @@ fn remove_previous_record(path: &Path) -> io::Result<()> {
 
 #[implements("FR-017-AC-76")]
 fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutcome> {
-    if let Some(outcome) = phase_stop_outcome(outcome, FunctionRunPhase::Run) {
-        return Some(outcome);
-    }
     match outcome {
         // A successful wrapper's status does not preserve the linked child's wait status; use
         // its end record. A failed wrapper cannot authorize even a valid-looking child record.
@@ -467,9 +464,7 @@ fn classify_process_outcome(outcome: &ProcessOutcome) -> Option<FunctionRunOutco
         ProcessOutcome::TimedOut
         | ProcessOutcome::MemoryLimitExceeded
         | ProcessOutcome::OutputOverLimit { .. }
-        | ProcessOutcome::Cancelled { .. } => {
-            unreachable!("phase stop outcomes were already classified")
-        }
+        | ProcessOutcome::Cancelled { .. } => phase_stop_outcome(outcome, FunctionRunPhase::Run),
     }
 }
 

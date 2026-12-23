@@ -53,14 +53,18 @@ pub(super) enum CollectionLinkRefusal {
 }
 
 impl CollectionLinkRefusal {
-    pub(super) fn from_refusal(refusal: super::UnsupportedObligation) -> Self {
+    /// The retained form of a link-binding refusal. A refusal binding does not retain comes back
+    /// as the error, so the caller settles the item with it.
+    pub(super) fn from_refusal(
+        refusal: super::UnsupportedObligation,
+    ) -> Result<Self, super::UnsupportedObligation> {
         match refusal {
-            super::UnsupportedObligation::RuleFunction { source } => Self::RuleFunction(source),
+            super::UnsupportedObligation::RuleFunction { source } => Ok(Self::RuleFunction(source)),
             super::UnsupportedObligation::TypeInvariant { operation, reason } => {
-                Self::TypeInvariant { operation, reason }
+                Ok(Self::TypeInvariant { operation, reason })
             }
-            super::UnsupportedObligation::RenderFailed => Self::RenderFailed,
-            _ => unreachable!("collection link binding produced an unrelated refusal"),
+            super::UnsupportedObligation::RenderFailed => Ok(Self::RenderFailed),
+            unrelated => Err(unrelated),
         }
     }
 

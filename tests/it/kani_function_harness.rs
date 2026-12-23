@@ -85,6 +85,38 @@ fn identity() -> SourceIdentity {
     SourceIdentity::new("agent-ix", "function-owner")
 }
 
+/// `Debug` for a value type names only its kind, so the integer bounds are spelled out. The same
+/// source runs on the host and, appended to the harness, on the rebuilt parameters.
+macro_rules! host_and_harness {
+    ($($item:tt)*) => {
+        $($item)*
+        const INT_BOUNDS_SOURCE: &str = stringify!($($item)*);
+    };
+}
+
+host_and_harness! {
+    fn int_bounds(value_type: &filament_exact::ValueType) -> Option<(String, String)> {
+        let filament_exact::ValueType::Int(interval) = value_type else {
+            return None;
+        };
+        let bounds = filament_exact::Bounds::new(
+            fsl_foundation::setting::default_value_limits(),
+            filament_exact::Cancel::new(),
+        );
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let spell = |value: &filament_exact::Integer| {
+            value
+                .to_decimal_text(&bounds, &storage)
+                .map(|text| text.as_str().to_owned())
+                .ok()
+        };
+        Some((spell(interval.lower())?, spell(interval.upper())?))
+    }
+}
+
 /// What the genuine host path yields for `name`, as `Debug` text: environment, parameters, result.
 fn host_prepared(
     source: &str,
@@ -201,9 +233,15 @@ fn host_prepared(
         },
     );
     let text = format!(
-        "{environment:?}|{:?}|{:?}|{location:?}",
+        "{environment:?}|{:?}|{:?}|{location:?}|{:?}",
         selection.signature().parameters(),
-        selection.signature().result()
+        selection.signature().result(),
+        selection
+            .signature()
+            .parameters()
+            .iter()
+            .map(int_bounds)
+            .collect::<Vec<_>>()
     );
     (text, function, bytes, evidence)
 }
@@ -263,7 +301,11 @@ fn write_harness(label: &str, harness: &KaniFunctionHarness, supplement: &str) -
 fn run_probe(label: &str, source: &str, name: &str, probe: &str) -> (String, String) {
     let (expected, function, bytes, _) = host_prepared(source, name);
     let harness = generate(&request(source, function, bytes)).expect("the harness generates");
-    let root = write_harness(label, &harness, &format!("{HOST_KANI_STUB}\n{probe}"));
+    let root = write_harness(
+        label,
+        &harness,
+        &format!("{HOST_KANI_STUB}\n#[cfg(kani)]\n{INT_BOUNDS_SOURCE}\n{probe}"),
+    );
     let build = super::scratch_crate::lock_agreement_build();
     let compiled = Command::new(env!("CARGO"))
         .args([
@@ -335,7 +377,7 @@ fn kani_probe() {
     let factory = kani_factory_same();
     let prepared = factory.0.clone();
     assert!(prepared.ready().expect("ready").is_none());
-    println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
+    println!("PROBE:{:?}|{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location, prepared.parameters.iter().map(int_bounds).collect::<Vec<_>>());
     let mut live = eval::LiveContext::new(u64::from(u32::MAX));
     let bounds = exact::Bounds::new(fsl_foundation::setting::default_value_limits(), exact::Cancel::new());
     let origins = eval::origins::CheckedOriginMaps { units: &[], expression: None };
@@ -350,7 +392,7 @@ fn kani_probe() {
     let (expected, observed) = run_probe("kani-harness-same", SAME, "same", probe);
     assert_eq!(observed, expected);
     assert!(
-        expected.contains("Int("),
+        expected.contains(r#"Some(("0", "0"))"#),
         "the case has bounded parameters: {expected}"
     );
 }
@@ -367,7 +409,7 @@ fn kani_probe() {
     let factory = kani_factory_add();
     let prepared = factory.0.clone();
     assert!(prepared.ready().expect("ready").is_none());
-    println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
+    println!("PROBE:{:?}|{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location, prepared.parameters.iter().map(int_bounds).collect::<Vec<_>>());
 }
 "#;
     let (expected, observed) = run_probe("kani-harness-composite", COMPOSITE, "add", probe);
@@ -388,7 +430,7 @@ fn a_later_function_rebuilds_with_its_own_body_index() {
 #[test]
 fn kani_probe() {
     let prepared = kani_factory_beta().0.clone();
-    println!("PROBE:{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location);
+    println!("PROBE:{:?}|{:?}|{:?}|{:?}|{:?}", prepared.environment, prepared.parameters, prepared.result, prepared.location, prepared.parameters.iter().map(int_bounds).collect::<Vec<_>>());
 }
 "#;
     let (expected, observed) = run_probe("kani-harness-second", SECOND, "beta", probe);

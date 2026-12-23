@@ -77,6 +77,7 @@ fn touches_kani(path: &str) -> bool {
         "tests/it/skeleton_spine.rs",
         "tests/it/bounded_kani_corpus.rs",
         "tests/it/scratch_crate.rs",
+        "tools/kani-toolchain.mk",
         "tests/exact_scalar_support/package.rs",
         "tests/checked_package_support/base.rs",
         "tests/checked_package_support/draft_rows.rs",

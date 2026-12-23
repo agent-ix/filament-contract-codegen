@@ -267,14 +267,32 @@ fn run_source_with(
                 },
             }
         }
-        Err(VersionCheckError::Disagree { .. }) => unreachable!("selection cannot disagree"),
+        Err(VersionCheckError::Disagree {
+            supported,
+            selected,
+            final_observation,
+        }) => {
+            return VerusRunResult {
+                record: None,
+                outcome: VerusRunOutcome::ToolUnavailable {
+                    expected: supported,
+                    observed: vec![selected, final_observation],
+                },
+            }
+        }
     };
-    let version = version_component(selection.observed(), "Verus")
-        .expect("selected Verus release")
-        .to_owned();
-    let rust_toolchain = version_component(selection.observed(), "Rust toolchain")
-        .expect("selected Rust toolchain release")
-        .to_owned();
+    let (Some(version), Some(rust_toolchain)) = (
+        version_component(selection.observed(), "Verus").map(str::to_owned),
+        version_component(selection.observed(), "Rust toolchain").map(str::to_owned),
+    ) else {
+        return VerusRunResult {
+            record: None,
+            outcome: VerusRunOutcome::ToolUnavailable {
+                expected: supported.to_vec(),
+                observed: vec![selection.observed().clone()],
+            },
+        };
+    };
     let source_after_probe = match read_bounded_source(artifact.source_path) {
         Ok(source) => source,
         Err(reason) => {

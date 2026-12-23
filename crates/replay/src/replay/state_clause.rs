@@ -315,6 +315,8 @@ pub enum StateClauseReplayError {
     },
     /// A declared integer domain could not be paired with its finite range.
     ProofBound(ProofBoundRefusal),
+    /// A node key could not be rebuilt from its own view: a nested key was missing.
+    NodeKeyRebuild,
     /// The framed model declaration does not provide the requested field list.
     ModelFields {
         /// The model declaration node.
@@ -402,6 +404,7 @@ impl fmt::Display for StateClauseReplayError {
                 write!(f, "two documents declare the same identity: {identity:?}")
             }
             Self::ProofBound(cause) => write!(f, "a proof bound was not built: {cause}"),
+            Self::NodeKeyRebuild => f.write_str("a node key could not be rebuilt from its view"),
             Self::ModelFields { object, cause } => {
                 write!(f, "model fields of {object:?} are unavailable: {cause:?}")
             }
@@ -478,6 +481,7 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
             | StateClauseReplayError::Document(_)
             | StateClauseReplayError::DuplicateDocumentIdentity { .. }
             | StateClauseReplayError::ProofBound(_)
+            | StateClauseReplayError::NodeKeyRebuild
             | StateClauseReplayError::ModelFields { .. }
             | StateClauseReplayError::MissingField { .. }
             | StateClauseReplayError::UndeclaredField { .. }
@@ -1129,12 +1133,13 @@ fn copy_node_key(
                 let path = segments
                     .into_iter()
                     .map(|segment| match segment {
-                        PathSegmentView::Text(text) => PathSegment::Text(text.to_owned()),
-                        PathSegmentView::Node(_) => PathSegment::Node(
-                            children.next().expect("one built child per node segment"),
-                        ),
+                        PathSegmentView::Text(text) => Ok(PathSegment::Text(text.to_owned())),
+                        PathSegmentView::Node(_) => children
+                            .next()
+                            .map(PathSegment::Node)
+                            .ok_or(StateClauseReplayError::NodeKeyRebuild),
                     })
-                    .collect();
+                    .collect::<Result<_, _>>()?;
                 built.push(
                     filament_exact::NodeKey::construct(
                         package.to_owned(),
@@ -1148,7 +1153,7 @@ fn copy_node_key(
             }
         }
     }
-    Ok(built.pop().expect("the root node was built"))
+    built.pop().ok_or(StateClauseReplayError::NodeKeyRebuild)
 }
 
 /// Stores the record FSL derived (FR-269) in the packet's payload. No record is a closed scope and
