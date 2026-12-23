@@ -426,16 +426,14 @@ generated library bytes, generated artifact path, selected scalar identity, sele
 operand count and operand value outside its retained range. Each inconsistent request must return
 a typed mismatch/refusal, produce no receipt, and leave a launch marker absent. For the limits
 control, first run the same generated harness, artifacts and operand `[4]` with the normal request
-limits; require Kani `Verified`, native `Outcome::Completed(5)`, and the exact request limits in the
-receipt and meter observation. Then change only `result_units` to `0` and repeat against the same
-generated staged bytes. Require Kani `Verified` again, the same staged path and byte set as the
-`Completed(5)` receipt, and `Outcome::Incomplete` with `limit_kind = ResultUnits`, `limit = 0`,
-`consumed = 0`, `next_charge = 1`, and charge point `IntegerArithmeticResultRetain`. The meter
-observation must report zero consumed result units and no admitted result-retain charge. In both
-runs, assert that the exact supplied `ScalarLimits`, the limit value observed at meter
-initialization, and the receipt's returned limits agree. This proves supplied-to-used-to-returned
-equality while the same staged artifact bytes are retained across distinct native outcomes; it does not
-assert that either request matches the upstream generation context.
+`ValueLimits`; require Kani `Verified`, native `Outcome::Completed(5)`, and the exact request limits
+in the receipt's bounds observation. Then change only `integer_bits` to `0` and repeat against the
+same generated staged bytes. Require Kani `Verified` again, the same staged path and byte set as the
+`Completed(5)` receipt, and the typed `Stop::ValueLimit` with `limit = LimitKind::IntegerBits` and
+`bound = 0`. In both runs, require the supplied `ValueLimits` to equal the limits the native
+invocation used and the receipt returned. This proves supplied-to-used-to-returned equality while the
+same staged artifact bytes are retained across distinct native outcomes; it does not assert that
+either request matches the upstream generation context.
 For a two-operand scalar identity, change only the
 operand order and confirm the receipt retains the exact changed order; it must not be possible to
 reuse an earlier receipt as evidence for the reordered request. The mandatory AC-31 binary runs

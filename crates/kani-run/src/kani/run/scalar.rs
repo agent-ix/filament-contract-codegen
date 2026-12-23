@@ -1586,12 +1586,13 @@ mod tests {
         "FR-014-AC-8",
         "FR-017-AC-27",
         "FR-017-AC-30",
+        "FR-017-AC-52",
         "FR-017-AC-62",
         "TC-024",
         "TC-027"
     )]
     #[test]
-    fn tc_027_staged_native_observer_compiles_with_locked_kernel_and_charge_log() {
+    fn tc_027_staged_native_observer_compiles_with_locked_kernel_and_no_test_support() {
         let snapshot = create_snapshot().unwrap();
         let root = snapshot.path();
         fs::create_dir_all(root.join("src")).unwrap();
