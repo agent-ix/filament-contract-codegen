@@ -85,28 +85,47 @@ macro_rules! shared_helpers {
 
         /// The `[-1000, 1000]` integer domain the corpus IR bounds integers to.
         pub fn wide() -> IntegerDomain {
-            IntegerDomain::Bounded(IntegerInterval::new(int(-1000), int(1000)).unwrap())
+            with_owners(UNLIMITED, |bounds, storage| {
+                IntegerDomain::Bounded(
+                    IntegerInterval::construct(int(-1000), int(1000), bounds, storage).unwrap(),
+                )
+            })
         }
 
         /// The corpus rational range: numerators `[-1000, 1000]`, denominators `[1, 1000]`.
         pub fn wide_rational() -> RationalDomain {
-            RationalDomain::new(
-                IntegerInterval::new(int(-1000), int(1000)).unwrap(),
-                IntegerInterval::new(int(1), int(1000)).unwrap(),
-            )
-            .unwrap()
+            with_owners(UNLIMITED, |bounds, storage| {
+                RationalDomain::construct(
+                    IntegerInterval::construct(int(-1000), int(1000), bounds, storage).unwrap(),
+                    IntegerInterval::construct(int(1), int(1000), bounds, storage).unwrap(),
+                    bounds,
+                    storage,
+                )
+                .unwrap()
+            })
         }
 
         pub fn big(spelling: &str) -> Integer {
-            spelling.parse().unwrap()
+            Integer::from(spelling.parse::<i128>().unwrap())
         }
 
         pub fn dec(coefficient: i64, scale: u32) -> Decimal {
-            Decimal::new(Integer::from(coefficient), scale)
+            with_owners(UNLIMITED, |bounds, storage| {
+                Decimal::from_coefficient(Integer::from(coefficient), scale, bounds, storage)
+                    .unwrap()
+            })
         }
 
         pub fn ratio(numerator: i64, denominator: i64) -> Rational {
-            Rational::new(Integer::from(numerator), Integer::from(denominator)).unwrap()
+            with_owners(UNLIMITED, |bounds, storage| {
+                Rational::from_parts(
+                    &Integer::from(numerator),
+                    &Integer::from(denominator),
+                    bounds,
+                    storage,
+                )
+                .unwrap()
+            })
         }
 
         pub fn decimal_type(
@@ -116,15 +135,29 @@ macro_rules! shared_helpers {
             max: u64,
             mode: RoundingMode,
         ) -> DecimalType {
-            DecimalType::new(Integer::from(lower), Integer::from(upper), min, max, mode).unwrap()
+            with_owners(UNLIMITED, |bounds, storage| {
+                DecimalType::from_bounds(
+                    Integer::from(lower),
+                    Integer::from(upper),
+                    min,
+                    max,
+                    mode,
+                    bounds,
+                    storage,
+                )
+                .unwrap()
+                .unwrap()
+            })
         }
 
         pub fn text_type(min: u64, max: u64, profile: TextProfile) -> TextType {
             TextType::new(min, max, profile).unwrap()
         }
 
-        pub fn payload(text: &str) -> TextPayload {
-            TextPayload::from_utf8(text.as_bytes()).unwrap()
+        pub fn payload(text: &str) -> StorageBox<TextPayload> {
+            with_owners(UNLIMITED, |bounds, storage| {
+                TextPayload::construct(text, None, bounds, storage).unwrap()
+            })
         }
 
         pub fn text(text: &str, profile: TextProfile) -> Text {
@@ -172,7 +205,11 @@ macro_rules! shared_helpers {
             }
 
             pub fn unit(&self, name: &str) -> IdentifiedUnit {
-                self.named_units[name].clone()
+                with_owners(UNLIMITED, |bounds, storage| {
+                    self.named_units[name]
+                        .checked_copy(bounds, storage)
+                        .unwrap()
+                })
             }
 
             pub fn resolve<'a>(&'a self, quantity: &'a Quantity) -> UnitQuantity<'a> {
@@ -186,15 +223,12 @@ macro_rules! shared_helpers {
             }
 
             pub fn qi(&self, value: i64, name: &str) -> Quantity {
-                self.q(Rational::from_integer(Integer::from(value)), name)
+                self.q(ratio(value, 1), name)
             }
         }
 
         pub fn fixture() -> Fixture {
-            static FIXTURE: std::sync::OnceLock<Fixture> = std::sync::OnceLock::new();
-            FIXTURE
-                .get_or_init(|| named_fixture(&super::GraphSpec::tc187()))
-                .clone()
+            named_fixture(&super::GraphSpec::tc187())
         }
     };
 }
@@ -323,19 +357,19 @@ pub mod rt_side {
     use std::collections::BTreeMap;
 
     pub use filament_contract_runtime::scalar::{
-        evaluate_boolean_short_circuit, ShortCircuitConnective,
+        ShortCircuitConnective, evaluate_boolean_short_circuit,
     };
     pub use filament_exact::*;
     pub use filament_semantic_value::quantity::{
-        compare_quantity, convert_quantity, evaluate_quantity_unit, Conversion, ConvertedValue,
-        IdentifiedUnit, QuantityOperation, QuantityRefusal, QuantityTarget, QuantityUnit,
-        UnitQuantity, UnitScope, UnitTable,
+        Conversion, ConvertedValue, IdentifiedUnit, QuantityOperation, QuantityRefusal,
+        QuantityTarget, QuantityUnit, UnitQuantity, UnitScope, UnitTable, compare_quantity,
+        convert_quantity, evaluate_quantity_unit,
     };
     pub use filament_semantic_value::unit::{
         CompoundUnit, DimensionNode, NominalDeclaration, Unit, UnitGraph, UnitNode,
     };
 
-    pub use filament_semantic_value::enumeration::{compare_enum, EnumDeclaration, EnumValue};
+    pub use filament_semantic_value::enumeration::{EnumDeclaration, EnumValue, compare_enum};
     pub use filament_semantic_value::semantic_node::{InvalidSemanticGraph, SemanticGraphCause};
 
     /// `evaluate_integer_arithmetic`'s bound is `Option<&IntegerInterval>`, the same two states
@@ -350,7 +384,6 @@ pub mod rt_side {
 
     shared_helpers!();
 
-    #[derive(Clone)]
     pub struct Fixture {
         pub units: UnitTable,
         keys: BTreeMap<&'static str, NodeKey>,
@@ -359,6 +392,52 @@ pub mod rt_side {
 
     pub struct LowLevelFixture {
         pub graph: UnitGraph,
+    }
+
+    impl Clone for Fixture {
+        fn clone(&self) -> Self {
+            with_owners(UNLIMITED, |bounds, storage| Self {
+                units: self.units.checked_copy(bounds, storage).unwrap(),
+                keys: self.keys.clone(),
+                named_units: self
+                    .named_units
+                    .iter()
+                    .map(|(name, unit)| ((*name), unit.checked_copy(bounds, storage).unwrap()))
+                    .collect(),
+            })
+        }
+    }
+
+    fn compile_source(
+        source: &str,
+        owner: &str,
+        path: &str,
+    ) -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
+        with_owners(UNLIMITED, |bounds, storage| {
+            let exec = fsl_foundation::exec::Exec::route_root(
+                bounds,
+                fsl_foundation::exec::StorageOwner::new(
+                    storage.clone(),
+                    "test.scalar_agreement.compile",
+                ),
+            );
+            fsl_replay::compile_admitted(
+                fsl_replay::CompileRequest::new(
+                    fsl_replay::CompileUnit {
+                        source: fsl_replay::SourceIdentity::new("agent-ix", owner),
+                        package_name: owner.to_owned(),
+                        path,
+                        bytes: source.as_bytes(),
+                    },
+                    &fsl_replay::ModelPackageInput::new(),
+                    &fsl_replay::DependencyInput::default(),
+                    fsl_replay::StageLimits::default(),
+                    fsl_replay::ReplayLimits::default(),
+                ),
+                &exec,
+            )
+            .unwrap_or_else(|error| panic!("admitted scalar fixture failed: {error:?}\n{source}"))
+        })
     }
 
     /// Compile each original owner independently, then retain every returned unit
@@ -377,7 +456,9 @@ pub mod rt_side {
                 .iter()
                 .filter(|d| d.owner == owner)
                 .collect::<Vec<_>>();
-            let mut source = String::from("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n");
+            let mut source = String::from(
+                "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n",
+            );
             for d in &dimensions {
                 if d.terms.is_empty() {
                     writeln!(source, "dimension {};", d.declaration).unwrap();
@@ -427,19 +508,7 @@ pub mod rt_side {
                 source.push_str(";\n");
             }
             source.push_str("function fixture using v(): Boolean pure { true }\n");
-            let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-                fsl_replay::CompileUnit {
-                    source: fsl_replay::SourceIdentity::new("agent-ix", owner),
-                    package_name: owner.to_owned(),
-                    path: "fixture.native",
-                    bytes: source.as_bytes(),
-                },
-                &fsl_replay::ModelPackageInput::new(),
-                &fsl_replay::DependencyInput::default(),
-                fsl_replay::StageLimits::default(),
-                fsl_replay::ReplayLimits::default(),
-            ))
-            .unwrap_or_else(|error| panic!("named owner fixture failed: {error:?}\n{source}"));
+            let compiled = compile_source(&source, owner, "fixture.native");
             let context = compiled.context();
             for d in &dimensions {
                 let admitted = context
@@ -453,13 +522,28 @@ pub mod rt_side {
                     .units()
                     .find(|a| a.qualified_name().last().unwrap().as_str() == source_unit(u.name))
                     .expect("owner unit");
-                let identified = IdentifiedUnit::new(admitted.quantity_unit().clone())
-                    .expect("admitted unit identity");
+                let identified = with_owners(UNLIMITED, |bounds, storage| {
+                    let unit = admitted
+                        .quantity_unit()
+                        .checked_copy(bounds, storage)
+                        .unwrap();
+                    IdentifiedUnit::new(
+                        unit,
+                        filament_semantic_value::semantic_node::IDENTITY_LIMITS,
+                        bounds,
+                        storage,
+                    )
+                    .unwrap()
+                    .unwrap()
+                });
                 assert_eq!(identified.id(), admitted.id());
                 keys.insert(u.name, admitted.node().clone());
                 named_units.insert(u.name, identified);
             }
-            units.append(context.unit_table().clone());
+            let copied = with_owners(UNLIMITED, |bounds, storage| {
+                context.unit_table().checked_copy(bounds, storage).unwrap()
+            });
+            units.append(copied);
         }
         Fixture {
             units,
@@ -469,7 +553,7 @@ pub mod rt_side {
     }
 
     fn rational((numerator, denominator): (i64, i64)) -> Rational {
-        Rational::new(Integer::from(numerator), Integer::from(denominator)).unwrap()
+        ratio(numerator, denominator)
     }
 
     /// Low-level malformed-topology controls only: labels are arbitrary test bytes.
@@ -522,7 +606,9 @@ pub mod rt_side {
                 Ok((key(u.name), node))
             })
             .collect::<Result<BTreeMap<_, _>, InvalidSemanticGraph>>()?;
-        let graph = UnitGraph::from_checked_nodes(&dimensions, &units)?;
+        let graph = with_owners(UNLIMITED, |bounds, storage| {
+            UnitGraph::from_checked_nodes(&dimensions, &units, bounds, storage)
+        })?;
         Ok(LowLevelFixture { graph })
     }
 
@@ -537,56 +623,43 @@ pub mod rt_side {
         ordered: bool,
         members: &[&str],
     ) -> Result<Enum, InvalidSemanticGraph> {
-        use std::sync::{Mutex, OnceLock};
-        static ENUMS: OnceLock<Mutex<BTreeMap<String, fsl_replay::AdmittedEnum>>> = OnceLock::new();
         let source = format!(
             "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{}enum {declaration} {{ {} }}\n",
             if ordered { "ordered " } else { "" },
             members.join(", ")
         );
-        let mut enums = ENUMS.get_or_init(Mutex::default).lock().unwrap();
-        let admitted = enums.entry(source.clone()).or_insert_with(|| {
-            let compiled = fsl_replay::compile_admitted(fsl_replay::CompileRequest::new(
-                fsl_replay::CompileUnit {
-                    source: fsl_replay::SourceIdentity::new("agent-ix", "example-model"),
-                    package_name: "example-model".to_owned(),
-                    path: "enum.native",
-                    bytes: source.as_bytes(),
-                },
-                &fsl_replay::ModelPackageInput::new(),
-                &fsl_replay::DependencyInput::default(),
-                fsl_replay::StageLimits::default(),
-                fsl_replay::ReplayLimits::default(),
-            ))
-            .expect("genuine enum source");
-            let admitted = compiled
-                .context()
-                .enums()
-                .next()
-                .expect("owner enum")
-                .clone();
-            admitted
-        });
-        let declaration = EnumDeclaration::new(
-            admitted.key().clone(),
-            admitted.is_ordered(),
-            admitted
+        let compiled = compile_source(&source, "example-model", "enum.native");
+        let admitted = compiled.context().enums().next().expect("owner enum");
+        with_owners(UNLIMITED, |bounds, storage| {
+            let declaration = EnumDeclaration::new(
+                admitted.key().clone(),
+                admitted.is_ordered(),
+                admitted
+                    .cases()
+                    .iter()
+                    .map(|case| case.case().as_str().to_owned())
+                    .collect(),
+                bounds,
+                storage,
+            )
+            .unwrap()
+            .map_err(|error| error)?;
+            let cases = admitted
                 .cases()
                 .iter()
-                .map(|case| case.case().as_str().to_owned())
-                .collect(),
-        )?;
-        let cases = admitted
-            .cases()
-            .iter()
-            .map(|case| (case.case().as_str().to_owned(), case.key().clone()))
-            .collect();
-        Ok(Enum { declaration, cases })
+                .map(|case| (case.case().as_str().to_owned(), case.key().clone()))
+                .collect();
+            Ok(Enum { declaration, cases })
+        })
     }
 
     impl Enum {
         pub fn value(&self, case: &str) -> Result<EnumValue, InvalidSemanticGraph> {
-            self.declaration.member(case, self.cases[case].clone())
+            with_owners(UNLIMITED, |bounds, storage| {
+                self.declaration
+                    .member(case, self.cases[case].clone(), bounds, storage)
+                    .unwrap()
+            })
         }
     }
 }
