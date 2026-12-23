@@ -249,10 +249,14 @@ impl PreparedFunction {
             }
             Ok(environment)
         });
-        Ok(Self {
-            environment, parameters: selection.signature().parameters().to_vec(),
-            result: selection.signature().result().clone(), location,
-        })
+        let parameters = selection.signature().parameters().iter()
+            .map(|value_type| value_type.checked_copy(&resources.bounds, &resources.storage))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(CheckedFunctionError::Stopped)?;
+        let result = selection.signature().result()
+            .checked_copy(&resources.bounds, &resources.storage)
+            .map_err(CheckedFunctionError::Stopped)?;
+        Ok(Self { environment, parameters, result, location })
     }
     /// Rebuild the prepared function from host-emitted literal descriptors through the
     /// genuine environment constructors. A descriptor that does not rebuild fails the proof.
@@ -270,11 +274,11 @@ impl PreparedFunction {
         let composites = declarations.iter().map(|declaration| {
             let shape = match &declaration.shape {
                 ShapeDescriptor::Record(fields) => CompositeShape::Record(fields.iter().map(|(identifier, value_type, presence)| {
-                    FieldDeclaration::new(*identifier, value_type.clone(), *presence)
+                    FieldDeclaration::new(*identifier, rebuilt(value_type.checked_copy(bounds, storage)), *presence)
                 }).collect()),
-                ShapeDescriptor::Tuple(positions) => CompositeShape::Tuple(positions.clone()),
+                ShapeDescriptor::Tuple(positions) => CompositeShape::Tuple(positions.iter().map(|value_type| rebuilt(value_type.checked_copy(bounds, storage))).collect()),
                 ShapeDescriptor::Union(members) => CompositeShape::Union(members.iter().map(|(identifier, _, payload)| {
-                    UnionMemberDeclaration::resolved(rebuilt(exact::Identifier::new(*identifier)), payload.clone())
+                    UnionMemberDeclaration::resolved(rebuilt(exact::Identifier::construct((*identifier).to_owned(), bounds, storage)), payload.iter().map(|value_type| rebuilt(value_type.checked_copy(bounds, storage))).collect())
                 }).collect()),
             };
             CompositeDeclaration::new(declaration.key.clone(), declaration.name, shape)
@@ -284,7 +288,7 @@ impl PreparedFunction {
             for declaration in &declarations {
                 if let ShapeDescriptor::Union(members) = &declaration.shape {
                     let bindings = members.iter().map(|(identifier, binding, _)| {
-                        rebuilt(exact::UnionMember::from_admitted(binding.clone(), *identifier))
+                        rebuilt(exact::UnionMember::construct(binding.clone(), (*identifier).to_owned(), bounds, storage))
                     }).collect();
                     environment.seal_union_verified(declaration.key.clone(), declaration.node.clone(), bindings, bounds, storage)?;
                 }

@@ -33,8 +33,10 @@ mod generated {
     #[test]
     fn emitted_lookup_retains_direct_or_transitive_original_foreign_package() {
         let (compiled, libraries) = super::native_values::native_compilation();
-        let prepared = environment_ordered_same(Some(compiled.context()))
-            .expect("same original package bound first");
+        let prepared = super::with_owners(|bounds, storage| {
+            environment_ordered_same(Some(compiled.context()), bounds, storage)
+        })
+        .expect("same original package bound first");
         let shades = libraries
             .iter()
             .find(|(identity, _)| identity == "test/shades")
@@ -48,23 +50,27 @@ mod generated {
         let key = shade.key().clone();
         let expected = shades.1.context().package_name().clone();
         let mut members = prepared.enum_members.clone();
-        let result = rebuild_enum(
-            prepared.context,
-            &mut members,
-            wire(&key),
-            &["Shade"],
-            false,
-        );
+        let result = super::with_owners(|bounds, storage| {
+            rebuild_enum(
+                prepared.context,
+                &mut members,
+                wire(&key),
+                &["Shade"],
+                false,
+                bounds,
+                storage,
+            )
+        });
         assert!(
             matches!(result, Err(EnvironmentError::Lookup(fsl_replay::AdmittedLookupRefusal::Foreign {
             declaration, package,
         })) if declaration == key && package == expected)
         );
-        let result = lookup_enum_case(
-            prepared.context,
-            &wire(&key),
-            &exact::Identifier::new("DARK").expect("identifier"),
-        );
+        let result = super::with_owners(|bounds, storage| {
+            let dark = exact::Identifier::construct("DARK".to_owned(), bounds, storage)
+                .expect("identifier");
+            lookup_enum_case(prepared.context, &wire(&key), &dark, bounds, storage)
+        });
         assert!(
             matches!(result, Err(EnvironmentError::Lookup(fsl_replay::AdmittedLookupRefusal::Foreign {
             declaration, package,
@@ -77,26 +83,36 @@ mod generated {
     #[test]
     fn emitted_lookup_components_preserve_unknown_declaration_and_case() {
         let (compiled, _) = super::native_values::native_compilation();
-        let prepared =
-            environment_ordered_same(Some(compiled.context())).expect("genuine prepared");
-        let unknown = exact::NodeKey::new(
-            "unknown",
-            vec![exact::PathSegment::Text("absent".to_owned())],
-            0,
-        )
+        let prepared = super::with_owners(|bounds, storage| {
+            environment_ordered_same(Some(compiled.context()), bounds, storage)
+        })
+        .expect("genuine prepared");
+        let unknown = super::with_owners(|bounds, storage| {
+            exact::NodeKey::construct(
+                "unknown".to_owned(),
+                vec![exact::PathSegment::Text("absent".to_owned())],
+                0,
+                bounds,
+                storage,
+            )
+        })
         .expect("structural negative key");
         assert!(
             matches!(prepared.context.expect("genuine retained capability").enum_declaration(&unknown),
             Err(fsl_replay::AdmittedLookupRefusal::Unknown { declaration, case: None }) if declaration == unknown)
         );
         let mut members = prepared.enum_members.clone();
-        let result = rebuild_enum(
-            prepared.context,
-            &mut members,
-            wire(&unknown),
-            &["Ordered"],
-            true,
-        );
+        let result = super::with_owners(|bounds, storage| {
+            rebuild_enum(
+                prepared.context,
+                &mut members,
+                wire(&unknown),
+                &["Ordered"],
+                true,
+                bounds,
+                storage,
+            )
+        });
         assert!(
             matches!(result, Err(EnvironmentError::Lookup(fsl_replay::AdmittedLookupRefusal::Unknown {
             declaration, case: None,
@@ -114,8 +130,13 @@ mod generated {
             })
             .expect("real ordered enum");
         let key = ordered.key().clone();
-        let absent = exact::Identifier::new("ABSENT").expect("identifier");
-        let result = lookup_enum_case(prepared.context, &wire(&key), &absent);
+        let absent = super::with_owners(|bounds, storage| {
+            exact::Identifier::construct("ABSENT".to_owned(), bounds, storage)
+        })
+        .expect("identifier");
+        let result = super::with_owners(|bounds, storage| {
+            lookup_enum_case(prepared.context, &wire(&key), &absent, bounds, storage)
+        });
         assert!(
             matches!(result, Err(EnvironmentError::Lookup(fsl_replay::AdmittedLookupRefusal::Unknown {
             declaration, case: Some(case),
@@ -138,7 +159,9 @@ mod generated {
             })
             .expect("actual nominal declaration");
         let expected = ordered.key().clone();
-        assert!(matches!(environment_ordered_same(None),
+        assert!(matches!(super::with_owners(|bounds, storage| {
+            environment_ordered_same(None, bounds, storage)
+        }),
             Err(EnvironmentError::MissingAdmittedContext { declaration }) if declaration == wire(&expected)));
         let values = super::native_values::enum_data(compiled.context(), "Ordered");
         let other = super::fixture::compile(&format!(
@@ -154,8 +177,10 @@ mod generated {
             compiled.context().package_bytes()
         );
         for fault in ["absent", "wrong-present", "item", "package", "recipe"] {
-            let mut prepared =
-                environment_ordered_same(Some(compiled.context())).expect("genuine preparation");
+            let mut prepared = super::with_owners(|bounds, storage| {
+                environment_ordered_same(Some(compiled.context()), bounds, storage)
+            })
+            .expect("genuine preparation");
             match fault {
                 "absent" => prepared.context = None,
                 "wrong-present" => prepared.context = Some(other.context()),
@@ -193,6 +218,8 @@ use ix_trace_rs::trace;
 
 type Constructor = for<'ctx> fn(
     Option<&'ctx fsl_replay::AdmittedContext>,
+    &Bounds,
+    &StorageBudget,
 ) -> Result<
     generated::PreparedEqualityEnvironment<'ctx>,
     generated::EnvironmentError,
@@ -262,16 +289,21 @@ fn complete_genuine_enum_pairs_match_outcomes_under_shared_bounds_and_storage() 
             ["READY", "DONE", "UNUSED"]
         };
         assert_eq!(data.names, expected_names);
-        let prepared = construct(Some(compiled.context())).expect("real prepared environment");
+        let prepared =
+            with_owners(|bounds, storage| construct(Some(compiled.context()), bounds, storage))
+                .expect("real prepared environment");
         let environment = TypeEnvironment::default();
-        let checked = environment
-            .check_equality(
+        let checked = with_owners(|bounds, storage| {
+            environment.check_equality(
                 operator,
-                EqualityOperand::typed(data.shape.clone()),
-                EqualityOperand::typed(data.shape.clone()),
+                EqualityOperand::typed(data.shape.checked_copy(bounds, storage).expect("copy")),
+                EqualityOperand::typed(data.shape.checked_copy(bounds, storage).expect("copy")),
                 &data.index,
+                bounds,
+                storage,
             )
-            .expect("real owner equality");
+        })
+        .expect("real owner equality");
         for left in &data.values {
             for right in &data.values {
                 let direct = with_owners(|bounds, storage| {
@@ -311,8 +343,10 @@ fn same_case_of_distinct_genuine_declarations_is_not_an_alias() {
             })
         ));
     }
-    let prepared =
-        generated::environment_ordered_same(Some(compiled.context())).expect("ordered prepared");
+    let prepared = with_owners(|bounds, storage| {
+        generated::environment_ordered_same(Some(compiled.context()), bounds, storage)
+    })
+    .expect("ordered prepared");
     let result = with_owners(|bounds, storage| {
         generated::oracle_ordered_same(
             &prepared,
@@ -324,9 +358,11 @@ fn same_case_of_distinct_genuine_declarations_is_not_an_alias() {
     });
     assert_eq!(
         result,
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::EqualityOperandSourceNotAdmitted
-        })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::EqualityOperandSourceNotAdmitted
+            })
+        ))
     );
 }
 
@@ -344,11 +380,15 @@ fn wrong_original_package_and_wrong_prepared_item_refuse_before_evaluation() {
         changed.context().package_bytes()
     );
     assert!(matches!(
-        generated::environment_ordered_same(Some(changed.context())),
+        with_owners(|bounds, storage| {
+            generated::environment_ordered_same(Some(changed.context()), bounds, storage)
+        }),
         Err(generated::EnvironmentError::ContextPackageContentMismatch)
     ));
-    let prepared =
-        generated::environment_ordered_same(Some(compiled.context())).expect("real prepared");
+    let prepared = with_owners(|bounds, storage| {
+        generated::environment_ordered_same(Some(compiled.context()), bounds, storage)
+    })
+    .expect("real prepared");
     let data = native_values::enum_data(compiled.context(), "Unordered");
     let result = with_owners(|bounds, storage| {
         generated::oracle_unordered_same(
@@ -361,8 +401,10 @@ fn wrong_original_package_and_wrong_prepared_item_refuse_before_evaluation() {
     });
     assert_eq!(
         result,
-        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
-            cause: CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
-        })))
+        Outcome::Stopped(filament_exact::Stop::Semantic(
+            filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
+            })
+        ))
     );
 }

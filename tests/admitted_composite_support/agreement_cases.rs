@@ -37,15 +37,24 @@ mod generated {
     #[test]
     fn real_lookup_refusals_and_retained_metadata_remain_distinct() {
         let (compiled, libraries) = super::compilation();
-        let prepared =
-            environment_holder_same(Some(compiled.context())).expect("bound original package");
-        let lookup =
-            |id, name: &[&str], form| lookup_composite_key(prepared.context, id, name, form);
-        let unknown = exact::NodeKey::new(
-            "unknown",
-            vec![exact::PathSegment::Text("absent".to_owned())],
-            0,
-        )
+        let prepared = super::with_owners(|bounds, storage| {
+            environment_holder_same(Some(compiled.context()), bounds, storage)
+        })
+        .expect("bound original package");
+        let lookup = |id, name: &[&str], form| {
+            super::with_owners(|bounds, storage| {
+                lookup_composite_key(prepared.context, id, name, form, bounds, storage)
+            })
+        };
+        let unknown = super::with_owners(|bounds, storage| {
+            exact::NodeKey::construct(
+                "unknown".to_owned(),
+                vec![exact::PathSegment::Text("absent".to_owned())],
+                0,
+                bounds,
+                storage,
+            )
+        })
         .expect("structural unknown key");
         assert!(
             matches!(lookup(wire(&unknown), &["Absent"], fsl_replay::AdmittedCompositeForm::Record),
@@ -95,10 +104,10 @@ mod generated {
                 ReconstructionError::Composite
             ))
         ));
-        assert!(
-            matches!(lookup_composite_key(None, wire(&key), &["Pair"], pair.form()),
-            Err(EnvironmentError::MissingAdmittedContext { declaration }) if declaration == wire(&key))
-        );
+        assert!(matches!(super::with_owners(|bounds, storage| {
+                lookup_composite_key(None, wire(&key), &["Pair"], pair.form(), bounds, storage)
+            }),
+            Err(EnvironmentError::MissingAdmittedContext { declaration }) if declaration == wire(&key)));
         let malformed = filament_contract_model::CheckedNodeId {
             package: "admitted-composites".into(),
             path: Vec::new(),
@@ -117,7 +126,7 @@ mod generated {
     fn absent_wrong_or_tampered_capability_refuses_before_evaluation() {
         let (compiled, _) = super::compilation();
         assert!(matches!(
-            environment_holder_same(None),
+            super::with_owners(|bounds, storage| environment_holder_same(None, bounds, storage)),
             Err(EnvironmentError::MissingAdmittedContext { .. })
         ));
         let other = super::fixture::compile(
@@ -125,14 +134,18 @@ mod generated {
             &fsl_replay::DependencyInput::default(),
         );
         assert!(matches!(
-            environment_holder_same(Some(other.context())),
+            super::with_owners(|bounds, storage| {
+                environment_holder_same(Some(other.context()), bounds, storage)
+            }),
             Err(EnvironmentError::ContextPackageContentMismatch)
         ));
         let (environment, _) = super::environment(compiled.context());
         let value = super::values(&environment, compiled.context(), "Holder").remove(0);
         for fault in ["absent", "wrong", "item", "package", "recipe"] {
-            let mut prepared =
-                environment_holder_same(Some(compiled.context())).expect("real preparation");
+            let mut prepared = super::with_owners(|bounds, storage| {
+                environment_holder_same(Some(compiled.context()), bounds, storage)
+            })
+            .expect("real preparation");
             match fault {
                 "absent" => prepared.context = None,
                 "wrong" => prepared.context = Some(other.context()),
@@ -146,9 +159,12 @@ mod generated {
             });
             assert_eq!(
                 actual,
-                exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant {
-                    cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
-                }))),
+                exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(
+                    exact::Refusal::CheckedInvariant {
+                        cause:
+                            exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
+                    }
+                ))),
                 "{fault}"
             );
             // The generated capability guard refuses before evaluation.
@@ -161,13 +177,15 @@ use filament_exact::{
 };
 use filament_semantic_value::declaration::{
     CompositeDeclaration, CompositeShape, EqualityOperand, EqualityOperator, FieldDeclaration,
-    TypeEnvironment,
+    ObjectTypeDeclaration, TypeEnvironment, TypeEnvironmentLimits,
 };
 use fsl_replay::{AdmittedComposite, AdmittedCompositeForm, AdmittedContext, EmittedUnit};
 use ix_trace_rs::trace;
 
 type Constructor = for<'ctx> fn(
     Option<&'ctx AdmittedContext>,
+    &Bounds,
+    &StorageBudget,
 ) -> Result<
     generated::PreparedEqualityEnvironment<'ctx>,
     generated::EnvironmentError,
@@ -243,7 +261,16 @@ fn environment(
             CompositeDeclaration::new(actual.key().clone(), name, shape)
         });
     (
-        TypeEnvironment::new(declarations, []).expect("independent real closed environment"),
+        with_owners(|bounds, storage| {
+            TypeEnvironment::bounded(
+                declarations,
+                core::iter::empty::<ObjectTypeDeclaration>(),
+                TypeEnvironmentLimits::default(),
+                bounds,
+                storage,
+            )
+        })
+        .expect("independent real closed environment"),
         Default::default(),
     )
 }
@@ -260,33 +287,42 @@ fn values(environment: &TypeEnvironment, context: &AdmittedContext, name: &str) 
         AdmittedCompositeForm::Tuple => pairs
             .into_iter()
             .map(|(a, b)| {
-                environment
-                    .tuple(
+                with_owners(|bounds, storage| {
+                    environment.tuple(
                         actual.key().clone(),
                         vec![Value::Boolean(a), Value::Boolean(b)],
+                        bounds,
+                        storage,
                     )
-                    .expect("genuine tuple value")
+                })
+                .expect("genuine tuple value")
             })
             .collect(),
         AdmittedCompositeForm::Record => pairs
             .into_iter()
             .flat_map(|(a, b)| [false, true].into_iter().map(move |flag| (a, b, flag)))
             .map(|(a, b, flag)| {
-                let pair = environment
-                    .tuple(
+                let pair = with_owners(|bounds, storage| {
+                    environment.tuple(
                         declaration(context, "Pair").key().clone(),
                         vec![Value::Boolean(a), Value::Boolean(b)],
+                        bounds,
+                        storage,
                     )
-                    .expect("nested tuple");
-                environment
-                    .record(
+                })
+                .expect("nested tuple");
+                with_owners(|bounds, storage| {
+                    environment.record(
                         actual.key().clone(),
                         vec![
                             ("flag", FieldValue::Present(Value::Boolean(flag))),
                             ("pair", FieldValue::Present(pair)),
                         ],
+                        bounds,
+                        storage,
                     )
-                    .expect("genuine record value")
+                })
+                .expect("genuine record value")
             })
             .collect(),
     }
@@ -341,21 +377,25 @@ fn genuine_nested_composites_match_outcomes_and_nominal_identity() {
         ),
     ];
     for (name, constructor, oracle, operator) in cases {
-        let prepared = constructor(Some(compiled.context())).expect("actual emitted preparation");
-        let shape = ValueType::Composite(declaration(compiled.context(), name).key().clone());
-        environment
-            .try_check_type(&shape)
+        let prepared =
+            with_owners(|bounds, storage| constructor(Some(compiled.context()), bounds, storage))
+                .expect("actual emitted preparation");
+        let shape = || ValueType::Composite(declaration(compiled.context(), name).key().clone());
+        with_owners(|bounds, storage| environment.try_check_type(&shape(), bounds, storage))
             .expect("independent type check");
         let wire_node = declaration(compiled.context(), name).node();
         assert_eq!(wire_node, declaration(compiled.context(), name).key());
-        let checked = environment
-            .check_equality(
+        let checked = with_owners(|bounds, storage| {
+            environment.check_equality(
                 operator,
-                EqualityOperand::typed(shape.clone()),
-                EqualityOperand::typed(shape),
+                EqualityOperand::typed(shape()),
+                EqualityOperand::typed(shape()),
                 &index,
+                bounds,
+                storage,
             )
-            .expect("independent equality check");
+        })
+        .expect("independent equality check");
         for left in values(&environment, compiled.context(), name) {
             for right in values(&environment, compiled.context(), name) {
                 let direct = with_owners(|bounds, storage| {
@@ -386,6 +426,11 @@ fn genuine_nested_composites_match_outcomes_and_nominal_identity() {
             checked.evaluate(&environment, &left, &wrong, bounds, storage)
         });
         assert_eq!(actual, direct, "same shape is not nominal identity");
-        assert!(matches!(actual, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(_)))));
+        assert!(matches!(
+            actual,
+            Outcome::Stopped(filament_exact::Stop::Semantic(
+                filament_exact::SemanticStop::Refused(_)
+            ))
+        ));
     }
 }

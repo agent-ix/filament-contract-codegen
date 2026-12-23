@@ -294,7 +294,7 @@ pub(super) fn assert_authentic_recursive_item_generation() {
         let recipe = "lookup_composite_key(_context, ";
         assert!(lib.contains(&format!("sv::CompositeDeclaration::new({recipe}")));
         assert!(lib.contains(&format!(
-            "&[{name:?}], fsl_replay::AdmittedCompositeForm::Record)?"
+            "&[{name:?}], fsl_replay::AdmittedCompositeForm::Record, bounds, storage)?"
         )));
         assert!(lib.contains(&format!("sv::FieldDeclaration::new({field:?}, {{")));
         assert!(lib.contains("exact::ValueType::Composite(lookup_composite_key(_context, "));

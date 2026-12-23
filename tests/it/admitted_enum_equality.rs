@@ -389,21 +389,22 @@ fn genuine_enum_generated_native_abi_agrees_with_owner() {
             .oracle_symbol
             .strip_prefix("oracle_")
             .expect("oracle symbol prefix");
-        let descriptor =
-            format!("let left_source = left_source_{symbol}(context, &mut enum_members)?;");
+        let descriptor = format!(
+            "let left_source = left_source_{symbol}(context, &mut enum_members, bounds, storage)?;"
+        );
         let source = &oracles
             .artifacts
             .iter()
             .find(|artifact| artifact.path == "src/lib.rs")
             .expect("library")
             .contents;
-        let case_lookup = "lookup_enum_case(Some(context), &key, case.case())?";
+        let case_lookup = "lookup_enum_case(Some(context), &key, case.case(), bounds, storage)?";
         let mutations = [
         ("operator", "environment.check_equality(sv::EqualityOperator::Equal".to_owned(),
             "environment.check_equality(sv::EqualityOperator::NotEqual".to_owned()),
         ("descriptor", descriptor, "let left_source = exact::ValueType::Boolean;".to_owned()),
         ("case", case_lookup.to_owned(),
-            "lookup_enum_case(Some(context), &key, &exact::Identifier::new(\"READY\").map_err(|_| ReconstructionError::Enum)?)?".to_owned()),
+            "lookup_enum_case(Some(context), &key, &exact::Identifier::construct(\"READY\".to_owned(), bounds, storage)?, bounds, storage)?".to_owned()),
     ];
         for (mutation, from, to) in mutations {
             assert!(
@@ -426,7 +427,7 @@ fn genuine_enum_generated_native_abi_agrees_with_owner() {
                 }),
                 &[("names.rs", names.as_str()), ("context-mode", mode)],
                 "tests/admitted_enum_support/agreement_cases.rs",
-                "complete_genuine_enum_pairs_match_outcomes_ordered_charges_counters_and_every_denial",
+                "complete_genuine_enum_pairs_match_outcomes_under_shared_bounds_and_storage",
             );
         }
     }
