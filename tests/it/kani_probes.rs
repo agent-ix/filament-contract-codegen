@@ -103,7 +103,7 @@ fn probe_harness(op: ProbeOp, bits: u32) -> KaniV2ClauseObligationHarness {
                 package: &package,
                 clause: &clause,
                 claim: &crate::common::v2_claim::claim_for(&package, &clause),
-                link: None,
+                link: Some(link.as_link()),
                 dependencies: None,
             }],
             unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
@@ -251,6 +251,33 @@ fn native_bits() -> u32 {
     bits
 }
 
+fn native_probe_twin(op: NativeOp, bits: u32) -> Twin {
+    Twin::with_bounded_amount_result_postcondition((1_i64 << bits) - 1, op.condition())
+}
+
+/// The FSL link from the clause's operation to the result-returning Rust method of the subject.
+fn native_probe_link(op: NativeOp, bits: u32) -> filament_contract_codegen::OwnedRuleFunctionLink {
+    let twin = native_probe_twin(op, bits);
+    let relation = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount_result" receiver "self" (amount to "amount" means AMOUNT_VIEW);
+}
+"#
+    .replace("AMOUNT_VIEW", &twin.amount_parameter_view());
+    crate::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        &relation,
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    )
+}
+
 pub(crate) fn native_probe_clause(
     op: NativeOp,
     bits: u32,
@@ -258,8 +285,7 @@ pub(crate) fn native_probe_clause(
     filament_contract_model::CheckedPackageV2,
     filament_contract_model::CheckedNodeId,
 ) {
-    Twin::with_bounded_amount_result_postcondition((1_i64 << bits) - 1, op.condition())
-        .emitted_package("BalanceNeverDrops")
+    native_probe_twin(op, bits).emitted_package("BalanceNeverDrops")
 }
 
 /// The clause with its one operand `Int[0, 2^bits - 1]`, negotiated on the native route with an
@@ -272,6 +298,7 @@ fn native_probe_harness(op: NativeOp, bits: u32) -> KaniV2ClauseObligationHarnes
     let table = scratch.path.join("table.json");
     fs::write(&table, b"[]").unwrap();
     let (package, clause) = native_probe_clause(op, bits);
+    let link = native_probe_link(op, bits);
     let outcome = negotiate_kani_obligations_with_options(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {

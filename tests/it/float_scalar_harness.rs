@@ -357,7 +357,7 @@ fn the_assertion_requires_completed_and_no_assumption_reads_the_outcome() {
     let generated = corpus.harness("numeq64", "filament.op.ieee.numeric_equal");
     let body = proof_body(&generated);
     for needle in [
-        "Ok(rt::Outcome::Incomplete(_))",
+        "Ok(rt::Outcome::Stopped(_))",
         "DistinctIeeeWidths",
         "Ok(rt::Outcome::Completed(value)) => *value == native",
     ] {

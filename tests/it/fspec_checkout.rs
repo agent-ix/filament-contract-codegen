@@ -18,11 +18,24 @@ fn pinned_revision() -> String {
     );
     let metadata: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("cargo metadata JSON");
+    // A transitive dependency may lock another revision of the same package, so the revision is
+    // read from the edge the root crate itself declares, not from the first package of that name.
+    let root = &metadata["resolve"]["root"];
+    let dependency = metadata["resolve"]["nodes"]
+        .as_array()
+        .expect("metadata resolve nodes")
+        .iter()
+        .find(|node| &node["id"] == root)
+        .and_then(|node| node["deps"].as_array())
+        .expect("the root crate is resolved")
+        .iter()
+        .find(|dependency| dependency["name"] == "filament_specification")
+        .expect("the root crate declares filament-specification");
     let source = metadata["packages"]
         .as_array()
         .expect("metadata packages")
         .iter()
-        .find(|package| package["name"] == "filament-specification-qualification")
+        .find(|package| package["id"] == dependency["pkg"])
         .and_then(|package| package["source"].as_str())
         .expect("the filament-specification-qualification dev-dependency is locked");
     source
