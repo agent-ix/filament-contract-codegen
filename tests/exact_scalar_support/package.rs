@@ -1329,6 +1329,20 @@ pub fn focused_wire(mut wire: Value, subjects: &[CheckedNodeId]) -> Value {
             pending.push(semantic_type.clone());
         }
         authored_body_ids(&node["body"], &nodes, &mut pending);
+        for row in wire["checked_term_data"]["clause_population_bounds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["clause"] == next)
+        {
+            pending.extend(
+                row["bounds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|bound| bound["bound"].clone()),
+            );
+        }
     }
     let keep = |id: &Value| retained.contains(&serde_json::to_string(id).expect("node ID"));
     if let Some(rows) = wire["semantic_graph"].get_mut("operand_rows") {
@@ -1369,6 +1383,11 @@ pub fn focused_wire(mut wire: Value, subjects: &[CheckedNodeId]) -> Value {
             .collect(),
     );
     temporal::retain_for_nodes(&mut wire, |id| keep(&json!(id)));
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        if let Some(rows) = wire["checked_term_data"][field].as_array_mut() {
+            rows.retain(|row| keep(&row["clause"]));
+        }
+    }
     wire
 }
 

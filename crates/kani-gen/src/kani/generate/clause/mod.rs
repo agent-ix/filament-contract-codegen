@@ -6841,7 +6841,10 @@ mod control_expectation_tests {
         let [_, _, inner] = probes.as_slice() else {
             panic!("expected three arithmetic probes")
         };
-        assert!(inner.guard.find("500_i128").unwrap() < inner.guard.find("as i64").unwrap());
+        assert!(
+            inner.guard.find("500_i128").unwrap() < inner.guard.find(" * ").unwrap(),
+            "the outer branch selection gates the inner i128 multiplication"
+        );
         let mut body = Vec::new();
         let complete = append_checked_expectation(&mut body, &probes, "dependent()").unwrap();
         let Statement::ConditionalProbe { condition, .. } = &body[1] else {
@@ -6849,7 +6852,8 @@ mod control_expectation_tests {
         };
         assert!(
             condition.as_str().find(&max.to_string()).unwrap()
-                < condition.as_str().find("as i64").unwrap()
+                < condition.as_str().find(" * ").unwrap(),
+            "the outer selection and successful addition gate the inner i128 multiplication"
         );
         let Some(Statement::Let(LetBinding {
             init: Init::Expression(expr),
