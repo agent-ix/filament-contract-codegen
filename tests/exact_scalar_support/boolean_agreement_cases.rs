@@ -55,10 +55,10 @@ fn boolean_connectives_agree_under_shared_bounds_and_storage() {
         for right in [
             Outcome::Completed(false),
             Outcome::Completed(true),
-            Outcome::Refused(Refusal::CheckedInvariant {
+            Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
                 cause:
                     filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
-            }),
+            }))),
         ] {
             agree2! {
                 limits: support::rt_side::UNLIMITED,

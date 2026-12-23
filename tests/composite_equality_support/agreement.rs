@@ -420,12 +420,12 @@ macro_rules! shared_helpers {
                     &enum_members(),
                 ) {
                     Ok(checked) => checked,
-                    Err(error) => return Outcome::Refused(Refusal::CheckedInvariant {
+                    Err(error) => return Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
                         cause:
                             filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
                                 cause: error.cause,
                             },
-                    }),
+                    }))),
                 };
             checked.evaluate(environment, left_value, right_value, bounds, storage)
         }

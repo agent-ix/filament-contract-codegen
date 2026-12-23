@@ -45,8 +45,6 @@ fn direct(
             };
             Outcome::Completed(Quantity::new(value.clone(), target.id()))
         }
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
         Outcome::Stopped(reason) => Outcome::Stopped(reason),
     })
 }

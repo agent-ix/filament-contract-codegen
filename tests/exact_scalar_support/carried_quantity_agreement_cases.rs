@@ -75,9 +75,7 @@ fn project(
                 );
                 Outcome::Completed(conversion)
             }
-            Outcome::Refused(reason) => Outcome::Refused(reason),
             Outcome::Stopped(reason) => Outcome::Stopped(reason),
-            Outcome::Undefined(reason) => Outcome::Undefined(reason),
         })
 }
 #[trace("TC-024", "FR-014-AC-62")]
@@ -177,7 +175,7 @@ fn published_carried_values_losses_units_and_bounded_outcomes_agree() {
                         }
                     }
                 }
-                Outcome::Refused(reason) => {
+                Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(reason))) => {
                     assert_eq!(expected["disposition"], "refused", "{id}");
                     assert_eq!(reason.code(), expected["code"].as_str(), "{id}");
                     assert_eq!(reason.cause(), expected["cause"].as_str(), "{id}");

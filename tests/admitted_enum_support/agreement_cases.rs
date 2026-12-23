@@ -175,10 +175,10 @@ mod generated {
             });
             assert_eq!(
                 result,
-                filament_exact::Outcome::Refused(filament_exact::Refusal::CheckedInvariant {
+                filament_exact::Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(filament_exact::Refusal::CheckedInvariant {
                     cause:
                         filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed,
-                }),
+                }))),
                 "{fault}"
             );
         }
@@ -324,9 +324,9 @@ fn same_case_of_distinct_genuine_declarations_is_not_an_alias() {
     });
     assert_eq!(
         result,
-        Outcome::Refused(Refusal::CheckedInvariant {
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::EqualityOperandSourceNotAdmitted
-        })
+        })))
     );
 }
 
@@ -361,8 +361,8 @@ fn wrong_original_package_and_wrong_prepared_item_refuse_before_evaluation() {
     });
     assert_eq!(
         result,
-        Outcome::Refused(Refusal::CheckedInvariant {
+        Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant {
             cause: CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
-        })
+        })))
     );
 }

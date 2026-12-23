@@ -171,11 +171,11 @@ fn tc_029_ac8_check_type_guards_the_oracle() {
             generated::record_with_replaced_environment(empty, &left, &right, &bounds, &storage);
         assert_eq!(
             outcome,
-            rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
+            rt::Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(rt::Refusal::CheckedInvariant {
                 cause: filament_exact::CheckedInvariantCause::GeneratedTypeCheckRejected {
                     cause: expected
                 },
-            })
+            })))
         );
     }
 }
@@ -227,9 +227,9 @@ fn mismatched_real_prepared_bindings_use_descriptor_cause_before_charging() {
     let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
     assert_eq!(
         generated::oracle_e_record_equal(&prepared, &left, &left, &bounds, &storage),
-        rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
+        rt::Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(rt::Refusal::CheckedInvariant {
             cause: filament_exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
-        })
+        })))
     );
 }
 
@@ -256,10 +256,10 @@ fn actual_equality_check_rejection_preserves_its_original_typed_payload() {
             &bounds,
             &storage
         ),
-        rt::Outcome::Refused(rt::Refusal::CheckedInvariant {
+        rt::Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(rt::Refusal::CheckedInvariant {
             cause: filament_exact::CheckedInvariantCause::GeneratedEqualityCheckRejected {
                 cause: expected
             }
-        })
+        })))
     );
 }

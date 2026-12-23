@@ -146,9 +146,9 @@ mod generated {
             });
             assert_eq!(
                 actual,
-                exact::Outcome::Refused(exact::Refusal::CheckedInvariant {
+                exact::Outcome::Stopped(exact::Stop::Semantic(exact::SemanticStop::Refused(exact::Refusal::CheckedInvariant {
                     cause: exact::CheckedInvariantCause::GeneratedDescriptorReconstructionFailed
-                }),
+                }))),
                 "{fault}"
             );
             // The generated capability guard refuses before evaluation.
@@ -386,6 +386,6 @@ fn genuine_nested_composites_match_outcomes_and_nominal_identity() {
             checked.evaluate(&environment, &left, &wrong, bounds, storage)
         });
         assert_eq!(actual, direct, "same shape is not nominal identity");
-        assert!(matches!(actual, Outcome::Refused(_)));
+        assert!(matches!(actual, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(_)))));
     }
 }

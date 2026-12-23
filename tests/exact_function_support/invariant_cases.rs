@@ -238,7 +238,7 @@ fn with_context<R>(operation: impl FnOnce(&mut EvalContext<'_>) -> R) -> R {
 fn invariant(evaluation: &filament_eval::Evaluation, expected: CheckedInvariantCause) {
     assert!(
         matches!(&evaluation.outcome,
-        FamilyOutcome::Evaluated(Outcome::Refused(Refusal::CheckedInvariant { cause })) if *cause == expected),
+        FamilyOutcome::Evaluated(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(Refusal::CheckedInvariant { cause })))) if *cause == expected),
         "exact typed cause: {:?}",
         evaluation.outcome
     );
@@ -311,9 +311,9 @@ fn result_membership_uses_real_signature_and_preserves_stopped_arms() {
     .unwrap();
     assert!(matches!(
         &stopped.outcome,
-        FamilyOutcome::Evaluated(Outcome::Undefined(
+        FamilyOutcome::Evaluated(Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(
             filament_exact::Undefined::DivisionByZero
-        ))
+        ))))
     ));
     assert_eq!(stopped.location, result_location);
     let stopped = with_context(|context| {

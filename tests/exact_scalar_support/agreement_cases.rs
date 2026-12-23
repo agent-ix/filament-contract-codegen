@@ -142,7 +142,7 @@ fn integer_add_refuses_a_result_leaving_its_declared_domain() {
         "1000 + 1000 leaves [-1000,1000] and must never be reported Completed: {outcome:?}"
     );
     assert!(
-        matches!(outcome, Outcome::Refused(_)),
+        matches!(outcome, Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Refused(_)))),
         "an out-of-domain integer arithmetic result is Refused, not Undefined or Stopped: {outcome:?}"
     );
 }
@@ -548,12 +548,12 @@ fn tc_024_tc187_quantity_oracles_agree() {
     let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 0]), (0, "m"), "-1");
     assert!(matches!(
         run.0,
-        Ok((Outcome::Undefined(rt::Undefined::DivisionByZero), _))
+        Ok((Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero))), _))
     ));
     let run = agree_power(rt::unit_tuple([1, 0, 0, 1, 0]), (0, "m"), "-1");
     assert!(matches!(
         run.0,
-        Ok((Outcome::Undefined(rt::Undefined::DivisionByZero), _))
+        Ok((Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero))), _))
     ));
     assert_vectors_since("TC-187 U13/U21 powers", mark, 3);
 
@@ -1025,7 +1025,7 @@ fn tc_024_tc187_u27_division_by_zero_precedes_every_edge() {
     );
     assert!(matches!(
         undefined.0,
-        Ok((Outcome::Undefined(rt::Undefined::DivisionByZero), _))
+        Ok((Outcome::Stopped(filament_exact::Stop::Semantic(filament_exact::SemanticStop::Undefined(rt::Undefined::DivisionByZero))), _))
     ));
     assert_vectors_since("TC-187 U27 division by zero", mark, 1);
 }
@@ -1412,8 +1412,6 @@ fn direct_conversion(
             };
             Outcome::Completed(Quantity::new(value.clone(), unit.id()))
         }
-        Outcome::Undefined(reason) => Outcome::Undefined(reason),
-        Outcome::Refused(reason) => Outcome::Refused(reason),
         Outcome::Stopped(reason) => Outcome::Stopped(reason),
     })
 }
