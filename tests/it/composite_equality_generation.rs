@@ -2759,7 +2759,8 @@ fn tc_029_ac17_the_structural_checker_names_each_departure() {
 #[trace("FR-018-AC-19", "TC-029")]
 #[test]
 fn tc_029_ac19_the_equality_generator_source_holds_no_panic_token() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/oracle/equality/mod.rs");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/oracle/src/oracle/equality/mod.rs");
     let source = fs::read_to_string(path).expect("read the generator source");
     let code = non_test_code(&source);
     // The scan must have removed the test module and nothing before it: the last generator
