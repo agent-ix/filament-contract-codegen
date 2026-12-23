@@ -665,7 +665,7 @@ fn render_graph_qsl(lowered: &GraphLowering, input: &ValidatedFiniteInput) -> Op
     let adjacency = default_if_empty(
         edges
             .iter()
-            .map(|(source, target)| format!("(source = {source} and target = {target})"))
+            .map(|(source, target)| format!("(from_vertex = {source} and to_vertex = {target})"))
             .collect::<Vec<_>>()
             .join(" or "),
         "false",
@@ -686,7 +686,7 @@ fn render_graph_qsl(lowered: &GraphLowering, input: &ValidatedFiniteInput) -> Op
         "false",
     );
     Some(format!(
-        "function edge using v(source: Int[0, {last}], target: Int[0, {last}]): Boolean pure {{ {adjacency} }}\n\
+        "function edge using v(from_vertex: Int[0, {last}], to_vertex: Int[0, {last}]): Boolean pure {{ {adjacency} }}\n\
          function corpus_case using v(enabled: Boolean): Boolean pure {{ enabled and ({reachability}) }}",
         last = vertices.saturating_sub(1),
     ))
