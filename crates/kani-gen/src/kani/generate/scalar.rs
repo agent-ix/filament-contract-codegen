@@ -1320,11 +1320,10 @@ mod {module} {{\n\
     #[kani::proof]\n\
     fn {harness}() {{\n\
 {declarations}\
-        let bounds = rt::Bounds::new(rt::ValueLimits {{\n\
+        let execution_owner = (rt::Bounds::new(rt::ValueLimits {{\n\
             {limits}\n\
-        }}, rt::Cancel::new());\n\
-        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes});\n\
-        let outcome = {symbol}({call_args}, &bounds, &storage);\n\
+        }}, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes}));\n\
+        let outcome = {symbol}({call_args}, &execution_owner.0, &execution_owner.1);\n\
         let exact: i128 = {exact};\n\
         let admitted = exact >= i128::from({lower}) && exact <= i128::from({upper});\n\
         let sound = match &outcome {{\n\
@@ -1966,17 +1965,6 @@ mod tests {
                             requirement_occurrence: None,
                             guards: None,
                         };
-                        if operation == ScalarOperation::Multiply
-                            && operands
-                                .iter()
-                                .any(|&(l, h)| l == i64::MIN || h == i64::MAX)
-                        {
-                            assert!(matches!(
-                                render_scalar(&request, &lowered),
-                                Err(UnsupportedObligation::NativeIntegerCapacity { .. })
-                            ));
-                            continue;
-                        }
                         let actual = render_scalar(&request, &lowered).unwrap();
                         let reference = render_scalar_reference(&request, &lowered).unwrap();
                         assert_eq!(
