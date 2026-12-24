@@ -75,11 +75,7 @@ pub(crate) fn decode_v2_clause_falsification_with_test_owners(
 
 /// The incomplete cause a caller cancellation settles as.
 pub(crate) fn cancelled_cause(source: filament_exact::CancelCause) -> fsl_replay::IncompleteCause {
-    let stop = fsl_foundation::stop_record::StopRecord::from_kernel(
-        filament_exact::Stop::Cancelled { cause: source },
-        fsl_foundation::stop_record::DEADLINE_SETTING,
-    )
-    .expect("a cancellation is a common stop");
+    let stop = fsl_foundation::stop_record::StopRecord::interruption(source);
     fsl_replay::IncompleteCause::Stopped {
         stop: Box::new(stop),
     }
@@ -171,7 +167,12 @@ pub(crate) fn assert_terminal_value(
                 (
                     fsl_replay::IncompleteCause::Stopped { stop: actual },
                     fsl_replay::IncompleteCause::Stopped { stop: expected },
-                ) => assert_eq!(actual.cause, expected.cause),
+                ) => {
+                    assert_eq!(actual.cause, expected.cause);
+                    assert_eq!(actual.setting, expected.setting);
+                    assert_eq!(actual.bound, expected.bound);
+                    assert_eq!(actual.needed, expected.needed);
+                }
                 (
                     fsl_replay::IncompleteCause::PrecisionBudget {
                         lower: actual_lower,
