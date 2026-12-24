@@ -121,7 +121,7 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
         basis: SmtProofBasis::BoundedComplete { depth: 3 },
         certificate: None,
     };
-    let stop = fsl_eval::simulation::ExpansionStop::allocation(113);
+    let stop = fsl_eval::simulation::ExpansionFailure::allocation(113);
     let cross_check = super::super::z3::Z3CrossCheckResult {
         run: CrossCheckRun::Absent {
             tool: "z3".to_owned(),
@@ -146,7 +146,7 @@ fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
         panic!("an FSL expansion stop remains a typed stopped result");
     };
     assert_eq!(retained_outcome, outcome);
-    assert_eq!(retained_stop.allocation_requested, Some(113));
+    assert_eq!(retained_stop.allocation_requested(), Some(113));
     assert_eq!(queries.len(), 1);
     assert_eq!(queries[0].query_bytes(), query_bytes);
     assert_eq!(

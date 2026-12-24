@@ -50,7 +50,7 @@ outcome received from outside CG as an executed `KaniRunOutcome`.
 - For a stopped single run, one Contract IR
   `KaniOutcomeKind::Cancelled { source: KaniCancellationSource }` constructed from that execution
   evidence through `KaniOutcome::non_success`, and its FSL terminal
-  `Incomplete(IncompleteCause::Cancelled { source: filament_exact::CancelCause })` through
+  `Incomplete(IncompleteCause::Stopped { stop })` with `stop = StopRecord::interruption(filament_exact::CancelCause)` through
   [FR-030](./FR-030-ir-outcome-terminal-map.md). The IR `source` is mapped exhaustively to FSL's
   exact cause; `code`, `source_id`, `context` and elapsed time never supply it.
 
@@ -98,12 +98,12 @@ outcome received from outside CG as an executed `KaniRunOutcome`.
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-040-AC-1 | A caller retains a live `Cancel`, sends its clone through a public single-run request, and the bounded launcher observes it before spawn and during an actual running backend. Pre-spawn cancellation starts no backend; running cancellation confirms owned teardown before evidence returns. | Test |
-| FR-040-AC-2 | In two live single runs, issue `Requested` then `Deadline`, and reverse the calls. Each run's actual launcher stop, `KaniExecutionEvidence.outcome`, constructed IR `Cancelled { source }` and FSL `IncompleteCause::Cancelled { source }` retain the first cause; a later event cannot change them. A hand-built IR outcome alone does not satisfy this criterion. | Test |
+| FR-040-AC-2 | In two live single runs, issue `Requested` then `Deadline`, and reverse the calls. Each run's actual launcher stop, `KaniExecutionEvidence.outcome`, constructed IR `Cancelled { source }` and FSL `IncompleteCause::Stopped` stop record (cause `Cancelled` for `Requested`, `Deadline` for `Deadline`) retain the first cause; a later event cannot change them. A hand-built IR outcome alone does not satisfy this criterion. | Test |
 | FR-040-AC-3 | A run that reaches its execution ceiling with no cancellation event remains `TimedOut`. A `Deadline` event recorded only after completion, memory/capture stop or elapsed-ceiling stop does not turn that result into `Cancelled`. | Test |
 | FR-040-AC-4 | Completion before observed cancellation keeps the report-based result; measured memory exhaustion, memory observation failure, output over-limit, unread capture and unconfirmed cleanup keep their existing result/refusal and confirmed teardown rules when cancellation competes. A cancellation observed first and causing stop is not overwritten by later completion or elapsed time. | Test |
 | FR-040-AC-5 | A multi-member group sharing one handle stops wholly on its observed cause, returns `BatchCancelled { source, members }`, and classifies no member; another group using a distinct handle retains its own result. Reversing the two cause calls changes the cancelled group's source and not the other group's evidence. Distinct handles never share one launcher. | Test |
-| FR-040-AC-6 | The single-run producer constructs an IR `KaniOutcomeKind::Cancelled { source }` from settled execution evidence, and its real call path reaches the FR-030 map. Mapping both IR source variants exhaustively yields the identical `filament_exact::CancelCause` inside FSL's `IncompleteCause::Cancelled`; neither metadata nor a copied enum determines the source. | Test |
-| FR-040-AC-7 | The direct `filament-exact::CancelCause` constructs `fsl-replay::IncompleteCause::Cancelled` through a type-checked exhaustive conversion, while all FSL imports remain through `fsl-replay`; no implicit cancellation control, source fallback, or compatibility overload is present. | Test and Inspection |
+| FR-040-AC-6 | The single-run producer constructs an IR `KaniOutcomeKind::Cancelled { source }` from settled execution evidence, and its real call path reaches the FR-030 map. Mapping both IR source variants exhaustively yields the stop record `StopRecord::interruption` of the identical `filament_exact::CancelCause` inside FSL's `IncompleteCause::Stopped`; neither metadata nor a copied enum determines the source. | Test |
+| FR-040-AC-7 | The direct `filament-exact::CancelCause` constructs the `fsl-replay::IncompleteCause::Stopped` interruption record (`StopRecord::interruption`) through a type-checked exhaustive conversion, while all FSL imports remain through `fsl-replay`; no implicit cancellation control, source fallback, or compatibility overload is present. | Test and Inspection |
 
 ## Dependencies
 

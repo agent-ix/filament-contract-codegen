@@ -90,13 +90,13 @@ pub enum TemporalSmtProofResult {
         /// The separate Z3 cross-check evidence supplied to FSL on proof outcomes.
         cross_check: super::z3::Z3CrossCheckResult,
     },
-    /// FSL's certificate check reached an original typed expansion stop
+    /// FSL's certificate check reached an original typed expansion failure
     /// before producing a terminal settlement.
     Stopped {
         /// The proof outcome submitted to FSL.
         outcome: SmtProofOutcome,
         /// The original typed reason FSL stopped settlement.
-        stop: fsl_eval::simulation::ExpansionStop,
+        stop: fsl_eval::simulation::ExpansionFailure,
         /// The complete typed query records, in FSL query order.
         queries: Vec<TemporalProofQuery>,
         /// The separate Z3 cross-check evidence supplied to FSL settlement.

@@ -73,6 +73,29 @@ pub(crate) fn decode_v2_clause_falsification_with_test_owners(
     filament_contract_codegen::decode_v2_clause_falsification(harness, playback, limits, &exec)
 }
 
+/// The incomplete cause a caller cancellation settles as.
+pub(crate) fn cancelled_cause(source: filament_exact::CancelCause) -> fsl_replay::IncompleteCause {
+    let stop = fsl_foundation::stop_record::StopRecord::interruption(source);
+    fsl_replay::IncompleteCause::Stopped {
+        stop: Box::new(stop),
+    }
+}
+
+/// The caller cancellation an incomplete cause records, if it records one.
+pub(crate) fn cancel_source(
+    cause: &fsl_replay::IncompleteCause,
+) -> Option<filament_exact::CancelCause> {
+    use fsl_foundation::stop_record::StopCause;
+    match cause {
+        fsl_replay::IncompleteCause::Stopped { stop } => match stop.cause {
+            StopCause::Cancelled => Some(filament_exact::CancelCause::Requested),
+            StopCause::Deadline => Some(filament_exact::CancelCause::Deadline),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub(crate) fn test_output_owner() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
         projected_nodes: 1_000_000,
@@ -142,24 +165,13 @@ pub(crate) fn assert_terminal_value(
             assert_eq!(actual_cause.as_str(), expected_cause.as_str());
             match (actual_cause, expected_cause) {
                 (
-                    fsl_replay::IncompleteCause::Cancelled { source: actual },
-                    fsl_replay::IncompleteCause::Cancelled { source: expected },
-                ) => assert_eq!(actual, expected),
-                (
-                    fsl_replay::IncompleteCause::LimitReached {
-                        limit: actual_limit,
-                        value: actual_value,
-                        required: actual_required,
-                    },
-                    fsl_replay::IncompleteCause::LimitReached {
-                        limit: expected_limit,
-                        value: expected_value,
-                        required: expected_required,
-                    },
+                    fsl_replay::IncompleteCause::Stopped { stop: actual },
+                    fsl_replay::IncompleteCause::Stopped { stop: expected },
                 ) => {
-                    assert_eq!(actual_limit, expected_limit);
-                    assert_eq!(actual_value, expected_value);
-                    assert_eq!(actual_required, expected_required);
+                    assert_eq!(actual.cause, expected.cause);
+                    assert_eq!(actual.setting, expected.setting);
+                    assert_eq!(actual.bound, expected.bound);
+                    assert_eq!(actual.needed, expected.needed);
                 }
                 (
                     fsl_replay::IncompleteCause::PrecisionBudget {

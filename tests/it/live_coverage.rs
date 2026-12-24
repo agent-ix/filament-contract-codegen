@@ -57,6 +57,7 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
                 name: "Absent".to_owned(),
             },
             usage: Default::default(),
+            member_reads: Vec::new(),
             basis: SettlementBasis::Unavailable,
             witness: None,
             state_clause_counterexample: None,
