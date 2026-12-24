@@ -1803,11 +1803,8 @@ fn input_stop_and_cancellation_keep_typed_scalar_causes() {
     );
     assert!(matches!(
         records[0].terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Incomplete(
-            fsl_replay::IncompleteCause::Cancelled {
-                source: filament_exact::CancelCause::Requested,
-            }
-        ))
+        Some(fsl_replay::TerminalValue::Incomplete(cause))
+            if crate::cancel_source(cause) == Some(filament_exact::CancelCause::Requested)
     ));
     let _ = captured_bytes(&captured_paths(&captured));
 }

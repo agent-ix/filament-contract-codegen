@@ -440,7 +440,17 @@ fn cancelled_value(source: KaniCancellationSource) -> TerminalValue {
         KaniCancellationSource::Requested => CancelCause::Requested,
         KaniCancellationSource::Deadline => CancelCause::Deadline,
     };
-    TerminalValue::Incomplete(IncompleteCause::Cancelled { source })
+    let setting = fsl_foundation::stop_record::DEADLINE_SETTING;
+    let cause = match fsl_foundation::stop_record::StopRecord::from_kernel(
+        filament_exact::Stop::Cancelled { cause: source },
+        setting,
+    ) {
+        Ok(stop) => IncompleteCause::Stopped {
+            stop: Box::new(stop),
+        },
+        Err(_) => IncompleteCause::ResourceExhausted,
+    };
+    TerminalValue::Incomplete(cause)
 }
 
 impl KaniExecutionEvidence {

@@ -111,9 +111,8 @@ fn direct_cancelled_run_maps_exact_source_and_rejects_settlement() {
         let outcome = KaniRunOutcome::Cancelled { source };
         assert!(matches!(
             run_terminal_value(&synthetic_evidence(outcome.clone(), 0), None),
-            Ok(TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                source: actual_source
-            })) if actual_source == exact
+            Ok(TerminalValue::Incomplete(ref cause))
+                if crate::cancel_source(cause) == Some(exact)
         ));
         assert!(matches!(
             run_terminal_value(
@@ -1163,17 +1162,13 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
             Kind::Cancelled {
                 source: KaniCancellationSource::Requested,
             },
-            IncompleteCause::Cancelled {
-                source: CancelCause::Requested,
-            },
+            crate::cancelled_cause(CancelCause::Requested),
         ),
         (
             Kind::Cancelled {
                 source: KaniCancellationSource::Deadline,
             },
-            IncompleteCause::Cancelled {
-                source: CancelCause::Deadline,
-            },
+            crate::cancelled_cause(CancelCause::Deadline),
         ),
     ] {
         let value = map_ir(&ir(kind, Std001Code::KANI_BOUND_EXHAUSTED));
@@ -1186,23 +1181,13 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
                 value,
                 TerminalValue::Incomplete(IncompleteCause::ResourceExhausted)
             )),
-            IncompleteCause::Cancelled {
-                source: CancelCause::Requested,
-            } => assert!(matches!(
-                value,
-                TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                    source: CancelCause::Requested
-                })
-            )),
-            IncompleteCause::Cancelled {
-                source: CancelCause::Deadline,
-            } => assert!(matches!(
-                value,
-                TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                    source: CancelCause::Deadline
-                })
-            )),
-            IncompleteCause::Stopped { .. } => panic!("unexpected stopped cause"),
+            IncompleteCause::Stopped { .. } => {
+                let TerminalValue::Incomplete(ref actual) = value else {
+                    panic!("expected an incomplete value");
+                };
+                assert_eq!(crate::cancel_source(actual), crate::cancel_source(&cause));
+                assert!(crate::cancel_source(actual).is_some());
+            }
             IncompleteCause::KernelStopped(_) => panic!("unexpected kernel stop cause"),
             IncompleteCause::FamilySemanticIncomplete(_) => {
                 panic!("unexpected family semantic incomplete cause")
@@ -1213,11 +1198,6 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
             IncompleteCause::SharedFamilySemanticIncomplete(_) => {
                 panic!("unexpected shared family semantic incomplete cause")
             }
-            IncompleteCause::LimitReached {
-                limit: _,
-                value: _,
-                required: _,
-            } => panic!("unexpected limit reached cause"),
             IncompleteCause::UnresolvedDynamics => panic!("unexpected unresolved dynamics cause"),
             IncompleteCause::CertificateUnchecked => panic!("unexpected certificate cause"),
             IncompleteCause::RouteUnavailableRegionMdp => {
@@ -1610,12 +1590,10 @@ fn ordinary_row(outcome: &KaniRunOutcome, count: u32) -> Option<[TerminalValue; 
         }
         KaniRunOutcome::Falsified { .. } => return None,
         KaniRunOutcome::Cancelled { source } => repeated_terminal(|| {
-            Incomplete(IncompleteCause::Cancelled {
-                source: match source {
-                    KaniCancellationSource::Requested => CancelCause::Requested,
-                    KaniCancellationSource::Deadline => CancelCause::Deadline,
-                },
-            })
+            Incomplete(crate::cancelled_cause(match source {
+                KaniCancellationSource::Requested => CancelCause::Requested,
+                KaniCancellationSource::Deadline => CancelCause::Deadline,
+            }))
         }),
         KaniRunOutcome::Inconclusive { reason } => match reason {
             R::VacuousProof => {
@@ -1815,23 +1793,13 @@ fn cause_matrix_preserves_literal_terminal_rows_and_pair_refusals() {
                             TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
                             TerminalValue::Incomplete(IncompleteCause::ResourceExhausted),
                         )
-                        | (
-                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                                source: CancelCause::Requested,
-                            }),
-                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                                source: CancelCause::Requested,
-                            }),
-                        )
-                        | (
-                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                                source: CancelCause::Deadline,
-                            }),
-                            TerminalValue::Incomplete(IncompleteCause::Cancelled {
-                                source: CancelCause::Deadline,
-                            }),
-                        )
                         | (TerminalValue::Failed, TerminalValue::Failed) => {}
+                        (
+                            TerminalValue::Incomplete(actual_cause),
+                            TerminalValue::Incomplete(expected_cause),
+                        ) if crate::cancel_source(actual_cause).is_some()
+                            && crate::cancel_source(actual_cause)
+                                == crate::cancel_source(expected_cause) => {}
                         _ => panic!("terminal row differs for {evidence:?}"),
                     }
                     if matches!(

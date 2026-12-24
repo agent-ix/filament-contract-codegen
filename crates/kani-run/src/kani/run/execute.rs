@@ -2408,12 +2408,18 @@ fn assert_cancelled_terminal(
     terminal: &fsl_replay_base::proof_result::TerminalValue,
     expected: filament_exact::CancelCause,
 ) {
-    let Some(fsl_replay_base::result::terminal_data::IncompleteCause::Cancelled { source }) =
+    use fsl_foundation::stop_record::StopCause;
+    let Some(fsl_replay_base::result::terminal_data::IncompleteCause::Stopped { stop }) =
         terminal.incomplete_cause()
     else {
         panic!("terminal value retains the cancelled cause");
     };
-    assert_eq!(*source, expected);
+    let source = match stop.cause {
+        StopCause::Cancelled => filament_exact::CancelCause::Requested,
+        StopCause::Deadline => filament_exact::CancelCause::Deadline,
+        other => panic!("terminal value stopped for {other:?}, not a cancellation"),
+    };
+    assert_eq!(source, expected);
 }
 
 #[cfg(test)]

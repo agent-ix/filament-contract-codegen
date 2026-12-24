@@ -1116,7 +1116,7 @@ fn tc_048_a_cancelled_run_takes_the_ordinary_row_even_with_a_retained_disagreeme
             let settled = settle(&fx, KaniRunOutcome::Cancelled { source }, 0, refinement);
             crate::assert_terminal_value_eq!(
                 settled.terminal,
-                TerminalValue::Incomplete(IncompleteCause::Cancelled { source: cause }),
+                TerminalValue::Incomplete(crate::cancelled_cause(cause)),
                 "{refinement:?}"
             );
             assert_eq!(settled.route, ShadowRoute::Ordinary);
