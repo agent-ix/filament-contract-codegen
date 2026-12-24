@@ -41,9 +41,9 @@ map. The existing [TC-041](./TC-041-ir-outcome-terminal-map.md) continues to own
    otherwise groupable requests with distinct handles and verify separate launcher processes.
    Tag to FR-040-AC-5.
 4. Compile the direct `filament-exact::CancelCause` use with
-   `fsl-replay::IncompleteCause::Cancelled`, and inspect the typed IR-to-exact exhaustive match and
+   `fsl-replay::IncompleteCause::Stopped` built with `StopRecord::interruption`, and inspect the typed IR-to-exact exhaustive match and
    FSL imports. As map-unit controls, supply both source-bearing IR kinds and both typed
-   `KaniRunOutcome::Cancelled` sources directly and assert the exact FSL cause; pair the latter
+   `KaniRunOutcome::Cancelled` sources directly and assert the exact FSL stop record cause; pair the latter
    with a replay settlement and assert `UnexpectedSettlement`. Keep these unit controls separate
    from step 1's producer evidence. Tag to FR-029-AC-15, FR-029-AC-29,
    FR-040-AC-6 and AC-7.
@@ -52,7 +52,7 @@ map. The existing [TC-041](./TC-041-ir-outcome-terminal-map.md) continues to own
 
 The pre-spawn request starts no backend. Each running request stops its owned backend and retains
 the first recorded cause in the launch conclusion, public `KaniRunOutcome`, CG-constructed IR
-`Cancelled { source }` and FSL `IncompleteCause::Cancelled { source }`. The reversed order reverses
+`Cancelled { source }` and FSL `IncompleteCause::Stopped` stop record (cause `Cancelled` or `Deadline`). The reversed order reverses
 the retained source. The no-event ceiling remains timed out; a late cancellation never relabels
 completion or another established stop. Cleanup and evidence refusals retain their established
 priority. A cancelled multi-member group returns one typed `BatchCancelled` refusal with its

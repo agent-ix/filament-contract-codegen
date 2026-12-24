@@ -107,8 +107,8 @@ Kani path and cannot relabel a Kani result as an SMT proof.
   | `Unavailable` with cause `kani_backend_absent` | `Unsupported(UnavailabilityCause::BackendAbsent)` | none / none |
   | `TimedOut` | `Incomplete(IncompleteCause::TimedOut)` | none / none |
   | `ResourceExhausted` | `Incomplete(IncompleteCause::ResourceExhausted)` | none / none |
-  | `Cancelled { source: Requested }` | `Incomplete(IncompleteCause::Cancelled { source: filament_exact::CancelCause::Requested })` | none / none |
-  | `Cancelled { source: Deadline }` | `Incomplete(IncompleteCause::Cancelled { source: filament_exact::CancelCause::Deadline })` | none / none |
+  | `Cancelled { source: Requested }` | `Incomplete(IncompleteCause::Stopped { stop })` with `stop = StopRecord::interruption(CancelCause::Requested)` (cause `Cancelled`) | none / none |
+  | `Cancelled { source: Deadline }` | `Incomplete(IncompleteCause::Stopped { stop })` with `stop = StopRecord::interruption(CancelCause::Deadline)` (cause `Deadline`, `evaluation.deadline_ms`) | none / none |
   | `Inconclusive` with cause `kani_vacuous_proof` | `Inconclusive(InconclusiveCause::KaniVacuousProof)` | none / none |
 
 Contract IR refuses a zero-check `Proved`, an `Inconclusive` cause other than
@@ -220,7 +220,7 @@ composite facade. FSL #645 owns these rows. IR-666 tests their public reports th
 |----|----------|--------------|
 | FR-030-AC-1 | Every pair (`KaniOutcomeKind`, replay settlement) that the map's input can express and whose retained proof count fits FSL's `u32` range maps to exactly one `TerminalValue`; an out-of-range proof count returns only typed `ProvedCountOutOfRange`. | Test (TC-041) |
 | FR-030-AC-2 | `Refused`, `InvalidInput` and `IncompleteInput` map to `Declined` with `ProofRefusalCause::Refused`, `InvalidInput` and `IncompleteInput` respectively, so no refusal cause is lost, and each carries the outcome's `Std001Code` unchanged as `DeclineCode::Std001`, including a code STD-001 does not register. | Test (TC-041) |
-| FR-030-AC-3 | `TimedOut` and `ResourceExhausted` map to their distinct `Incomplete` causes. `Cancelled { source: Requested }` and `Cancelled { source: Deadline }` map to `IncompleteCause::Cancelled` carrying the corresponding `filament_exact::CancelCause`, with no source inferred from `code`, `source_id`, `context` or elapsed time. | Test (TC-041) |
+| FR-030-AC-3 | `TimedOut` and `ResourceExhausted` map to their distinct `Incomplete` causes. `Cancelled { source: Requested }` and `Cancelled { source: Deadline }` map to `IncompleteCause::Stopped` carrying `StopRecord::interruption` of the corresponding `filament_exact::CancelCause` (`Requested` gives cause `Cancelled`; `Deadline` gives cause `Deadline` with `evaluation.deadline_ms`), with no source inferred from `code`, `source_id`, `context` or elapsed time. | Test (TC-041) |
 | FR-030-AC-4 | `Proved` with three retained SUCCESS checks maps to `Proved { basis: Checks { success_checks: 3 }, certification: Uncertified }` without a separate caller count; a retained count exceeding FSL's `u32` range returns typed `ProvedCountOutOfRange` with no terminal value; `Counterexample` with reproduced replay maps to `Refuted`. Contract IR refuses a zero-check `Proved`. | Test (TC-041) |
 | FR-030-AC-5 | `Inconclusive` with cause `kani_vacuous_proof` maps to `Inconclusive(KaniVacuousProof)` with no proof basis or certification; Contract IR refuses every other `Inconclusive` cause before mapping. | Test (TC-041) |
 | FR-030-AC-6 | No outcome maps to `Tested`. | Test (TC-041) |
