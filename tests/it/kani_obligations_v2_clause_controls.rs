@@ -853,8 +853,7 @@ fn the_sealed_playback_at_999_fails_the_result_assertion_under_the_plus_two_subj
 
 /// A parameter-only postcondition on the general integer route, linked to an operation that
 /// returns nothing.
-fn general_parameter_postcondition(condition: &str) -> KaniV2ClauseObligationHarness {
-    let twin = Twin::with_bounded_amount_condition(condition);
+fn general_parameter_postcondition(twin: Twin) -> KaniV2ClauseObligationHarness {
     let relation = r#"
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {
@@ -907,7 +906,8 @@ abstraction Bindings using links {
 #[test]
 fn a_false_parameter_postcondition_fails_on_the_general_route() {
     const CLAUSE_CHECK: &str = "the V2 postcondition holds for the admitted parameter";
-    let harness = general_parameter_postcondition("amount < 500");
+    let harness =
+        general_parameter_postcondition(Twin::with_bounded_amount_condition("amount < 500"));
     assert_eq!(
         harness.identity.kind,
         filament_contract_codegen::ObligationKind::Postcondition
@@ -944,6 +944,38 @@ impl Account {
     let (success, output) = scratch.host_test("playback_");
     assert!(success, "{output}");
     assert!(output.contains("2 passed; 0 failed"), "{output}");
+}
+
+/// The general route binds the independent condition, which calls the predicate's generated
+/// helper, so the harness must carry that helper to compile.
+#[trace("FR-015-AC-190", "TC-025")]
+#[test]
+fn a_general_route_parameter_postcondition_keeps_helpers_for_a_predicate_call() {
+    let twin = Twin::with_bounded_amount_condition("UnderOne(amount)")
+        .with_model_profile_declaration(
+            "predicate UnderOne using v (x: Int[0, 1000]): Boolean { x < 1 }\n",
+        );
+    let harness = general_parameter_postcondition(twin);
+    assert_eq!(
+        harness.identity.integer_representation,
+        filament_contract_codegen::ScalarIntegerRepresentation::General
+    );
+    let account = r#"
+extern crate self as filament_user_crate;
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn deposit_by_amount(&mut self, amount: i64) {
+        self.balance = self.balance.saturating_add(amount).min(1000);
+    }
+}
+"#;
+    let lib = format!(
+        "{}{HOST_KANI}{account}",
+        host_source(&harness.rust.contents)
+    );
+    let scratch = ScratchCrate::new("general-predicate-postcondition", &lib, None);
+    let (compiled, output) = scratch.host_check();
+    assert!(compiled, "{output}");
 }
 
 // ---- kani lane ---------------------------------------------------------------------------

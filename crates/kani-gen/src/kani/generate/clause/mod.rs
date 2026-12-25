@@ -5238,6 +5238,7 @@ fn render_postcondition(
             request.unwind,
             KaniSolver::Cadical,
         )?
+        .with_harness_helpers(lowered.function_helpers.clone())
     };
     let rust = render::render(&spec)?;
     let identity = V2ClauseObligationIdentity {
