@@ -466,21 +466,19 @@ fn a_witness_phase_cancelled_by_its_source_is_cancelled() {
     let proof = report_at("a::check", "Failure", &[FAIL_10]);
     let stand_in = StandIn::scaffold("two-phase-cancelled");
     let proof = answer(&stand_in, "proof", Some(&proof), "", 1);
-    let fifo = stand_in.directory.join("witness-started");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(made.success());
-    let witness = format!("echo started > '{}'\nsleep 30\n", fifo.display());
+    let started = stand_in.directory.join("witness-started");
+    let witness = format!("echo started > '{}'\nsleep 30\n", started.display());
     stand_in.install(&format!(
         "if [ \"$witness\" = yes ]; then\n{witness}\nelse\n{proof}\nfi\n"
     ));
     let harness = member("a", "check", 4);
     let evidence = std::thread::scope(|scope| {
         let worker = scope.spawn(|| run(&stand_in, &harness));
-        // The witness launch writes here only once it has started, so this read ends then.
-        fs::read_to_string(&fifo).unwrap();
+        // A run that ends without launching the witness fails here instead of waiting forever.
+        while !started.is_file() {
+            assert!(!worker.is_finished(), "the witness was never launched");
+            std::thread::yield_now();
+        }
         stand_in
             .cancel
             .cancel(filament_exact::CancelCause::Requested);
