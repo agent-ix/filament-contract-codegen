@@ -28,8 +28,8 @@ thiserror = "2"
 filament-process-runner = { path = "../../process-runner" }
 filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "2ee3c295d44530943a44197a4c04a892b4595a5c" }
 fsl-cst.workspace = true
-fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "1d54556693be2d6e1479c3042e602211c4998ffb" }
-fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "1d54556693be2d6e1479c3042e602211c4998ffb" }
+fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "3dc8eaf0266ebce6fdbdb05a57b71359dd8bd21e" }
+fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "3dc8eaf0266ebce6fdbdb05a57b71359dd8bd21e" }
 fsl-model-intake.workspace = true
 serde_json = "1.0.151"
 tempfile = "3.27.0"
