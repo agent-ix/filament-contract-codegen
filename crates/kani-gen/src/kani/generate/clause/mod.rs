@@ -5161,11 +5161,8 @@ fn render_postcondition(
             ],
         });
     }
-    let completed_prefix = if lowered.native_integer {
-        append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?
-    } else {
-        append_arithmetic_probes(&mut body, &lowered.arithmetic)?
-    };
+    // Both routes bind `expected`: the general route compares the oracle's outcome with it.
+    let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
     if lowered.native_integer {
         body.push(Statement::Assert {
             condition: expression(format!("({completed_prefix}) && expected"))?,
