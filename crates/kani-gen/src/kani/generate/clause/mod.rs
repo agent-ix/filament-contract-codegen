@@ -5188,6 +5188,15 @@ fn render_postcondition(
             ))?,
             message: "the clause oracle agrees with the independent checked condition".to_owned(),
             },
+            // Agreement alone also holds when both sides are false, so the clause itself is
+            // asserted as well.
+            Statement::Assert {
+                condition: expression(format!(
+                    "matches!(&outcome, {})",
+                    outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
+                ))?,
+                message: "the V2 postcondition holds for the admitted parameter".to_owned(),
+            },
         ]);
         body.extend(forget_fat_values(false));
     }
@@ -5203,8 +5212,9 @@ fn render_postcondition(
             format!("({completed_prefix}) && expected")
         } else {
             format!(
-                "({completed_prefix}) && matches!(&outcome, {completed})",
-                completed = outcome_pattern(lowered.native_integer, OutcomeKind::Completed),
+                "({completed_prefix}) && matches!(&outcome, {completed_true})",
+                completed_true =
+                    outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue),
             )
         })?,
         message: "the original V2 condition completes on an admitted parameter".to_owned(),
@@ -5237,7 +5247,11 @@ fn render_postcondition(
         dependencies: lowered.dependencies.clone(),
         readiness: dependency_readiness(&lowered.dependencies),
         proof_execution_state: ProofExecutionState::NotRun,
-        integer_representation: crate::kani::identity::ScalarIntegerRepresentation::Native,
+        integer_representation: if lowered.native_integer {
+            crate::kani::identity::ScalarIntegerRepresentation::Native
+        } else {
+            crate::kani::identity::ScalarIntegerRepresentation::General
+        },
         native_integer_selection: lowered.oracle.native_integer_selection.clone(),
         ceilings: request.ceilings,
         package: lowered.package.clone(),

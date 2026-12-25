@@ -22,10 +22,10 @@ use std::{
 
 use filament_contract_codegen::{
     execute_kani_concrete_playback, execute_kani_obligation, negotiate_kani_native_obligations,
-    KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
-    KaniInconclusiveReason, KaniInstallation, KaniObligationOutcome, KaniObligationRequest,
-    KaniRunOutcome, KaniV2ClauseObligationHarness, MemoryObservation, MemoryUnit, ObligationItem,
-    PeakMemorySource, PeakReading, ProofCeilings,
+    negotiate_kani_obligations, KaniConcretePlayback, KaniConcretePlaybackOutcome,
+    KaniExecutionRequest, KaniInconclusiveReason, KaniInstallation, KaniObligationOutcome,
+    KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness, MemoryObservation,
+    MemoryUnit, ObligationItem, PeakMemorySource, PeakReading, ProofCeilings,
 };
 use ix_trace_rs::trace;
 
@@ -849,6 +849,101 @@ fn the_sealed_playback_at_999_fails_the_result_assertion_under_the_plus_two_subj
         output.contains("test did not panic as expected"),
         "{output}"
     );
+}
+
+/// A parameter-only postcondition on the general integer route, linked to an operation that
+/// returns nothing.
+fn general_parameter_postcondition(condition: &str) -> KaniV2ClauseObligationHarness {
+    let twin = Twin::with_bounded_amount_condition(condition);
+    let relation = r#"
+profile links = "filament.model.complete/v1";
+abstraction Bindings using links {
+    type Bank::Account to "Account" { balance to "balance" means Int[0, 1000]; audit to "audit" means Int[0, 1000]; };
+    population Bank::accounts to "accounts";
+    operation Bank::Account::deposit to "Account::deposit_by_amount" receiver "self" (amount to "amount" means Int[0, 1000]);
+}
+"#;
+    let link = super::kani_obligations_state_frame::capture_recipe::bound_link::link_for(
+        &twin,
+        "BalanceNeverDrops",
+        relation,
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/state_frame_support"
+        )),
+    );
+    let (package, clause) = twin.emitted_package("BalanceNeverDrops");
+    let item = ObligationItem::V2Clause {
+        package: &package,
+        clause: &clause,
+        claim: &crate::common::v2_claim::claim_for(&package, &clause),
+        link: Some(link.as_link()),
+        dependencies: None,
+    };
+    let outcome = negotiate_kani_obligations(
+        crate::generation_context::generation_context!(),
+        &KaniObligationRequest {
+            ceilings: INSTALLED_CEILINGS,
+            items: &[item],
+            unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
+        },
+    )
+    .expect("the linked parameter clause negotiates");
+    let KaniObligationOutcome::Emitted {
+        mut v2_clause_harnesses,
+        records,
+        ..
+    } = outcome
+    else {
+        panic!("the linked parameter clause emits a harness");
+    };
+    assert_eq!(v2_clause_harnesses.len(), 1, "one harness: {records:?}");
+    v2_clause_harnesses.remove(0)
+}
+
+/// `amount < 500` is false for half of `Int[0, 1000]`. The oracle and the independent condition
+/// agree that it is false at 750, so only the assertion of the clause itself can fail there.
+#[trace("FR-015-AC-41", "TC-025")]
+#[test]
+fn a_false_parameter_postcondition_fails_on_the_general_route() {
+    const CLAUSE_CHECK: &str = "the V2 postcondition holds for the admitted parameter";
+    let harness = general_parameter_postcondition("amount < 500");
+    assert_eq!(
+        harness.identity.kind,
+        filament_contract_codegen::ObligationKind::Postcondition
+    );
+    assert_eq!(
+        harness.identity.integer_representation,
+        filament_contract_codegen::ScalarIntegerRepresentation::General
+    );
+
+    let playback = |amount: i64| {
+        format!(
+            "        crate::kani::concrete_playback_run(vec![vec![0; 8], vec![0; 8], {amount}_i64.to_le_bytes().to_vec()], prove_clause);\n"
+        )
+    };
+    let appended = format!(
+        "    #[test]\n    #[should_panic(expected = \"{CLAUSE_CHECK}\")]\n    fn playback_false() {{\n{}    }}\n    #[test]\n    fn playback_true() {{\n{}    }}\n",
+        playback(750),
+        playback(10)
+    );
+    let account = r#"
+extern crate self as filament_user_crate;
+pub struct Account { pub balance: i64, pub audit: i64 }
+impl Account {
+    pub fn deposit_by_amount(&mut self, amount: i64) {
+        self.balance = self.balance.saturating_add(amount).min(1000);
+    }
+}
+"#;
+    let lib = format!(
+        "{}{HOST_KANI}{account}",
+        host_source(&append_inside_module(&harness.rust.contents, &appended))
+    );
+    let scratch = ScratchCrate::new("general-false-postcondition", &lib, None);
+    let (success, output) = scratch.host_test("playback_");
+    assert!(success, "{output}");
+    assert!(output.contains("2 passed; 0 failed"), "{output}");
 }
 
 // ---- kani lane ---------------------------------------------------------------------------
