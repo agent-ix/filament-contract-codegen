@@ -196,6 +196,7 @@ fn a_single_postcondition_cannot_take_check_credit_from_another_member() {
 #[test]
 #[trace("FR-015-AC-179", "FR-017-AC-23")]
 fn preservation_requires_each_sealed_return_assertion_even_with_a_verified_sibling() {
+    const RECEIVER: &str = "the receiver invariant holds";
     use crate::kani::{
         generate::clause::{FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER},
         run::user_source::aggregate_invariant_operation_outcomes,
@@ -206,14 +207,18 @@ fn preservation_requires_each_sealed_return_assertion_even_with_a_verified_sibli
     let source = format!(
         "kani::cover!(true, \"admitted pre-state is reachable for operation transfer\");\n\
          kani::cover!(true, \"{PRESERVATION_RESULT_COVER}\");\n\
-         assert!(true, \"the receiver invariant holds\");\n\
+         assert!(true, \"{RECEIVER}\");\n\
          {FALLIBLE_RESULT_ASSERTION_MARKER}\nassert!(actual >= 0, \"lower\");\n\
          {FALLIBLE_RESULT_ASSERTION_MARKER}\nassert!(actual <= 9, \"upper\");\n"
     );
     let library = format!("// staged user source\n{source}");
-    let sites = bound_preservation_return_checks(&library, &source).unwrap();
+    let sites = bound_preservation_return_checks(&library, &source, RECEIVER).unwrap();
+    assert_eq!(sites.receiver_assertion, 4);
     assert_eq!(sites.assertions, [6, 8]);
-    assert!(bound_preservation_return_checks(&format!("{library}{source}"), &source).is_none());
+    assert!(
+        bound_preservation_return_checks(&format!("{library}{source}"), &source, RECEIVER)
+            .is_none()
+    );
     let check_sites = BoundCheckSites {
         preservation_return: Some(sites),
         ..BoundCheckSites::default()
@@ -227,6 +232,10 @@ fn preservation_requires_each_sealed_return_assertion_even_with_a_verified_sibli
         (
             vec![premise, success, receiver, lower, upper],
             KaniRunOutcome::Verified,
+        ),
+        (
+            vec![premise, success, lower, upper],
+            inconclusive(KaniInconclusiveReason::VacuousProof),
         ),
         (
             vec![premise, success, receiver, lower],

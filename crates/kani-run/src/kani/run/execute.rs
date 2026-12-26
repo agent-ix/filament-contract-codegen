@@ -884,18 +884,19 @@ fn require_in_crate(
                 FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER,
             };
             let source = &harness.rust.contents;
-            if request.harness.preservation_assertion().is_some()
-                && (source.contains(PRESERVATION_RESULT_COVER)
-                    || source
-                        .lines()
-                        .any(|line| line.trim() == FALLIBLE_RESULT_ASSERTION_MARKER))
+            if let Some(receiver_assertion) =
+                request.harness.preservation_assertion().filter(|_| {
+                    source.contains(PRESERVATION_RESULT_COVER)
+                        || source
+                            .lines()
+                            .any(|line| line.trim() == FALLIBLE_RESULT_ASSERTION_MARKER)
+                })
             {
                 Some(
-                    bound_preservation_return_checks(&library, source).ok_or_else(|| {
-                        KaniExecutionRefusal::HarnessProvenanceMismatch {
+                    bound_preservation_return_checks(&library, source, receiver_assertion)
+                        .ok_or_else(|| KaniExecutionRefusal::HarnessProvenanceMismatch {
                             harness_path: harness.rust.path.clone(),
-                        }
-                    })?,
+                        })?,
                 )
             } else {
                 None
@@ -977,12 +978,14 @@ struct PostconditionChecks {
 struct PreservationReturnChecks {
     premise: u32,
     success_cover: u32,
+    receiver_assertion: u32,
     assertions: Vec<u32>,
 }
 
 fn bound_preservation_return_checks(
     library: &str,
     source: &str,
+    receiver_assertion: &str,
 ) -> Option<PreservationReturnChecks> {
     use crate::kani::generate::clause::{
         FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER,
@@ -1003,6 +1006,7 @@ fn bound_preservation_return_checks(
         "admitted pre-state is reachable for operation ",
     )?;
     let success_cover = bind("kani::cover!(", PRESERVATION_RESULT_COVER)?;
+    let receiver_assertion = bind("assert!(", &format!(", \"{receiver_assertion}\");"))?;
     let mut assertions = Vec::new();
     let mut lines = source.lines().enumerate();
     while let Some((_, line)) = lines.next() {
@@ -1018,12 +1022,17 @@ fn bound_preservation_return_checks(
             )?);
         }
     }
-    (premise < success_cover && assertions.first().is_some_and(|&line| success_cover < line))
-        .then_some(PreservationReturnChecks {
-            premise,
-            success_cover,
-            assertions,
-        })
+    (premise < success_cover
+        && success_cover < receiver_assertion
+        && assertions
+            .first()
+            .is_some_and(|&line| receiver_assertion < line))
+    .then_some(PreservationReturnChecks {
+        premise,
+        success_cover,
+        receiver_assertion,
+        assertions,
+    })
 }
 
 fn bound_postcondition_checks(
@@ -1454,6 +1463,7 @@ fn settle_preservation_return(run: &mut ClassifiedRun, sites: &PreservationRetur
         KaniRunOutcome::Verified => {
             premise == Some(Satisfied)
                 && cover_status(&run.checks, sites.success_cover) == Some(Satisfied)
+                && totality_check_succeeded(&run.checks, sites.receiver_assertion)
                 && sites
                     .assertions
                     .iter()
@@ -2797,7 +2807,8 @@ mod tests {
         let sites = PreservationReturnChecks {
             premise: 10,
             success_cover: 11,
-            assertions: vec![12],
+            receiver_assertion: 12,
+            assertions: vec![13],
         };
         let cover = |line, status| KaniCheckResult {
             id: u64::from(line),
