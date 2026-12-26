@@ -753,6 +753,284 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
     }
 }
 
+#[trace(
+    "FR-058-AC-9",
+    "FR-058-AC-10",
+    "FSpec-FR-347-AC-3",
+    "FSpec-FR-347-AC-5",
+    "FSpec-FR-347-AC-6"
+)]
+#[test]
+#[ignore = "requires installed cvc5 with Alethe support and host process-group memory enforcement"]
+fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
+    use cg::smt::scalar::{ScalarSmtProvider, ScalarSmtSolverSelection};
+    use fsl_analyze::analyze::{AnalyzeRefusal, BackendTool};
+    use fsl_analyze::provider::{ExternalProvider, ProviderAnswer, ProviderRequest};
+    use fsl_command::command::{self, CommandLimits, RunLimits};
+    use fsl_foundation::budget::OutputAdmissionFailure;
+    use std::num::{NonZeroU64, NonZeroUsize};
+    use std::time::Duration;
+
+    const SMT_BACKEND: &str = "codegen-authored-induction";
+
+    #[derive(Debug)]
+    struct FillCallerStorage {
+        inner: ScalarSmtProvider,
+        caller_bound: Arc<std::sync::OnceLock<u64>>,
+    }
+
+    impl ExternalProvider for FillCallerStorage {
+        fn settle(
+            &self,
+            request: &ProviderRequest<'_>,
+            cancel: &Cancel,
+            output: &mut OutputAdmission,
+        ) -> Result<Vec<ProviderAnswer>, OutputAdmissionFailure> {
+            let caller = request.exec().builder();
+            self.caller_bound.set(caller.bound()).unwrap();
+            let _occupied = caller.reserve(caller.bound() - caller.live()).unwrap();
+            self.inner.settle(request, cancel, output)
+        }
+    }
+
+    let executable = std::env::var_os("FILAMENT_CVC5")
+        .expect("FILAMENT_CVC5 must name the installed cvc5 executable");
+    let directory = super::scratch_crate::TemporaryDirectory::new("codegen-authored-induction");
+    let write_json = |name: &str, value: serde_json::Value| {
+        let path = directory.path.join(name);
+        std::fs::write(&path, value.to_string()).expect("write request");
+        path
+    };
+    std::fs::write(
+        directory.path.join("program.fsl"),
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+predicate Good using v(x: Integer): Boolean { x <= 0 or 1 <= x }
+predicate Broken using v(x: Integer): Boolean { x <= 2 }
+predicate Nonlinear using v(x: Integer): Boolean { x * x >= 0 }
+predicate FlatRank using v(x: Integer): Boolean { x <= 0 or 1 <= x }
+predicate Base using v(x: Integer): Boolean { x <= 0 }
+predicate Step using v(x: Integer, y: Integer): Boolean { 0 <= x and y = x + 1 }
+function Rank using v(x: Integer): Integer pure { if 0 <= x then x else 0 }
+function MixedRank using v(x: Integer): Integer pure { if x <= 3 then x else 0 }
+function ConstantRank using v(x: Integer): Integer pure { 0 }
+induction GoodProof of Good { base Base; step Step; order Rank; }
+induction BrokenProof of Broken { base Base; step Step; order MixedRank; }
+induction NonlinearProof of Nonlinear { base Base; step Step; order Rank; }
+induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; }
+"#,
+    )
+    .expect("write authored induction source");
+    let program = json!({
+        "source": {"file":"program.fsl", "authority":"qsl", "identity":"qsl4480",
+                   "document":"IntegerInduction", "formal_revision":1}
+    });
+    let compile = write_json(
+        "compile.json",
+        json!({
+            "format":"native-compile/1", "request":{
+                "program":program, "models":[],
+                "output":{"package":"package.json"},
+                "handoff":{"directory":"handoff","package_name":"integer-induction",
+                           "native_join":{"storage":16777216}}
+            }
+        }),
+    );
+    command::compile(&command::CompileRequest::new(&compile))
+        .expect("compile checked induction declarations");
+
+    let descriptor = BackendDescriptor::new(
+        Candidate::new(BackendId::new(SMT_BACKEND)),
+        ProviderOrigin::Linked,
+        fsl_route::ProviderParty::FirstParty,
+        [(
+            filament_checked::model::capability::Capability::ValueValidity,
+            fsl_route::Mode::Unbounded,
+        )],
+        None,
+        None,
+    )
+    .expect("the solver descriptor is valid")
+    .with_induction();
+    let mut negotiate = CodegenNegotiator {
+        descriptor: codegen_descriptor(&descriptor),
+        calls: AtomicUsize::new(0),
+    };
+    let cancel = Cancel::new();
+    let solver = |executable, input_bytes| {
+        let (bounds, _) = bounds_storage(&cancel);
+        ScalarSmtProvider::new(
+            ScalarSmtSolverSelection {
+                executable,
+                arguments: Vec::new(),
+            },
+            None,
+            cg::smt::ProcessLimits {
+                input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
+                output_bytes: NonZeroUsize::new(1 << 20).unwrap(),
+                wall_clock: Duration::from_secs(60),
+                memory_bytes: NonZeroU64::new(16_000_000_000),
+            },
+            fsl_eval::smt::SmtEncodingLimits::default(),
+            Arc::new(bounds),
+            Arc::new(StorageBudget::new(
+                StorageClass::Workspace,
+                16 * 1024 * 1024,
+            )),
+        )
+    };
+    let provider = |inner: Box<dyn ExternalProvider>| {
+        fsl_analyze::analyze::Engine::external(
+            descriptor.clone(),
+            BackendTool::new("cvc5", "1.4.2").unwrap(),
+            inner,
+        )
+        .expect("register the linked induction provider")
+    };
+    for (name, subject) in [
+        ("source-prove.json", json!({"program":program})),
+        (
+            "compiled-prove.json",
+            json!({"package":{"directory":"handoff"}}),
+        ),
+    ] {
+        let mut request = subject;
+        request["items"] = json!([
+            {"claim":"Good","kind":"value-validity","backend":SMT_BACKEND},
+            {"claim":"Nonlinear","kind":"value-validity","backend":SMT_BACKEND},
+            {"claim":"Broken","kind":"value-validity","backend":SMT_BACKEND},
+            {"claim":"FlatRank","kind":"value-validity","backend":SMT_BACKEND}
+        ]);
+        let path = write_json(name, json!({"format":"native-prove/1","request":request}));
+        let result = command::prove_with_providers_and_limits(
+            &path,
+            RunLimits::default(),
+            &CommandLimits::prove(),
+            &mut negotiate,
+            vec![provider(Box::new(solver(
+                executable.clone().into(),
+                1 << 20,
+            )))],
+            &fsl_analyze::provider::ProviderOptions::default(),
+            &cancel,
+        )
+        .expect("prove and read back the strict public result");
+        let document = result.outcome.as_json();
+        let items = document["items"].as_array().expect("ordered results");
+        assert_eq!(items[0]["record"]["backend"], SMT_BACKEND, "{document}");
+        assert_eq!(items[0]["record"]["result"], "proved", "{document}");
+        assert_eq!(
+            items[0]["record"]["certification"], "certified",
+            "{document}"
+        );
+        assert_eq!(items[0]["certificate"]["accepted"], true, "{document}");
+        assert_eq!(
+            items[0]["certificate"]["document"]["format"], "authored-induction-smt/1",
+            "{document}"
+        );
+        assert_eq!(items[1]["claim_name"], "Nonlinear", "{document}");
+        assert_eq!(items[1]["record"]["result"], "unsupported", "{document}");
+        assert_eq!(
+            items[1]["record"]["diagnostic"]["detail"]["form"], "induction-expression",
+            "{document}"
+        );
+        assert_eq!(items[2]["record"]["backend"], SMT_BACKEND, "{document}");
+        assert_eq!(items[2]["record"]["result"], "refuted", "{document}");
+        assert_eq!(items[2]["replay"]["reproduced"], true, "{document}");
+        let values = items[2]["counterexample"]["values"]
+            .as_array()
+            .expect("refutation has replayed step parameters");
+        assert_eq!(values.len(), 2, "{document}");
+        assert_eq!(values[0]["value"]["value"], "2", "{document}");
+        assert_eq!(values[1]["value"]["value"], "3", "{document}");
+        assert_eq!(items[3]["claim_name"], "FlatRank", "{document}");
+        assert_eq!(items[3]["record"]["backend"], SMT_BACKEND, "{document}");
+        assert_eq!(items[3]["record"]["result"], "inconclusive", "{document}");
+        assert!(items[3].get("counterexample").is_none(), "{document}");
+        assert!(items[3].get("certificate").is_none(), "{document}");
+
+        let limited = command::prove_with_providers_and_limits(
+            &path,
+            RunLimits::default(),
+            &CommandLimits::prove(),
+            &mut negotiate,
+            vec![provider(Box::new(solver(
+                directory.path.join("missing-cvc5"),
+                1,
+            )))],
+            &fsl_analyze::provider::ProviderOptions::default(),
+            &cancel,
+        )
+        .expect("read back input refusal before lookup or spawn")
+        .outcome
+        .as_json();
+        let stopped = &limited["items"][0];
+        assert_eq!(stopped["record"]["result"], "incomplete", "{limited}");
+        assert_eq!(
+            stopped["record"]["cause"]["kind"], "limit-reached",
+            "{limited}"
+        );
+        assert!(stopped.get("certificate").is_none(), "{limited}");
+
+        if name == "source-prove.json" {
+            let caller_bound = Arc::new(std::sync::OnceLock::new());
+            let refused = command::prove_with_providers_and_limits(
+                &path,
+                RunLimits::default(),
+                &CommandLimits::prove(),
+                &mut negotiate,
+                vec![provider(Box::new(FillCallerStorage {
+                    inner: solver(directory.path.join("missing-cvc5"), 1 << 20),
+                    caller_bound: Arc::clone(&caller_bound),
+                }))],
+                &fsl_analyze::provider::ProviderOptions::default(),
+                &cancel,
+            )
+            .expect_err("live caller-owned storage is exhausted before solver lookup");
+            let command::RunCause::AnalyzeRefused(refusal) = refused.cause else {
+                panic!("expected the original caller stop, got {refused:?}");
+            };
+            let bound = *caller_bound
+                .get()
+                .expect("entered the provider with a live ledger");
+            assert!(
+                matches!(*refusal, AnalyzeRefusal::ValueKernelStop(
+                    filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { bound: actual, .. })
+                ) if actual == bound),
+                "{refusal:?}"
+            );
+        }
+
+        for item in request["items"]
+            .as_array_mut()
+            .expect("ordered request items")
+        {
+            item.as_object_mut()
+                .expect("request item")
+                .remove("backend");
+        }
+        let absent_path = write_json(
+            "provider-absent.json",
+            json!({"format":"native-prove/1","request":request}),
+        );
+        let absent = command::prove_with_providers_and_limits(
+            &absent_path,
+            RunLimits::default(),
+            &CommandLimits::prove(),
+            &mut negotiate,
+            vec![],
+            &fsl_analyze::provider::ProviderOptions::default(),
+            &cancel,
+        )
+        .expect("read back when the requested provider is absent")
+        .outcome
+        .as_json();
+        for item in absent["items"].as_array().expect("ordered results") {
+            assert_eq!(item["record"]["result"], "unsupported", "{absent}");
+        }
+    }
+}
+
 #[trace("FR-620-AC-18", "FR-620-AC-20", "FR-621-AC-34", "FR-621-AC-36")]
 #[test]
 fn codegen_negotiation_and_native_provider_preserve_source_and_package_hits() {

@@ -559,17 +559,22 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
         let checked = request
             .check_smt_proof(&certificate, &limits, eval)
             .expect("FSL native proof reader completes on real emitted Alethe");
-        assert!(
-            matches!(
-                checked,
-                crate::replay::SmtProofCheck::Verified
-                    | crate::replay::SmtProofCheck::Unverifiable {
-                        part: crate::replay::QueryPart::Step { row: Some(0) },
-                        step: 2,
-                    }
+        match checked {
+            crate::replay::SmtProofCheck::Verified => {}
+            crate::replay::SmtProofCheck::Unverifiable {
+                part: crate::replay::QueryPart::Step { row: Some(0) },
+                step: 13,
+            } => {
+                // The pinned checker now validates the preceding symm commands.
+                // The installed solver prints one Alethe command per nonempty line.
+                let proof = std::str::from_utf8(&certificate.steps[0].proof).unwrap();
+                let unsupported = proof.lines().filter(|line| !line.trim().is_empty()).nth(13);
+                assert!(unsupported.is_some_and(|line| line.contains(" :rule and_intro ")));
+            }
+            other => panic!(
+                "expected a checked refinement proof or the observed and_intro refusal: {other:?}"
             ),
-            "unchanged real proof must be Verified or the independently observed unsupported symm command: {checked:?}"
-        );
+        }
     });
 }
 

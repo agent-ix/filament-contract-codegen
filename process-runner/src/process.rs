@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::launch::{
-    failure_phase, run_bounded_process_internal, CaptureStream, LaunchFailurePhase, LaunchOutcome,
-    MemoryStop,
+    failure_phase, run_bounded_process_internal, CaptureLimit, CaptureStream, LaunchFailurePhase,
+    LaunchOutcome, MemoryStop,
 };
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -22,7 +22,7 @@ pub struct ProcessLimits {
     pub input_bytes: NonZeroUsize,
     /// Maximum elapsed execution time.
     pub wall_clock: Duration,
-    /// Maximum bytes retained from each of stdout and stderr.
+    /// Maximum bytes retained per stream, or across both streams in shared mode.
     pub output_bytes: NonZeroUsize,
     /// Optional resident-memory ceiling for this direct process-group invocation.
     /// `None` means the runner imposes no memory ceiling.
@@ -170,6 +170,21 @@ pub fn run_bounded_process(request: ProcessRequest) -> Result<ProcessRun, Proces
     run_bounded_process_with_env_removed(request, &[])
 }
 
+/// Execute with the supplied absolute deadline in place of the relative wall clock,
+/// and one output allowance across both streams.
+#[implements("FR-058-AC-10")]
+pub fn run_bounded_process_until(
+    request: ProcessRequest,
+    deadline: Instant,
+) -> Result<ProcessRun, ProcessError> {
+    run_bounded_process_with_owners_and_env_removed(
+        request,
+        crate::owners::LaunchOwners::real(),
+        &[],
+        Some(deadline),
+    )
+}
+
 /// Execute a bounded process after removing selected inherited environment variables.
 ///
 /// This is for tool-owned environment controls such as Rustup's compiler selection. It avoids
@@ -183,6 +198,7 @@ pub fn run_bounded_process_with_env_removed(
         request,
         crate::owners::LaunchOwners::real(),
         variables,
+        None,
     )
 }
 
@@ -191,13 +207,14 @@ fn run_bounded_process_with_owners(
     request: ProcessRequest,
     owners: std::sync::Arc<crate::owners::LaunchOwners>,
 ) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners_and_env_removed(request, owners, &[])
+    run_bounded_process_with_owners_and_env_removed(request, owners, &[], None)
 }
 
 fn run_bounded_process_with_owners_and_env_removed(
     request: ProcessRequest,
     owners: std::sync::Arc<crate::owners::LaunchOwners>,
     env_remove: &[&OsStr],
+    absolute_deadline: Option<Instant>,
 ) -> Result<ProcessRun, ProcessError> {
     let ProcessRequest {
         executable,
@@ -216,6 +233,19 @@ fn run_bounded_process_with_owners_and_env_removed(
         outcome,
         memory_enforcement_error: None,
     };
+    if let Some(deadline) = absolute_deadline {
+        if let Some(source) = cancel.cause() {
+            return Ok(finish(
+                false,
+                ProcessOutcome::Cancelled { source },
+                None,
+                None,
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Ok(finish(false, ProcessOutcome::TimedOut, None, None));
+        }
+    }
     if stdin.len() > limits.input_bytes.get() {
         return Ok(finish(false, ProcessOutcome::InputOverLimit, None, None));
     }
@@ -246,8 +276,8 @@ fn run_bounded_process_with_owners_and_env_removed(
             });
         }
     }
-    let deadline = Instant::now()
-        .checked_add(limits.wall_clock)
+    let deadline = absolute_deadline
+        .or_else(|| Instant::now().checked_add(limits.wall_clock))
         .ok_or_else(|| ProcessError::Io {
             phase: ProcessFailurePhase::Selection,
             source: io::Error::new(
@@ -255,12 +285,17 @@ fn run_bounded_process_with_owners_and_env_removed(
                 "wall-clock limit cannot be represented",
             ),
         })?;
+    let output_limit = if absolute_deadline.is_some() {
+        CaptureLimit::Shared(limits.output_bytes.get())
+    } else {
+        CaptureLimit::Separate(limits.output_bytes.get())
+    };
     let run = run_bounded_process_internal(
         &executable,
         &arguments,
         stdin,
         limits.wall_clock,
-        limits.output_bytes.get(),
+        output_limit,
         deadline,
         &cancel,
         limits.memory_bytes.map(NonZeroU64::get),
@@ -661,6 +696,76 @@ mod tests {
                 success: false,
                 exit_code: Some(1),
                 ..
+            }
+        ));
+    }
+
+    #[trace("FR-058-AC-10")]
+    #[test]
+    fn shared_output_cap_refuses_combined_overflow() {
+        let request = || ProcessRequest {
+            executable: "/bin/sh".into(),
+            arguments: vec!["-c".into(), "printf 123456; printf 789abc >&2".into()],
+            stdin: vec![],
+            limits: limits(1, 10),
+            cancel: Cancel::new(),
+        };
+        let separate = run_bounded_process(request()).unwrap();
+        assert!(matches!(
+            separate.outcome,
+            ProcessOutcome::Completed { success: true, .. }
+        ));
+        let shared =
+            run_bounded_process_until(request(), Instant::now() + Duration::from_secs(10)).unwrap();
+        assert!(matches!(
+            shared.outcome,
+            ProcessOutcome::OutputOverLimit { .. }
+        ));
+        assert_eq!(
+            shared.stdout.unwrap().len() + shared.stderr.unwrap().len(),
+            10
+        );
+    }
+
+    #[trace("FR-058-AC-10")]
+    #[test]
+    fn expired_absolute_deadline_never_starts_the_selected_program() {
+        let run = run_bounded_process_until(
+            ProcessRequest {
+                executable: "/usr/bin/true".into(),
+                arguments: vec![],
+                stdin: vec![],
+                limits: limits(1, 64),
+                cancel: Cancel::new(),
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(!run.started);
+        assert!(matches!(run.outcome, ProcessOutcome::TimedOut));
+    }
+
+    #[trace("FR-058-AC-10")]
+    #[test]
+    fn shared_output_launch_preserves_the_callers_deadline_cancellation() {
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Deadline);
+        let run = run_bounded_process_until(
+            ProcessRequest {
+                executable: "/usr/bin/true".into(),
+                arguments: vec![],
+                stdin: vec![],
+                limits: limits(1, 64),
+                cancel,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(!run.started);
+        assert!(matches!(
+            run.outcome,
+            ProcessOutcome::Cancelled {
+                source: CancelCause::Deadline
             }
         ));
     }

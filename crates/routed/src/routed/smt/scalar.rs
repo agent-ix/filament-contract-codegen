@@ -13,6 +13,7 @@ use std::{
 };
 
 use filament_exact::{Bounds, Cancel};
+use fsl_analyze::provider::InductionSelectionRefusal;
 use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::RequestIndex;
@@ -177,7 +178,13 @@ impl ScalarSmtProvider {
 }
 
 impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
-    #[implements("FR-058-AC-1", "FR-058-AC-3", "FR-058-AC-5", "FR-058-AC-6")]
+    #[implements(
+        "FR-058-AC-1",
+        "FR-058-AC-3",
+        "FR-058-AC-5",
+        "FR-058-AC-6",
+        "FR-058-AC-9"
+    )]
     fn settle(
         &self,
         request: &fsl_analyze::provider::ProviderRequest<'_>,
@@ -199,9 +206,40 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             },
         );
         let deadline = Instant::now().checked_add(Duration::from_millis(request.deadline_ms()));
+        let caller = request.exec();
+        let mut induction_exec =
+            EvalContext::route_root_with_owner(caller.bounds(), caller.builder().clone());
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
             let index = item.index();
+            match request.induction_selection(index) {
+                Ok(selection) => {
+                    match super::induction::settle(
+                        &selection,
+                        &self.primary,
+                        super::induction::ItemBudget::new(self.process_limits, deadline),
+                        &self.encoding_limits,
+                        caller.bounds().cancel(),
+                        output_admission,
+                        &mut induction_exec,
+                    )? {
+                        Some(answer) => answers.push(answer),
+                        None => return Ok(answers),
+                    }
+                    continue;
+                }
+                Err(
+                    InductionSelectionRefusal::NoInduction
+                    | InductionSelectionRefusal::Selection(_),
+                ) => {}
+                Err(refusal) => {
+                    match request.induction_selection_refusal_answer(index, &refusal) {
+                        Ok(answer) => answers.push(answer),
+                        Err(_) => return Ok(answers),
+                    }
+                    continue;
+                }
+            }
             let selection = match prepare_scalar_query(
                 request,
                 index,

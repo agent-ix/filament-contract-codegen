@@ -21,6 +21,7 @@ use filament_process_runner::process::{
 pub use crate::replay::SolverStatus;
 pub use filament_process_runner::process::ProcessLimits;
 
+mod induction;
 pub mod scalar;
 pub mod temporal;
 pub mod z3;

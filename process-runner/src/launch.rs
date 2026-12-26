@@ -9,7 +9,7 @@ use std::{
     path::Path,
     process::{ChildStdin, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     thread,
@@ -319,7 +319,7 @@ pub(super) fn run_bounded_process_internal(
     arguments: &[std::ffi::OsString],
     input: Vec<u8>,
     wall_clock: Duration,
-    output_limit: usize,
+    output_limit: CaptureLimit,
     deadline: Instant,
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
@@ -376,7 +376,7 @@ pub fn run_bounded_launcher_with_memory_limit(
         cancel,
         owners,
         None,
-        CAPTURE_LIMIT.saturating_mul(harnesses.get()),
+        CaptureLimit::Separate(CAPTURE_LIMIT.saturating_mul(harnesses.get())),
         harnesses,
         memory_limit_bytes.map(NonZeroU64::get),
     )?;
@@ -421,7 +421,7 @@ fn run_monitored(
         cancel,
         owners,
         None,
-        CAPTURE_LIMIT.saturating_mul(harnesses.get()),
+        CaptureLimit::Separate(CAPTURE_LIMIT.saturating_mul(harnesses.get())),
         harnesses,
         None,
     )
@@ -437,10 +437,13 @@ fn run_monitored_with(
     cancel: &Cancel,
     owners: &LaunchOwners,
     input: Option<Vec<u8>>,
-    limit: usize,
+    capture_limit: CaptureLimit,
     harnesses: NonZeroUsize,
     memory_limit_bytes: Option<u64>,
 ) -> io::Result<SharedLaunch> {
+    let limit = match capture_limit {
+        CaptureLimit::Separate(limit) | CaptureLimit::Shared(limit) => limit,
+    };
     let shared_process = input.is_some();
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -523,6 +526,16 @@ fn run_monitored_with(
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
+    if matches!(capture_limit, CaptureLimit::Shared(_)) {
+        if let Some(source) = observed_cancellation(cancel) {
+            return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
+                source,
+            }));
+        }
+        if deadline.is_some_and(|until| Instant::now() >= until) {
+            return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
+        }
+    }
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
@@ -601,8 +614,17 @@ fn run_monitored_with(
         stop: Arc::new(AtomicBool::new(false)),
         failed: Arc::new(AtomicBool::new(false)),
     };
-    let stdout_reader = spawn_capture(stdout, &flags, limit, Arc::clone(&owners.stdout));
-    let stderr_reader = spawn_capture(stderr, &flags, limit, Arc::clone(&owners.stderr));
+    let allowance = match capture_limit {
+        CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
+        CaptureLimit::Shared(limit) => CaptureAllowance::Shared(Arc::new(AtomicUsize::new(limit))),
+    };
+    let stdout_reader = spawn_capture(
+        stdout,
+        &flags,
+        allowance.clone(),
+        Arc::clone(&owners.stdout),
+    );
+    let stderr_reader = spawn_capture(stderr, &flags, allowance, Arc::clone(&owners.stderr));
     let input_stop = Arc::new(AtomicBool::new(false));
     let (input_writer, mut input_failure) = match input {
         Some(bytes) => match child.stdin().take() {
@@ -1048,12 +1070,13 @@ fn sample_scope_peak(
 fn spawn_capture<R>(
     pipe: R,
     flags: &CaptureFlags,
-    limit: usize,
+    allowance: impl Into<CaptureAllowance>,
     poller: Arc<dyn PollOperation>,
 ) -> thread::JoinHandle<Captured>
 where
     R: Read + AsFd + Send + 'static,
 {
+    let allowance = allowance.into();
     let stop = Arc::clone(&flags.stop);
     let failure = FlagOnFailure {
         flag: Arc::clone(&flags.failed),
@@ -1063,7 +1086,7 @@ where
         // The whole guard moves into the thread: a closure naming only `failure.failed` would
         // capture that field and drop the guard, and set the flag, here.
         let mut failure = failure;
-        let captured = capture(pipe, &stop, limit, STOP_DRAIN_LIMIT, |fds, timeout| {
+        let captured = capture(pipe, &stop, allowance, STOP_DRAIN_LIMIT, |fds, timeout| {
             poller.poll(fds, timeout)
         });
         failure.failed = captured.is_err();
@@ -1141,6 +1164,42 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CaptureLimit {
+    Separate(usize),
+    Shared(usize),
+}
+
+#[derive(Clone)]
+enum CaptureAllowance {
+    Separate(usize),
+    Shared(Arc<AtomicUsize>),
+}
+
+impl From<usize> for CaptureAllowance {
+    fn from(limit: usize) -> Self {
+        Self::Separate(limit)
+    }
+}
+
+impl CaptureAllowance {
+    #[implements("FR-058-AC-10")]
+    fn retain(&self, kept: usize, read: usize) -> usize {
+        match self {
+            Self::Separate(limit) => read.min(limit.saturating_sub(kept)),
+            Self::Shared(remaining) => {
+                // Reserve before appending to either retained stream.
+                let before = remaining
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        Some(left.saturating_sub(read))
+                    })
+                    .expect("capture reservation updates even when empty");
+                read.min(before)
+            }
+        }
+    }
+}
+
 /// Reads `pipe` until EOF, or until `stop` is set and the pipe has been read dry or
 /// `drain_limit` has passed, returning every byte read. Everything written before `stop` was set
 /// is already in the pipe when the flag is seen, so the drain after it loses none of it.
@@ -1150,10 +1209,11 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 fn capture<R: Read + AsFd>(
     mut pipe: R,
     stop: &AtomicBool,
-    limit: usize,
+    allowance: impl Into<CaptureAllowance>,
     drain_limit: Duration,
     mut poll_pipe: impl FnMut(&mut [PollFd<'_>], Option<&Timespec>) -> Result<usize, Errno>,
 ) -> Captured {
+    let allowance = allowance.into();
     let mut kept = Vec::new();
     let mut chunk = [0_u8; 64 * 1024];
     let interval = Timespec::try_from(LAUNCHER_POLL_INTERVAL).unwrap_or_default();
@@ -1189,9 +1249,9 @@ fn capture<R: Read + AsFd>(
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => {
-                let remaining = limit.saturating_sub(kept.len());
-                kept.extend(chunk.iter().take(read.min(remaining)));
-                if read > remaining {
+                let admitted = allowance.retain(kept.len(), read);
+                kept.extend_from_slice(&chunk[..admitted]);
+                if read > admitted {
                     return Err(CaptureFailure::OverLimit { prefix: kept });
                 }
             }
