@@ -43,11 +43,12 @@ use fsl_replay_spine::spine::{self, DependencyInput, ParseRequest};
 use ix_trace_rs::trace;
 
 use super::{
-    map_proof_outcome, project_fsl_settlement, run_and_settle_temporal_smt_proof, OutputAdmission,
-    TemporalProofQuery, TemporalSmtProofResult,
+    map_proof_outcome, project_fsl_settlement, run_and_settle_temporal_smt_proof_with,
+    OutputAdmission, TemporalProofQuery, TemporalSmtProofResult,
 };
 use crate::kani::run::process::{ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun};
 use crate::routed::smt::SolverStatus;
+use filament_process_runner::process::run_bounded_process;
 
 fn output_owner() -> OutputAdmission {
     OutputAdmission::new(OutputAdmissionLimits {
@@ -527,7 +528,7 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
         &mut eval,
     )
     .expect("the FSL clause has a canonical temporal query");
-    let result = run_and_settle_temporal_smt_proof(
+    let result = run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/bin/sh").as_path(),
@@ -538,6 +539,7 @@ fn public_temporal_route_encodes_the_checked_clause_and_settles_uncertified_proo
         &mut output_owner(),
         &mut eval,
         &cancel,
+        run_bounded_process,
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -1069,7 +1071,7 @@ fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified(
         &mut eval,
     )
     .expect("the bounded FSL clause has a canonical query");
-    let result = run_and_settle_temporal_smt_proof(
+    let result = run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::Inductive { depth: 1 },
         PathBuf::from("/bin/sh").as_path(),
@@ -1080,6 +1082,7 @@ fn public_deadlock_induction_route_settles_without_a_certificate_as_uncertified(
         &mut output_owner(),
         &mut eval,
         &cancel,
+        run_bounded_process,
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {
@@ -1103,7 +1106,7 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         cancel.clone(),
     );
     let mut eval = evaluation_context(&bounds);
-    let result = run_and_settle_temporal_smt_proof(
+    let result = run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
         PathBuf::from("/bin/sh").as_path(),
@@ -1114,6 +1117,7 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         &mut output_owner(),
         &mut eval,
         &cancel,
+        run_bounded_process,
     )
     .expect("the bounded solver invocation returns typed evidence");
     let TemporalSmtProofResult::Settled(settlement) = result else {

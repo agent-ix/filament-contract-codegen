@@ -2,31 +2,36 @@
 
 //! Production execution and FSL settlement for one temporal SMT proof.
 
-use std::{
-    ffi::OsString,
-    fmt,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, fmt, num::NonZeroU64, path::Path, time::Instant};
 
 use filament_exact::Cancel;
+#[cfg(test)]
 use filament_process_runner::process::ProcessError;
+use filament_process_runner::version::ToolVersionSet;
 use fsl_eval::context::EvalContext;
 use fsl_eval::smt::SmtQueryKind;
 use fsl_foundation::budget::OutputAdmission;
 use fsl_replay_base::{
-    certificate::closure::vocabulary::CertificateRequest, limits::CertificateCheckLimits,
+    certificate::closure::vocabulary::CertificateRequest,
+    limits::{CertificateCheckLimits, SmtRunLimits},
     proof_result::TerminalValue,
+    result::terminal_data::ModelCheckLimit,
 };
 use fsl_replay_certificate_check::certificate::smt::{
     ProofFormat, RefutedQuery, SmtProofBasis, SmtProofCertificate, SmtProofOutcome,
 };
 use ix_trace_rs::implements;
+#[cfg(test)]
+use std::path::PathBuf;
 
+use super::execution::{run_checked_query, SolverRunLimits, SolverTool};
+use super::z3::{Z3CrossCheckResult, Z3SolverSelection};
 use super::{
-    captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, run_query_bytes_with,
-    ProcessLimits, ProcessRequest, ProcessRun, SolverRunError, SolverStatus,
+    captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, ProcessLimits, ProcessRun,
+    SolverRunError, SolverStatus,
 };
+#[cfg(test)]
+use super::{run_query_bytes_with, ProcessRequest};
 
 /// A genuine FSL query and the direct process invocation that answered it.
 #[derive(Debug)]
@@ -37,6 +42,8 @@ pub struct TemporalProofQuery {
     proof_bytes: Option<Vec<u8>>,
     status: SolverStatus,
     process: ProcessRun,
+    checked_version: Option<ToolVersionSet>,
+    query_stop: Option<(ModelCheckLimit, u64)>,
 }
 
 impl TemporalProofQuery {
@@ -74,6 +81,18 @@ impl TemporalProofQuery {
     #[must_use]
     pub fn process(&self) -> &ProcessRun {
         &self.process
+    }
+
+    /// The checked version associated with this exact query invocation.
+    #[must_use]
+    pub fn checked_version(&self) -> Option<&ToolVersionSet> {
+        self.checked_version.as_ref()
+    }
+
+    /// The named per-query setting and bound established by this invocation.
+    #[must_use]
+    pub fn query_stop(&self) -> Option<(ModelCheckLimit, u64)> {
+        self.query_stop
     }
 }
 
@@ -207,21 +226,76 @@ pub fn run_and_settle_temporal_smt_proof(
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
-    run_and_settle_temporal_smt_proof_with(
+    let limits = SolverRunLimits {
+        process: process_limits,
+        deadline: Instant::now().checked_add(process_limits.wall_clock),
+        query: SmtRunLimits::default(),
+    };
+    let (queries, cross_check) = execute_temporal_queries(
         request,
         basis,
         executable,
         arguments,
         z3_selection,
-        process_limits,
+        limits,
+        eval,
+        cancel,
+    )?;
+    settle_temporal_queries(
+        request,
+        basis,
+        queries,
+        cross_check,
         certificate_limits,
         output_owner,
         eval,
-        cancel,
-        filament_process_runner::process::run_bounded_process,
     )
 }
 
+#[implements("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-12")]
+pub(super) fn execute_temporal_queries(
+    request: &CertificateRequest<'_>,
+    basis: SmtProofBasis,
+    executable: &Path,
+    arguments: &[OsString],
+    z3_selection: Option<&Z3SolverSelection>,
+    limits: SolverRunLimits,
+    eval: &mut EvalContext<'_>,
+    cancel: &Cancel,
+) -> Result<(Vec<TemporalProofQuery>, Z3CrossCheckResult), TemporalSmtProofError> {
+    let encoded = encode_proof_queries(request, basis, eval)?;
+    let mut queries = Vec::with_capacity(encoded.len());
+    for (kind, bytes) in &encoded {
+        let failure = |error| TemporalSmtProofError::Solver { kind: *kind, error };
+        let attempt = next_attempt().map_err(failure)?;
+        let run = run_checked_query(
+            SolverTool::Cvc5,
+            executable.to_owned(),
+            arguments.to_vec(),
+            bytes,
+            limits,
+            cancel.clone(),
+        )
+        .map_err(failure)?;
+        let Some(process) = run.process else {
+            return Err(failure(SolverRunError::Query {
+                status: run.status,
+                version: run.version,
+                cause: run.process_error.map(Box::new),
+            }));
+        };
+        let mut query =
+            TemporalProofQuery::with_status(*kind, attempt, bytes.clone(), process, run.status);
+        query.checked_version = run.version;
+        query.query_stop = run.query_stop;
+        queries.push(query);
+    }
+    let cross_check =
+        super::z3::run_z3_cross_check_with_limits(&encoded, z3_selection, limits, cancel);
+    Ok((queries, cross_check))
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // The production inputs and injected runner stay explicit.
 #[implements("FR-290-AC-21", "FR-045-AC-3", "FR-290-AC-16")]
 fn run_and_settle_temporal_smt_proof_with(
@@ -266,7 +340,26 @@ fn run_and_settle_temporal_smt_proof_with(
         cancel,
         invoke,
     );
+    settle_temporal_queries(
+        request,
+        basis,
+        queries,
+        cross_check,
+        certificate_limits,
+        output_owner,
+        eval,
+    )
+}
 
+fn settle_temporal_queries(
+    request: &CertificateRequest<'_>,
+    basis: SmtProofBasis,
+    queries: Vec<TemporalProofQuery>,
+    cross_check: Z3CrossCheckResult,
+    certificate_limits: &CertificateCheckLimits,
+    output_owner: &mut OutputAdmission,
+    eval: &mut EvalContext<'_>,
+) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
     let Some(outcome) = map_proof_outcome(basis, &queries) else {
         let status = queries
             .iter()
@@ -359,6 +452,8 @@ impl TemporalProofQuery {
             proof_bytes,
             status,
             process,
+            checked_version: None,
+            query_stop: None,
         }
     }
 }

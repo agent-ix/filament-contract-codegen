@@ -6,6 +6,7 @@ use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
 
 use crate::replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
 use filament_exact::Cancel;
+#[cfg(test)]
 use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
 use filament_process_runner::version::ToolVersionSet;
 use fsl_replay_base::limits::SmtRunLimits;
@@ -13,9 +14,10 @@ use ix_trace_rs::implements;
 
 use super::execution::{run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool};
 use super::{
-    next_attempt, run_query_bytes_with, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun,
-    SolverRunError, SolverStatus,
+    next_attempt, ProcessLimits, ProcessOutcome, ProcessRun, SolverRunError, SolverStatus,
 };
+#[cfg(test)]
+use super::{run_query_bytes_with, ProcessRequest};
 
 /// A Z3 invocation's kind, exact FSL query, and interpreted status.
 #[derive(Debug)]
@@ -127,6 +129,7 @@ pub(super) fn run_z3_cross_check_with_limits(
 }
 
 #[implements("FR-290-AC-21", "FR-045-AC-3")]
+#[cfg(test)]
 pub(super) fn run_z3_cross_check_with(
     encoded: &[(SmtQueryKind, Vec<u8>)],
     selection: Option<&Z3SolverSelection>,

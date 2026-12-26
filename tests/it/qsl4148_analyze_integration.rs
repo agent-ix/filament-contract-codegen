@@ -218,6 +218,7 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
 
 #[trace("FR-290-AC-21", "FR-045-AC-3", "FR-621-AC-29")]
 #[test]
+#[ignore = "requires qualified cvc5 and hard process-group memory enforcement"]
 fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use std::{ffi::OsString, num::NonZeroUsize, path::Path, time::Duration};
 
@@ -311,18 +312,16 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request, &eval)
             .expect("the source subject fits the evaluation owner")
             .expect("the Codegen solver run binds to the exact FSL claim");
+    let executable = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
-        Path::new("/bin/sh"),
-        &[
-            OsString::from("-c"),
-            OsString::from("cat >/dev/null; printf 'unsat\\n'"),
-        ],
+        Path::new(&executable),
+        &[OsString::from("--lang=smt2")],
         None,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("positive input limit"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: Duration::from_secs(60),
             output_bytes: NonZeroUsize::new(1 << 20).expect("positive output limit"),
             memory_bytes: None,
         },
@@ -349,6 +348,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         .queries
         .iter()
         .all(|query| query.process().started));
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.checked_version().is_some()));
 }
 
 fn descriptor() -> BackendDescriptor {
