@@ -179,7 +179,7 @@ pub(super) fn confirm_version(
     Ok(KaniToolVersions::from_version_set(&selected))
 }
 
-#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+#[implements("FR-017-AC-71", "FR-028-AC-21", "FR-028-AC-23", "FR-331-AC-93")]
 fn probe_version(
     installation: &KaniInstallation,
     cancel: &Cancel,
@@ -236,6 +236,14 @@ fn probe_version(
     .map_err(|error| {
         KaniVersionProbeFailure::Unavailable(format!("probe launch failed: {error}"))
     })?;
+    classify_version_probe(launch, budget, caller_deadline_limited)
+}
+
+fn classify_version_probe(
+    launch: BoundedLaunch,
+    budget: Duration,
+    caller_deadline_limited: bool,
+) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     match launch.outcome {
         LaunchOutcome::Completed {
             exited_successfully: true,
@@ -253,7 +261,7 @@ fn probe_version(
             "version probe exited unsuccessfully ({exit_code:?}): {}",
             streams.merged_text()
         ))),
-        LaunchOutcome::Cancelled { .. } => {
+        LaunchOutcome::Cancelled { .. } | LaunchOutcome::MemoryLimitExceeded => {
             Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
                 started: launch.started,
                 launch,
@@ -271,8 +279,7 @@ fn probe_version(
         LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
             Err(KaniVersionProbeFailure::MemoryEnforcementUnavailable { detail })
         }
-        LaunchOutcome::MemoryLimitExceeded
-        | LaunchOutcome::MemoryObservationFailed { .. }
+        LaunchOutcome::MemoryObservationFailed { .. }
         | LaunchOutcome::OutputOverLimit { .. }
         | LaunchOutcome::OutputUnread { .. } => Err(KaniVersionProbeFailure::Unavailable(format!(
             "version probe stopped before admission: {:?}",
@@ -307,6 +314,38 @@ mod deadline_tests {
     use filament_process_runner::version::{VersionCheckError, VersionProbePoint};
     use ix_trace_rs::trace;
     use std::time::{Duration, Instant};
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn version_probe_memory_exhaustion_retains_the_bounded_stop() {
+        use super::{classify_version_probe, BoundedLaunch, LaunchOutcome, MemoryObservation};
+        use crate::kani::run::launch::MemoryStop;
+        let observation = MemoryObservation {
+            source: Some("process_group_rss".into()),
+            peak_resident_bytes: Some(64_000_000),
+            enforcement_error: None,
+        };
+        let result = classify_version_probe(
+            BoundedLaunch {
+                started: true,
+                launcher: Some(1),
+                outcome: LaunchOutcome::MemoryLimitExceeded,
+                memory: observation.clone(),
+                memory_stop: Some(MemoryStop::Exceeded {
+                    resident_bytes: 64_000_000,
+                }),
+            },
+            Duration::from_secs(1),
+            false,
+        );
+        assert!(matches!(
+            result,
+            Err(KaniVersionProbeFailure::Stopped(stop))
+                if stop.started
+                    && matches!(stop.launch.outcome, LaunchOutcome::MemoryLimitExceeded)
+                    && stop.launch.memory == observation
+        ));
+    }
 
     #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
     #[test]
