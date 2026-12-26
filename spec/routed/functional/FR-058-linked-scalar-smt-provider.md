@@ -15,6 +15,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-spec-language/FR-1065
     type: depends_on
+  - target: ix://agent-ix/filament-spec-language/FR-1064
+    type: depends_on
   - target: ix://agent-ix/filament-spec-language/FR-950
     type: depends_on
   - target: ix://agent-ix/filament-contract-ir/FR-380
