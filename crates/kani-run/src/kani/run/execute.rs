@@ -961,7 +961,9 @@ fn bound_postcondition_checks(
     lines.find(|(_, line)| line.trim() == declaration)?;
     let mut assertion = None;
     let mut cover = None;
-    for (index, text) in lines.take_while(|(_, text)| !text.starts_with('}')) {
+    // The generated proof function is the final item of its artifact. Its
+    // intermediate conditional probes use unindented closing braces as well.
+    for (index, text) in lines {
         if text.trim_start().starts_with("assert!(") {
             assertion = Some(index);
         }
@@ -2646,7 +2648,9 @@ mod tests {
     fn postcondition_requires_the_bound_goal_and_cover() {
         let source = concat!(
             "fn linked() {\n",
+            "if admitted {\n",
             "    assert!(domain);\n",
+            "}\n",
             "    assert!(goal);\n",
             "    kani::cover!(completed);\n",
             "}\n",
@@ -2665,16 +2669,16 @@ mod tests {
         let assertion = check(
             KaniCheckClass::from("assertion".to_owned()),
             KaniCheckStatus::Success,
-            4,
+            6,
         );
-        let cover = check(KaniCheckClass::Cover, KaniCheckStatus::Satisfied, 5);
+        let cover = check(KaniCheckClass::Cover, KaniCheckStatus::Satisfied, 7);
         assert!(sites.succeeded(&[assertion.clone(), cover.clone()]));
         assert!(!sites.succeeded(std::slice::from_ref(&assertion)));
         assert!(!sites.succeeded(std::slice::from_ref(&cover)));
         let unrelated_assertion = check(
             KaniCheckClass::from("assertion".to_owned()),
             KaniCheckStatus::Success,
-            3,
+            4,
         );
         assert!(!sites.succeeded(&[unrelated_assertion, cover]));
         let foreign_cover = check(KaniCheckClass::Cover, KaniCheckStatus::Satisfied, 9);
