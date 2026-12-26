@@ -533,7 +533,8 @@ fn classify_corpus(
     )
     .expect("generated check-cfg declaration should be writable");
     let report_path = directory.path.join("report.json");
-    let output = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    command
         .args([
             "kani",
             "-Z",
@@ -545,17 +546,17 @@ fn classify_corpus(
         .arg(&report_path)
         .args(["--harness", harness_filter, "--concrete-playback", "print"])
         .env("CARGO_TARGET_DIR", directory.path.join("target"))
-        .current_dir(&directory.path)
-        .output()
-        .expect("cargo kani should launch");
-    let text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .current_dir(&directory.path);
+    let output = filament_contract_codegen::kani::run::run_installed_control(
+        command,
+        std::time::Duration::from_secs(600),
+        None,
+    )
+    .expect("run the corpus selector under an enforced memory scope");
+    let text = output.streams.merged_text();
     let report = fs::read(&report_path).ok();
     classify_kani_run(
-        output.status.success(),
+        output.exit_code == 0,
         report.as_deref(),
         select_counterexample(&text, None),
         None,

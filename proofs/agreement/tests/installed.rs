@@ -52,30 +52,34 @@ fn installed_agreement() {
         ])
     {
         eprintln!("Checking {name}");
-        let output = std::process::Command::new(env!("CARGO"))
-            .args([
-                "kani",
-                "-p",
-                "codegen-agreement",
-                "--harness",
-                name,
-                "--exact",
-                "--solver",
-                "cadical",
-                "--unwind",
-                "8",
-                "--output-format",
-                "regular",
-            ])
-            .output()
-            .expect("launch cargo kani");
-        let text = String::from_utf8_lossy(&output.stdout);
+        let mut command = std::process::Command::new(env!("CARGO"));
+        command.args([
+            "kani",
+            "-p",
+            "codegen-agreement",
+            "--harness",
+            name,
+            "--exact",
+            "--solver",
+            "cadical",
+            "--unwind",
+            "8",
+            "--output-format",
+            "regular",
+        ]);
+        let output = filament_codegen_kani_run::kani::run::run_installed_control(
+            command,
+            std::time::Duration::from_secs(600),
+            None,
+        )
+        .expect("run the agreement selector under an enforced memory scope");
+        let text = String::from_utf8_lossy(&output.streams.stdout);
         let valid = if control {
-            output.status.code() == Some(1)
+            output.exit_code == 1
                 && text.contains("Failed Checks: \"machine agrees with Exact\"")
                 && text.matches(" - Status: FAILURE").count() == 1
         } else {
-            output.status.success()
+            output.exit_code == 0
                 && text.contains("VERIFICATION:- SUCCESSFUL")
                 && text.contains("2 of 2 cover properties satisfied")
         };
@@ -83,8 +87,8 @@ fn installed_agreement() {
             let tail = text.lines().rev().take(26).collect::<Vec<_>>();
             panic!(
                 "{name} unexpected Kani result {:?} {tail:?} {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
+                output.exit_code,
+                String::from_utf8_lossy(&output.streams.stderr)
             );
         }
     }

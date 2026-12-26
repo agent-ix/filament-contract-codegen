@@ -2464,11 +2464,7 @@ fn tc_070_real_kani_runs_the_clause_the_table_lets_through_and_refuses_the_measu
         "an executed verdict, got {:?}",
         run.evidence.outcome
     );
-    let kani_version = Command::new("cargo")
-        .args(["kani", "--version"])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .unwrap_or_default();
+    let kani_version = format!("{:?}", run.evidence.tool_versions);
     println!(
         "IR1526 verdict={:?} wall={:.1}s kani=`{kani_version}` generator={GENERATOR_VERSION} kernel={KERNEL_VERSION}",
         run.evidence.outcome,

@@ -390,6 +390,7 @@ name = "codegen-agreement"
 version = "0.0.0"
 dependencies = [
  "filament-codegen-core",
+ "filament-codegen-kani-run",
  "filament-exact",
  "ix-trace-rs",
  "syn 2.0.119",

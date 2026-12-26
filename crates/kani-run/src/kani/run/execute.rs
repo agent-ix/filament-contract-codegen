@@ -69,11 +69,11 @@ pub const OUTPUT_UNREAD_CODE: &str = "kani_output_unread";
 /// Stable code of a run refused because its Cargo library name cannot fit Kani's metadata filename.
 pub const CRATE_NAME_TOO_LONG_CODE: &str = "kani_crate_name_too_long";
 
-/// Product-wide Kani memory ceiling (16 GiB).
-pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// Product-wide Kani memory ceiling (16 GB).
+pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16_000_000_000;
 
 /// [`KANI_MEMORY_LIMIT_BYTES`] as a ceiling.
-const KANI_MEMORY_LIMIT: std::num::NonZeroU64 =
+pub(super) const KANI_MEMORY_LIMIT: std::num::NonZeroU64 =
     std::num::NonZeroU64::MIN.saturating_add(KANI_MEMORY_LIMIT_BYTES - 1);
 
 // Kani 0.68's per-harness model path is
@@ -381,7 +381,7 @@ impl fmt::Display for KaniExecutionRefusal {
             }
             Self::MemoryEnforcementUnavailable { detail } => write!(
                 formatter,
-                "cannot enforce the Kani memory ceiling of 16 GiB before launch: {detail}"
+                "cannot enforce the Kani memory ceiling of 16 GB before launch: {detail}"
             ),
             Self::MemoryEnforcementFailed { detail } => write!(
                 formatter,
@@ -3505,7 +3505,7 @@ pub mod batch_tests {
         harness
     }
 
-    /// The requested memory ceiling remains in force up to the product-wide 16 GiB maximum;
+    /// The requested memory ceiling remains in force up to the product-wide 16 GB maximum;
     /// each launch records its sampled process-group peak and stops at a stricter request cap.
     #[trace("FR-028-AC-2", "FR-028-AC-4", "FR-028-AC-21", "TC-039")]
     #[test]

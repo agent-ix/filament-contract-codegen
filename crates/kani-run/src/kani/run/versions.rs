@@ -21,7 +21,7 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
+    launch::{run_bounded_launcher_with_memory_limit, BoundedLaunch, LaunchOutcome},
     memory::MemoryObservation,
     tool::KaniInstallation,
 };
@@ -220,13 +220,14 @@ fn probe_version(
             .filter(|directory| !directory.as_os_str().is_empty())
             .map_or_else(std::env::temp_dir, Path::to_path_buf),
     );
-    let launch = run_bounded_launcher(
+    let launch = run_bounded_launcher_with_memory_limit(
         command,
         budget,
         NonZeroUsize::MIN,
         stop_deadline,
         cancel,
         installation.owners(),
+        Some(super::execute::KANI_MEMORY_LIMIT),
     )
     .map_err(|error| {
         KaniVersionProbeFailure::Unavailable(format!("probe launch failed: {error}"))
