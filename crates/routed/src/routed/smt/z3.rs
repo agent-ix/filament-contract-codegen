@@ -2,15 +2,19 @@
 
 //! Optional Z3 cross-check execution for FSL-authored temporal SMT queries.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, num::NonZeroU64, path::PathBuf};
 
 use crate::replay::{CrossCheck, CrossCheckRun, CrossCheckVerdict, SmtQueryKind};
 use filament_exact::Cancel;
 use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
+use filament_process_runner::version::ToolVersionSet;
+use fsl_replay_base::limits::SmtRunLimits;
 use ix_trace_rs::implements;
 
+use super::execution::{run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool};
 use super::{
-    solver_process_status, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, SolverStatus,
+    next_attempt, run_query_bytes_with, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun,
+    SolverRunError, SolverStatus,
 };
 
 /// A Z3 invocation's kind, exact FSL query, and interpreted status.
@@ -18,6 +22,8 @@ use super::{
 pub struct Z3QueryResult {
     /// The query role selected by FSL.
     pub kind: SmtQueryKind,
+    /// The distinct CG invocation identity for this cross-check.
+    pub attempt: NonZeroU64,
     /// The exact bytes encoded by FSL and sent to Z3.
     pub query_bytes: Vec<u8>,
     /// The solver response for a started process.
@@ -26,6 +32,10 @@ pub struct Z3QueryResult {
     pub termination_signal: Option<i32>,
     /// The complete bounded-process record, absent when the process layer returns an error.
     pub process: Option<ProcessRun>,
+    /// The observed version independently confirmed before the query.
+    pub checked_version: Option<ToolVersionSet>,
+    /// Typed probe or process failure when no query process record is available.
+    pub process_error: Option<SolverRunError>,
 }
 
 /// The aggregate result and the query invocations that support it.
@@ -43,6 +53,8 @@ struct Z3Invocation {
     status: SolverStatus,
     termination_signal: Option<i32>,
     process: Option<ProcessRun>,
+    version: Option<ToolVersionSet>,
+    error: Option<SolverRunError>,
 }
 
 /// Caller-selected Z3 executable and its separate argument vector.
@@ -66,13 +78,52 @@ pub fn run_z3_cross_check(
     limits: ProcessLimits,
     cancel: &Cancel,
 ) -> Z3CrossCheckResult {
-    run_z3_cross_check_with(
+    run_z3_cross_check_with_limits(
         encoded,
         selection,
-        limits,
+        SolverRunLimits {
+            process: limits,
+            deadline: None,
+            query: SmtRunLimits::default(),
+        },
         cancel,
-        super::run_bounded_process,
     )
+}
+
+#[implements("FR-290-AC-21", "FR-045-AC-3", "FR-045-AC-8")]
+pub(super) fn run_z3_cross_check_with_limits(
+    encoded: &[(SmtQueryKind, Vec<u8>)],
+    selection: Option<&Z3SolverSelection>,
+    limits: SolverRunLimits,
+    cancel: &Cancel,
+) -> Z3CrossCheckResult {
+    let Some(selection) = selection else {
+        return absent_result(Vec::new());
+    };
+    run_encoded_queries(encoded.to_vec(), |bytes| {
+        let CheckedSolverRun {
+            process,
+            status,
+            version,
+            process_error,
+            ..
+        } = run_checked_query(
+            SolverTool::Z3,
+            selection.executable.clone(),
+            selection.arguments.clone(),
+            bytes,
+            limits,
+            cancel.clone(),
+        )
+        .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
+        Some(Z3Invocation {
+            status,
+            termination_signal: process.as_ref().and_then(termination_signal),
+            process,
+            version,
+            error: process_error,
+        })
+    })
 }
 
 #[implements("FR-290-AC-21", "FR-045-AC-3")]
@@ -86,53 +137,63 @@ pub(super) fn run_z3_cross_check_with(
     let Some(selection) = selection else {
         return absent_result(Vec::new());
     };
-    if encoded.is_empty() {
-        return ran_result(Vec::new(), CrossCheckVerdict::Inconclusive);
-    }
     run_encoded_queries(encoded.to_vec(), |query_bytes| {
-        let process = match invoke(ProcessRequest {
-            executable: selection.executable.clone(),
-            arguments: selection.arguments.clone(),
-            stdin: query_bytes.to_vec(),
+        let (status, process) = match run_query_bytes_with(
+            query_bytes,
+            selection.executable.clone(),
+            selection.arguments.clone(),
             limits,
-            cancel: cancel.clone(),
-        }) {
-            Ok(process) => process,
-            Err(ProcessError::Io {
-                phase:
-                    ProcessFailurePhase::CaptureSetup
-                    | ProcessFailurePhase::Wait
-                    | ProcessFailurePhase::Other,
-                ..
-            }) => {
+            cancel.clone(),
+            &mut invoke,
+        ) {
+            Ok(result) => result,
+            Err(
+                error @ SolverRunError::Process(ProcessError::Io {
+                    phase:
+                        ProcessFailurePhase::CaptureSetup
+                        | ProcessFailurePhase::Wait
+                        | ProcessFailurePhase::Other,
+                    ..
+                }),
+            ) => {
                 return Some(Z3Invocation {
                     status: SolverStatus::ProcessFailed,
                     termination_signal: None,
                     process: None,
+                    version: None,
+                    error: Some(error),
                 });
             }
-            Err(ProcessError::Io { .. }) => return None,
+            Err(_) => return None,
         };
-        let (status, termination_signal) = status_for_process(&process);
         Some(Z3Invocation {
             status,
-            termination_signal,
+            termination_signal: termination_signal(&process),
             process: Some(process),
+            version: None,
+            error: None,
         })
     })
 }
 
 #[implements("FR-290-AC-16", "FR-290-AC-21", "FR-045-AC-3")]
+#[cfg(test)]
 fn status_for_process(process: &ProcessRun) -> (SolverStatus, Option<i32>) {
-    let signal = match &process.outcome {
+    (
+        super::solver_process_status(process),
+        termination_signal(process),
+    )
+}
+
+fn termination_signal(process: &ProcessRun) -> Option<i32> {
+    match &process.outcome {
         ProcessOutcome::Completed {
             success: false,
             signal,
             ..
         } => *signal,
         _ => None,
-    };
-    (solver_process_status(process), signal)
+    }
 }
 
 #[implements("FR-290-AC-21")]
@@ -140,20 +201,30 @@ fn run_encoded_queries(
     encoded: Vec<(SmtQueryKind, Vec<u8>)>,
     mut invoke: impl FnMut(&[u8]) -> Option<Z3Invocation>,
 ) -> Z3CrossCheckResult {
+    if encoded.is_empty() {
+        return ran_result(Vec::new(), CrossCheckVerdict::Inconclusive);
+    }
     let mut queries = Vec::with_capacity(encoded.len());
     for (kind, query_bytes) in encoded {
+        let Ok(attempt) = next_attempt() else {
+            return absent_result(queries);
+        };
         let Some(invocation) = invoke(&query_bytes) else {
             return absent_result(queries);
         };
         let result = Z3QueryResult {
             kind,
+            attempt,
             query_bytes,
             status: invocation.status,
             termination_signal: invocation.termination_signal,
             process: invocation.process,
+            checked_version: invocation.version,
+            process_error: invocation.error,
         };
         let sat = result.status == SolverStatus::Sat;
-        let unavailable = result.status == SolverStatus::MissingTool;
+        let unavailable = result.status == SolverStatus::MissingTool
+            || matches!(&result.process_error, Some(SolverRunError::Version(_)));
         queries.push(result);
         if unavailable {
             return absent_result(queries);
@@ -240,6 +311,8 @@ mod tests {
                     status,
                     termination_signal,
                     process: None,
+                    version: None,
+                    error: None,
                 })
         }
     }
@@ -394,6 +467,8 @@ mod tests {
                     status,
                     termination_signal,
                     process: process.take(),
+                    version: None,
+                    error: None,
                 })
             },
         );
@@ -535,6 +610,8 @@ mod tests {
                 status,
                 termination_signal,
                 process: process.take(),
+                version: None,
+                error: None,
             })
         });
         assert_eq!(
@@ -579,6 +656,8 @@ mod tests {
                 status,
                 termination_signal,
                 process: process.take(),
+                version: None,
+                error: None,
             })
         });
 
