@@ -462,7 +462,7 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-16")]
     fn from(error: &'a StateClauseReplayError) -> Self {
         match error {
-            StateClauseReplayError::Stopped(_) => Self::Fault,
+            StateClauseReplayError::Stopped(stop) => stop.into(),
             StateClauseReplayError::NotPostconditionHarness
             | StateClauseReplayError::NotInvariantHarness
             | StateClauseReplayError::HarnessMismatch { .. }

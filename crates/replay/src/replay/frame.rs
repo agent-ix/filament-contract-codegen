@@ -455,7 +455,7 @@ impl std::error::Error for FrameReplayError {}
 impl<'a> From<&'a FrameReplayError> for ReplaySettlement<'a> {
     fn from(error: &'a FrameReplayError) -> Self {
         match error {
-            FrameReplayError::Stopped(_) => Self::CgDefect,
+            FrameReplayError::Stopped(stop) => stop.into(),
             FrameReplayError::SelectedTarget(_) => Self::CgDefect,
             FrameReplayError::Dependencies(cause) => cause.into(),
             FrameReplayError::CallSite(refusal) => refusal.as_ref().into(),

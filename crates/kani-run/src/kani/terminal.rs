@@ -15,7 +15,7 @@ use filament_codegen_core::core::fsl_replay::{
 use filament_contract_ir::kani::{
     KaniCancellationSource, KaniOutcome, KaniOutcomeError, KaniOutcomeKind,
 };
-use filament_exact::CancelCause;
+use filament_exact::{CancelCause, PhysicalStop, Stop};
 use filament_semantic_value::catalog::Category;
 use fsl_foundation::Code;
 use fsl_replay_base::{
@@ -66,6 +66,19 @@ impl ReplaySettlement<'_> {
     /// Consume the classified replay settlement into the terminal value used by Kani and IR maps.
     pub fn into_terminal_value(self) -> TerminalValue {
         settled(self)
+    }
+}
+
+impl From<&Stop> for ReplaySettlement<'_> {
+    #[implements("FR-040-AC-7")]
+    fn from(stop: &Stop) -> Self {
+        match stop {
+            Stop::Cancelled { cause } => Self::Terminal(interrupted(*cause)),
+            Stop::ValueLimit { .. } | Stop::Physical(PhysicalStop::WorkspaceLimit { .. }) => {
+                Self::Terminal((&CallSiteRefusal::KernelStop(stop.clone())).into())
+            }
+            Stop::Semantic(_) | Stop::Physical(_) => Self::CgDefect,
+        }
     }
 }
 
@@ -420,6 +433,13 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
         }
         ReplaySettlement::Refused(refusal) => match refusal {
+            ReplayRefusal::Stopped(stop) => {
+                TerminalValue::Incomplete(IncompleteCause::Stopped { stop: stop.clone() })
+            }
+            ReplayRefusal::ValueMaterialization(stop) => match ReplaySettlement::from(stop) {
+                ReplaySettlement::Terminal(value) => value,
+                _ => TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code())),
+            },
             ReplayRefusal::Fault(_)
             | ReplayRefusal::Admission(
                 fsl_semantics_model::model::observation::AdmissionFailure::Fault(_),
@@ -440,6 +460,10 @@ fn cancelled_value(source: KaniCancellationSource) -> TerminalValue {
         KaniCancellationSource::Requested => CancelCause::Requested,
         KaniCancellationSource::Deadline => CancelCause::Deadline,
     };
+    interrupted(source)
+}
+
+fn interrupted(source: CancelCause) -> TerminalValue {
     TerminalValue::Incomplete(IncompleteCause::Stopped {
         stop: Box::new(fsl_foundation::stop_record::StopRecord::interruption(
             source,
@@ -481,6 +505,28 @@ impl KaniExecutionEvidence {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-040-AC-7")]
+    fn replay_interruption_retains_its_cause_from_preparation_or_execution() {
+        for cause in [CancelCause::Requested, CancelCause::Deadline] {
+            let kernel = Stop::Cancelled { cause };
+            let expected = fsl_foundation::stop_record::StopRecord::interruption(cause);
+            let observed = ReplayRefusal::Stopped(Box::new(expected.clone()));
+            let materialization = ReplayRefusal::ValueMaterialization(kernel.clone());
+            for settlement in [
+                ReplaySettlement::from(&kernel),
+                ReplaySettlement::Refused(&observed),
+                ReplaySettlement::Refused(&materialization),
+            ] {
+                assert!(matches!(
+                    settlement.into_terminal_value(),
+                    TerminalValue::Incomplete(IncompleteCause::Stopped { stop })
+                        if *stop == expected
+                ));
+            }
+        }
+    }
 
     #[trace("FR-029-AC-16", "TC-035")]
     #[test]

@@ -2386,10 +2386,12 @@ pub fn checked_integer_function_application_is_supported_with_graph(
             };
             #[cfg(any(test, feature = "test-support"))]
             FUNCTION_PREFLIGHT_READS.with(|count| count.set(count.get() + 1));
-            owned_contract = match ContractPackageWireV1::read(
+            owned_contract = match ContractPackageWireV1::read_bounded(
                 bytes,
                 CheckedPackageReadLimits::bounded(),
                 &ContractDependencies::new(),
+                bounds,
+                storage,
             ) {
                 ContractPackageReadResult::Admitted(package) => *package,
                 ContractPackageReadResult::CatalogUnavailable(cause) => {

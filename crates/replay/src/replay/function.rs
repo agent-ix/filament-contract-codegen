@@ -364,6 +364,7 @@ fn replay_falsification_through(
 ) -> Result<WitnessArmResult, SpineReplayError> {
     let witness = falsification_witness(harness, check_text, values, parameters, bounds, storage)?;
     let request = request(EnvelopeSource::Witness(witness))?;
+    bounds.poll().map_err(SpineReplayError::Stopped)?;
     match execute(request) {
         Ok(ReplayResult::Witness(result)) => Ok(result),
         Ok(
@@ -1966,9 +1967,8 @@ impl<'a> From<&'a DependencyLockError> for ReplaySettlement<'a> {
 impl<'a> From<&'a ReplayPackageError> for ReplaySettlement<'a> {
     fn from(error: &'a ReplayPackageError) -> Self {
         match error {
-            ReplayPackageError::Stopped(_) | ReplayPackageError::InvalidFunction { .. } => {
-                Self::CgDefect
-            }
+            ReplayPackageError::Stopped(stop) => stop.into(),
+            ReplayPackageError::InvalidFunction { .. } => Self::CgDefect,
             ReplayPackageError::Dependencies(cause) => cause.into(),
             ReplayPackageError::CallSite(refusal) => refusal.as_ref().into(),
             ReplayPackageError::WitnessEntryName(_) | ReplayPackageError::RawPackage(_) => {
@@ -1981,7 +1981,7 @@ impl<'a> From<&'a ReplayPackageError> for ReplaySettlement<'a> {
 impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
     fn from(error: &'a SpineReplayError) -> Self {
         match error {
-            SpineReplayError::Stopped(_) => Self::CgDefect,
+            SpineReplayError::Stopped(stop) => stop.into(),
             SpineReplayError::UnboundArgument { .. }
             | SpineReplayError::UnsupportedWitnessValue { .. }
             | SpineReplayError::FieldDelimiter
