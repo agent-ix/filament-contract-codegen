@@ -1183,6 +1183,7 @@ impl From<usize> for CaptureAllowance {
 }
 
 impl CaptureAllowance {
+    #[implements("FR-058-AC-10")]
     fn retain(&self, kept: usize, read: usize) -> usize {
         match self {
             Self::Separate(limit) => read.min(limit.saturating_sub(kept)),
