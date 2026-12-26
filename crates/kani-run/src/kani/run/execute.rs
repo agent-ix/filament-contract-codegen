@@ -956,28 +956,11 @@ fn bound_postcondition_checks(
     source: &str,
     harness: &str,
 ) -> Option<PostconditionChecks> {
-    let declaration = format!("fn {harness}() {{");
-    let mut lines = source.lines().enumerate();
-    lines.find(|(_, line)| line.trim() == declaration)?;
-    let mut assertion = None;
-    let mut cover = None;
-    // The generated proof function is the final item of its artifact. Its
-    // intermediate conditional probes use unindented closing braces as well.
-    for (index, text) in lines {
-        if text.trim_start().starts_with("assert!(") {
-            assertion = Some(index);
-        }
-        if text.trim_start().starts_with("kani::cover!(") {
-            cover = Some(index);
-        }
-    }
-    let locate =
-        |index| bind_artifact_line(library, source, u32::try_from(index).ok()?.checked_add(1)?);
-    // All four V2 postcondition renderers end their proof body with the goal
-    // assertion followed by their reachability cover.
+    let (assertion, cover) =
+        crate::kani::generate::clause::postcondition_check_lines(source, harness)?;
     Some(PostconditionChecks {
-        assertion: locate(assertion?)?,
-        cover: locate(cover?)?,
+        assertion: bind_artifact_line(library, source, assertion)?,
+        cover: bind_artifact_line(library, source, cover)?,
     })
 }
 
@@ -2651,8 +2634,8 @@ mod tests {
             "if admitted {\n",
             "    assert!(domain);\n",
             "}\n",
-            "    assert!(goal);\n",
-            "    kani::cover!(completed);\n",
+            "    assert!(goal, \"the V2 postcondition holds for the produced state\");\n",
+            "    kani::cover!(completed, \"the V2 postcondition is evaluated on an admitted state and parameters\");\n",
             "}\n",
         );
         let library = format!("// crate prefix\n{source}");
