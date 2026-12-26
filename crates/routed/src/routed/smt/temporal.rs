@@ -24,8 +24,8 @@ use fsl_replay_certificate_check::certificate::smt::{
 use ix_trace_rs::implements;
 
 use super::{
-    captured_alethe_proof, next_attempt, parse_solver_status, ProcessLimits, ProcessOutcome,
-    ProcessRequest, ProcessRun, SolverRunError, SolverStatus,
+    captured_alethe_proof, next_attempt, solver_process_status, ProcessLimits, ProcessRequest,
+    ProcessRun, SolverRunError, SolverStatus,
 };
 
 /// A genuine FSL query and the direct process invocation that answered it.
@@ -339,24 +339,7 @@ impl TemporalProofQuery {
         query_bytes: Vec<u8>,
         process: ProcessRun,
     ) -> Self {
-        let mut status = match &process.outcome {
-            ProcessOutcome::MissingTool => SolverStatus::MissingTool,
-            ProcessOutcome::InputOverLimit => SolverStatus::StoppedAtInputLimit,
-            ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
-            ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
-            ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
-            ProcessOutcome::MemoryEnforcementUnavailable { .. } => SolverStatus::ProcessFailed,
-            ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
-            ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
-            ProcessOutcome::Completed { success: true, .. } if process.started => process
-                .stdout
-                .as_deref()
-                .map(parse_solver_status)
-                .unwrap_or(SolverStatus::MalformedResponse),
-            ProcessOutcome::Completed { .. }
-            | ProcessOutcome::OutputUnread { .. }
-            | ProcessOutcome::InputUnread { .. } => SolverStatus::ProcessFailed,
-        };
+        let mut status = solver_process_status(&process);
         let proof_bytes =
             if status == SolverStatus::Unsat && cvc5_proof_dump_selected(&process.arguments) {
                 match process.stdout.as_deref().map(captured_alethe_proof) {

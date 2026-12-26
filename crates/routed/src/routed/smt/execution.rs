@@ -1,0 +1,597 @@
+//! Shared production launch policy for the linked SMT provider.
+
+use std::{
+    ffi::OsString,
+    io,
+    num::{NonZeroU64, NonZeroUsize},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use filament_exact::Cancel;
+use filament_process_runner::{
+    process::{
+        run_bounded_process_until, ProcessError, ProcessFailurePhase, ProcessOutcome,
+        ProcessRequest, ProcessRun,
+    },
+    version::{
+        confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
+        VersionCheckError,
+    },
+};
+use fsl_replay_base::{limits::SmtRunLimits, result::terminal_data::ModelCheckLimit};
+use ix_trace_rs::implements;
+
+use super::{
+    parse_solver_status, run_query_bytes_with, ProcessLimits, SolverRunError, SolverStatus,
+};
+
+const SMT_MEMORY_CEILING: NonZeroU64 = NonZeroU64::new(16_000_000_000).unwrap();
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SolverTool {
+    Cvc5,
+    Z3,
+}
+
+impl SolverTool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cvc5 => "cvc5",
+            Self::Z3 => "z3",
+        }
+    }
+
+    fn tested(self) -> [ToolVersionSet; 1] {
+        let release = match self {
+            Self::Cvc5 => "1.4.2",
+            Self::Z3 => "4.16.0",
+        };
+        [self.version(release)]
+    }
+
+    fn version(self, release: &str) -> ToolVersionSet {
+        ToolVersionSet::new([ToolVersion::new(self.name(), release)])
+    }
+
+    fn version_switch(self) -> &'static str {
+        match self {
+            Self::Cvc5 => "--version",
+            Self::Z3 => "-version",
+        }
+    }
+
+    fn observed_version(self, stdout: &[u8]) -> Option<ToolVersionSet> {
+        let first_line = stdout.split(|byte| *byte == b'\n').next()?;
+        let first_line = std::str::from_utf8(first_line).ok()?;
+        let release = first_line.strip_prefix(match self {
+            Self::Cvc5 => "cvc5 ",
+            Self::Z3 => "Z3 version ",
+        })?;
+        let release = release.split_ascii_whitespace().next()?;
+        Some(self.version(release))
+    }
+}
+
+/// Why one bounded solver probe could not supply its version observation.
+#[derive(Debug)]
+pub enum SolverProbeError {
+    /// The process runner did not produce a trustworthy process record.
+    Process(ProcessError),
+    /// The recorded invocation failed or its output did not identify the tool.
+    Response(Box<ProcessRun>),
+    /// Earlier bounded probes consumed all capture allowance for the invocation.
+    OutputLimit,
+}
+
+/// The existing solver limits resolved with the caller's absolute deadline.
+#[derive(Clone, Copy)]
+pub(super) struct SolverRunLimits {
+    pub(super) process: ProcessLimits,
+    pub(super) deadline: Option<Instant>,
+    pub(super) query: SmtRunLimits,
+}
+
+impl SolverRunLimits {
+    #[implements("FR-045-AC-3")]
+    fn bounded_process(self) -> ProcessLimits {
+        ProcessLimits {
+            memory_bytes: Some(
+                self.process
+                    .memory_bytes
+                    .map_or(SMT_MEMORY_CEILING, |caller| caller.min(SMT_MEMORY_CEILING)),
+            ),
+            ..self.process
+        }
+    }
+
+    fn deadline(self, query: bool) -> Result<(Instant, bool), ProcessError> {
+        let now = Instant::now();
+        let backend = [now.checked_add(self.process.wall_clock), self.deadline]
+            .into_iter()
+            .flatten()
+            .min();
+        let named_query = query
+            .then(|| now.checked_add(Duration::from_secs(self.query.max_solver_time)))
+            .flatten();
+        match (named_query, backend) {
+            (Some(query), Some(backend)) if query < backend => Ok((query, true)),
+            (_, Some(backend)) => Ok((backend, false)),
+            (Some(query), None) => Ok((query, true)),
+            (None, None) => Err(ProcessError::Io {
+                phase: ProcessFailurePhase::Selection,
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unrepresentable solver deadline",
+                ),
+            }),
+        }
+    }
+}
+
+/// The captured child and its authenticated version. The checked version is absent
+/// when query admission stopped before a probe.
+pub(super) struct CheckedSolverRun {
+    pub(super) process: Option<ProcessRun>,
+    pub(super) status: SolverStatus,
+    pub(super) version: Option<ToolVersionSet>,
+    pub(super) query_stop: Option<(ModelCheckLimit, u64)>,
+    pub(super) process_error: Option<SolverRunError>,
+    pub(super) probe_output_bytes: usize,
+}
+
+impl CheckedSolverRun {
+    pub(super) fn stopped(status: SolverStatus) -> Self {
+        Self {
+            process: None,
+            status,
+            version: None,
+            query_stop: None,
+            process_error: None,
+            probe_output_bytes: 0,
+        }
+    }
+
+    pub(super) fn refused(error: SolverRunError, cancel: &Cancel) -> Self {
+        let mut run = Self::stopped(if cancel.cause().is_some() {
+            SolverStatus::Cancelled
+        } else {
+            error.query_status()
+        });
+        run.process_error = Some(error);
+        run
+    }
+}
+
+#[implements("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-11")]
+pub(super) fn run_checked_query(
+    tool: SolverTool,
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    query: &[u8],
+    limits: SolverRunLimits,
+    cancel: Cancel,
+) -> Result<CheckedSolverRun, SolverRunError> {
+    run_checked_query_with(
+        tool,
+        executable,
+        arguments,
+        query,
+        limits,
+        cancel,
+        run_bounded_process_until,
+    )
+}
+
+#[implements("FR-045-AC-3", "FR-045-AC-8")]
+fn run_checked_query_with(
+    tool: SolverTool,
+    executable: PathBuf,
+    mut arguments: Vec<OsString>,
+    query: &[u8],
+    limits: SolverRunLimits,
+    cancel: Cancel,
+    mut launch: impl FnMut(ProcessRequest, Instant) -> Result<ProcessRun, ProcessError>,
+) -> Result<CheckedSolverRun, SolverRunError> {
+    let mut process_limits = limits.bounded_process();
+    let mut output_left = process_limits.output_bytes.get();
+    let steps = if tool == SolverTool::Cvc5 {
+        Some(
+            NonZeroU64::new(limits.query.max_solver_steps).ok_or_else(|| ProcessError::Io {
+                phase: ProcessFailurePhase::Selection,
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "solver step limit must be positive",
+                ),
+            })?,
+        )
+    } else {
+        None
+    };
+    let version = (query.len() <= process_limits.input_bytes.get())
+        .then(|| {
+            check_version(
+                tool,
+                &executable,
+                limits,
+                &cancel,
+                &mut output_left,
+                &mut launch,
+            )
+        })
+        .transpose()
+        .map_err(|failure| SolverRunError::Version(Box::new(failure)))?;
+    let probe_output_bytes = process_limits.output_bytes.get() - output_left;
+    let Some(output_bytes) = NonZeroUsize::new(output_left) else {
+        let mut run = CheckedSolverRun::stopped(SolverStatus::StoppedAtOutputLimit);
+        run.version = version;
+        run.probe_output_bytes = probe_output_bytes;
+        return Ok(run);
+    };
+    process_limits.output_bytes = output_bytes;
+    if let Some(steps) = steps {
+        arguments.extend([
+            format!("--rlimit-per={steps}").into(),
+            "-o".into(),
+            "incomplete".into(),
+        ]);
+    }
+    let (deadline, query_deadline) = limits.deadline(true)?;
+    let result = run_query_bytes_with(
+        query,
+        executable,
+        arguments,
+        process_limits,
+        cancel.clone(),
+        |request| launch(request, deadline),
+    );
+    let (mut status, process) = match result {
+        Ok(result) => result,
+        Err(error) => {
+            return Ok(CheckedSolverRun {
+                process: None,
+                status: if cancel.cause().is_some() {
+                    SolverStatus::Cancelled
+                } else {
+                    error.query_status()
+                },
+                version,
+                query_stop: None,
+                process_error: Some(error),
+                probe_output_bytes,
+            });
+        }
+    };
+    let mut query_stop = None;
+    if status == SolverStatus::MissingTool && version.is_some() {
+        // Both probes succeeded. Losing the tool while launching the query is an execution fault.
+        status = SolverStatus::ProcessFailed;
+    } else if status == SolverStatus::StoppedAtWallClockLimit && query_deadline {
+        query_stop = Some((
+            ModelCheckLimit::SmtMaxSolverTime,
+            limits.query.max_solver_time,
+        ));
+    } else if let (SolverStatus::MalformedResponse, Some(steps)) = (status, steps) {
+        if let Some((reason, result)) = cvc5_incomplete_response(&process) {
+            status = result;
+            if reason == b"RESOURCEOUT" {
+                query_stop = Some((ModelCheckLimit::SmtMaxSolverSteps, steps.get()));
+            }
+        }
+    }
+    if cancel.cause().is_some() {
+        status = SolverStatus::Cancelled;
+        query_stop = None;
+    }
+    Ok(CheckedSolverRun {
+        process: Some(process),
+        status,
+        version,
+        query_stop,
+        process_error: None,
+        probe_output_bytes,
+    })
+}
+
+#[implements("FR-045-AC-8")]
+fn check_version(
+    tool: SolverTool,
+    executable: &Path,
+    limits: SolverRunLimits,
+    cancel: &Cancel,
+    output_left: &mut usize,
+    mut launch: impl FnMut(ProcessRequest, Instant) -> Result<ProcessRun, ProcessError>,
+) -> Result<ToolVersionSet, VersionCheckError<SolverProbeError>> {
+    let mut observation = || {
+        let (deadline, _) = limits.deadline(false).map_err(SolverProbeError::Process)?;
+        let output_bytes = NonZeroUsize::new(*output_left).ok_or(SolverProbeError::OutputLimit)?;
+        let run = launch(
+            ProcessRequest {
+                executable: executable.to_owned(),
+                arguments: vec![tool.version_switch().into()],
+                stdin: Vec::new(),
+                limits: ProcessLimits {
+                    output_bytes,
+                    ..limits.bounded_process()
+                },
+                cancel: cancel.clone(),
+            },
+            deadline,
+        )
+        .map_err(SolverProbeError::Process)?;
+        *output_left = output_left.saturating_sub(captured_bytes(&run));
+        if matches!(run.outcome, ProcessOutcome::Completed { success: true, .. })
+            && run.started
+            && run.memory_enforcement_error.is_none()
+        {
+            if let Some(version) = run
+                .stdout
+                .as_deref()
+                .and_then(|out| tool.observed_version(out))
+            {
+                return Ok(version);
+            }
+        }
+        Err(SolverProbeError::Response(Box::new(run)))
+    };
+    let selected = select_supported_version(&tool.tested(), observation())?;
+    confirm_selected_version(selected, observation())
+}
+
+pub(super) fn captured_bytes(run: &ProcessRun) -> usize {
+    run.stdout
+        .as_ref()
+        .map_or(0, Vec::len)
+        .saturating_add(run.stderr.as_ref().map_or(0, Vec::len))
+}
+
+// In cvc5 1.4.2 `-o incomplete` writes this diagnostic to stdout before the answer.
+// Only the qualified, successfully completed invocation may use it to establish a step stop.
+fn cvc5_incomplete_response(process: &ProcessRun) -> Option<(&[u8], SolverStatus)> {
+    if !matches!(
+        process.outcome,
+        ProcessOutcome::Completed { success: true, .. }
+    ) || !process.started
+        || process.memory_enforcement_error.is_some()
+    {
+        return None;
+    }
+    let mut lines = process
+        .stdout
+        .as_deref()?
+        .trim_ascii_start()
+        .splitn(2, |byte| *byte == b'\n');
+    let reason = lines
+        .next()?
+        .trim_ascii_end()
+        .strip_prefix(b"(incomplete ")?
+        .strip_suffix(b")")?;
+    if reason.is_empty()
+        || !reason
+            .iter()
+            .all(|byte| byte.is_ascii_uppercase() || *byte == b'_')
+    {
+        return None;
+    }
+    let status = parse_solver_status(lines.next()?);
+    (status == SolverStatus::Unknown).then_some((reason, status))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use filament_exact::CancelCause;
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    const QUERY: &[u8] =
+        b"(set-logic QF_LIA)\n(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n";
+
+    fn limits() -> SolverRunLimits {
+        SolverRunLimits {
+            process: ProcessLimits {
+                input_bytes: NonZeroUsize::new(4096).unwrap(),
+                output_bytes: NonZeroUsize::new(65536).unwrap(),
+                wall_clock: Duration::from_secs(120),
+                memory_bytes: None,
+            },
+            deadline: None,
+            query: SmtRunLimits {
+                max_solver_steps: 1,
+                max_solver_time: 60,
+            },
+        }
+    }
+
+    fn completed(request: ProcessRequest, output: &[u8]) -> ProcessRun {
+        ProcessRun {
+            executable: request.executable,
+            arguments: request.arguments,
+            limits: request.limits,
+            started: true,
+            stdout: Some(output.to_vec()),
+            stderr: None,
+            memory_enforcement_error: None,
+            outcome: ProcessOutcome::Completed {
+                success: true,
+                exit_code: Some(0),
+                signal: None,
+            },
+        }
+    }
+
+    #[test]
+    #[trace("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-11")]
+    fn checked_tools_receive_the_identical_query_and_only_cvc5_gets_a_step_limit() {
+        for (tool, version, args) in [
+            (
+                SolverTool::Cvc5,
+                b"cvc5 1.4.2\n".as_slice(),
+                vec!["--rlimit-per=1", "-o", "incomplete"],
+            ),
+            (SolverTool::Z3, b"Z3 version 4.16.0 - 64 bit\n", vec![]),
+        ] {
+            let mut calls = 0;
+            let run = run_checked_query_with(
+                tool,
+                "/solver".into(),
+                Vec::new(),
+                QUERY,
+                limits(),
+                Cancel::new(),
+                |request, _| {
+                    calls += 1;
+                    assert_eq!(request.limits.memory_bytes, Some(SMT_MEMORY_CEILING));
+                    let output = if calls <= 2 {
+                        assert_eq!(request.arguments, [tool.version_switch()]);
+                        assert!(request.stdin.is_empty());
+                        version
+                    } else {
+                        assert_eq!(request.arguments, args);
+                        assert_eq!(request.stdin, QUERY);
+                        b"sat\n"
+                    };
+                    Ok(completed(request, output))
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, 3);
+            assert_eq!(run.status, SolverStatus::Sat);
+            assert_eq!(run.version, tool.tested().into_iter().next());
+        }
+    }
+
+    #[test]
+    #[trace("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-11")]
+    fn changed_and_unlisted_tool_versions_prevent_a_query() {
+        let observed = b"cvc5 9.9.9\n";
+        for selection in [b"cvc5 1.4.2\n", observed] {
+            let mut calls = 0;
+            let limit = NonZeroU64::new(1_000_000).unwrap();
+            let mut limits = limits();
+            limits.process.memory_bytes = Some(limit);
+            let result = run_checked_query_with(
+                SolverTool::Cvc5,
+                "/solver".into(),
+                Vec::new(),
+                QUERY,
+                limits,
+                Cancel::new(),
+                |request, _| {
+                    calls += 1;
+                    assert_eq!(request.limits.memory_bytes, Some(limit));
+                    assert!(request.stdin.is_empty());
+                    Ok(completed(
+                        request,
+                        if calls == 1 { selection } else { observed },
+                    ))
+                },
+            );
+            assert_eq!(calls, 2);
+            let Err(SolverRunError::Version(failure)) = result else {
+                panic!("expected version rejection")
+            };
+            assert!(matches!(
+                failure.as_ref(),
+                VersionCheckError::Disagree { .. } | VersionCheckError::Unsupported { .. }
+            ));
+        }
+    }
+
+    #[test]
+    #[trace("FR-045-AC-3", "FR-045-AC-8")]
+    fn only_a_qualified_resource_response_names_the_step_limit_and_cancel_wins() {
+        for (output, cancel_now, expected_status, expected_stop) in [
+            (
+                b"(incomplete RESOURCEOUT)\nunknown\n".as_slice(),
+                false,
+                SolverStatus::Unknown,
+                Some((ModelCheckLimit::SmtMaxSolverSteps, 1)),
+            ),
+            (b"unknown\n", false, SolverStatus::Unknown, None),
+            (
+                b"(incomplete RESOURCEOUT)\nsat\n",
+                false,
+                SolverStatus::MalformedResponse,
+                None,
+            ),
+            (
+                b"(incomplete RESOURCEOUT)\nunknown\n",
+                true,
+                SolverStatus::Cancelled,
+                None,
+            ),
+        ] {
+            let cancel = Cancel::new();
+            let run = run_checked_query_with(
+                SolverTool::Cvc5,
+                "/solver".into(),
+                Vec::new(),
+                QUERY,
+                limits(),
+                cancel.clone(),
+                |request, _| {
+                    if request.stdin.is_empty() {
+                        return Ok(completed(request, b"cvc5 1.4.2\n"));
+                    }
+                    if cancel_now {
+                        cancel.cancel(CancelCause::Requested);
+                    }
+                    Ok(completed(request, output))
+                },
+            )
+            .unwrap();
+            assert_eq!(run.status, expected_status);
+            assert_eq!(run.query_stop, expected_stop);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires qualified cvc5 and Z3 binaries and hard process-group memory enforcement"]
+    #[trace("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-11")]
+    fn live_solver_shared_limits_keep_cvc5_resource_stop_distinct_from_z3_sat() {
+        let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+        let z3 = std::env::var_os("FILAMENT_Z3_BIN").expect("set FILAMENT_Z3_BIN");
+        let primary = run_checked_query(
+            SolverTool::Cvc5,
+            cvc5.into(),
+            vec!["--lang=smt2".into()],
+            QUERY,
+            limits(),
+            Cancel::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            primary.version,
+            SolverTool::Cvc5.tested().into_iter().next()
+        );
+        assert_eq!(
+            primary.query_stop,
+            Some((ModelCheckLimit::SmtMaxSolverSteps, 1))
+        );
+        assert_eq!(
+            primary.process.unwrap().limits.memory_bytes,
+            Some(SMT_MEMORY_CEILING)
+        );
+        let alternate = run_checked_query(
+            SolverTool::Z3,
+            z3.into(),
+            vec!["-in".into(), "-smt2".into()],
+            QUERY,
+            limits(),
+            Cancel::new(),
+        )
+        .unwrap();
+        assert_eq!(alternate.status, SolverStatus::Sat);
+        assert_eq!(
+            alternate.version,
+            SolverTool::Z3.tested().into_iter().next()
+        );
+        assert_eq!(
+            alternate.process.unwrap().limits.memory_bytes,
+            Some(SMT_MEMORY_CEILING)
+        );
+    }
+}

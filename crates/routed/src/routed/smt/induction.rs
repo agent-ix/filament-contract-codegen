@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use filament_exact::{Cancel, Stop};
-use filament_process_runner::process::{run_bounded_process_until, ProcessOutcome, ProcessRun};
+use filament_process_runner::process::{ProcessOutcome, ProcessRun};
 use fsl_analyze::provider::{
     InductionEncodingRefusal, InductionEvidenceRefusal, InductionInvocation,
     InductionInvocationEvidence, InductionQueries, InductionQueryPart, InductionSelection,
@@ -13,12 +13,14 @@ use fsl_analyze::provider::{
 };
 use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
+use fsl_replay_base::limits::SmtRunLimits;
 use ix_trace_rs::implements;
 
-use super::scalar::ScalarSmtSolverSelection;
-use super::{
-    captured_alethe_proof, next_attempt, run_query_bytes_with, ProcessLimits, SolverStatus,
+use super::execution::{
+    captured_bytes, run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool,
 };
+use super::scalar::ScalarSmtSolverSelection;
+use super::{captured_alethe_proof, next_attempt, ProcessLimits, SolverStatus};
 
 /// One shared allowance for a selected item's grouped and witness invocations.
 pub(super) struct ItemBudget {
@@ -79,11 +81,7 @@ impl ItemBudget {
 
     #[implements("FR-058-AC-10")]
     fn charge_output(&mut self, run: &mut ProcessRun, status: SolverStatus) -> SolverStatus {
-        let size = run
-            .stdout
-            .as_ref()
-            .map_or(0, Vec::len)
-            .saturating_add(run.stderr.as_ref().map_or(0, Vec::len));
+        let size = captured_bytes(run);
         if size <= self.output {
             self.output -= size;
             return status;
@@ -102,8 +100,7 @@ impl ItemBudget {
 /// The process evidence captured for the exact token FSL issued for this attempt.
 struct Execution<'s, 'r> {
     invocation: InductionInvocation<'s, 'r>,
-    status: SolverStatus,
-    process: Option<ProcessRun>,
+    child: CheckedSolverRun,
 }
 
 impl InductionInvocationEvidence for Execution<'_, '_> {
@@ -112,21 +109,21 @@ impl InductionInvocationEvidence for Execution<'_, '_> {
     }
 
     fn status(&self) -> SolverStatus {
-        self.status
+        self.child.status
     }
 
     fn stdout(&self) -> Option<&[u8]> {
-        self.process.as_ref()?.stdout.as_deref()
+        self.child.process.as_ref()?.stdout.as_deref()
     }
 
     fn model(&self) -> Option<&[u8]> {
-        (self.status == SolverStatus::Sat)
+        (self.status() == SolverStatus::Sat)
             .then(|| self.stdout())
             .flatten()
     }
 
     fn proof(&self) -> Option<&[u8]> {
-        if self.status != SolverStatus::Unsat || !proof_part(self.invocation.part()) {
+        if self.status() != SolverStatus::Unsat || !proof_part(self.invocation.part()) {
             return None;
         }
         captured_alethe_proof(self.stdout()?).ok().flatten()
@@ -141,18 +138,14 @@ fn run<'s, 'r>(
     budget: &mut ItemBudget,
     cancel: &Cancel,
 ) -> Execution<'s, 'r> {
-    let (status, process) = run_part(
+    let child = run_part(
         solver,
         invocation.query_bytes(),
         proof_part(invocation.part()),
         budget,
         cancel,
     );
-    Execution {
-        invocation,
-        status,
-        process,
-    }
+    Execution { invocation, child }
 }
 
 /// Settle a selected induction using FSL's exact queries and evidence owners.
@@ -335,10 +328,10 @@ fn run_part(
     proof: bool,
     budget: &mut ItemBudget,
     cancel: &Cancel,
-) -> (SolverStatus, Option<ProcessRun>) {
+) -> CheckedSolverRun {
     let limits = match budget.admit(query.len(), cancel) {
         Ok(limits) => limits,
-        Err(status) => return (status, None),
+        Err(status) => return CheckedSolverRun::stopped(status),
     };
     let mut arguments = ["--lang=smt2", "--produce-models", "--dump-models"]
         .map(OsString::from)
@@ -354,26 +347,24 @@ fn run_part(
             .map(OsString::from),
         );
     }
-    match run_query_bytes_with(
-        query,
+    let mut child = run_checked_query(
+        SolverTool::Cvc5,
         solver.executable.clone(),
         arguments,
-        limits,
+        query,
+        SolverRunLimits {
+            process: limits,
+            deadline: Some(budget.deadline),
+            query: SmtRunLimits::default(),
+        },
         cancel.clone(),
-        |request| run_bounded_process_until(request, budget.deadline),
-    ) {
-        Ok((mut status, mut process)) => {
-            if matches!(
-                status,
-                SolverStatus::Sat | SolverStatus::Unsat | SolverStatus::Unknown
-            ) && process.memory_enforcement_error.is_some()
-            {
-                status = SolverStatus::ProcessFailed;
-            }
-            (budget.charge_output(&mut process, status), Some(process))
-        }
-        Err(_) => (SolverStatus::ProcessFailed, None),
+    )
+    .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
+    budget.output = budget.output.saturating_sub(child.probe_output_bytes);
+    if let Some(process) = &mut child.process {
+        child.status = budget.charge_output(process, child.status);
     }
+    child
 }
 
 #[cfg(test)]
@@ -433,18 +424,18 @@ mod tests {
             executable: PathBuf::from("/unused/cvc5"),
             arguments: Vec::new(),
         };
-        let (status, process) = run_part(&solver, b"query", false, &mut budget, &cancel);
-        assert_eq!(status, SolverStatus::StoppedAtInputLimit);
-        assert!(process.is_none());
-        let (status, process) = run_part(&solver, b"x", false, &mut budget, &cancel);
-        assert_eq!(status, SolverStatus::StoppedAtOutputLimit);
-        assert!(process.is_none());
+        let input_stopped = run_part(&solver, b"query", false, &mut budget, &cancel);
+        assert_eq!(input_stopped.status, SolverStatus::StoppedAtInputLimit);
+        assert!(input_stopped.process.is_none());
+        let output_stopped = run_part(&solver, b"x", false, &mut budget, &cancel);
+        assert_eq!(output_stopped.status, SolverStatus::StoppedAtOutputLimit);
+        assert!(output_stopped.process.is_none());
     }
 
     #[test]
     #[trace("FR-058-AC-10")]
     fn later_real_capture_receives_only_the_previous_attempts_remainder() {
-        use filament_process_runner::process::ProcessRequest;
+        use filament_process_runner::process::{run_bounded_process_until, ProcessRequest};
         let limit = limits();
         let cancel = Cancel::new();
         let mut budget = ItemBudget::new(limit, None);

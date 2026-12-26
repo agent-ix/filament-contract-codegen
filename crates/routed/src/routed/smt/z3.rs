@@ -10,7 +10,7 @@ use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
 use ix_trace_rs::implements;
 
 use super::{
-    parse_solver_status, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, SolverStatus,
+    solver_process_status, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun, SolverStatus,
 };
 
 /// A Z3 invocation's kind, exact FSL query, and interpreted status.
@@ -124,31 +124,15 @@ pub(super) fn run_z3_cross_check_with(
 
 #[implements("FR-290-AC-16", "FR-290-AC-21", "FR-045-AC-3")]
 fn status_for_process(process: &ProcessRun) -> (SolverStatus, Option<i32>) {
-    match &process.outcome {
-        ProcessOutcome::MissingTool => (SolverStatus::MissingTool, None),
-        ProcessOutcome::InputOverLimit => (SolverStatus::StoppedAtInputLimit, None),
-        ProcessOutcome::TimedOut => (SolverStatus::StoppedAtWallClockLimit, None),
-        ProcessOutcome::OutputOverLimit { .. } => (SolverStatus::StoppedAtOutputLimit, None),
-        ProcessOutcome::MemoryLimitExceeded => (SolverStatus::StoppedAtMemoryLimit, None),
-        ProcessOutcome::MemoryEnforcementUnavailable { .. } => (SolverStatus::ProcessFailed, None),
-        ProcessOutcome::MemoryObservationFailed { .. } => (SolverStatus::ProcessFailed, None),
-        ProcessOutcome::Cancelled { .. } => (SolverStatus::Cancelled, None),
-        ProcessOutcome::Completed { success: true, .. } if process.started => (
-            process
-                .stdout
-                .as_deref()
-                .map_or(SolverStatus::MalformedResponse, parse_solver_status),
-            None,
-        ),
+    let signal = match &process.outcome {
         ProcessOutcome::Completed {
             success: false,
             signal,
             ..
-        } => (SolverStatus::ProcessFailed, *signal),
-        ProcessOutcome::Completed { .. }
-        | ProcessOutcome::OutputUnread { .. }
-        | ProcessOutcome::InputUnread { .. } => (SolverStatus::ProcessFailed, None),
-    }
+        } => *signal,
+        _ => None,
+    };
+    (solver_process_status(process), signal)
 }
 
 #[implements("FR-290-AC-21")]

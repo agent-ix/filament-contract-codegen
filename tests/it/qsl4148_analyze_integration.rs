@@ -793,8 +793,8 @@ fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
         }
     }
 
-    let executable = std::env::var_os("FILAMENT_CVC5")
-        .expect("FILAMENT_CVC5 must name the installed cvc5 executable");
+    let executable = std::env::var_os("FILAMENT_CVC5_BIN")
+        .expect("FILAMENT_CVC5_BIN must name the installed cvc5 executable");
     let directory = super::scratch_crate::TemporaryDirectory::new("codegen-authored-induction");
     let write_json = |name: &str, value: serde_json::Value| {
         let path = directory.path.join(name);

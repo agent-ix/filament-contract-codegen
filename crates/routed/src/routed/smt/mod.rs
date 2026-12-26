@@ -17,10 +17,13 @@ use ix_trace_rs::implements;
 use filament_process_runner::process::{
     run_bounded_process, ProcessError, ProcessOutcome, ProcessRequest, ProcessRun,
 };
+use filament_process_runner::version::VersionCheckError;
 
 pub use crate::replay::SolverStatus;
+pub use execution::SolverProbeError;
 pub use filament_process_runner::process::ProcessLimits;
 
+mod execution;
 mod induction;
 pub mod scalar;
 pub mod temporal;
@@ -103,6 +106,8 @@ impl<Product, Item, Instance, Kind> SolverExecution<Product, Item, Instance, Kin
 pub enum SolverRunError {
     /// The process-wide attempt counter cannot issue another distinct identity.
     AttemptExhausted,
+    /// A bounded selection or final probe could not admit the selected solver.
+    Version(Box<VersionCheckError<SolverProbeError>>),
     /// The bounded child mechanism failed before a trustworthy process result.
     Process(ProcessError),
 }
@@ -111,6 +116,7 @@ impl fmt::Display for SolverRunError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AttemptExhausted => write!(formatter, "solver attempt identities exhausted"),
+            Self::Version(error) => write!(formatter, "solver version admission: {error:?}"),
             Self::Process(error) => write!(formatter, "solver process: {error}"),
         }
     }
@@ -119,7 +125,7 @@ impl fmt::Display for SolverRunError {
 impl std::error::Error for SolverRunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::AttemptExhausted => None,
+            Self::AttemptExhausted | Self::Version(_) => None,
             Self::Process(error) => Some(error),
         }
     }
@@ -128,6 +134,33 @@ impl std::error::Error for SolverRunError {
 impl From<ProcessError> for SolverRunError {
     fn from(error: ProcessError) -> Self {
         Self::Process(error)
+    }
+}
+
+impl SolverRunError {
+    fn query_status(&self) -> SolverStatus {
+        match self {
+            Self::Version(failure) => match failure.as_ref() {
+                VersionCheckError::Probe {
+                    source: SolverProbeError::OutputLimit,
+                    ..
+                } => SolverStatus::StoppedAtOutputLimit,
+                VersionCheckError::Probe {
+                    source: SolverProbeError::Response(run),
+                    ..
+                } => match run.outcome {
+                    ProcessOutcome::Cancelled { .. }
+                    | ProcessOutcome::TimedOut
+                    | ProcessOutcome::OutputOverLimit { .. }
+                    | ProcessOutcome::MemoryLimitExceeded
+                    | ProcessOutcome::MemoryEnforcementUnavailable { .. }
+                    | ProcessOutcome::MemoryObservationFailed { .. } => solver_process_status(run),
+                    _ => SolverStatus::MissingTool,
+                },
+                _ => SolverStatus::MissingTool,
+            },
+            Self::AttemptExhausted | Self::Process(_) => SolverStatus::ProcessFailed,
+        }
     }
 }
 
@@ -194,26 +227,7 @@ fn run_solver_query_with<Product, Item, Instance, Kind>(
     })
 }
 
-/// Run one exact FSL query through the common bounded child and status parser.
-/// Scalar and temporal selections share this invocation path and its limits.
-#[implements("FR-045-AC-3", "FR-058-AC-3", "FR-058-AC-5")]
-pub(super) fn run_query_bytes(
-    query_bytes: &[u8],
-    executable: PathBuf,
-    arguments: Vec<OsString>,
-    limits: ProcessLimits,
-    cancel: Cancel,
-) -> Result<(SolverStatus, ProcessRun), SolverRunError> {
-    run_query_bytes_with(
-        query_bytes,
-        executable,
-        arguments,
-        limits,
-        cancel,
-        run_bounded_process,
-    )
-}
-
+// Scalar, temporal and refinement selections share this invocation path.
 #[implements("FR-045-AC-3", "FR-058-AC-3", "FR-058-AC-5")]
 fn run_query_bytes_with(
     query_bytes: &[u8],
@@ -243,7 +257,13 @@ fn run_query_bytes_with(
             cancel,
         })?
     };
-    let status = match &process.outcome {
+    let status = solver_process_status(&process);
+    Ok((status, process))
+}
+
+#[implements("FR-045-AC-3", "FR-058-AC-5")]
+fn solver_process_status(process: &ProcessRun) -> SolverStatus {
+    match &process.outcome {
         ProcessOutcome::MissingTool => SolverStatus::MissingTool,
         ProcessOutcome::InputOverLimit => SolverStatus::StoppedAtInputLimit,
         ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
@@ -252,15 +272,18 @@ fn run_query_bytes_with(
         ProcessOutcome::MemoryEnforcementUnavailable { .. } => SolverStatus::ProcessFailed,
         ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
         ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
-        ProcessOutcome::Completed { success: true, .. } => process
-            .stdout
-            .as_deref()
-            .map_or(SolverStatus::MalformedResponse, parse_solver_status),
-        ProcessOutcome::Completed { success: false, .. }
+        ProcessOutcome::Completed { success: true, .. }
+            if process.started && process.memory_enforcement_error.is_none() =>
+        {
+            process
+                .stdout
+                .as_deref()
+                .map_or(SolverStatus::MalformedResponse, parse_solver_status)
+        }
+        ProcessOutcome::Completed { .. }
         | ProcessOutcome::OutputUnread { .. }
         | ProcessOutcome::InputUnread { .. } => SolverStatus::ProcessFailed,
-    };
-    Ok((status, process))
+    }
 }
 
 fn parse_solver_status(stdout: &[u8]) -> SolverStatus {
