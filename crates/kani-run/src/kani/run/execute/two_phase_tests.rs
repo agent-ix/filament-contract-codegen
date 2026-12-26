@@ -148,6 +148,69 @@ fn inconclusive(reason: KaniInconclusiveReason) -> KaniRunOutcome {
     KaniRunOutcome::Inconclusive { reason }
 }
 
+#[test]
+#[trace("FR-017-AC-4", "FR-017-AC-23")]
+fn a_single_postcondition_cannot_take_check_credit_from_another_member() {
+    let stand_in = StandIn::scaffold("postcondition-member-binding");
+    let harness = member("a", "check", 4);
+    let request = stand_in.request(&harness, T);
+    let check_sites = BoundCheckSites {
+        totality: None,
+        postcondition: Some(PostconditionChecks {
+            assertion: 10,
+            cover: 11,
+        }),
+    };
+    let finish = |member, checks| {
+        finish_single(
+            &request,
+            Vec::new(),
+            LaunchOutcome::Completed {
+                exited_successfully: true,
+                exit_code: Some(0),
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
+            },
+            Some(report_at(member, "Success", checks)),
+            check_sites,
+        )
+    };
+    let good = [("Success", "assertion", "10"), COVER];
+    assert_eq!(
+        finish("a::check", &good).unwrap().outcome,
+        KaniRunOutcome::Verified
+    );
+    let substitute = [("Success", "assertion", "12"), COVER];
+    assert_eq!(
+        finish("a::check", &substitute).unwrap().outcome,
+        inconclusive(KaniInconclusiveReason::VacuousProof)
+    );
+    assert!(matches!(
+        finish("outside::check", &good),
+        Err(KaniExecutionRefusal::Report(KaniReportRefusal::HarnessUnrequested { harness }))
+            if harness == "outside::check"
+    ));
+}
+
+#[test]
+#[trace("FR-017-AC-63")]
+fn proof_and_witness_share_the_callers_expired_deadline() {
+    let stand_in = StandIn::scaffold("postcondition-deadline");
+    let harness = member("a", "check", 4);
+    let installation = stand_in.installation.clone().with_deadline(Instant::now());
+    let mut request = stand_in.request(&harness, T);
+    request.installation = &installation;
+    for phase in [Phase::Proof, Phase::Witness] {
+        let evidence =
+            run_phase_single(&request, phase, false, BoundCheckSites::default()).unwrap();
+        assert_eq!(
+            evidence.outcome,
+            inconclusive(KaniInconclusiveReason::TimedOut)
+        );
+        assert_eq!(evidence.exit_code, None);
+    }
+}
+
 /// (a) A failed proof run, then a witness run failing the same check and printing a playback, is
 /// falsified carrying that playback verbatim, from two launches with the literal vectors, equal
 /// ceilings, and both phases' evidence bound together.
