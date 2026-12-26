@@ -364,6 +364,7 @@ fn replay_falsification_through(
 ) -> Result<WitnessArmResult, SpineReplayError> {
     let witness = falsification_witness(harness, check_text, values, parameters, bounds, storage)?;
     let request = request(EnvelopeSource::Witness(witness))?;
+    bounds.poll().map_err(SpineReplayError::Stopped)?;
     match execute(request) {
         Ok(ReplayResult::Witness(result)) => Ok(result),
         Ok(
@@ -1966,9 +1967,8 @@ impl<'a> From<&'a DependencyLockError> for ReplaySettlement<'a> {
 impl<'a> From<&'a ReplayPackageError> for ReplaySettlement<'a> {
     fn from(error: &'a ReplayPackageError) -> Self {
         match error {
-            ReplayPackageError::Stopped(_) | ReplayPackageError::InvalidFunction { .. } => {
-                Self::CgDefect
-            }
+            ReplayPackageError::Stopped(stop) => stop.into(),
+            ReplayPackageError::InvalidFunction { .. } => Self::CgDefect,
             ReplayPackageError::Dependencies(cause) => cause.into(),
             ReplayPackageError::CallSite(refusal) => refusal.as_ref().into(),
             ReplayPackageError::WitnessEntryName(_) | ReplayPackageError::RawPackage(_) => {
@@ -1981,7 +1981,7 @@ impl<'a> From<&'a ReplayPackageError> for ReplaySettlement<'a> {
 impl<'a> From<&'a SpineReplayError> for ReplaySettlement<'a> {
     fn from(error: &'a SpineReplayError) -> Self {
         match error {
-            SpineReplayError::Stopped(_) => Self::CgDefect,
+            SpineReplayError::Stopped(stop) => stop.into(),
             SpineReplayError::UnboundArgument { .. }
             | SpineReplayError::UnsupportedWitnessValue { .. }
             | SpineReplayError::FieldDelimiter
@@ -2560,6 +2560,64 @@ mod tests {
 
     fn package() -> ReplayPackage {
         package_from_source(UNIT, "f")
+    }
+
+    #[test]
+    #[trace("FR-040-AC-7", "FR-029-AC-16")]
+    fn replay_interruption_before_or_inside_dispatch_is_never_retried() {
+        use filament_exact::CancelCause;
+
+        for (before_dispatch, cause) in [
+            (true, CancelCause::Requested),
+            (false, CancelCause::Deadline),
+        ] {
+            let package = package();
+            let parameters = package.parameters();
+            let values = parameters
+                .iter()
+                .map(|parameter| (parameter.argument.to_owned(), WitnessValue::Integer(1)))
+                .collect::<Vec<_>>();
+            let bounds = &package.inputs.bounds;
+            let mut dispatches = 0;
+            let result = replay_falsification_through(
+                "h",
+                "c",
+                &values,
+                &parameters,
+                bounds,
+                &package.inputs.storage,
+                |source| {
+                    let wire = package
+                        .inputs
+                        .wire(
+                            package.raw_package.clone(),
+                            RequestTargetWire::function(
+                                package.selection.clone(),
+                                package.site.site.declaration.clone(),
+                            ),
+                            source.into(),
+                            ObligationIdentity::new(package.site.site.function.clone(), None, 0),
+                            &[],
+                        )
+                        .map_err(SpineReplayError::Stopped)?;
+                    if before_dispatch {
+                        bounds.cancel().cancel(cause);
+                    }
+                    Ok(wire)
+                },
+                &mut |_| {
+                    dispatches += 1;
+                    bounds.cancel().cancel(cause);
+                    Err(SpineReplayError::Stopped(bounds.poll().unwrap_err()))
+                },
+            );
+            assert!(
+                matches!(result, Err(SpineReplayError::Stopped(filament_exact::Stop::Cancelled {
+                cause: observed
+            })) if observed == cause)
+            );
+            assert_eq!(dispatches, if before_dispatch { 0 } else { 1 });
+        }
     }
 
     /// The witness-arm adapter renders a declared enum member as the transcript entry FSL's

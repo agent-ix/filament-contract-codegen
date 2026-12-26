@@ -9,7 +9,6 @@
 
 use std::{
     fs,
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -173,11 +172,7 @@ fn ir1526_probe_wide_integer_multiply_under_installed_kani() {
         KaniRunOutcome::Inconclusive { reason } => format!("{reason:?}"),
         other => format!("{other:?}"),
     };
-    let kani_version = Command::new("cargo")
-        .args(["kani", "--version"])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .unwrap_or_default();
+    let kani_version = format!("{:?}", run.evidence.tool_versions);
     println!(
         "IR1526-PROBE op={} bits={bits} verdict={verdict} wall={:.1}s kani={kani_version} generator={GENERATOR_VERSION} kernel={KERNEL_VERSION}",
         op.operation_id(),
@@ -379,11 +374,7 @@ fn ir1526_probe_native_route_under_installed_kani() {
         KaniRunOutcome::Inconclusive { reason } => format!("{reason:?}"),
         other => format!("{other:?}"),
     };
-    let kani_version = Command::new("cargo")
-        .args(["kani", "--version"])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .unwrap_or_default();
+    let kani_version = format!("{:?}", run.evidence.tool_versions);
     println!(
         "IR1526-PROBE op={} bits={bits} route=native clause=`{}` verdict={verdict} wall={:.1}s kani={kani_version} generator={GENERATOR_VERSION} kernel={KERNEL_VERSION}",
         harness_operation(op),

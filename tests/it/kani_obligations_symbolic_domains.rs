@@ -2939,7 +2939,8 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
         )
         .expect("allow Kani's generated cfg");
         let report_path = scratch.path.join("report.json");
-        let output = Command::new("cargo")
+        let mut command = Command::new("cargo");
+        command
             .arg("kani")
             .args(&harness.identity.witness_options)
             .args(["-Z", "unstable-options", "--export-json"])
@@ -2948,17 +2949,21 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
                 "CARGO_TARGET_DIR",
                 PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kani-collection-precondition"),
             )
-            .current_dir(&scratch.path)
-            .output()
-            .expect("installed Kani launches the oracle mutant");
-        let transcript = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            .current_dir(&scratch.path);
+        let output = filament_contract_codegen::kani::run::run_installed_control(
+            command,
+            harness.identity.ceilings.wall_clock,
+            Some(harness.identity.ceilings.memory_bytes),
+        )
+        .expect("run the oracle mutant under an enforced memory scope");
+        eprintln!(
+            "{variant} applied memory ceiling={} bytes, observation={:?}",
+            output.memory_ceiling, output.memory
         );
+        let transcript = output.streams.merged_text();
         let report = fs::read(&report_path).expect("Kani exports the mutant report");
         let classified = classify_kani_run(
-            output.status.success(),
+            output.exit_code == 0,
             Some(&report),
             select_counterexample(&transcript, None),
             Some(filament_contract_codegen::ObligationKind::Precondition),

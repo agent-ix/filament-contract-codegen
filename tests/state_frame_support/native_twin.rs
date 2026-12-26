@@ -758,6 +758,45 @@ impl Twin {
         twin
     }
 
+    /// Give transfer an aggregate return with only an unchecked Boolean field.
+    pub fn with_preservation_boolean_record(mut self) -> Self {
+        let record = format!("ix://{PACKAGE}/Receipt");
+        let mut flag = field(&record, "flag");
+        flag["typeRef"] = json!("ix://filament/native/Boolean");
+        let mut domain: Value = serde_json::from_slice(&self.domain).expect("domain document");
+        domain["constructs"].as_array_mut().unwrap().push(construct(
+            "record_value_type",
+            "filament.meaning.model.record-value-type/v1",
+        ));
+        let types = domain["types"].as_array_mut().unwrap();
+        let account = types
+            .iter_mut()
+            .find(|ty| ty["identity"] == account_type())
+            .unwrap();
+        let transfer = account["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|operation| operation["name"] == "transfer")
+            .unwrap();
+        transfer["returns"]["typeRef"] = json!(record);
+        types.push(json!({
+            "identity": record,
+            "displayName": record,
+            "kind": {"module": PACKAGE, "name": "record_value_type"},
+            "roles": [],
+            "origin": generated(&record),
+            "constraints": [],
+            "extensions": [],
+            "unknownPolicy": "reject",
+            "supertypes": [],
+            "fields": [flag],
+            "operations": [],
+        }));
+        self.domain = domain.to_string().into_bytes();
+        self
+    }
+
     /// Add one current, unpointed state constraint for Kani invariant preservation fixtures.
     pub fn with_preservation_constraint(mut self, condition: &str) -> Self {
         self = self.with_named_preservation_constraint("PreservationDomain", condition);

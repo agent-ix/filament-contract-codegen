@@ -17,7 +17,7 @@
 
 use std::{
     fmt, fs,
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -69,11 +69,11 @@ pub const OUTPUT_UNREAD_CODE: &str = "kani_output_unread";
 /// Stable code of a run refused because its Cargo library name cannot fit Kani's metadata filename.
 pub const CRATE_NAME_TOO_LONG_CODE: &str = "kani_crate_name_too_long";
 
-/// Product-wide Kani memory ceiling (16 GiB).
-pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// Product-wide Kani memory ceiling (16 GB).
+pub const KANI_MEMORY_LIMIT_BYTES: u64 = 16_000_000_000;
 
 /// [`KANI_MEMORY_LIMIT_BYTES`] as a ceiling.
-const KANI_MEMORY_LIMIT: std::num::NonZeroU64 =
+pub(super) const KANI_MEMORY_LIMIT: std::num::NonZeroU64 =
     std::num::NonZeroU64::MIN.saturating_add(KANI_MEMORY_LIMIT_BYTES - 1);
 
 // Kani 0.68's per-harness model path is
@@ -381,7 +381,7 @@ impl fmt::Display for KaniExecutionRefusal {
             }
             Self::MemoryEnforcementUnavailable { detail } => write!(
                 formatter,
-                "cannot enforce the Kani memory ceiling of 16 GiB before launch: {detail}"
+                "cannot enforce the Kani memory ceiling of 16 GB before launch: {detail}"
             ),
             Self::MemoryEnforcementFailed { detail } => write!(
                 formatter,
@@ -638,8 +638,8 @@ pub fn execute_kani_obligation(
     if matches!(request.harness, KaniExecutableHarness::Constrained(_)) {
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
-    let totality_line = require_in_crate(request)?;
-    run_single(request, false, totality_line)
+    let check_sites = require_in_crate(request)?;
+    run_single(request, false, check_sites)
 }
 
 pub(in crate::kani) fn execute_constrained_raw(
@@ -648,8 +648,8 @@ pub(in crate::kani) fn execute_constrained_raw(
     if !matches!(request.harness, KaniExecutableHarness::Constrained(_)) {
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
-    let totality_line = require_in_crate(request)?;
-    run_single(request, false, totality_line)
+    let check_sites = require_in_crate(request)?;
+    run_single(request, false, check_sites)
 }
 
 /// Runs one exact concrete-playback unit test with the same process-tree bounds,
@@ -815,15 +815,15 @@ pub fn execute_kani_obligation_library(
     ) {
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
-    let totality_line = require_in_crate(request)?;
-    run_single(request, true, totality_line)
+    let check_sites = require_in_crate(request)?;
+    run_single(request, true, check_sites)
 }
 
 /// Refuses a request whose crate's library source does not contain its harness's generated
 /// source byte for byte.
 fn require_in_crate(
     request: &KaniExecutionRequest<'_>,
-) -> Result<Option<u32>, KaniExecutionRefusal> {
+) -> Result<BoundCheckSites, KaniExecutionRefusal> {
     let harness = request.harness.view();
     if !request.harness.has_valid_provenance() {
         return Err(KaniExecutionRefusal::HarnessProvenanceMismatch {
@@ -856,7 +856,53 @@ fn require_in_crate(
     } else {
         None
     };
-    Ok(totality_line)
+    let postcondition = match request.harness {
+        KaniExecutableHarness::V2Clause(clause)
+            if clause.identity.kind == ObligationKind::Postcondition
+                && clause.has_valid_provenance() =>
+        {
+            Some(
+                bound_postcondition_checks(
+                    &library,
+                    &harness.rust.contents,
+                    clause.identity.harness_symbol.as_str(),
+                )
+                .ok_or_else(|| {
+                    KaniExecutionRefusal::HarnessProvenanceMismatch {
+                        harness_path: harness.rust.path.clone(),
+                    }
+                })?,
+            )
+        }
+        _ => None,
+    };
+    Ok(BoundCheckSites {
+        totality: totality_line,
+        postcondition,
+        preservation_return: {
+            use crate::kani::generate::clause::{
+                FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER,
+            };
+            let source = &harness.rust.contents;
+            if let Some(receiver_assertion) =
+                request.harness.preservation_assertion().filter(|_| {
+                    source.contains(PRESERVATION_RESULT_COVER)
+                        || source
+                            .lines()
+                            .any(|line| line.trim() == FALLIBLE_RESULT_ASSERTION_MARKER)
+                })
+            {
+                Some(
+                    bound_preservation_return_checks(&library, source, receiver_assertion)
+                        .ok_or_else(|| KaniExecutionRefusal::HarnessProvenanceMismatch {
+                            harness_path: harness.rust.path.clone(),
+                        })?,
+                )
+            } else {
+                None
+            }
+        },
+    })
 }
 
 /// Refuse before invoking Kani when the Cargo library target name leaves too little room for
@@ -900,6 +946,10 @@ fn bound_totality_line(library: &str, source: &str, artifact_line: u32) -> Optio
     {
         return None;
     }
+    bind_artifact_line(library, source, artifact_line)
+}
+
+fn bind_artifact_line(library: &str, source: &str, artifact_line: u32) -> Option<u32> {
     let mut occurrences = library.match_indices(source);
     let (start, _) = occurrences.next()?;
     if occurrences.next().is_some() {
@@ -910,6 +960,92 @@ fn bound_totality_line(library: &str, source: &str, artifact_line: u32) -> Optio
         .filter(|byte| *byte == b'\n')
         .count();
     u32::try_from(prefix_lines).ok()?.checked_add(artifact_line)
+}
+
+#[derive(Default)]
+struct BoundCheckSites {
+    totality: Option<u32>,
+    postcondition: Option<PostconditionChecks>,
+    preservation_return: Option<PreservationReturnChecks>,
+}
+
+#[derive(Clone, Copy)]
+struct PostconditionChecks {
+    assertion: u32,
+    cover: u32,
+}
+
+struct PreservationReturnChecks {
+    premise: u32,
+    success_cover: u32,
+    receiver_assertion: u32,
+    assertions: Vec<u32>,
+}
+
+fn bound_preservation_return_checks(
+    library: &str,
+    source: &str,
+    receiver_assertion: &str,
+) -> Option<PreservationReturnChecks> {
+    use crate::kani::generate::clause::{
+        FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER,
+    };
+    let bind = |prefix: &str, label: &str| {
+        let mut lines = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.trim_start().starts_with(prefix) && line.contains(label));
+        let (index, _) = lines.next()?;
+        if lines.next().is_some() {
+            return None;
+        }
+        bind_artifact_line(library, source, u32::try_from(index).ok()?.checked_add(1)?)
+    };
+    let premise = bind(
+        "kani::cover!(",
+        "admitted pre-state is reachable for operation ",
+    )?;
+    let success_cover = bind("kani::cover!(", PRESERVATION_RESULT_COVER)?;
+    let receiver_assertion = bind("assert!(", &format!(", \"{receiver_assertion}\");"))?;
+    let mut assertions = Vec::new();
+    let mut lines = source.lines().enumerate();
+    while let Some((_, line)) = lines.next() {
+        if line.trim() == FALLIBLE_RESULT_ASSERTION_MARKER {
+            let (index, assertion) = lines.next()?;
+            if !assertion.trim_start().starts_with("assert!(") {
+                return None;
+            }
+            assertions.push(bind_artifact_line(
+                library,
+                source,
+                u32::try_from(index).ok()?.checked_add(1)?,
+            )?);
+        }
+    }
+    (premise < success_cover
+        && success_cover < receiver_assertion
+        && assertions
+            .first()
+            .is_some_and(|&line| receiver_assertion < line))
+    .then_some(PreservationReturnChecks {
+        premise,
+        success_cover,
+        receiver_assertion,
+        assertions,
+    })
+}
+
+fn bound_postcondition_checks(
+    library: &str,
+    source: &str,
+    harness: &str,
+) -> Option<PostconditionChecks> {
+    let (assertion, cover) =
+        crate::kani::generate::clause::postcondition_check_lines(source, harness)?;
+    Some(PostconditionChecks {
+        assertion: bind_artifact_line(library, source, assertion)?,
+        cover: bind_artifact_line(library, source, cover)?,
+    })
 }
 
 /// Starts `command` with the launcher's output captured for `harnesses` harnesses, and maps a
@@ -948,7 +1084,13 @@ fn start(
         ));
     }
     refuse_overlong_cargo_lib_name(request.crate_directory)?;
-    let deadline = Instant::now().checked_add(timeout);
+    let deadline = match (
+        Instant::now().checked_add(timeout),
+        request.installation.deadline(),
+    ) {
+        (Some(phase), Some(caller)) => Some(phase.min(caller)),
+        (phase, caller) => phase.or(caller),
+    };
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         request
             .installation
@@ -991,7 +1133,12 @@ fn start(
         if deadline.is_some_and(|until| Instant::now() >= until) {
             return Ok((timed_out_before_launch(), applied, not_probed_versions()));
         }
-        let selection = select_version(request.installation, request.cancel, deadline);
+        let selection = select_version(
+            request.installation,
+            request.cancel,
+            deadline,
+            applied.memory_bytes,
+        );
         return match launch_after_selection(selection, |selection| {
             launch_with_policy(
                 request, command, timeout, harnesses, deadline, applied, selection,
@@ -1034,6 +1181,7 @@ fn launch_with_policy(
         request.installation,
         request.cancel,
         deadline,
+        applied.memory_bytes,
         |_versions| {
             let launch = crate::kani::run::launch::run_bounded_launcher_with_memory_limit(
                 command,
@@ -1106,10 +1254,11 @@ fn admit_version_then<T>(
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
     launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
 ) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal>
 {
-    match confirm_version(selection, installation, cancel, deadline) {
+    match confirm_version(selection, installation, cancel, deadline, memory_ceiling) {
         Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
         Err(failure) => version_stop_or_refusal(failure).map(Err),
     }
@@ -1240,15 +1389,24 @@ fn evidence_of(
     mut run: ClassifiedRun,
     batch: Option<KaniBatchInvocation>,
     record: Record,
-    totality_line: Option<u32>,
+    check_sites: &BoundCheckSites,
 ) -> ReportedExecution {
+    let missing_totality = request.harness.collection_precondition().is_some()
+        && !check_sites
+            .totality
+            .is_some_and(|line| totality_check_succeeded(&run.checks, line));
+    let missing_postcondition = check_sites
+        .postcondition
+        .is_some_and(|goal| !goal.succeeded(&run.checks));
     if matches!(run.outcome, KaniRunOutcome::Verified)
-        && request.harness.collection_precondition().is_some()
-        && !totality_line.is_some_and(|line| totality_check_succeeded(&run.checks, line))
+        && (missing_totality || missing_postcondition)
     {
         run.outcome = KaniRunOutcome::Inconclusive {
             reason: KaniInconclusiveReason::VacuousProof,
         };
+    }
+    if let Some(sites) = &check_sites.preservation_return {
+        settle_preservation_return(&mut run, sites);
     }
     ReportedExecution {
         symbolic_arguments: request.harness.symbolic_arguments(),
@@ -1277,6 +1435,54 @@ fn totality_check_succeeded(checks: &[KaniCheckResult], line: u32) -> bool {
             && check.location.file == "src/lib.rs"
             && check.location.line == Some(line)
     })
+}
+
+impl PostconditionChecks {
+    fn succeeded(self, checks: &[KaniCheckResult]) -> bool {
+        totality_check_succeeded(checks, self.assertion)
+            && cover_status(checks, self.cover) == Some(KaniCheckStatus::Satisfied)
+    }
+}
+
+fn cover_status(checks: &[KaniCheckResult], line: u32) -> Option<KaniCheckStatus> {
+    let mut matches = checks.iter().filter(|check| {
+        check.class == KaniCheckClass::Cover
+            && check.location.file == "src/lib.rs"
+            && check.location.line == Some(line)
+    });
+    let check = matches.next()?;
+    matches.next().is_none().then_some(check.status)
+}
+
+#[implements("FR-015-AC-179")]
+fn settle_preservation_return(run: &mut ClassifiedRun, sites: &PreservationReturnChecks) {
+    use KaniCheckStatus::{Satisfied, Unreachable, Unsatisfiable};
+
+    let premise = cover_status(&run.checks, sites.premise);
+    let valid = match run.outcome {
+        KaniRunOutcome::Verified => {
+            premise == Some(Satisfied)
+                && cover_status(&run.checks, sites.success_cover) == Some(Satisfied)
+                && totality_check_succeeded(&run.checks, sites.receiver_assertion)
+                && sites
+                    .assertions
+                    .iter()
+                    .all(|&line| totality_check_succeeded(&run.checks, line))
+        }
+        KaniRunOutcome::CoverUnsatisfied { .. } => {
+            // Only a checked unreachable premise can remain a skippable
+            // member outcome. A reached operation without Ok is inconclusive.
+            let success = cover_status(&run.checks, sites.success_cover);
+            matches!(premise, Some(Unsatisfiable | Unreachable))
+                && matches!(success, Some(Unsatisfiable | Unreachable))
+        }
+        _ => return,
+    };
+    if !valid {
+        run.outcome = KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::VacuousProof,
+        };
+    }
 }
 
 /// What the evidence retains beyond the classified run: the diagnostic record of a `NoVerdict`
@@ -1422,13 +1628,13 @@ fn witness_refused(
 fn run_single(
     request: &KaniExecutionRequest<'_>,
     library_only: bool,
-    totality_line: Option<u32>,
+    check_sites: BoundCheckSites,
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
-    let proof = run_phase_single(request, Phase::Proof, library_only, totality_line)?;
+    let proof = run_phase_single(request, Phase::Proof, library_only, &check_sites)?;
     if !wants_witness(&proof) {
         return Ok(proof);
     }
-    match run_phase_single(request, Phase::Witness, library_only, totality_line) {
+    match run_phase_single(request, Phase::Witness, library_only, &check_sites) {
         Ok(witness) => Ok(conclude_witness(proof, witness)),
         Err(refusal) => Err(witness_refused(refusal, vec![proof])),
     }
@@ -1440,7 +1646,7 @@ fn run_phase_single(
     request: &KaniExecutionRequest<'_>,
     phase: Phase,
     library_only: bool,
-    totality_line: Option<u32>,
+    check_sites: &BoundCheckSites,
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
@@ -1479,7 +1685,7 @@ fn run_phase_single(
     // ceiling stop is left to replace the launch outcome.
     launch_memory_stop(&launch.memory_stop)?;
     let outcome = memory_stop_outcome.unwrap_or(launch.outcome);
-    finish_single(request, arguments, outcome, report?, totality_line)
+    finish_single(request, arguments, outcome, report?, check_sites)
         .map(|reported| reported.with_launch(launch.memory, applied, versions))
 }
 
@@ -1489,13 +1695,21 @@ fn finish_single(
     arguments: Vec<String>,
     outcome: LaunchOutcome,
     report: Option<Vec<u8>>,
-    totality_line: Option<u32>,
+    check_sites: &BoundCheckSites,
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
     let preservation = request
         .harness
         .preservation_assertion()
         .map(|assertion| (harness.selection.as_str(), assertion));
+    if let Some(bytes) = report.as_deref().filter(|_| {
+        check_sites.postcondition.is_some() || check_sites.preservation_return.is_some()
+    }) {
+        members_in_request_order(
+            std::slice::from_ref(&harness.selection),
+            &KaniHarnessReport::parse_batch(bytes)?,
+        )?;
+    }
     let (run, exit_code, streams) =
         launch_evidence_with_preservation(outcome, report.as_deref(), harness.kind, preservation)?;
     let exit_status = single_exit_status(&run, report.as_deref());
@@ -1524,7 +1738,7 @@ fn finish_single(
         run,
         None,
         record,
-        totality_line,
+        check_sites,
     ))
 }
 
@@ -1627,7 +1841,7 @@ pub fn execute_kani_obligations(
     {
         return Err(KaniExecutionRefusal::WrongMethodExecutionRoute);
     }
-    let totality_lines = requests
+    let check_sites = requests
         .iter()
         .map(require_in_crate)
         .collect::<Result<Vec<_>, _>>()?;
@@ -1637,10 +1851,10 @@ pub fn execute_kani_obligations(
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let evidence = match group.as_slice() {
             [(position, only)] => {
-                run_phase_single(only, Phase::Proof, false, totality_lines[*position])
+                run_phase_single(only, Phase::Proof, false, &check_sites[*position])
                     .map(|evidence| vec![evidence])
             }
-            _ => run_group(&group, Phase::Proof, &totality_lines),
+            _ => run_group(&group, Phase::Proof, &check_sites),
         };
         match evidence {
             Ok(evidence) => {
@@ -1676,10 +1890,10 @@ pub fn execute_kani_obligations(
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let witnessed = match group.as_slice() {
             [(position, only)] => {
-                run_phase_single(only, Phase::Witness, false, totality_lines[*position])
+                run_phase_single(only, Phase::Witness, false, &check_sites[*position])
                     .map(|evidence| vec![evidence])
             }
-            _ => run_group(&group, Phase::Witness, &totality_lines),
+            _ => run_group(&group, Phase::Witness, &check_sites),
         };
         let mut proofs = Vec::with_capacity(members.len());
         for position in &members {
@@ -1811,7 +2025,7 @@ fn batch_launch_command(
 fn run_group(
     group: &[(usize, &KaniExecutionRequest<'_>)],
     phase: Phase,
-    totality_lines: &[Option<u32>],
+    check_sites: &[BoundCheckSites],
 ) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
     let (Some((_, first)), Some(count)) = (group.first(), NonZeroUsize::new(group.len())) else {
         return Ok(Vec::new());
@@ -1927,7 +2141,7 @@ fn run_group(
         exit_code,
         &streams,
         report?,
-        totality_lines,
+        check_sites,
     )
     .map(|reported| {
         reported
@@ -2022,7 +2236,7 @@ fn finish_group(
     exit_code: Option<i32>,
     streams: &CapturedStreams,
     report: Option<Vec<u8>>,
-    totality_lines: &[Option<u32>],
+    check_sites: &[BoundCheckSites],
 ) -> Result<Vec<ReportedExecution>, KaniExecutionRefusal> {
     let Some((_, first)) = group.first() else {
         return Ok(Vec::new());
@@ -2065,7 +2279,7 @@ fn finish_group(
                     run,
                     Some(invocation.clone()),
                     record,
-                    totality_lines.get(*position).copied().flatten(),
+                    &check_sites[*position],
                 )
             })
             .collect()
@@ -2541,6 +2755,107 @@ mod tests {
         assert!(!totality_check_succeeded(&[failed], 3));
     }
 
+    #[test]
+    #[trace("FR-017-AC-4", "FR-017-AC-61")]
+    fn postcondition_requires_the_bound_goal_and_cover() {
+        let source = concat!(
+            "fn linked() {\n",
+            "if admitted {\n",
+            "    assert!(domain);\n",
+            "}\n",
+            "    assert!(goal, \"the V2 postcondition holds for the produced state\");\n",
+            "    kani::cover!(completed, \"the V2 postcondition is evaluated on an admitted state and parameters\");\n",
+            "}\n",
+        );
+        let library = format!("// crate prefix\n{source}");
+        let sites = bound_postcondition_checks(&library, source, "linked").unwrap();
+        let check = |class, status, line| KaniCheckResult {
+            id: u64::from(line),
+            class,
+            location: KaniCheckLocation {
+                file: "src/lib.rs".to_owned(),
+                line: Some(line),
+            },
+            status,
+        };
+        let assertion = check(
+            KaniCheckClass::from("assertion".to_owned()),
+            KaniCheckStatus::Success,
+            6,
+        );
+        let cover = check(KaniCheckClass::Cover, KaniCheckStatus::Satisfied, 7);
+        assert!(sites.succeeded(&[assertion.clone(), cover.clone()]));
+        assert!(!sites.succeeded(std::slice::from_ref(&assertion)));
+        assert!(!sites.succeeded(std::slice::from_ref(&cover)));
+        let unrelated_assertion = check(
+            KaniCheckClass::from("assertion".to_owned()),
+            KaniCheckStatus::Success,
+            4,
+        );
+        assert!(!sites.succeeded(&[unrelated_assertion, cover]));
+        let foreign_cover = check(KaniCheckClass::Cover, KaniCheckStatus::Satisfied, 9);
+        assert!(!sites.succeeded(&[assertion, foreign_cover]));
+        assert!(
+            bound_postcondition_checks(&format!("{library}{source}"), source, "linked").is_none()
+        );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-179")]
+    fn a_verified_sibling_only_covers_an_unreachable_preservation_premise() {
+        use crate::kani::run::user_source::aggregate_invariant_operation_outcomes;
+        let sites = PreservationReturnChecks {
+            premise: 10,
+            success_cover: 11,
+            receiver_assertion: 12,
+            assertions: vec![13],
+        };
+        let cover = |line, status| KaniCheckResult {
+            id: u64::from(line),
+            location: KaniCheckLocation {
+                file: "src/lib.rs".into(),
+                line: Some(line),
+            },
+            class: KaniCheckClass::Cover,
+            status,
+        };
+        for premise_reached in [false, true] {
+            let mut run = ClassifiedRun {
+                outcome: KaniRunOutcome::CoverUnsatisfied {
+                    satisfied: if premise_reached { 1 } else { 0 },
+                    total: 2,
+                },
+                success_checks: 1,
+                checks: vec![
+                    cover(
+                        sites.premise,
+                        if premise_reached {
+                            KaniCheckStatus::Satisfied
+                        } else {
+                            KaniCheckStatus::Unsatisfiable
+                        },
+                    ),
+                    cover(sites.success_cover, KaniCheckStatus::Unsatisfiable),
+                ],
+            };
+            settle_preservation_return(&mut run, &sites);
+            let (operation, outcome) =
+                aggregate_invariant_operation_outcomes(&[KaniRunOutcome::Verified, run.outcome]);
+            if premise_reached {
+                assert_eq!(operation, Some(1));
+                assert_eq!(
+                    outcome,
+                    KaniRunOutcome::Inconclusive {
+                        reason: KaniInconclusiveReason::VacuousProof,
+                    }
+                );
+            } else {
+                assert_eq!(operation, None);
+                assert_eq!(outcome, KaniRunOutcome::Verified);
+            }
+        }
+    }
+
     /// A parameter precondition harness has only its cover. This classifier decides it by the
     /// cover; collection preconditions additionally pass the bound totality check in `evidence_of`.
     #[trace("FR-017-AC-61", "TC-027")]
@@ -2884,14 +3199,20 @@ mod tests {
     fn the_pinned_tool_pair_reaches_the_proof_launch_and_evidence() {
         let stand_in = StandIn::scaffold("kani-cbmc-pinned-pair");
         stand_in.install("");
-        let selection = select_version(&stand_in.installation, &Cancel::new(), None)
-            .unwrap_or_else(|_| panic!("the tested version pair is selected"));
+        let selection = select_version(
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            KANI_MEMORY_LIMIT,
+        )
+        .unwrap_or_else(|_| panic!("the tested version pair is selected"));
         let proof_launches = std::cell::Cell::new(0);
         let (launch_evidence, versions) = admit_version_then(
             selection,
             &stand_in.installation,
             &Cancel::new(),
             None,
+            KANI_MEMORY_LIMIT,
             |versions| {
                 proof_launches.set(proof_launches.get() + 1);
                 Ok(versions.clone())
@@ -2969,7 +3290,12 @@ mod tests {
             ),
         );
         let deadline = Instant::now() + Duration::from_millis(250);
-        let selection = select_version(&stand_in.installation, &Cancel::new(), Some(deadline));
+        let selection = select_version(
+            &stand_in.installation,
+            &Cancel::new(),
+            Some(deadline),
+            KANI_MEMORY_LIMIT,
+        );
         let mut later_launch_started = false;
         let result = launch_after_selection(selection, |_| {
             later_launch_started = true;
@@ -3089,6 +3415,7 @@ mod tests {
                 &stand_in.installation,
                 &Cancel::new(),
                 Some(Instant::now() + Duration::from_secs(10)),
+                KANI_MEMORY_LIMIT,
                 Duration::from_millis(250)
             ),
             Err(KaniVersionCheckFailure::Unavailable {
@@ -3119,6 +3446,7 @@ mod tests {
                 &stand_in.installation,
                 &Cancel::new(),
                 Some(Instant::now() + Duration::from_millis(250)),
+                KANI_MEMORY_LIMIT,
                 Duration::from_secs(5)
             ),
             Err(KaniVersionCheckFailure::Stopped {
@@ -3136,13 +3464,19 @@ mod tests {
     fn launcher_loss_after_admission_is_a_failed_proof_launch() {
         let stand_in = StandIn::scaffold("kani-version-launch-loss-after-admission");
         stand_in.install("");
-        let selection = select_version(&stand_in.installation, &Cancel::new(), None)
-            .unwrap_or_else(|_| panic!("the tested pair is selected"));
+        let selection = select_version(
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            KANI_MEMORY_LIMIT,
+        )
+        .unwrap_or_else(|_| panic!("the tested pair is selected"));
         let result: Result<_, KaniExecutionRefusal> = admit_version_then(
             selection,
             &stand_in.installation,
             &Cancel::new(),
             None,
+            KANI_MEMORY_LIMIT,
             |_| -> Result<(), KaniExecutionRefusal> {
                 Err(KaniExecutionRefusal::Tool(KaniToolError::Io {
                     tool: KaniTool::Launcher,
@@ -3234,11 +3568,23 @@ mod tests {
                 PINNED_KANI_VERSION, PINNED_CBMC_VERSION
             ),
         );
-        let first = match select_version(&stand_in.installation, &Cancel::new(), None) {
+        let first = match select_version(
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            KANI_MEMORY_LIMIT,
+        ) {
             Ok(selection) => selection,
             Err(_) => panic!("the initially tested pair is selected"),
         };
-        assert!(confirm_version(first, &stand_in.installation, &Cancel::new(), None).is_ok());
+        assert!(confirm_version(
+            first,
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            KANI_MEMORY_LIMIT
+        )
+        .is_ok());
 
         write_launcher(
             &stand_in.installation.launcher,
@@ -3247,10 +3593,15 @@ mod tests {
                 PINNED_KANI_VERSION
             ),
         );
-        let changed = select_version(&stand_in.installation, &Cancel::new(), None)
-            .unwrap_or_else(|_| panic!("the new observation is syntactically valid"));
+        let changed = select_version(
+            &stand_in.installation,
+            &Cancel::new(),
+            None,
+            KANI_MEMORY_LIMIT,
+        )
+        .unwrap_or_else(|_| panic!("the new observation is syntactically valid"));
         assert!(matches!(
-            confirm_version(changed, &stand_in.installation, &Cancel::new(), None),
+            confirm_version(changed, &stand_in.installation, &Cancel::new(), None, KANI_MEMORY_LIMIT),
             Err(KaniVersionCheckFailure::Unavailable { expected, observed, .. })
                 if expected == super::super::versions::supported_versions()
                     && observed == vec![
@@ -3505,7 +3856,7 @@ pub mod batch_tests {
         harness
     }
 
-    /// The requested memory ceiling remains in force up to the product-wide 16 GiB maximum;
+    /// The requested memory ceiling remains in force up to the product-wide 16 GB maximum;
     /// each launch records its sampled process-group peak and stops at a stricter request cap.
     #[trace("FR-028-AC-2", "FR-028-AC-4", "FR-028-AC-21", "TC-039")]
     #[test]
@@ -7351,7 +7702,7 @@ printf '%s' "$!" > "$CALLS.child"
                     Vec::new(),
                     LaunchOutcome::TimedOut,
                     Some(failing_with("exit_code_64")),
-                    None,
+                    &BoundCheckSites::default(),
                 )
                 .unwrap();
                 assert_eq!(

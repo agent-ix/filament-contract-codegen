@@ -462,7 +462,7 @@ impl<'a> From<&'a StateClauseReplayError> for ReplaySettlement<'a> {
     #[implements("FR-029-AC-16")]
     fn from(error: &'a StateClauseReplayError) -> Self {
         match error {
-            StateClauseReplayError::Stopped(_) => Self::Fault,
+            StateClauseReplayError::Stopped(stop) => stop.into(),
             StateClauseReplayError::NotPostconditionHarness
             | StateClauseReplayError::NotInvariantHarness
             | StateClauseReplayError::HarnessMismatch { .. }
@@ -557,6 +557,17 @@ impl StateClauseReplayPreparation {
         self,
         derived: Result<Option<SeparatingWitnessRecord>, DerivationRefusal>,
     ) -> Result<StateClauseReplayRequest, StateClauseReplayError> {
+        // Settle an observed executor stop or fault before asking the
+        // caller-owned bounds to fund another copy.
+        let derived = match derived {
+            Err(DerivationRefusal::Replay(refusal)) => {
+                return Err(StateClauseReplayError::Refused(Box::new(refusal)));
+            }
+            Err(DerivationRefusal::Fault(fault)) => {
+                return Err(StateClauseReplayError::DerivationFault(fault));
+            }
+            other => other,
+        };
         let mut packet = packet_from_envelope(&self.envelope, &self.bounds, &self.storage)?;
         carry_derived_witness(&mut packet, derived)?;
         let envelope =
@@ -962,6 +973,7 @@ impl StateClauseReplay {
         );
         let request = preparation.with_derived_witness(derived)?;
         let (wire, packages, envelope, bounds, storage, limits) = request.into_parts();
+        bounds.poll().map_err(StateClauseReplayError::Stopped)?;
         executor(
             wire,
             &packages,

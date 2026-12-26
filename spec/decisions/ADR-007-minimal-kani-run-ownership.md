@@ -56,7 +56,7 @@ was unchanged under this decision.
    launcher is reaped so that the unreaped launcher still reserves the group id. The kill reaches
    the processes in that group. This is the behavior [FR-017](../kani/functional/FR-017-kani-execution-evidence.md)
    already states (the launcher group kill, `kani_output_over_limit`, no survivors).
-2. CG enforces the smaller of each identity's memory ceiling and the product-wide 16 GiB maximum
+2. CG enforces the smaller of each identity's memory ceiling and the product-wide maximum in FR-028-AC-21
    on the Kani process group, kills the group when it exceeds that ceiling and reports the run as
    inconclusive with `MemoryExhausted`.
 3. A host that cannot enforce this ceiling refuses before launching Kani.

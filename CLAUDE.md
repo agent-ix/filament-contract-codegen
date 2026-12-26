@@ -28,7 +28,7 @@ it, e.g. `make lint LOCKED=`, when a patch or a deliberate lock change makes `--
 ## Bounded Kani execution
 
 The runner starts Kani inside a host-enforced memory group with the smaller of the harness ceiling
-and the product-wide 16 GiB maximum, and stops the whole group at either its memory or wall-clock
+and the product-wide 16 GB (16,000,000,000 bytes) maximum, and stops the whole group at either its memory or wall-clock
 ceiling. It records the maximum process-group RSS sample as evidence; sampling does not enforce the
 limit. It refuses before launch if the host cannot enforce the ceiling and terminate the whole group.
 Ordinary Kani runs retain their host filesystem and network environment. Generated proofs of

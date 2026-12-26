@@ -234,11 +234,18 @@ pub(super) enum Statement {
         condition: ExprText,
         message: String,
     },
-    /// Place the harness's single cover after drawing inputs and before proving the assertion.
+    /// Place the harness's premise cover after drawing inputs and before proving the assertion.
     CoverHere,
+    /// Require a reachable successful return independently of premise reachability.
+    SuccessfulReturnCover,
     /// The produced result's or state field's admitted domain, checked after the subject call and
     /// before invoking its clause oracle.
     ProducedResultDomainAssert {
+        condition: ExprText,
+        message: String,
+    },
+    /// A returned-value assertion evaluated only on the successful variant.
+    FallibleResultAssert {
         condition: ExprText,
         message: String,
     },
@@ -656,6 +663,11 @@ impl HarnessSpec {
                     }
                     covered = true;
                 }
+                Statement::SuccessfulReturnCover => {
+                    if !covered || !names.contains("subject_result") {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
+                }
                 Statement::Let(binding) => {
                     bind(&mut names, &binding.name)?;
                 }
@@ -694,7 +706,8 @@ impl HarnessSpec {
                     }
                     message(text)?;
                 }
-                Statement::ProducedResultDomainAssert { message: text, .. } => {
+                Statement::ProducedResultDomainAssert { message: text, .. }
+                | Statement::FallibleResultAssert { message: text, .. } => {
                     // A linked operation returning unit binds its call to `_subject`.
                     let produced = ["subject_result", "subject", "_subject"]
                         .iter()

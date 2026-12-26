@@ -6,7 +6,7 @@
 //! than guessed.
 
 use std::{
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -21,7 +21,7 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
+    launch::{run_bounded_launcher_with_memory_limit, BoundedLaunch, LaunchOutcome},
     memory::MemoryObservation,
     tool::KaniInstallation,
 };
@@ -147,18 +147,20 @@ pub(super) fn select_version(
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
 ) -> Result<VersionSelection, KaniVersionCheckFailure> {
-    select_version_with_budget(installation, cancel, deadline, PROBE_BUDGET)
+    select_version_with_budget(installation, cancel, deadline, memory_ceiling, PROBE_BUDGET)
 }
 
 pub(super) fn select_version_with_budget(
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
     probe_budget: Duration,
 ) -> Result<VersionSelection, KaniVersionCheckFailure> {
     let supported = supported_versions();
-    let observed = probe_version(installation, cancel, deadline, probe_budget);
+    let observed = probe_version(installation, cancel, deadline, memory_ceiling, probe_budget);
     select_supported_version(&supported, observed).map_err(|error| map_check_error(error, None))
 }
 
@@ -169,18 +171,20 @@ pub(super) fn confirm_version(
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
 ) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
-    let observed = probe_version(installation, cancel, deadline, PROBE_BUDGET);
+    let observed = probe_version(installation, cancel, deadline, memory_ceiling, PROBE_BUDGET);
     let selected = confirm_selected_version(selection, observed)
         .map_err(|error| map_check_error(error, Some(VersionProbePoint::Final)))?;
     Ok(KaniToolVersions::from_version_set(&selected))
 }
 
-#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+#[implements("FR-017-AC-71", "FR-028-AC-21", "FR-028-AC-23", "FR-331-AC-93")]
 fn probe_version(
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
     probe_budget: Duration,
 ) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     if let Some(source) = cancel.cause() {
@@ -220,17 +224,26 @@ fn probe_version(
             .filter(|directory| !directory.as_os_str().is_empty())
             .map_or_else(std::env::temp_dir, Path::to_path_buf),
     );
-    let launch = run_bounded_launcher(
+    let launch = run_bounded_launcher_with_memory_limit(
         command,
         budget,
         NonZeroUsize::MIN,
         stop_deadline,
         cancel,
         installation.owners(),
+        Some(memory_ceiling),
     )
     .map_err(|error| {
         KaniVersionProbeFailure::Unavailable(format!("probe launch failed: {error}"))
     })?;
+    classify_version_probe(launch, budget, caller_deadline_limited)
+}
+
+fn classify_version_probe(
+    launch: BoundedLaunch,
+    budget: Duration,
+    caller_deadline_limited: bool,
+) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     match launch.outcome {
         LaunchOutcome::Completed {
             exited_successfully: true,
@@ -248,7 +261,7 @@ fn probe_version(
             "version probe exited unsuccessfully ({exit_code:?}): {}",
             streams.merged_text()
         ))),
-        LaunchOutcome::Cancelled { .. } => {
+        LaunchOutcome::Cancelled { .. } | LaunchOutcome::MemoryLimitExceeded => {
             Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
                 started: launch.started,
                 launch,
@@ -266,8 +279,7 @@ fn probe_version(
         LaunchOutcome::MemoryEnforcementUnavailable { detail } => {
             Err(KaniVersionProbeFailure::MemoryEnforcementUnavailable { detail })
         }
-        LaunchOutcome::MemoryLimitExceeded
-        | LaunchOutcome::MemoryObservationFailed { .. }
+        LaunchOutcome::MemoryObservationFailed { .. }
         | LaunchOutcome::OutputOverLimit { .. }
         | LaunchOutcome::OutputUnread { .. } => Err(KaniVersionProbeFailure::Unavailable(format!(
             "version probe stopped before admission: {:?}",
@@ -302,6 +314,38 @@ mod deadline_tests {
     use filament_process_runner::version::{VersionCheckError, VersionProbePoint};
     use ix_trace_rs::trace;
     use std::time::{Duration, Instant};
+
+    #[trace("FR-028-AC-21", "TC-039")]
+    #[test]
+    fn version_probe_memory_exhaustion_retains_the_bounded_stop() {
+        use super::{classify_version_probe, BoundedLaunch, LaunchOutcome, MemoryObservation};
+        use crate::kani::run::launch::MemoryStop;
+        let observation = MemoryObservation {
+            source: Some("process_group_rss".into()),
+            peak_resident_bytes: Some(64_000_000),
+            enforcement_error: None,
+        };
+        let result = classify_version_probe(
+            BoundedLaunch {
+                started: true,
+                launcher: Some(1),
+                outcome: LaunchOutcome::MemoryLimitExceeded,
+                memory: observation.clone(),
+                memory_stop: Some(MemoryStop::Exceeded {
+                    resident_bytes: 64_000_000,
+                }),
+            },
+            Duration::from_secs(1),
+            false,
+        );
+        assert!(matches!(
+            result,
+            Err(KaniVersionProbeFailure::Stopped(stop))
+                if stop.started
+                    && matches!(stop.launch.outcome, LaunchOutcome::MemoryLimitExceeded)
+                    && stop.launch.memory == observation
+        ));
+    }
 
     #[trace("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93", "TC-039")]
     #[test]
@@ -484,11 +528,22 @@ mod tests {
     fn installed_kani_version_is_selected_and_confirmed_through_the_product_route() {
         let installation = super::KaniInstallation::discover().expect("cargo-kani is installed");
         let cancel = filament_exact::Cancel::new();
-        let selection = match super::select_version(&installation, &cancel, None) {
+        let selection = match super::select_version(
+            &installation,
+            &cancel,
+            None,
+            super::super::execute::KANI_MEMORY_LIMIT,
+        ) {
             Ok(selection) => selection,
             Err(_) => panic!("installed Kani and CBMC versions are supported"),
         };
-        let observed = match super::confirm_version(selection, &installation, &cancel, None) {
+        let observed = match super::confirm_version(
+            selection,
+            &installation,
+            &cancel,
+            None,
+            super::super::execute::KANI_MEMORY_LIMIT,
+        ) {
             Ok(observed) => observed,
             Err(_) => panic!("the independent final Kani version probe agrees"),
         };

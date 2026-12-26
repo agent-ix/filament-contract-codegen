@@ -4252,6 +4252,68 @@ fn native_expected_expression(text: &str) -> Result<String, UnsupportedObligatio
     Ok(expected.into_token_stream().to_string())
 }
 
+const RESULT_GOAL: &str = "the V2 postcondition holds for the produced result";
+const RESULT_COVER: &str = "the V2 result postcondition reaches its admitted domain";
+const MACHINE_RESULT_GOAL: &str = "the produced V2 result agrees with the machine-integer clause";
+const MACHINE_RESULT_COVER: &str =
+    "the generated result postcondition holds within its admitted domains";
+const STATE_GOAL: &str = "the V2 postcondition holds for the produced state";
+const STATE_BOOLEAN_GOAL: &str =
+    "the produced V2 Boolean result agrees with the independent checked condition";
+const STATE_COVER: &str = "the V2 postcondition is evaluated on an admitted state and parameters";
+const MACHINE_PARAMETER_GOAL: &str = "the independent machine-integer clause condition holds";
+const PARAMETER_GOAL: &str = "the V2 postcondition holds for the admitted parameter";
+const PARAMETER_COVER: &str = "the original V2 condition completes on an admitted parameter";
+
+/// The optional Kani cover of a preservation claim's conditional successful-return assertions.
+pub const PRESERVATION_RESULT_COVER: &str =
+    "successful return is reachable for conditional result checks";
+
+/// Identifies a fallible returned-value assertion in sealed generated Rust.
+pub const FALLIBLE_RESULT_ASSERTION_MARKER: &str = "// Kani fallible return assertion";
+
+/// Resolve the designated goal and reachability cover in a sealed V2 postcondition artifact.
+/// The returned one-based lines are relative to the artifact, before staging in the library.
+#[implements("FR-017-AC-4")]
+pub fn postcondition_check_lines(source: &str, harness: &str) -> Option<(u32, u32)> {
+    let declaration = format!("fn {harness}() {{");
+    let mut lines = source.lines().enumerate();
+    lines.find(|(_, line)| line.trim() == declaration)?;
+    let checks = lines
+        .filter_map(|(index, line)| {
+            let (predicate, message) = line.trim().strip_suffix("\");")?.rsplit_once(", \"")?;
+            let line = u32::try_from(index).ok()?.checked_add(1)?;
+            Some((predicate, message, line))
+        })
+        .collect::<Vec<_>>();
+    let unique = |prefix: &str, messages: &[&str]| {
+        let mut matching = checks.iter().filter(|(predicate, message, _)| {
+            predicate.starts_with(prefix) && messages.contains(message)
+        });
+        let (_, _, line) = matching.next()?;
+        matching.next().is_none().then_some(*line)
+    };
+    let cover = unique(
+        "kani::cover!(",
+        &[
+            RESULT_COVER,
+            MACHINE_RESULT_COVER,
+            STATE_COVER,
+            PARAMETER_COVER,
+        ],
+    )?;
+    let (_, label, _) = checks.iter().find(|(_, _, line)| *line == cover)?;
+    let goals: &[&str] = match *label {
+        RESULT_COVER => &[RESULT_GOAL],
+        MACHINE_RESULT_COVER => &[MACHINE_RESULT_GOAL],
+        STATE_COVER => &[STATE_GOAL, STATE_BOOLEAN_GOAL],
+        PARAMETER_COVER => &[PARAMETER_GOAL, MACHINE_PARAMETER_GOAL],
+        _ => return None,
+    };
+    let goal = unique("assert!(", goals)?;
+    (goal < cover).then_some((goal, cover))
+}
+
 #[implements("FR-038-AC-4")]
 fn render_result_postcondition(
     request: &KaniObligationRequest<'_>,
@@ -4458,7 +4520,7 @@ fn render_result_postcondition(
             "matches!(&outcome, {})",
             outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
         ))?,
-        message: "the V2 postcondition holds for the produced result".to_owned(),
+        message: RESULT_GOAL.to_owned(),
     });
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     body.extend(forget_fat_values(lowered.native_integer));
@@ -4481,7 +4543,7 @@ fn render_result_postcondition(
                     outcome_pattern(lowered.native_integer, OutcomeKind::Completed)
                 )
             })?,
-            message: "the V2 result postcondition reaches its admitted domain".to_owned(),
+            message: RESULT_COVER.to_owned(),
         }],
         request.unwind,
         KaniSolver::Cadical,
@@ -4658,7 +4720,7 @@ fn render_result_postcondition_machine(
         } else {
             format!("({completed_prefix}) && expected")
         })?,
-        message: "the produced V2 result agrees with the machine-integer clause".to_owned(),
+        message: MACHINE_RESULT_GOAL.to_owned(),
     });
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = HarnessSpec::new_without_oracle(
@@ -4677,8 +4739,7 @@ fn render_result_postcondition_machine(
             } else {
                 format!("({completed_prefix}) && expected")
             })?,
-            message: "the generated result postcondition holds within its admitted domains"
-                .to_owned(),
+            message: MACHINE_RESULT_COVER.to_owned(),
         }],
         request.unwind,
         KaniSolver::Cadical,
@@ -4895,15 +4956,9 @@ fn render_state_postcondition(
     // The expectation reads the produced state, so it follows the call.
     let completed_prefix = append_checked_expectation(&mut body, &lowered.arithmetic, expectation)?;
     let (condition, message) = if state.compare_boolean_result {
-        (
-            "subject_result == expected",
-            "the produced V2 Boolean result agrees with the independent checked condition",
-        )
+        ("subject_result == expected", STATE_BOOLEAN_GOAL)
     } else {
-        (
-            "expected",
-            "the V2 postcondition holds for the produced state",
-        )
+        ("expected", STATE_GOAL)
     };
     body.extend([
         Statement::Assert {
@@ -4923,7 +4978,7 @@ fn render_state_postcondition(
         } else {
             format!("({completed_prefix}) && ({condition})")
         })?,
-        message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
+        message: STATE_COVER.to_owned(),
     }];
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);
     let spec = if state
@@ -5166,7 +5221,7 @@ fn render_postcondition(
     if lowered.native_integer {
         body.push(Statement::Assert {
             condition: expression(format!("({completed_prefix}) && expected"))?,
-            message: "the independent machine-integer clause condition holds".to_owned(),
+            message: MACHINE_PARAMETER_GOAL.to_owned(),
         });
     } else {
         body.extend([
@@ -5192,7 +5247,7 @@ fn render_postcondition(
                     "matches!(&outcome, {})",
                     outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue)
                 ))?,
-                message: "the V2 postcondition holds for the admitted parameter".to_owned(),
+                message: PARAMETER_GOAL.to_owned(),
             },
         ]);
         body.extend(forget_fat_values(false));
@@ -5214,7 +5269,7 @@ fn render_postcondition(
                     outcome_pattern(lowered.native_integer, OutcomeKind::CompletedTrue),
             )
         })?,
-        message: "the original V2 condition completes on an admitted parameter".to_owned(),
+        message: PARAMETER_COVER.to_owned(),
     }];
     let spec = if lowered.native_integer {
         HarnessSpec::new_without_oracle(

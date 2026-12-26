@@ -15,7 +15,7 @@ use filament_codegen_core::core::fsl_replay::{
 use filament_contract_ir::kani::{
     KaniCancellationSource, KaniOutcome, KaniOutcomeError, KaniOutcomeKind,
 };
-use filament_exact::CancelCause;
+use filament_exact::{CancelCause, PhysicalStop, Stop};
 use filament_semantic_value::catalog::Category;
 use fsl_foundation::Code;
 use fsl_replay_base::{
@@ -66,6 +66,24 @@ impl ReplaySettlement<'_> {
     /// Consume the classified replay settlement into the terminal value used by Kani and IR maps.
     pub fn into_terminal_value(self) -> TerminalValue {
         settled(self)
+    }
+}
+
+impl From<&Stop> for ReplaySettlement<'_> {
+    #[implements("FR-040-AC-7")]
+    fn from(stop: &Stop) -> Self {
+        match stop {
+            Stop::Cancelled { cause } => Self::Terminal(interrupted(*cause)),
+            Stop::ValueLimit { .. } | Stop::Physical(PhysicalStop::WorkspaceLimit { .. }) => {
+                Self::Terminal((&CallSiteRefusal::KernelStop(stop.clone())).into())
+            }
+            Stop::Semantic(_) => {
+                Self::SetupRefused(CallSiteRefusal::KernelStop(stop.clone()).code())
+            }
+            Stop::Physical(PhysicalStop::Allocation { .. } | PhysicalStop::Capacity { .. }) => {
+                Self::Fault
+            }
+        }
     }
 }
 
@@ -420,6 +438,12 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
             TerminalValue::Inconclusive(InconclusiveCause::ReplayParity(cause))
         }
         ReplaySettlement::Refused(refusal) => match refusal {
+            ReplayRefusal::Stopped(stop) => {
+                TerminalValue::Incomplete(IncompleteCause::Stopped { stop: stop.clone() })
+            }
+            ReplayRefusal::ValueMaterialization(stop) => {
+                ReplaySettlement::from(stop).into_terminal_value()
+            }
             ReplayRefusal::Fault(_)
             | ReplayRefusal::Admission(
                 fsl_semantics_model::model::observation::AdmissionFailure::Fault(_),
@@ -440,6 +464,10 @@ fn cancelled_value(source: KaniCancellationSource) -> TerminalValue {
         KaniCancellationSource::Requested => CancelCause::Requested,
         KaniCancellationSource::Deadline => CancelCause::Deadline,
     };
+    interrupted(source)
+}
+
+fn interrupted(source: CancelCause) -> TerminalValue {
     TerminalValue::Incomplete(IncompleteCause::Stopped {
         stop: Box::new(fsl_foundation::stop_record::StopRecord::interruption(
             source,
@@ -481,6 +509,48 @@ impl KaniExecutionEvidence {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-040-AC-7")]
+    fn replay_interruption_retains_its_cause_from_preparation_or_execution() {
+        for cause in [CancelCause::Requested, CancelCause::Deadline] {
+            let kernel = Stop::Cancelled { cause };
+            let expected = fsl_foundation::stop_record::StopRecord::interruption(cause);
+            let observed = ReplayRefusal::Stopped(Box::new(expected.clone()));
+            let materialization = ReplayRefusal::ValueMaterialization(kernel.clone());
+            for settlement in [
+                ReplaySettlement::from(&kernel),
+                ReplaySettlement::Refused(&observed),
+                ReplaySettlement::Refused(&materialization),
+            ] {
+                assert!(matches!(
+                    settlement.into_terminal_value(),
+                    TerminalValue::Incomplete(IncompleteCause::Stopped { stop })
+                        if *stop == expected
+                ));
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-030-AC-9", "FR-030-AC-10")]
+    fn replay_materialization_distinguishes_refusal_from_allocation_failure() {
+        let semantic = ReplayRefusal::ValueMaterialization(Stop::Semantic(
+            filament_exact::SemanticStop::IntegerSpelling,
+        ));
+        let physical =
+            ReplayRefusal::ValueMaterialization(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: 32,
+            }));
+        assert!(matches!(
+            ReplaySettlement::Refused(&semantic).into_terminal_value(),
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(_))
+        ));
+        assert!(matches!(
+            ReplaySettlement::Refused(&physical).into_terminal_value(),
+            TerminalValue::Failed
+        ));
+    }
 
     #[trace("FR-029-AC-16", "TC-035")]
     #[test]

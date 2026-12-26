@@ -455,7 +455,7 @@ impl std::error::Error for FrameReplayError {}
 impl<'a> From<&'a FrameReplayError> for ReplaySettlement<'a> {
     fn from(error: &'a FrameReplayError) -> Self {
         match error {
-            FrameReplayError::Stopped(_) => Self::CgDefect,
+            FrameReplayError::Stopped(stop) => stop.into(),
             FrameReplayError::SelectedTarget(_) => Self::CgDefect,
             FrameReplayError::Dependencies(cause) => cause.into(),
             FrameReplayError::CallSite(refusal) => refusal.as_ref().into(),
@@ -1022,6 +1022,7 @@ impl FrameReplay {
     pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
         let (wire, model_packages, envelope, bounds, storage, replay_limits, unranged) =
             self.prepare_e9()?.into_parts();
+        bounds.poll().map_err(FrameReplayError::Stopped)?;
         fsl_replay::replay_frame(
             wire,
             &model_packages,

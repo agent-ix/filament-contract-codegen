@@ -8,7 +8,7 @@
 //! unwind 8, the two-phase run of FR-017-AC-63, and replays each invariant counterexample through
 //! FSL. The declared memory ceiling matches the enclosing ix-build process-tree cap.
 
-use std::{path::PathBuf, time::Instant};
+use std::{fs, path::PathBuf, time::Instant};
 
 use super::decode_v2_clause_falsification_with_test_owners as decode_v2_clause_falsification;
 use filament_contract_codegen::{
@@ -22,18 +22,19 @@ use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{ReplayResult, WitnessSettlement, WitnessValue};
 use ix_trace_rs::trace;
+use sha2::{Digest, Sha256};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
 
 const UNWIND: u32 = 8;
-const CAP_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const CAP_BYTES: u64 = 16_000_000_000;
 const INVARIANT_COVER: &str = "the V2 invariant's admitted state domain is reachable";
 const POSTCONDITION_COVER: &str =
     "the V2 postcondition is evaluated on an admitted state and parameters";
 const PRECONDITION_COVER: &str = "the V2 precondition is satisfiable within admitted input bounds";
 
-/// The ceilings of the installed runs: the 16 GiB process-tree cap and 30 minutes.
+/// The ceilings of the installed runs: the 16 GB process-tree cap and 30 minutes.
 const CEILINGS: ProofCeilings = ProofCeilings {
     memory_bytes: std::num::NonZeroU64::new(CAP_BYTES).unwrap(),
     wall_clock: std::time::Duration::from_secs(30 * 60),
@@ -132,6 +133,9 @@ bank_subject!(
     UNDER_DEBITING_WITHDRAW,
     |balance, amount| *balance -= if amount > 0 { amount - 1 } else { 0 };
 );
+bank_subject!(unchanged_withdraw, UNCHANGED_WITHDRAW, |balance, amount| {
+    let _ = (balance, amount);
+});
 
 /// The profile postcondition `Debited` read natively over the pre-state, the produced state and
 /// the parameter: the conjunction `post <= pre - amount and post >= pre - amount`, which holds
@@ -591,24 +595,77 @@ fn run_with_subject(
     harness: &KaniV2ClauseObligationHarness,
     subject: &str,
 ) -> KaniExecutionEvidence {
+    run_linked_subject(label, harness, subject, None)
+}
+
+fn run_linked_subject(
+    label: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    subject: &str,
+    measurement: Option<(&std::path::Path, Instant)>,
+) -> KaniExecutionEvidence {
     let lib = format!(
         "extern crate self as filament_user_crate;\n{}{subject}",
         harness.rust.contents
     );
     let scratch = ScratchCrate::new_native(label, &lib);
     let cancel = filament_exact::Cancel::new();
-    let installation = KaniInstallation::discover().expect("cargo-kani is installed");
+    let mut installation = KaniInstallation::discover().expect("cargo-kani is installed");
+    let evidence_directory = measurement.map(|(root, deadline)| {
+        installation = installation.clone().with_deadline(deadline);
+        let directory = root.join(label);
+        fs::create_dir(&directory).expect("create a fresh measurement directory");
+        fs::write(directory.join("lib.rs"), &lib).expect("retain the compiled source");
+        fs::write(directory.join("harness.rs"), &harness.rust.contents)
+            .expect("retain the emitted harness");
+        fs::write(directory.join("harness.record"), &harness.record.contents)
+            .expect("retain the sealed harness record");
+        for name in ["Cargo.toml", "Cargo.lock", "build.rs"] {
+            let source = scratch.directory.path.join(name);
+            if source.is_file() {
+                fs::copy(source, directory.join(name)).expect("retain the staged build input");
+            }
+        }
+        directory
+    });
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir948-profile-kani-target");
     let started = Instant::now();
-    let evidence = execute_kani_obligation(&KaniExecutionRequest {
+    let result = execute_kani_obligation(&KaniExecutionRequest {
         cancel: &cancel,
         installation: &installation,
         harness: harness.into(),
         crate_directory: &scratch.directory.path,
         target_directory: &target,
         home_directory: None,
-    })
-    .unwrap_or_else(|refusal| panic!("the run must start: {refusal}"));
+    });
+    if let Some(directory) = evidence_directory {
+        let post_launch_lock = scratch.directory.path.join("Cargo.lock");
+        if post_launch_lock.is_file() {
+            fs::copy(&post_launch_lock, directory.join("Cargo.final.lock"))
+                .expect("retain the final dependency resolution");
+        }
+        let record = match &result {
+            Ok(evidence) => serde_json::to_value(evidence).expect("serialize execution evidence"),
+            Err(refusal) => serde_json::json!({ "refusal": format!("{refusal:?}") }),
+        };
+        let record = serde_json::json!({
+            "description": label,
+            "elapsed_seconds": started.elapsed().as_secs_f64(),
+            "compiled_source_sha256": format!("{:x}", Sha256::digest(lib.as_bytes())),
+            "emitted_source_sha256": format!("{:x}", Sha256::digest(harness.rust.contents.as_bytes())),
+            "cargo_lock_sha256": post_launch_lock.is_file().then(|| {
+                let lock = fs::read(&post_launch_lock).expect("read the final Cargo.lock");
+                format!("{:x}", Sha256::digest(lock))
+            }),
+            "evidence": record,
+        });
+        fs::write(
+            directory.join("evidence.json"),
+            serde_json::to_vec_pretty(&record).expect("encode the measurement record"),
+        )
+        .expect("retain measurement evidence");
+    }
+    let evidence = result.unwrap_or_else(|refusal| panic!("the run must start: {refusal}"));
     println!(
         "IR948 {label}: outcome={} wall={:.1}s memory={:?} diagnostics={:?} success_checks={} checks={} two_phase={}",
         match &evidence.outcome {
@@ -623,6 +680,30 @@ fn run_with_subject(
         evidence.proof_phase.is_some(),
     );
     evidence
+}
+
+#[test]
+#[ignore = "current installed K0 paired measurement; set IR1766_EVIDENCE_DIR to a fresh directory"]
+#[trace("FR-028-AC-21", "FR-017-AC-63")]
+fn ir1766_measures_the_linked_machine_withdrawal_pair() {
+    let root = PathBuf::from(std::env::var_os("IR1766_EVIDENCE_DIR").expect("evidence directory"));
+    fs::create_dir(&root).expect("start a fresh evidence directory");
+    let deadline = Instant::now() + CEILINGS.wall_clock;
+    let harness = postcondition_harness(&healthy());
+    let healthy = run_linked_subject(
+        "healthy",
+        &harness,
+        HEALTHY_WITHDRAW,
+        Some((&root, deadline)),
+    );
+    let mutant = run_linked_subject(
+        "under-debit",
+        &harness,
+        UNDER_DEBITING_WITHDRAW,
+        Some((&root, deadline)),
+    );
+    assert_ceiling(&healthy);
+    assert_ceiling(&mutant);
 }
 
 /// The one `kani::cover!` of the harness, which Kani attributes to the line of `message` in the
@@ -650,8 +731,7 @@ fn named_cover_satisfied(
     covers[0].status == KaniCheckStatus::Satisfied
 }
 
-/// `memory.peak` on the shared cgroup is cumulative, not per-run evidence. The enclosing ix-build
-/// lease enforces and records the process-tree ceiling; this assertion checks the requested cap.
+/// The proof runner records its own enforced process-tree ceiling.
 fn assert_ceiling(evidence: &KaniExecutionEvidence) {
     assert_eq!(evidence.ceilings.memory_bytes.get(), CAP_BYTES);
 }
@@ -873,9 +953,35 @@ fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_p
     assert_postcondition_falsified("ir948-post-mutant", &healthy());
 }
 
+#[test]
+#[ignore = "installed Kani control"]
+#[trace("FR-015-AC-174", "FR-017-AC-4")]
+fn an_unchanged_linked_subject_cannot_prove_the_withdrawal_postcondition() {
+    assert_linked_mutant_falsifies(
+        "ir1766-unchanged",
+        &healthy(),
+        UNCHANGED_WITHDRAW,
+        unchanged_withdraw,
+    );
+}
+
 fn assert_postcondition_falsified(label: &str, profile: &Twin) {
+    assert_linked_mutant_falsifies(
+        label,
+        profile,
+        UNDER_DEBITING_WITHDRAW,
+        under_debiting_withdraw,
+    );
+}
+
+fn assert_linked_mutant_falsifies(
+    label: &str,
+    profile: &Twin,
+    subject: &str,
+    observe: impl FnOnce(&mut i64, i64),
+) {
     let harness = postcondition_harness(profile);
-    let evidence = run_with_subject(label, &harness, UNDER_DEBITING_WITHDRAW);
+    let evidence = run_with_subject(label, &harness, subject);
     assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
@@ -913,7 +1019,7 @@ fn assert_postcondition_falsified(label: &str, profile: &Twin) {
     assert!((0..=100).contains(&pre) && (0..=100).contains(&amount));
     assert!(amount <= pre, "the precondition holds on the witness");
     let mut produced = pre;
-    under_debiting_withdraw(&mut produced, amount);
+    observe(&mut produced, amount);
     assert!(
         (0..=100).contains(&produced),
         "the produced state is in its domain"

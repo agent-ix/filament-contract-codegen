@@ -240,6 +240,7 @@ fn render_statements(
     source.push_str(&format!("fn {}() {{\n", path.harness));
     let mut forgotten = Vec::new();
     let mut covered = false;
+    let mut mark_return_assertions = false;
     for statement in body {
         match statement {
             Statement::Input {
@@ -297,10 +298,29 @@ fn render_statements(
                 );
                 covered = true;
             }
+            Statement::SuccessfulReturnCover => {
+                line(
+                    &mut source,
+                    &format!(
+                        "kani::cover!(!check_preservation && subject_result.is_ok(), {:?});",
+                        super::clause::PRESERVATION_RESULT_COVER
+                    ),
+                );
+                mark_return_assertions = true;
+            }
             Statement::ProducedResultDomainAssert { condition, message } => line(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),
             ),
+            Statement::FallibleResultAssert { condition, message } => {
+                if mark_return_assertions {
+                    line(&mut source, super::clause::FALLIBLE_RESULT_ASSERTION_MARKER);
+                }
+                line(
+                    &mut source,
+                    &format!("assert!({}, \"{message}\");", condition.as_str()),
+                );
+            }
             Statement::Forget(name) => forgotten.push(name.as_str()),
             Statement::ConditionalProbe { condition, body } => {
                 line(&mut source, &format!("if {} {{", condition.as_str()));

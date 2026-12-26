@@ -1951,6 +1951,7 @@ fn lower_invariant_checked_rule<'a>(
                     .unwrap_or_else(|| base.module_symbol.clone());
                 let module_identity = match crate::core::canonical::preimage_value(&(
                     &base.module_identity,
+                    operation.name(),
                     entry.operation,
                     &selected_identity,
                 )) {

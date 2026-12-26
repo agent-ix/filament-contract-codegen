@@ -148,6 +148,148 @@ fn inconclusive(reason: KaniInconclusiveReason) -> KaniRunOutcome {
     KaniRunOutcome::Inconclusive { reason }
 }
 
+#[test]
+#[trace("FR-017-AC-4", "FR-017-AC-23")]
+fn a_single_postcondition_cannot_take_check_credit_from_another_member() {
+    let stand_in = StandIn::scaffold("postcondition-member-binding");
+    let harness = member("a", "check", 4);
+    let request = stand_in.request(&harness, T);
+    let check_sites = BoundCheckSites {
+        totality: None,
+        postcondition: Some(PostconditionChecks {
+            assertion: 10,
+            cover: 11,
+        }),
+        preservation_return: None,
+    };
+    let finish = |member, checks| {
+        finish_single(
+            &request,
+            Vec::new(),
+            LaunchOutcome::Completed {
+                exited_successfully: true,
+                exit_code: Some(0),
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
+            },
+            Some(report_at(member, "Success", checks)),
+            &check_sites,
+        )
+    };
+    let good = [("Success", "assertion", "10"), COVER];
+    assert_eq!(
+        finish("a::check", &good).unwrap().outcome,
+        KaniRunOutcome::Verified
+    );
+    let substitute = [("Success", "assertion", "12"), COVER];
+    assert_eq!(
+        finish("a::check", &substitute).unwrap().outcome,
+        inconclusive(KaniInconclusiveReason::VacuousProof)
+    );
+    assert!(matches!(
+        finish("outside::check", &good),
+        Err(KaniExecutionRefusal::Report(KaniReportRefusal::HarnessUnrequested { harness }))
+            if harness == "outside::check"
+    ));
+}
+
+#[test]
+#[trace("FR-015-AC-179", "FR-017-AC-23")]
+fn preservation_requires_each_sealed_return_assertion_even_with_a_verified_sibling() {
+    const RECEIVER: &str = "the receiver invariant holds";
+    use crate::kani::{
+        generate::clause::{FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER},
+        run::user_source::aggregate_invariant_operation_outcomes,
+    };
+    let stand_in = StandIn::scaffold("preservation-return-sites");
+    let harness = member("a", "check", 4);
+    let request = stand_in.request(&harness, T);
+    let source = format!(
+        "kani::cover!(true, \"admitted pre-state is reachable for operation transfer\");\n\
+         kani::cover!(true, \"{PRESERVATION_RESULT_COVER}\");\n\
+         assert!(true, \"{RECEIVER}\");\n\
+         {FALLIBLE_RESULT_ASSERTION_MARKER}\nassert!(actual >= 0, \"lower\");\n\
+         {FALLIBLE_RESULT_ASSERTION_MARKER}\nassert!(actual <= 9, \"upper\");\n"
+    );
+    let library = format!("// staged user source\n{source}");
+    let sites = bound_preservation_return_checks(&library, &source, RECEIVER).unwrap();
+    assert_eq!(sites.receiver_assertion, 4);
+    assert_eq!(sites.assertions, [6, 8]);
+    assert!(
+        bound_preservation_return_checks(&format!("{library}{source}"), &source, RECEIVER)
+            .is_none()
+    );
+    let check_sites = BoundCheckSites {
+        preservation_return: Some(sites),
+        ..BoundCheckSites::default()
+    };
+    let premise = ("Satisfied", "cover", "2");
+    let success = ("Satisfied", "cover", "3");
+    let receiver = ("Success", "assertion", "4");
+    let lower = ("Success", "assertion", "6");
+    let upper = ("Success", "assertion", "8");
+    for (checks, expected) in [
+        (
+            vec![premise, success, receiver, lower, upper],
+            KaniRunOutcome::Verified,
+        ),
+        (
+            vec![premise, success, lower, upper],
+            inconclusive(KaniInconclusiveReason::VacuousProof),
+        ),
+        (
+            vec![premise, success, receiver, lower],
+            inconclusive(KaniInconclusiveReason::VacuousProof),
+        ),
+        (
+            vec![
+                premise,
+                success,
+                receiver,
+                lower,
+                ("Success", "assertion", "9"),
+            ],
+            inconclusive(KaniInconclusiveReason::VacuousProof),
+        ),
+    ] {
+        let evidence = finish_single(
+            &request,
+            Vec::new(),
+            LaunchOutcome::Completed {
+                exited_successfully: true,
+                exit_code: Some(0),
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
+            },
+            Some(report_at("a::check", "Success", &checks)),
+            &check_sites,
+        )
+        .unwrap();
+        let (_, aggregate) =
+            aggregate_invariant_operation_outcomes(&[KaniRunOutcome::Verified, evidence.outcome]);
+        assert_eq!(aggregate, expected);
+    }
+}
+
+#[test]
+#[trace("FR-017-AC-63")]
+fn proof_and_witness_share_the_callers_expired_deadline() {
+    let stand_in = StandIn::scaffold("postcondition-deadline");
+    let harness = member("a", "check", 4);
+    let installation = stand_in.installation.clone().with_deadline(Instant::now());
+    let mut request = stand_in.request(&harness, T);
+    request.installation = &installation;
+    for phase in [Phase::Proof, Phase::Witness] {
+        let evidence =
+            run_phase_single(&request, phase, false, &BoundCheckSites::default()).unwrap();
+        assert_eq!(
+            evidence.outcome,
+            inconclusive(KaniInconclusiveReason::TimedOut)
+        );
+        assert_eq!(evidence.exit_code, None);
+    }
+}
+
 /// (a) A failed proof run, then a witness run failing the same check and printing a playback, is
 /// falsified carrying that playback verbatim, from two launches with the literal vectors, equal
 /// ceilings, and both phases' evidence bound together.
@@ -914,6 +1056,35 @@ fn version_probe_count(stand_in: &StandIn) -> usize {
         .count()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[trace("FR-028-AC-21", "TC-039")]
+fn both_version_probes_observe_the_applied_memory_ceiling() {
+    const CEILING: u64 = 64_000_000;
+    const CHILD: &str = "FILAMENT_KANI_TIGHT_VERSION_SCOPE";
+    if std::env::var_os(CHILD).is_some() {
+        let group = fs::read_to_string("/proc/self/cgroup").unwrap();
+        let scope = Path::new("/sys/fs/cgroup").join(group.trim().strip_prefix("0::/").unwrap());
+        assert_eq!(
+            fs::read_to_string(scope.join("memory.max")).unwrap().trim(),
+            CEILING.to_string()
+        );
+        println!("\nKani Rust Verifier {PINNED_KANI_VERSION} (cargo plugin)");
+        println!("CBMC {PINNED_CBMC_VERSION}");
+        return;
+    }
+    let executable = std::env::current_exe().unwrap();
+    let version = format!(
+        "{CHILD}=1 exec '{}' --exact --nocapture kani::run::execute::two_phase_tests::both_version_probes_observe_the_applied_memory_ceiling",
+        executable.display(),
+    );
+    let stand_in = versioned("version-memory-ceiling", &version, verifying_body());
+    let harness = memory_member("memory_ceiling", CEILING);
+    stand_in.containing(&[&harness]);
+    assert_eq!(run(&stand_in, &harness).outcome, KaniRunOutcome::Verified);
+    assert_eq!(version_probe_count(&stand_in), 2);
+}
+
 fn verified_run(stand_in: &StandIn) -> KaniExecutionEvidence {
     let harness = member("a", "check", 4);
     let evidence = run(stand_in, &harness);
@@ -1008,13 +1179,19 @@ fn tc_039_each_run_probes_at_selection_and_before_launch() {
     let stand_in = versioned("tool-versions-once", VERSION_OUTPUT, verifying_body());
     let mut launch_count = 0;
     for _ in 0..2 {
-        let selection = select_version(&stand_in.installation, &stand_in.cancel, None)
-            .unwrap_or_else(|_| panic!("each invocation selects its own version"));
+        let selection = select_version(
+            &stand_in.installation,
+            &stand_in.cancel,
+            None,
+            KANI_MEMORY_LIMIT,
+        )
+        .unwrap_or_else(|_| panic!("each invocation selects its own version"));
         let (_, versions) = admit_version_then(
             selection,
             &stand_in.installation,
             &stand_in.cancel,
             None,
+            KANI_MEMORY_LIMIT,
             |versions| {
                 launch_count += 1;
                 Ok(versions.clone())
@@ -1043,20 +1220,31 @@ fn tc_039_a_failed_probe_is_not_remembered() {
         m = marker.display()
     );
     install_versioned(&stand_in, &version, verifying_body());
-    let first = select_version(&stand_in.installation, &stand_in.cancel, None);
+    let first = select_version(
+        &stand_in.installation,
+        &stand_in.cancel,
+        None,
+        KANI_MEMORY_LIMIT,
+    );
     assert!(matches!(
         first,
         Err(KaniVersionCheckFailure::Unavailable { .. })
     ));
     assert!(stand_in.calls().is_empty());
-    let second = select_version(&stand_in.installation, &stand_in.cancel, None)
-        .unwrap_or_else(|_| panic!("the next selection retries the launcher"));
+    let second = select_version(
+        &stand_in.installation,
+        &stand_in.cancel,
+        None,
+        KANI_MEMORY_LIMIT,
+    )
+    .unwrap_or_else(|_| panic!("the next selection retries the launcher"));
     let mut launch_count = 0;
     let (_, versions) = admit_version_then(
         second,
         &stand_in.installation,
         &stand_in.cancel,
         None,
+        KANI_MEMORY_LIMIT,
         |versions| {
             launch_count += 1;
             Ok(versions.clone())
@@ -1079,7 +1267,7 @@ fn tc_039_a_failed_probe_is_not_remembered() {
 #[test]
 fn tc_039_a_clone_with_another_launcher_reports_that_launchers_versions() {
     let first = versioned("tool-versions-first", VERSION_OUTPUT, verifying_body());
-    assert!(select_version(&first.installation, &first.cancel, None).is_ok());
+    assert!(select_version(&first.installation, &first.cancel, None, KANI_MEMORY_LIMIT).is_ok());
     let second = versioned(
         "tool-versions-second",
         &VERSION_OUTPUT.replace("0.68.0", "1.1.1"),
@@ -1087,11 +1275,16 @@ fn tc_039_a_clone_with_another_launcher_reports_that_launchers_versions() {
     );
     let mut moved = first;
     moved.installation.launcher = second.installation.launcher.clone();
-    let selection = select_version(&moved.installation, &moved.cancel, None)
+    let selection = select_version(&moved.installation, &moved.cancel, None, KANI_MEMORY_LIMIT)
         .unwrap_or_else(|_| panic!("the launcher has a parseable reported version"));
-    let result = admit_version_then(selection, &moved.installation, &moved.cancel, None, |_| {
-        Ok(())
-    });
+    let result = admit_version_then(
+        selection,
+        &moved.installation,
+        &moved.cancel,
+        None,
+        KANI_MEMORY_LIMIT,
+        |_| Ok(()),
+    );
     assert!(
         matches!(result, Err(KaniExecutionRefusal::ToolVersionMismatch { observed, .. })
         if observed.iter().any(|version| matches!(version,
@@ -1134,7 +1327,7 @@ fn tc_039_a_cancelled_run_does_not_probe_and_a_later_run_still_records_the_versi
     cancelled.cancel(filament_exact::CancelCause::Requested);
     let started = Instant::now();
     assert!(matches!(
-        select_version(&stand_in.installation, &cancelled, None),
+        select_version(&stand_in.installation, &cancelled, None, KANI_MEMORY_LIMIT),
         Err(KaniVersionCheckFailure::Stopped { .. })
     ));
     assert!(started.elapsed() < Duration::from_secs(10));
@@ -1147,7 +1340,7 @@ fn tc_039_a_cancelled_run_does_not_probe_and_a_later_run_still_records_the_versi
     );
     let cancelled_installation = healthy.installation.clone();
     assert!(matches!(
-        select_version(&cancelled_installation, &cancelled, None),
+        select_version(&cancelled_installation, &cancelled, None, KANI_MEMORY_LIMIT),
         Err(KaniVersionCheckFailure::Stopped { .. })
     ));
     assert_eq!(verified_run(&healthy).tool_versions, reported());

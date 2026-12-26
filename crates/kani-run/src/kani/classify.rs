@@ -45,7 +45,7 @@ pub enum KaniInconclusiveReason {
     /// A loop-unwinding check failed: the loop bound was exhausted before the property
     /// could be decided, so no failure is a counterexample.
     UnwindBoundExhausted,
-    /// The run exceeded Codegen's product-wide 16 GiB process-group resident-memory ceiling.
+    /// The run exceeded Codegen's product-wide 16 GB process-group resident-memory ceiling.
     MemoryExhausted,
     /// The run did not conclude within
     /// [`ProofCeilings::wall_clock`](crate::kani::identity::ProofCeilings::wall_clock).
