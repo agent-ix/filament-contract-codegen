@@ -4528,16 +4528,14 @@ fn render_result_postcondition(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(linked.successful_result_cover(
-                if linked.has_type_invariants() {
-                    "linked_operation_reached".to_owned()
-                } else {
-                    format!(
-                        "matches!(&outcome, {})",
-                        outcome_pattern(lowered.native_integer, OutcomeKind::Completed)
-                    )
-                },
-            ))?,
+            condition: expression(if linked.has_type_invariants() {
+                "linked_operation_reached".to_owned()
+            } else {
+                format!(
+                    "matches!(&outcome, {})",
+                    outcome_pattern(lowered.native_integer, OutcomeKind::Completed)
+                )
+            })?,
             message: RESULT_COVER.to_owned(),
         }],
         request.unwind,
@@ -4727,15 +4725,13 @@ fn render_result_postcondition_machine(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(linked.successful_result_cover(
-                if linked.has_type_invariants() {
-                    "linked_operation_reached".to_owned()
-                } else if is_boolean_result {
-                    format!("({completed_prefix}) && (subject_result == expected)")
-                } else {
-                    format!("({completed_prefix}) && expected")
-                },
-            ))?,
+            condition: expression(if linked.has_type_invariants() {
+                "linked_operation_reached".to_owned()
+            } else if is_boolean_result {
+                format!("({completed_prefix}) && (subject_result == expected)")
+            } else {
+                format!("({completed_prefix}) && expected")
+            })?,
             message: MACHINE_RESULT_COVER.to_owned(),
         }],
         request.unwind,
@@ -4970,13 +4966,11 @@ fn render_state_postcondition(
     ]);
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
-        condition: expression(
-            linked.successful_result_cover(if linked.has_type_invariants() {
-                "linked_operation_reached".to_owned()
-            } else {
-                format!("({completed_prefix}) && ({condition})")
-            }),
-        )?,
+        condition: expression(if linked.has_type_invariants() {
+            "linked_operation_reached".to_owned()
+        } else {
+            format!("({completed_prefix}) && ({condition})")
+        })?,
         message: STATE_COVER.to_owned(),
     }];
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);

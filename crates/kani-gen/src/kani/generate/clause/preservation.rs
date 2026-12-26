@@ -376,12 +376,20 @@ fn lower(
         domain: (0, 1),
         then: Vec::new(),
     });
-    body.push(Statement::CoverHere);
+    let result_claim_requires_success = linked.fallible
+        && (linked.has_aggregate_result()
+            || matches!(signature.result, Some(MachineScalar::Integer { .. })));
+    if !result_claim_requires_success {
+        body.push(Statement::CoverHere);
+    }
     body.push(binding(
         "subject_result",
         Init::Expression(expression(linked.call(argument)?)?),
         false,
     ));
+    if result_claim_requires_success {
+        body.push(Statement::CoverHere);
+    }
     let operation_label = super::escape_message_label(operation.name());
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
@@ -464,9 +472,20 @@ fn lower(
                 assertion,
             },
             body,
-            cover: Cover {
-                condition: expression("!check_preservation")?,
-                message: format!("admitted pre-state is reachable for operation {operation_label}"),
+            cover: if result_claim_requires_success {
+                Cover {
+                    condition: expression("!check_preservation && subject_result.is_ok()")?,
+                    message: format!(
+                        "successful return is reachable for conditional result checks of operation {operation_label}"
+                    ),
+                }
+            } else {
+                Cover {
+                    condition: expression("!check_preservation")?,
+                    message: format!(
+                        "admitted pre-state is reachable for operation {operation_label}"
+                    ),
+                }
             },
             arguments,
             fields,

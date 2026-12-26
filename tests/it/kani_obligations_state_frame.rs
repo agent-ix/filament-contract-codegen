@@ -9380,6 +9380,35 @@ abstraction Bindings using links {{
 
     #[trace("FR-015-AC-179")]
     #[test]
+    #[ignore = "kani lane: installed fallible result reachability control"]
+    fn an_always_err_operation_cannot_discharge_its_success_result_checks() {
+        let fixture = Fixture::new("self.balance >= 0", "let _ = amount; Err(1)");
+        let generated = fixture.generate(&[&fixture.links[0], &fixture.links[1]]);
+        let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+        else {
+            panic!("the fallible operation must generate an invariant harness");
+        };
+        let transfer = harnesses
+            .iter()
+            .find(|harness| {
+                harness
+                    .identity
+                    .preservation_operation
+                    .as_ref()
+                    .is_some_and(|operation| operation.name == "transfer")
+            })
+            .expect("the transfer result has a generated harness");
+        assert!(transfer.rust.contents.contains("subject_result.is_ok()"));
+        let evidence = fixture.run(&generated);
+        assert!(
+            matches!(evidence.outcome, KaniRunOutcome::CoverUnsatisfied { .. }),
+            "{evidence:?}"
+        );
+        assert_eq!(evidence.operation.as_ref().unwrap().name, "transfer");
+    }
+
+    #[trace("FR-015-AC-179")]
+    #[test]
     #[ignore = "kani lane: run through ix-build with installed Kani"]
     fn only_the_second_operation_breaks_the_invariant_on_err() {
         let fixture = Fixture::new(

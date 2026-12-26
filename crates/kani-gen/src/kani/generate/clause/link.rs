@@ -868,12 +868,8 @@ impl LinkedClause {
         result_predicate(condition, self.fallible)
     }
 
-    pub(super) fn successful_result_cover(&self, condition: String) -> String {
-        if self.fallible {
-            format!("subject_result.is_ok() && ({condition})")
-        } else {
-            condition
-        }
+    pub(super) fn has_aggregate_result(&self) -> bool {
+        self.result.is_some()
     }
 
     #[implements("FR-196-AC-8")]
