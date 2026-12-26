@@ -77,7 +77,12 @@ impl From<&Stop> for ReplaySettlement<'_> {
             Stop::ValueLimit { .. } | Stop::Physical(PhysicalStop::WorkspaceLimit { .. }) => {
                 Self::Terminal((&CallSiteRefusal::KernelStop(stop.clone())).into())
             }
-            Stop::Semantic(_) | Stop::Physical(_) => Self::CgDefect,
+            Stop::Semantic(_) => {
+                Self::SetupRefused(CallSiteRefusal::KernelStop(stop.clone()).code())
+            }
+            Stop::Physical(PhysicalStop::Allocation { .. } | PhysicalStop::Capacity { .. }) => {
+                Self::Fault
+            }
         }
     }
 }
@@ -436,10 +441,9 @@ fn settled(settlement: ReplaySettlement<'_>) -> TerminalValue {
             ReplayRefusal::Stopped(stop) => {
                 TerminalValue::Incomplete(IncompleteCause::Stopped { stop: stop.clone() })
             }
-            ReplayRefusal::ValueMaterialization(stop) => match ReplaySettlement::from(stop) {
-                ReplaySettlement::Terminal(value) => value,
-                _ => TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(refusal.code())),
-            },
+            ReplayRefusal::ValueMaterialization(stop) => {
+                ReplaySettlement::from(stop).into_terminal_value()
+            }
             ReplayRefusal::Fault(_)
             | ReplayRefusal::Admission(
                 fsl_semantics_model::model::observation::AdmissionFailure::Fault(_),
@@ -526,6 +530,26 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    #[trace("FR-030-AC-9", "FR-030-AC-10")]
+    fn replay_materialization_distinguishes_refusal_from_allocation_failure() {
+        let semantic = ReplayRefusal::ValueMaterialization(Stop::Semantic(
+            filament_exact::SemanticStop::IntegerSpelling,
+        ));
+        let physical =
+            ReplayRefusal::ValueMaterialization(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: 32,
+            }));
+        assert!(matches!(
+            ReplaySettlement::Refused(&semantic).into_terminal_value(),
+            TerminalValue::Inconclusive(InconclusiveCause::ReplayRefused(_))
+        ));
+        assert!(matches!(
+            ReplaySettlement::Refused(&physical).into_terminal_value(),
+            TerminalValue::Failed
+        ));
     }
 
     #[trace("FR-029-AC-16", "TC-035")]
