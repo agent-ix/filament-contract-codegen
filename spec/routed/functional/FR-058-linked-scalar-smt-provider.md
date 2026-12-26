@@ -117,17 +117,21 @@ the formula bytes happen to match those of another claim.
 
 ### Limits, cancellation and settlement
 
-The shared runner SHALL enforce the caller's finite input-byte, wall-clock and
-captured-output limits and optional memory cap per invocation, retaining the
-original `MissingTool`, stop, cancellation, malformed/missing response or
-process-failure cause. Input excess stops before spawn. Time, capture, memory
-and cancellation stops terminate the owned child process group and retain
-completed evidence without exposing a partial proof. No default memory cap is
-introduced. Solver process limits SHALL NOT become parameter domains or native
-scalar limits. The original provider deadline bounds the whole provider call;
-encoding, primary execution, optional cross-check and handoff do not each reset
-it. Per-invocation allowance is at most the remaining deadline. Linked execution
-does not reuse the separate plugin transport ceilings as semantic bounds.
+The shared runner SHALL enforce FR-045's finite input-byte, wall-clock,
+captured-output and hard memory limits for every owned solver process. The
+effective memory ceiling is the smaller of 16,000,000,000 bytes and any caller
+cap. It retains the original missing-tool, host refusal, stop, cancellation,
+malformed or missing response, and process failure causes. Time, capture,
+memory and cancellation stops terminate the owned child process group and
+provide typed non-proof evidence. Input excess stops before spawn. The two
+bounded version probes and their checked identity follow FR-045. Solver
+process limits SHALL NOT become parameter domains or native scalar limits.
+The original provider deadline bounds encoding, probes, primary execution,
+optional cross-check and handoff. The same FSL query time allowance applies to
+cvc5 and Z3 within that deadline. Only a qualified cvc5 resource-out response
+under the configured step bound records `smt.max_solver_steps` as a named
+stop. Linked execution does not reuse the separate plugin transport ceilings
+as semantic bounds.
 
 FSL retains its encoding, decoding, certificate and replay meters and
 cancellation outcomes. CG SHALL preserve those causes on handoff instead of
@@ -204,6 +208,7 @@ without proof credit.
 | FR-058-AC-8 | Inspection finds one shared bounded launcher, FSL-owned scalar encoding/decoding/replay, one linked adapter seam and no CG Process execution arm or new provider wire member. Scalar evidence and source-backed parity are reported separately from the still-required unbounded-quantifier and broader parity obligations. | Inspection |
 | FR-058-AC-9 | The registered linked provider runs the two FSL-owned authored induction parts using strict Alethe. The correct fixture and a broken fixture travel through source and compiled-package public requests. The correct case settles proved only after FSL checks both exact certificates. The broken case settles refuted only after native replay of a Base or strictly descending Step witness. Unsupported selected induction forms launch nothing. Ordinary scalar dispatch retains its existing selection and behavior. | Test |
 | FR-058-AC-10 | Both grouped parts and any dedicated witness runs use distinct attempts and their exact typed FSL parts. A dedicated witness result or a malformed or incomplete process response cannot supply a proof part. Input or output exhaustion and the original cancellation and absolute deadline apply across all invocations, and a remaining allowance that cannot fund the next invocation prevents its launch. | Test |
+| FR-058-AC-11 | The registered adapter uses the FR-045 runner for both probes and queries. The checked primary and alternate solver versions are associated with their own executions, and a failed probe starts no query for its solver. A started query that fails still supplies a terminal item through the existing provider handoff. Its process failure remains distinct from a probe refusal, a named step stop and a bare unknown. | Test |
 
 ## Dependencies
 
