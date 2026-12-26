@@ -9088,15 +9088,10 @@ mod invariant_preservation {
         }
 
         fn from_twin(twin: Twin, transfer_body: &str) -> Self {
-            Self::from_twin_with_return(twin, transfer_body, "i64", "")
+            Self::from_twin_with_return(twin, transfer_body, "i64")
         }
 
-        fn from_twin_with_return(
-            twin: Twin,
-            transfer_body: &str,
-            return_type: &str,
-            return_binding: &str,
-        ) -> Self {
+        fn from_twin_with_return(twin: Twin, transfer_body: &str, return_type: &str) -> Self {
             static NEXT_FIXTURE: std::sync::atomic::AtomicUsize =
                 std::sync::atomic::AtomicUsize::new(0);
             let prefix = format!(
@@ -9124,7 +9119,7 @@ mod invariant_preservation {
             let (package, invariant) = twin.emitted_package("NonNegative");
             let claim = crate::common::v2_claim::claim_for(&package, &invariant);
             let links = ["DepositContract", "TransferContract"].map(|clause| {
-                let link = Self::link_with_return(&user.path, &twin, clause, return_binding);
+                let link = Self::link(&user.path, &twin, clause);
                 let frame = Self::frame(&package, &link);
                 (frame, link)
             });
@@ -9137,15 +9132,6 @@ mod invariant_preservation {
         }
 
         fn link(path: &std::path::Path, twin: &Twin, clause: &str) -> OwnedRuleFunctionLink {
-            Self::link_with_return(path, twin, clause, "")
-        }
-
-        fn link_with_return(
-            path: &std::path::Path,
-            twin: &Twin,
-            clause: &str,
-            return_binding: &str,
-        ) -> OwnedRuleFunctionLink {
             let populations = twin
                 .population_names()
                 .into_iter()
@@ -9160,7 +9146,6 @@ mod invariant_preservation {
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
     type Bank::Account to "Account" {{ balance to "balance"BALANCE_VIEW; }};
-    {return_binding}
     {populations}
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
     operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount"TRANSFER_VIEW)TRANSFER_RESULT;
@@ -9407,7 +9392,6 @@ abstraction Bindings using links {{
                 .with_preservation_boolean_record(),
             "let _ = amount; Err(1)",
             "Receipt",
-            r#"type Bank::Receipt to "Receipt" { flag to "flag"; };"#,
         );
         let generated = fixture.generate(&[&fixture.links[0], &fixture.links[1]]);
         let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
