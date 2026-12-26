@@ -449,6 +449,7 @@ impl TemporalRequestFixture {
             )
             .expect("the proof subject has a finite population bound")],
             reference_budget: None,
+            expansions: Default::default(),
         }
     }
 
