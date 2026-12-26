@@ -23,7 +23,8 @@ use ix_trace_rs::implements;
 
 use super::execution::{run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool};
 use super::{
-    captured_alethe_proof, next_attempt, ProcessLimits, ProcessRun, SolverRunError, SolverStatus,
+    captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, ProcessLimits, ProcessRun,
+    SolverRunError, SolverStatus,
 };
 
 /// FSL's authenticated provider item/target selection and encoded query.
@@ -672,14 +673,4 @@ fn captured_proof_range(
         Ok(None) => (status, None),
         Err(_) => (SolverStatus::MalformedResponse, None),
     }
-}
-
-#[implements("FR-058-AC-3", "FR-058-AC-4")]
-fn cvc5_proof_dump_selected(arguments: &[OsString]) -> bool {
-    arguments
-        .iter()
-        .any(|argument| argument.as_os_str() == std::ffi::OsStr::new("--dump-proofs"))
-        && arguments.iter().any(|argument| {
-            argument.as_os_str() == std::ffi::OsStr::new("--proof-format-mode=alethe")
-        })
 }

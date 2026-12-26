@@ -3,7 +3,7 @@
 //! Production execution and FSL settlement for one temporal SMT proof.
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fmt,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -24,8 +24,8 @@ use fsl_replay_certificate_check::certificate::smt::{
 use ix_trace_rs::implements;
 
 use super::{
-    captured_alethe_proof, next_attempt, solver_process_status, ProcessLimits, ProcessRequest,
-    ProcessRun, SolverRunError, SolverStatus,
+    captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, run_query_bytes_with,
+    ProcessLimits, ProcessRequest, ProcessRun, SolverRunError, SolverStatus,
 };
 
 /// A genuine FSL query and the direct process invocation that answered it.
@@ -237,39 +237,26 @@ fn run_and_settle_temporal_smt_proof_with(
     cancel: &Cancel,
     mut invoke: impl FnMut(ProcessRequest) -> Result<ProcessRun, ProcessError>,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
-    let kinds = query_kinds(basis);
-    let mut encoded_queries = Vec::with_capacity(kinds.len());
-    for kind in kinds {
-        let query_bytes = crate::replay::encode_smt_query(
-            &request.subject,
-            request.item,
-            kind,
-            &request.smt_encoding,
-            eval,
-        )
-        .map_err(|refusal| TemporalSmtProofError::Encoding { kind, refusal })?;
-        encoded_queries.push((kind, query_bytes));
-    }
+    let encoded_queries = encode_proof_queries(request, basis, eval)?;
     let mut queries = Vec::with_capacity(encoded_queries.len());
     for (kind, query_bytes) in &encoded_queries {
         let attempt =
             next_attempt().map_err(|error| TemporalSmtProofError::Solver { kind: *kind, error })?;
-        let process = invoke(ProcessRequest {
-            executable: PathBuf::from(executable),
-            arguments: arguments.to_vec(),
-            stdin: query_bytes.clone(),
-            limits: process_limits,
-            cancel: cancel.clone(),
-        })
-        .map_err(|error| TemporalSmtProofError::Solver {
-            kind: *kind,
-            error: SolverRunError::Process(error),
-        })?;
-        queries.push(TemporalProofQuery::new(
+        let (status, process) = run_query_bytes_with(
+            query_bytes,
+            PathBuf::from(executable),
+            arguments.to_vec(),
+            process_limits,
+            cancel.clone(),
+            &mut invoke,
+        )
+        .map_err(|error| TemporalSmtProofError::Solver { kind: *kind, error })?;
+        queries.push(TemporalProofQuery::with_status(
             *kind,
             attempt,
             query_bytes.clone(),
             process,
+            status,
         ));
     }
     let cross_check = super::z3::run_z3_cross_check_with(
@@ -332,6 +319,7 @@ fn project_fsl_settlement(
 }
 
 impl TemporalProofQuery {
+    #[cfg(test)]
     #[implements("FR-045-AC-3", "FR-290-AC-16")]
     fn new(
         kind: SmtQueryKind,
@@ -339,7 +327,18 @@ impl TemporalProofQuery {
         query_bytes: Vec<u8>,
         process: ProcessRun,
     ) -> Self {
-        let mut status = solver_process_status(&process);
+        let status = super::solver_process_status(&process);
+        Self::with_status(kind, attempt, query_bytes, process, status)
+    }
+
+    #[implements("FR-045-AC-3", "FR-290-AC-16")]
+    pub(super) fn with_status(
+        kind: SmtQueryKind,
+        attempt: NonZeroU64,
+        query_bytes: Vec<u8>,
+        process: ProcessRun,
+        mut status: SolverStatus,
+    ) -> Self {
         let proof_bytes =
             if status == SolverStatus::Unsat && cvc5_proof_dump_selected(&process.arguments) {
                 match process.stdout.as_deref().map(captured_alethe_proof) {
@@ -376,7 +375,28 @@ fn query_kinds(basis: SmtProofBasis) -> Vec<SmtQueryKind> {
     }
 }
 
-fn map_proof_outcome(
+pub(super) fn encode_proof_queries(
+    request: &CertificateRequest<'_>,
+    basis: SmtProofBasis,
+    eval: &mut EvalContext<'_>,
+) -> Result<Vec<(SmtQueryKind, Vec<u8>)>, TemporalSmtProofError> {
+    query_kinds(basis)
+        .into_iter()
+        .map(|kind| {
+            crate::replay::encode_smt_query(
+                &request.subject,
+                request.item,
+                kind,
+                &request.smt_encoding,
+                eval,
+            )
+            .map(|query| (kind, query))
+            .map_err(|refusal| TemporalSmtProofError::Encoding { kind, refusal })
+        })
+        .collect()
+}
+
+pub(super) fn map_proof_outcome(
     basis: SmtProofBasis,
     queries: &[TemporalProofQuery],
 ) -> Option<SmtProofOutcome> {
@@ -420,15 +440,6 @@ fn map_proof_outcome(
             _ => return None,
         };
     Some(SmtProofOutcome { basis, certificate })
-}
-
-fn cvc5_proof_dump_selected(arguments: &[OsString]) -> bool {
-    arguments
-        .iter()
-        .any(|argument| argument.as_os_str() == OsStr::new("--dump-proofs"))
-        && arguments
-            .iter()
-            .any(|argument| argument.as_os_str() == OsStr::new("--proof-format-mode=alethe"))
 }
 
 #[cfg(test)]

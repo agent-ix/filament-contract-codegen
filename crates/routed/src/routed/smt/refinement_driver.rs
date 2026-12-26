@@ -16,7 +16,7 @@ use super::{
         refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole,
         RefinementRun,
     },
-    run_solver_query, QuerySelection, SolverRunError,
+    run_solver_query, QuerySelection, SolverExecution, SolverRunError,
 };
 use filament_process_runner::process::ProcessLimits;
 
@@ -172,6 +172,27 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
         cancel: &Cancel,
     ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
     {
+        self.execute_with(|selection| {
+            run_solver_query(
+                selection,
+                executable.to_owned(),
+                arguments.to_vec(),
+                limits,
+                cancel.clone(),
+            )
+        })
+    }
+
+    pub(super) fn execute_with(
+        self,
+        mut run_query: impl FnMut(
+            QuerySelection<(), NodeKey, (), RefinementRole>,
+        ) -> Result<
+            SolverExecution<(), NodeKey, (), RefinementRole>,
+            SolverRunError,
+        >,
+    ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
+    {
         let mut output = RefinementExecution {
             step_count: self.step_count,
             expected: Vec::new(),
@@ -187,20 +208,14 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
             .map_err(RefinementExecutionError::Allocation)?;
         for (role, query_bytes) in self.queries {
             let expected_query = query_bytes.clone();
-            let execution = run_solver_query(
-                QuerySelection {
-                    product: (),
-                    item: self.subjects.request.refinement_key().clone(),
-                    instance: (),
-                    depth: NonZeroU64::MIN,
-                    kind: role,
-                    query_bytes,
-                },
-                executable.to_owned(),
-                arguments.to_vec(),
-                limits,
-                cancel.clone(),
-            );
+            let execution = run_query(QuerySelection {
+                product: (),
+                item: self.subjects.request.refinement_key().clone(),
+                instance: (),
+                depth: NonZeroU64::MIN,
+                kind: role,
+                query_bytes,
+            });
             let execution = match execution {
                 Ok(execution) => execution,
                 Err(error) => {

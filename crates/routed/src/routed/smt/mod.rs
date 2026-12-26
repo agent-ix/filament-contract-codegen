@@ -316,6 +316,14 @@ fn status_and_tail(stdout: &[u8]) -> Option<(SolverStatus, &[u8])> {
     None
 }
 
+#[implements("FR-058-AC-3", "FR-058-AC-4")]
+fn cvc5_proof_dump_selected(arguments: &[OsString]) -> bool {
+    arguments.iter().any(|argument| argument == "--dump-proofs")
+        && arguments
+            .iter()
+            .any(|argument| argument == "--proof-format-mode=alethe")
+}
+
 // cvc5 dumps one outer list after the result. Remove only its delimiters;
 // the bytes of its Alethe commands stay unchanged for FSL's checker.
 pub(super) fn captured_alethe_proof(stdout: &[u8]) -> Result<Option<&[u8]>, SolverStatus> {

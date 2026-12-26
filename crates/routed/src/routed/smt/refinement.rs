@@ -2,13 +2,9 @@
 
 //! Typed refinement solver evidence and the FR-045 certificate adapter handoff.
 
-use std::{
-    collections::BTreeSet,
-    ffi::{OsStr, OsString},
-    num::NonZeroU64,
-};
+use std::{collections::BTreeSet, num::NonZeroU64};
 
-use super::{captured_alethe_proof, SolverExecution, SolverStatus};
+use super::{captured_alethe_proof, cvc5_proof_dump_selected, SolverExecution, SolverStatus};
 use filament_process_runner::process::{ProcessOutcome, ProcessRun};
 
 /// A query's position in the recompiled refinement's declaration-order steps array.
@@ -262,15 +258,6 @@ fn validate_records<'a, Item: Eq, Subjects: Eq>(
         validated.push(record);
     }
     Ok(validated)
-}
-
-fn cvc5_proof_dump_selected(arguments: &[OsString]) -> bool {
-    arguments
-        .iter()
-        .any(|argument| argument.as_os_str() == OsStr::new("--dump-proofs"))
-        && arguments
-            .iter()
-            .any(|argument| argument.as_os_str() == OsStr::new("--proof-format-mode=alethe"))
 }
 
 fn serialize_verified_fields<Item, Subjects>(
