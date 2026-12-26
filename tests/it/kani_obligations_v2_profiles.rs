@@ -22,6 +22,7 @@ use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;
 use fsl_replay::{ReplayResult, WitnessSettlement, WitnessValue};
 use ix_trace_rs::trace;
+use sha2::{Digest, Sha256};
 
 use super::kani_obligations_state_frame::native_twin::Twin;
 use super::kani_obligations_v2_clause_controls::{subject_module, ScratchCrate};
@@ -132,6 +133,9 @@ bank_subject!(
     UNDER_DEBITING_WITHDRAW,
     |balance, amount| *balance -= if amount > 0 { amount - 1 } else { 0 };
 );
+bank_subject!(unchanged_withdraw, UNCHANGED_WITHDRAW, |balance, amount| {
+    let _ = (balance, amount);
+});
 
 /// The profile postcondition `Debited` read natively over the pre-state, the produced state and
 /// the parameter: the conjunction `post <= pre - amount and post >= pre - amount`, which holds
@@ -647,6 +651,12 @@ fn run_linked_subject(
         let record = serde_json::json!({
             "description": label,
             "elapsed_seconds": started.elapsed().as_secs_f64(),
+            "compiled_source_sha256": format!("{:x}", Sha256::digest(lib.as_bytes())),
+            "emitted_source_sha256": format!("{:x}", Sha256::digest(harness.rust.contents.as_bytes())),
+            "cargo_lock_sha256": post_launch_lock.is_file().then(|| {
+                let lock = fs::read(&post_launch_lock).expect("read the final Cargo.lock");
+                format!("{:x}", Sha256::digest(lock))
+            }),
             "evidence": record,
         });
         fs::write(
@@ -943,9 +953,35 @@ fn tc_025_real_kani_falsifies_the_under_debiting_subject_with_in_domain_native_p
     assert_postcondition_falsified("ir948-post-mutant", &healthy());
 }
 
+#[test]
+#[ignore = "installed Kani control"]
+#[trace("FR-015-AC-174", "FR-017-AC-4")]
+fn an_unchanged_linked_subject_cannot_prove_the_withdrawal_postcondition() {
+    assert_linked_mutant_falsifies(
+        "ir1766-unchanged",
+        &healthy(),
+        UNCHANGED_WITHDRAW,
+        unchanged_withdraw,
+    );
+}
+
 fn assert_postcondition_falsified(label: &str, profile: &Twin) {
+    assert_linked_mutant_falsifies(
+        label,
+        profile,
+        UNDER_DEBITING_WITHDRAW,
+        under_debiting_withdraw,
+    );
+}
+
+fn assert_linked_mutant_falsifies(
+    label: &str,
+    profile: &Twin,
+    subject: &str,
+    observe: impl FnOnce(&mut i64, i64),
+) {
     let harness = postcondition_harness(profile);
-    let evidence = run_with_subject(label, &harness, UNDER_DEBITING_WITHDRAW);
+    let evidence = run_with_subject(label, &harness, subject);
     assert_ceiling(&evidence);
     let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
         panic!("expected Falsified, got {:?}", evidence.outcome);
@@ -983,7 +1019,7 @@ fn assert_postcondition_falsified(label: &str, profile: &Twin) {
     assert!((0..=100).contains(&pre) && (0..=100).contains(&amount));
     assert!(amount <= pre, "the precondition holds on the witness");
     let mut produced = pre;
-    under_debiting_withdraw(&mut produced, amount);
+    observe(&mut produced, amount);
     assert!(
         (0..=100).contains(&produced),
         "the produced state is in its domain"
