@@ -168,6 +168,23 @@ cross-check verdict, distinct from probe absence. Non-success primary results
 are never rescued by Z3. CG SHALL retain raw run evidence while serializing
 only the result/accounting fields the existing provider contract permits.
 
+## Authored integer induction
+
+The linked provider SHALL dispatch a selected authored induction through FSL's
+induction query and settlement interface. Codegen SHALL pass the exact bytes
+and typed part identity of each FSL query to the shared bounded cvc5 runner.
+Proof invocations use strict Alethe rewriting and retain only proof or model
+bytes from their own complete invocation. Each invocation has a fresh attempt.
+FSL controls query eligibility, checks the complete Base and Step proof set,
+and replays any property counterexample. A dedicated Base or Step witness
+query can supply a model for replay, and cannot supply proof evidence.
+
+Grouped proof and dedicated witness invocations for one item SHALL share fixed
+input and captured-output allowances, the original caller cancellation and
+one absolute deadline. FSL retains the request's output admission and witness
+limits across query preparation and settlement. Codegen SHALL hand off typed
+resource or process stops without proof credit.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -180,6 +197,8 @@ only the result/accounting fields the existing provider contract permits.
 | FR-058-AC-6 | Z3 sees byte-identical query and original scalar binding with a distinct attempt. Every FSpec FR-349 cross-check table row is exercised, including missing/probe-failed Z3 warning, completed unknown/disagreement, certificate rejection, replay mismatch and a primary failure with successful Z3. No Z3 verdict rescues failure or certifies a proof. | Test |
 | FR-058-AC-7 | Unsat without scalar core-checker acceptance remains uncertified and RequireCertified makes it inconclusive. A rejected certificate retains certificate-rejected despite Z3 agreement. Temporal depth/product certificate fabrication is refused; neither runner nor adapter constructs a terminal proof status independently. | Test |
 | FR-058-AC-8 | Inspection finds one shared bounded launcher, FSL-owned scalar encoding/decoding/replay, one linked adapter seam and no CG Process execution arm or new provider wire member. Scalar evidence and source-backed parity are reported separately from the still-required unbounded-quantifier and broader parity obligations. | Inspection |
+| FR-058-AC-9 | The registered linked provider runs the two FSL-owned authored induction parts using strict Alethe. The correct fixture and a broken fixture travel through source and compiled-package public requests. The correct case settles proved only after FSL checks both exact certificates. The broken case settles refuted only after native replay of a Base or strictly descending Step witness. Unsupported selected induction forms launch nothing. Ordinary scalar dispatch retains its existing selection and behavior. | Test |
+| FR-058-AC-10 | Both grouped parts and any dedicated witness runs use distinct attempts and their exact typed FSL parts. A dedicated witness result or a malformed or incomplete process response cannot supply a proof part. Input or output exhaustion and the original cancellation and absolute deadline apply across all invocations, and a remaining allowance that cannot fund the next invocation prevents its launch. | Test |
 
 ## Dependencies
 
