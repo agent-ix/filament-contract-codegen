@@ -4473,14 +4473,16 @@ fn render_result_postcondition(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(if linked.has_type_invariants() {
-                "linked_operation_reached".to_owned()
-            } else {
-                format!(
-                    "matches!(&outcome, {})",
-                    outcome_pattern(lowered.native_integer, OutcomeKind::Completed)
-                )
-            })?,
+            condition: expression(linked.successful_result_cover(
+                if linked.has_type_invariants() {
+                    "linked_operation_reached".to_owned()
+                } else {
+                    format!(
+                        "matches!(&outcome, {})",
+                        outcome_pattern(lowered.native_integer, OutcomeKind::Completed)
+                    )
+                },
+            ))?,
             message: "the V2 result postcondition reaches its admitted domain".to_owned(),
         }],
         request.unwind,
@@ -4670,13 +4672,15 @@ fn render_result_postcondition_machine(
         ProofKind::Proof,
         body,
         vec![Cover {
-            condition: expression(if linked.has_type_invariants() {
-                "linked_operation_reached".to_owned()
-            } else if is_boolean_result {
-                format!("({completed_prefix}) && (subject_result == expected)")
-            } else {
-                format!("({completed_prefix}) && expected")
-            })?,
+            condition: expression(linked.successful_result_cover(
+                if linked.has_type_invariants() {
+                    "linked_operation_reached".to_owned()
+                } else if is_boolean_result {
+                    format!("({completed_prefix}) && (subject_result == expected)")
+                } else {
+                    format!("({completed_prefix}) && expected")
+                },
+            ))?,
             message: "the generated result postcondition holds within its admitted domains"
                 .to_owned(),
         }],
@@ -4918,11 +4922,13 @@ fn render_state_postcondition(
     ]);
     let path = harness_path(&lowered.module_symbol, &lowered.harness_symbol)?;
     let covers = vec![Cover {
-        condition: expression(if linked.has_type_invariants() {
-            "linked_operation_reached".to_owned()
-        } else {
-            format!("({completed_prefix}) && ({condition})")
-        })?,
+        condition: expression(
+            linked.successful_result_cover(if linked.has_type_invariants() {
+                "linked_operation_reached".to_owned()
+            } else {
+                format!("({completed_prefix}) && ({condition})")
+            }),
+        )?,
         message: "the V2 postcondition is evaluated on an admitted state and parameters".to_owned(),
     }];
     let (argument_groups, boolean_draws) = linked.argument_metadata(&body);

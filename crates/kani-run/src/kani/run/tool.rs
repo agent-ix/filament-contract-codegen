@@ -74,6 +74,7 @@ pub struct KaniInstallation {
     owners: Arc<LaunchOwners>,
     scalar_native_launcher: PathBuf,
     observer: Option<Arc<dyn KaniLaunchObserver>>,
+    deadline: Option<std::time::Instant>,
     #[cfg(test)]
     memory_enforcement_failure: Option<String>,
     #[cfg(test)]
@@ -90,6 +91,7 @@ impl PartialEq for KaniInstallation {
     fn eq(&self, other: &Self) -> bool {
         self.launcher == other.launcher
             && self.scalar_native_launcher == other.scalar_native_launcher
+            && self.deadline == other.deadline
             && Arc::ptr_eq(&self.owners, &other.owners)
             && match (&self.observer, &other.observer) {
                 (None, None) => true,
@@ -124,6 +126,7 @@ impl KaniInstallation {
             owners,
             scalar_native_launcher: PathBuf::from("cargo"),
             observer: None,
+            deadline: None,
             #[cfg(test)]
             memory_enforcement_failure: None,
             #[cfg(test)]
@@ -150,6 +153,17 @@ impl KaniInstallation {
     pub fn with_launch_observer(mut self, observer: Arc<dyn KaniLaunchObserver>) -> Self {
         self.observer = Some(observer);
         self
+    }
+
+    /// Set a caller deadline shared by the proof and witness phases of each run.
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: std::time::Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub(super) fn deadline(&self) -> Option<std::time::Instant> {
+        self.deadline
     }
 
     #[implements("FR-017-AC-69")]
