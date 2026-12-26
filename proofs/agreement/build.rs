@@ -118,14 +118,25 @@ fn obligation(op: &str, domain: Domain, expr: &str) -> String {
             r#"
             let a:i128 = kani::any();
             let (lo,hi,_) = bounds();
-            let interval = IntegerInterval::new(Integer::from(lo),Integer::from(hi)).unwrap();
-            let exact = std::mem::ManuallyDrop::new(interval.admit(Integer::from(a)));
+            let exact_bounds = value_bounds();
+            let exact_storage = storage();
+            let interval = std::mem::ManuallyDrop::new(
+                IntegerInterval::construct(Integer::from(lo), Integer::from(hi), &exact_bounds, &exact_storage).unwrap()
+            );
+            // Adding zero preserves the mathematical value and applies Exact's checked result domain.
+            let exact = std::mem::ManuallyDrop::new(evaluate_integer_arithmetic(
+                IntegerArithmetic::Add(&Integer::from(a), &Integer::zero()),
+                Some(&interval),
+                &exact_bounds,
+                &exact_storage,
+            ));
             let plain:i128 = {expr};
             let rendered = std::mem::ManuallyDrop::new(Integer::from(plain));
             let in_plain_interval = {};
             let agrees = match &*exact {{
-                Ok(bounded) => in_plain_interval && bounded.value() == &*rendered,
-                Err(_) => !in_plain_interval,
+                Outcome::Completed(value) => in_plain_interval && value == &*rendered,
+                Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(Refusal::IntegerOutOfDomain {{ .. }}))) => !in_plain_interval,
+                _ => false,
             }};
             assert!(agrees, "machine agrees with Exact");
             kani::cover!(in_plain_interval);
