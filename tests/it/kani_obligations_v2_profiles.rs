@@ -641,7 +641,7 @@ fn run_linked_subject(
     if let Some(directory) = evidence_directory {
         let post_launch_lock = scratch.directory.path.join("Cargo.lock");
         if post_launch_lock.is_file() {
-            fs::copy(post_launch_lock, directory.join("Cargo.final.lock"))
+            fs::copy(&post_launch_lock, directory.join("Cargo.final.lock"))
                 .expect("retain the final dependency resolution");
         }
         let record = match &result {
