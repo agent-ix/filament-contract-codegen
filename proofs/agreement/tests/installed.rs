@@ -51,45 +51,56 @@ fn installed_agreement() {
             (table::COMPOSITE_EQUALITY_STEP_CONTROL, true),
         ])
     {
-        eprintln!("Checking {name}");
-        let mut command = std::process::Command::new(env!("CARGO"));
-        command.args([
-            "kani",
-            "-p",
-            "codegen-agreement",
-            "--harness",
-            name,
-            "--exact",
-            "--solver",
-            "cadical",
-            "--unwind",
-            "8",
-            "--output-format",
-            "regular",
-        ]);
-        let output = filament_codegen_kani_run::kani::run::run_installed_control(
-            command,
-            std::time::Duration::from_secs(600),
-            None,
-        )
-        .expect("run the agreement selector under an enforced memory scope");
-        let text = String::from_utf8_lossy(&output.streams.stdout);
-        let valid = if control {
-            output.exit_code == 1
-                && text.contains("Failed Checks: \"machine agrees with Exact\"")
-                && text.matches(" - Status: FAILURE").count() == 1
-        } else {
-            output.exit_code == 0
-                && text.contains("VERIFICATION:- SUCCESSFUL")
-                && text.contains("2 of 2 cover properties satisfied")
-        };
-        if !valid {
-            let tail = text.lines().rev().take(26).collect::<Vec<_>>();
-            panic!(
-                "{name} unexpected Kani result {:?} {tail:?} {}",
-                output.exit_code,
-                String::from_utf8_lossy(&output.streams.stderr)
-            );
-        }
+        check_installed_agreement(name, control);
+    }
+}
+
+#[test]
+#[ignore = "requires installed Kani and CaDiCaL"]
+#[trace("FR-038-AC-4")]
+fn installed_multiplication_agreement() {
+    check_installed_agreement("mul", false);
+}
+
+fn check_installed_agreement(name: &str, control: bool) {
+    eprintln!("Checking {name}");
+    let mut command = std::process::Command::new(env!("CARGO"));
+    command.args([
+        "kani",
+        "-p",
+        "codegen-agreement",
+        "--harness",
+        name,
+        "--exact",
+        "--solver",
+        "cadical",
+        "--unwind",
+        "8",
+        "--output-format",
+        "regular",
+    ]);
+    let output = filament_codegen_kani_run::kani::run::run_installed_control(
+        command,
+        std::time::Duration::from_secs(600),
+        None,
+    )
+    .expect("run the agreement selector under an enforced memory scope");
+    let text = String::from_utf8_lossy(&output.streams.stdout);
+    let valid = if control {
+        output.exit_code == 1
+            && text.contains("Failed Checks: \"machine agrees with Exact\"")
+            && text.matches(" - Status: FAILURE").count() == 1
+    } else {
+        output.exit_code == 0
+            && text.contains("VERIFICATION:- SUCCESSFUL")
+            && text.contains("2 of 2 cover properties satisfied")
+    };
+    if !valid {
+        let tail = text.lines().rev().take(26).collect::<Vec<_>>();
+        panic!(
+            "{name} unexpected Kani result {:?} {tail:?} {}",
+            output.exit_code,
+            String::from_utf8_lossy(&output.streams.stderr)
+        );
     }
 }
