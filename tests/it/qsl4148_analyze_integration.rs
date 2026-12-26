@@ -780,16 +780,17 @@ fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
         directory.path.join("program.fsl"),
         r#"language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
-predicate Good using v(x: Integer): Boolean { x <= 0 or x >= 1 }
+predicate Good using v(x: Integer): Boolean { x <= 0 or 1 <= x }
 predicate Broken using v(x: Integer): Boolean { x <= 2 }
 predicate Nonlinear using v(x: Integer): Boolean { x * x >= 0 }
-predicate FlatRank using v(x: Integer): Boolean { x <= 0 or x >= 1 }
+predicate FlatRank using v(x: Integer): Boolean { x <= 0 or 1 <= x }
 predicate Base using v(x: Integer): Boolean { x <= 0 }
-predicate Step using v(x: Integer, y: Integer): Boolean { x >= 0 and y = x + 1 }
-function Rank using v(x: Integer): Integer pure { if x >= 0 then x else 0 }
+predicate Step using v(x: Integer, y: Integer): Boolean { 0 <= x and y = x + 1 }
+function Rank using v(x: Integer): Integer pure { if 0 <= x then x else 0 }
+function MixedRank using v(x: Integer): Integer pure { if x <= 3 then x else 0 }
 function ConstantRank using v(x: Integer): Integer pure { 0 }
 induction GoodProof of Good { base Base; step Step; order Rank; }
-induction BrokenProof of Broken { base Base; step Step; order Rank; }
+induction BrokenProof of Broken { base Base; step Step; order MixedRank; }
 induction NonlinearProof of Nonlinear { base Base; step Step; order Rank; }
 induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; }
 "#,
@@ -831,33 +832,19 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         calls: AtomicUsize::new(0),
     };
     let cancel = Cancel::new();
-    for (name, subject) in [
-        ("source-prove.json", json!({"program":program})),
-        (
-            "compiled-prove.json",
-            json!({"package":{"directory":"handoff"}}),
-        ),
-    ] {
+    let provider = |executable, input_bytes| {
         let (bounds, _) = bounds_storage(&cancel);
-        let mut request = subject;
-        request["items"] = json!([
-            {"claim":"Good","kind":"value-validity","backend":SMT_BACKEND},
-            {"claim":"Nonlinear","kind":"value-validity","backend":SMT_BACKEND},
-            {"claim":"Broken","kind":"value-validity","backend":SMT_BACKEND},
-            {"claim":"FlatRank","kind":"value-validity","backend":SMT_BACKEND}
-        ]);
-        let path = write_json(name, json!({"format":"native-prove/1","request":request}));
-        let provider = fsl_analyze::analyze::Engine::external(
+        fsl_analyze::analyze::Engine::external(
             descriptor.clone(),
             fsl_analyze::analyze::BackendTool::new("cvc5", "1.4.2").unwrap(),
             Box::new(ScalarSmtProvider::new(
                 ScalarSmtSolverSelection {
-                    executable: executable.clone().into(),
+                    executable,
                     arguments: Vec::new(),
                 },
                 None,
                 cg::smt::ProcessLimits {
-                    input_bytes: NonZeroUsize::new(1 << 20).unwrap(),
+                    input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
                     output_bytes: NonZeroUsize::new(1 << 20).unwrap(),
                     wall_clock: Duration::from_secs(60),
                     memory_bytes: NonZeroU64::new(16_000_000_000),
@@ -870,13 +857,29 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
                 )),
             )),
         )
-        .expect("register the linked induction provider");
+        .expect("register the linked induction provider")
+    };
+    for (name, subject) in [
+        ("source-prove.json", json!({"program":program})),
+        (
+            "compiled-prove.json",
+            json!({"package":{"directory":"handoff"}}),
+        ),
+    ] {
+        let mut request = subject;
+        request["items"] = json!([
+            {"claim":"Good","kind":"value-validity","backend":SMT_BACKEND},
+            {"claim":"Nonlinear","kind":"value-validity","backend":SMT_BACKEND},
+            {"claim":"Broken","kind":"value-validity","backend":SMT_BACKEND},
+            {"claim":"FlatRank","kind":"value-validity","backend":SMT_BACKEND}
+        ]);
+        let path = write_json(name, json!({"format":"native-prove/1","request":request}));
         let result = command::prove_with_providers_and_limits(
             &path,
             RunLimits::default(),
             &CommandLimits::prove(),
             &mut negotiate,
-            vec![provider],
+            vec![provider(executable.clone().into(), 1 << 20)],
             &fsl_analyze::provider::ProviderOptions::default(),
             &cancel,
         )
@@ -890,6 +893,10 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
             "{document}"
         );
         assert_eq!(items[0]["certificate"]["accepted"], true, "{document}");
+        assert_eq!(
+            items[0]["certificate"]["document"]["format"], "authored-induction-smt/1",
+            "{document}"
+        );
         assert_eq!(items[1]["claim_name"], "Nonlinear", "{document}");
         assert_eq!(items[1]["record"]["result"], "unsupported", "{document}");
         assert_eq!(
@@ -910,6 +917,26 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         assert_eq!(items[3]["record"]["result"], "inconclusive", "{document}");
         assert!(items[3].get("counterexample").is_none(), "{document}");
         assert!(items[3].get("certificate").is_none(), "{document}");
+
+        let limited = command::prove_with_providers_and_limits(
+            &path,
+            RunLimits::default(),
+            &CommandLimits::prove(),
+            &mut negotiate,
+            vec![provider(directory.path.join("missing-cvc5"), 1)],
+            &fsl_analyze::provider::ProviderOptions::default(),
+            &cancel,
+        )
+        .expect("read back input refusal before lookup or spawn")
+        .outcome
+        .as_json();
+        let stopped = &limited["items"][0];
+        assert_eq!(stopped["record"]["result"], "incomplete", "{limited}");
+        assert_eq!(
+            stopped["record"]["cause"]["kind"], "resource-exhausted",
+            "{limited}"
+        );
+        assert!(stopped.get("certificate").is_none(), "{limited}");
 
         for item in request["items"]
             .as_array_mut()
