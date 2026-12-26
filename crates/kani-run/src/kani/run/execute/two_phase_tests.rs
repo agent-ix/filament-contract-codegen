@@ -1060,7 +1060,7 @@ fn both_version_probes_observe_the_applied_memory_ceiling() {
             fs::read_to_string(scope.join("memory.max")).unwrap().trim(),
             CEILING.to_string()
         );
-        println!("Kani Rust Verifier {PINNED_KANI_VERSION} (cargo plugin)");
+        println!("\nKani Rust Verifier {PINNED_KANI_VERSION} (cargo plugin)");
         println!("CBMC {PINNED_CBMC_VERSION}");
         return;
     }
