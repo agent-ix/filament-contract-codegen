@@ -841,16 +841,18 @@ impl LinkedClause {
             }
         }
         for invariant in self.output_invariants() {
-            body.push(Statement::ProducedResultDomainAssert {
-                condition: expression(
-                    if invariant.attribution.slot == TypeInvariantSlot::Result {
-                        self.result_predicate(&invariant.condition)
-                    } else {
-                        invariant.condition.clone()
-                    },
-                )?,
-                message: invariant.message(),
-            });
+            if invariant.attribution.slot == TypeInvariantSlot::Result {
+                body.push(result_assertion(
+                    &invariant.condition,
+                    invariant.message(),
+                    self.fallible,
+                )?);
+            } else {
+                body.push(Statement::ProducedResultDomainAssert {
+                    condition: expression(&invariant.condition)?,
+                    message: invariant.message(),
+                });
+            }
         }
         Ok(())
     }
@@ -862,14 +864,6 @@ impl LinkedClause {
                 .argument_invariants
                 .iter()
                 .any(|argument| !argument.forms.is_empty())
-    }
-
-    pub(super) fn result_predicate(&self, condition: &str) -> String {
-        result_predicate(condition, self.fallible)
-    }
-
-    pub(super) fn has_aggregate_result(&self) -> bool {
-        self.result.is_some()
     }
 
     #[implements("FR-196-AC-8")]
@@ -1442,28 +1436,37 @@ impl Aggregate {
         for field in &self.fields {
             if field.width.is_some() {
                 let observed = format!("i128::from({value}.{})", field.rust);
-                body.push(Statement::ProducedResultDomainAssert {
-                    condition: expression(result_predicate(
-                        &format!(
-                            "{observed} >= {}_i128 && {observed} <= {}_i128",
-                            field.range.lower, field.range.upper,
-                        ),
-                        fallible,
-                    ))?,
-                    message: "the produced V2 aggregate field lies in its admitted domain"
-                        .to_owned(),
-                });
+                body.push(result_assertion(
+                    &format!(
+                        "{observed} >= {}_i128 && {observed} <= {}_i128",
+                        field.range.lower, field.range.upper,
+                    ),
+                    "the produced V2 aggregate field lies in its admitted domain".to_owned(),
+                    fallible,
+                )?);
             }
         }
         Ok(())
     }
 }
 
-fn result_predicate(condition: &str, fallible: bool) -> String {
+pub(super) fn result_assertion(
+    condition: &str,
+    message: String,
+    fallible: bool,
+) -> Result<Statement, UnsupportedObligation> {
     if fallible {
-        format!("match &subject_result {{ Ok(subject_result) => {condition}, Err(_) => true }}")
+        Ok(Statement::FallibleResultAssert {
+            condition: expression(format!(
+                "match &subject_result {{ Ok(subject_result) => {condition}, Err(_) => true }}"
+            ))?,
+            message,
+        })
     } else {
-        condition.to_owned()
+        Ok(Statement::ProducedResultDomainAssert {
+            condition: expression(condition)?,
+            message,
+        })
     }
 }
 

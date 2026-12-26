@@ -4269,6 +4269,9 @@ const PARAMETER_COVER: &str = "the original V2 condition completes on an admitte
 pub const PRESERVATION_RESULT_COVER: &str =
     "successful return is reachable for conditional result checks";
 
+/// Identifies a fallible returned-value assertion in sealed generated Rust.
+pub const FALLIBLE_RESULT_ASSERTION_MARKER: &str = "// Kani fallible return assertion";
+
 /// Resolve the designated goal and reachability cover in a sealed V2 postcondition artifact.
 /// The returned one-based lines are relative to the artifact, before staging in the library.
 #[implements("FR-017-AC-4")]

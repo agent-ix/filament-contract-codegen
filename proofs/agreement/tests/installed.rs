@@ -85,6 +85,10 @@ fn check_installed_agreement(name: &str, control: bool) {
         None,
     )
     .expect("run the agreement selector under an enforced memory scope");
+    eprintln!(
+        "{name} applied memory ceiling={} bytes, observation={:?}",
+        output.memory_ceiling, output.memory
+    );
     let text = String::from_utf8_lossy(&output.streams.stdout);
     let valid = if control {
         output.exit_code == 1

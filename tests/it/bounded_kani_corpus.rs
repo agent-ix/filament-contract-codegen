@@ -553,6 +553,10 @@ fn classify_corpus(
         None,
     )
     .expect("run the corpus selector under an enforced memory scope");
+    eprintln!(
+        "{harness_filter} applied memory ceiling={} bytes, observation={:?}",
+        output.memory_ceiling, output.memory
+    );
     let text = output.streams.merged_text();
     let report = fs::read(&report_path).ok();
     classify_kani_run(

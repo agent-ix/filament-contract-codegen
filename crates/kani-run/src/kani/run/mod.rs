@@ -31,6 +31,10 @@ pub struct InstalledControlOutput {
     pub exit_code: i32,
     /// Complete process output.
     pub streams: launch::CapturedStreams,
+    /// Hard ceiling applied to the entire process group.
+    pub memory_ceiling: std::num::NonZeroU64,
+    /// Peak memory observation through teardown, with its source when available.
+    pub memory: memory::MemoryObservation,
 }
 
 /// Run an installed proof control that owns its command and report format. Callers may
@@ -41,6 +45,9 @@ pub fn run_installed_control(
     wall_clock: std::time::Duration,
     memory_ceiling: Option<std::num::NonZeroU64>,
 ) -> std::io::Result<InstalledControlOutput> {
+    let memory_ceiling = memory_ceiling.map_or(execute::KANI_MEMORY_LIMIT, |ceiling| {
+        ceiling.min(execute::KANI_MEMORY_LIMIT)
+    });
     let launch = launch::run_bounded_launcher_with_memory_limit(
         command,
         wall_clock,
@@ -48,11 +55,7 @@ pub fn run_installed_control(
         None,
         &filament_exact::Cancel::new(),
         &owners::LaunchOwners::real(),
-        Some(
-            memory_ceiling.map_or(execute::KANI_MEMORY_LIMIT, |ceiling| {
-                ceiling.min(execute::KANI_MEMORY_LIMIT)
-            }),
-        ),
+        Some(memory_ceiling),
     )?;
     match launch.outcome {
         launch::LaunchOutcome::Completed {
@@ -60,10 +63,15 @@ pub fn run_installed_control(
             terminating_signal: None,
             streams,
             ..
-        } if launch.memory_stop.is_none() => Ok(InstalledControlOutput { exit_code, streams }),
+        } if launch.memory_stop.is_none() => Ok(InstalledControlOutput {
+            exit_code,
+            streams,
+            memory_ceiling,
+            memory: launch.memory,
+        }),
         outcome => Err(std::io::Error::other(format!(
-            "installed Kani control did not finish within the enforced scope: {outcome:?}; {:?}",
-            launch.memory_stop,
+            "installed Kani control did not finish under the {memory_ceiling}-byte ceiling: {outcome:?}; {:?}; {:?}",
+            launch.memory_stop, launch.memory,
         ))),
     }
 }
@@ -80,7 +88,7 @@ mod installed_scope_tests {
     #[ignore = "requires a delegated cgroup v2 memory scope; launches no proof"]
     #[trace("FR-028-AC-21")]
     fn installed_control_confirms_the_live_child_and_its_descendant() {
-        if std::env::var_os(CHILD).is_some() {
+        if let Ok(ceiling) = std::env::var(CHILD) {
             let group = std::fs::read_to_string("/proc/self/cgroup").unwrap();
             let path = group.trim().strip_prefix("0::/").unwrap();
             let scope = Path::new("/sys/fs/cgroup").join(path);
@@ -88,7 +96,7 @@ mod installed_scope_tests {
                 std::fs::read_to_string(scope.join("memory.max"))
                     .unwrap()
                     .trim(),
-                execute::KANI_MEMORY_LIMIT_BYTES.to_string()
+                ceiling
             );
             assert_eq!(
                 std::fs::read_to_string(scope.join("memory.swap.max"))
@@ -102,21 +110,33 @@ mod installed_scope_tests {
                 .unwrap();
             assert!(descendant.status.success());
             assert_eq!(descendant.stdout, group.as_bytes());
+            std::thread::sleep(Duration::from_millis(30));
             println!("confirmed Kani control scope {path}");
             return;
         }
 
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .env(CHILD, "1")
-            .args(["--ignored", "--exact", "--nocapture"])
-            .arg("kani::run::installed_scope_tests::installed_control_confirms_the_live_child_and_its_descendant");
-        let output = run_installed_control(command, Duration::from_secs(30), None).unwrap();
-        let transcript = output.streams.merged_text();
-        assert_eq!(output.exit_code, 0, "{transcript}");
-        assert!(
-            transcript.contains("confirmed Kani control scope"),
-            "{transcript}"
-        );
+        for requested in [None, std::num::NonZeroU64::new(64_000_000)] {
+            let expected = requested.unwrap_or(execute::KANI_MEMORY_LIMIT);
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .env(CHILD, expected.to_string())
+                .args(["--ignored", "--exact", "--nocapture"])
+                .arg("kani::run::installed_scope_tests::installed_control_confirms_the_live_child_and_its_descendant");
+            let output =
+                run_installed_control(command, Duration::from_secs(30), requested).unwrap();
+            let transcript = output.streams.merged_text();
+            assert_eq!(output.exit_code, 0, "{transcript}");
+            assert!(
+                transcript.contains("confirmed Kani control scope"),
+                "{transcript}"
+            );
+            assert_eq!(output.memory_ceiling, expected);
+            assert_eq!(output.memory.source.as_deref(), Some("process_group_rss"));
+            assert!(output
+                .memory
+                .peak_resident_bytes
+                .is_some_and(|peak| peak > 0));
+            println!("{transcript}ceiling={expected} memory={:?}", output.memory);
+        }
     }
 }

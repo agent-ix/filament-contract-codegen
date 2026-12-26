@@ -244,6 +244,11 @@ pub(super) enum Statement {
         condition: ExprText,
         message: String,
     },
+    /// A returned-value assertion evaluated only on the successful variant.
+    FallibleResultAssert {
+        condition: ExprText,
+        message: String,
+    },
     /// Leak a fat runtime value so no symbolic drop glue runs. At the top level the
     /// renderer reads the cover condition into a `bool` first, emits the forgets, and ends with the
     /// cover, so the cover stays the last statement and still observes the value.
@@ -701,7 +706,8 @@ impl HarnessSpec {
                     }
                     message(text)?;
                 }
-                Statement::ProducedResultDomainAssert { message: text, .. } => {
+                Statement::ProducedResultDomainAssert { message: text, .. }
+                | Statement::FallibleResultAssert { message: text, .. } => {
                     // A linked operation returning unit binds its call to `_subject`.
                     let produced = ["subject_result", "subject", "_subject"]
                         .iter()

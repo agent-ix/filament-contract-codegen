@@ -9088,6 +9088,15 @@ mod invariant_preservation {
         }
 
         fn from_twin(twin: Twin, transfer_body: &str) -> Self {
+            Self::from_twin_with_return(twin, transfer_body, "i64", "")
+        }
+
+        fn from_twin_with_return(
+            twin: Twin,
+            transfer_body: &str,
+            return_type: &str,
+            return_binding: &str,
+        ) -> Self {
             static NEXT_FIXTURE: std::sync::atomic::AtomicUsize =
                 std::sync::atomic::AtomicUsize::new(0);
             let prefix = format!(
@@ -9104,9 +9113,10 @@ mod invariant_preservation {
                 user.path.join("src/lib.rs"),
                 format!(
                     "pub struct Account {{ pub balance: i64 }}
+                 pub struct Receipt {{ pub flag: bool }}
                  impl Account {{
                      pub fn deposit(&mut self) {{}}
-                     pub fn transfer(&mut self, amount: i64) -> Result<i64, u8> {{ {transfer_body} }}
+                     pub fn transfer(&mut self, amount: i64) -> Result<{return_type}, u8> {{ {transfer_body} }}
                  }}"
                 ),
             )
@@ -9114,7 +9124,7 @@ mod invariant_preservation {
             let (package, invariant) = twin.emitted_package("NonNegative");
             let claim = crate::common::v2_claim::claim_for(&package, &invariant);
             let links = ["DepositContract", "TransferContract"].map(|clause| {
-                let link = Self::link(&user.path, &twin, clause);
+                let link = Self::link_with_return(&user.path, &twin, clause, return_binding);
                 let frame = Self::frame(&package, &link);
                 (frame, link)
             });
@@ -9127,6 +9137,15 @@ mod invariant_preservation {
         }
 
         fn link(path: &std::path::Path, twin: &Twin, clause: &str) -> OwnedRuleFunctionLink {
+            Self::link_with_return(path, twin, clause, "")
+        }
+
+        fn link_with_return(
+            path: &std::path::Path,
+            twin: &Twin,
+            clause: &str,
+            return_binding: &str,
+        ) -> OwnedRuleFunctionLink {
             let populations = twin
                 .population_names()
                 .into_iter()
@@ -9141,6 +9160,7 @@ mod invariant_preservation {
 profile links = "filament.model.complete/v1";
 abstraction Bindings using links {{
     type Bank::Account to "Account" {{ balance to "balance"BALANCE_VIEW; }};
+    {return_binding}
     {populations}
     operation Bank::Account::deposit to "Account::deposit" receiver "self" ();
     operation Bank::Account::transfer to "Account::transfer" receiver "self" (amount to "amount"TRANSFER_VIEW)TRANSFER_RESULT;
@@ -9376,6 +9396,45 @@ abstraction Bindings using links {{
             "{:?}",
             generated.records()[0].disposition
         );
+    }
+
+    #[trace("FR-015-AC-179")]
+    #[test]
+    #[ignore = "kani lane: installed state-only preservation control"]
+    fn an_unchecked_boolean_record_result_does_not_require_a_successful_return() {
+        let fixture = Fixture::from_twin_with_return(
+            Twin::with_preservation_contract("self.balance >= 0")
+                .with_preservation_boolean_record(),
+            "let _ = amount; Err(1)",
+            "Receipt",
+            r#"type Bank::Receipt to "Receipt" { flag to "flag"; };"#,
+        );
+        let generated = fixture.generate(&[&fixture.links[0], &fixture.links[1]]);
+        let Some(CheckedRuleHarness::Invariant(harnesses)) = generated.checked_rule_harness(0)
+        else {
+            panic!(
+                "state-only preservation must emit: {:?}",
+                generated.records()[0].disposition
+            );
+        };
+        let transfer = &harnesses[1];
+        assert_eq!(
+            transfer
+                .identity
+                .preservation_operation
+                .as_ref()
+                .unwrap()
+                .name,
+            "transfer"
+        );
+        assert!(!transfer.rust.contents.contains("subject_result.is_ok()"));
+        assert!(transfer.rust.contents.contains("linked_state.balance"));
+        let evidence = fixture.run(&generated);
+        assert_eq!(
+            evidence.operations[1].proof.execution.outcome,
+            KaniRunOutcome::Verified
+        );
+        assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
     }
 
     #[trace("FR-015-AC-179")]

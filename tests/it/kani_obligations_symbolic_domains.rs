@@ -2956,6 +2956,10 @@ fn real_kani_collection_precondition_distinguishes_totality_from_satisfiability(
             Some(harness.identity.ceilings.memory_bytes),
         )
         .expect("run the oracle mutant under an enforced memory scope");
+        eprintln!(
+            "{variant} applied memory ceiling={} bytes, observation={:?}",
+            output.memory_ceiling, output.memory
+        );
         let transcript = output.streams.merged_text();
         let report = fs::read(&report_path).expect("Kani exports the mutant report");
         let classified = classify_kani_run(

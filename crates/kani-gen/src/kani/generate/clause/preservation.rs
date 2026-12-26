@@ -376,18 +376,13 @@ fn lower(
         domain: (0, 1),
         then: Vec::new(),
     });
-    let result_claim_requires_success = linked.fallible
-        && (linked.has_aggregate_result()
-            || matches!(signature.result, Some(MachineScalar::Integer { .. })));
     body.push(Statement::CoverHere);
     body.push(binding(
         "subject_result",
         Init::Expression(expression(linked.call(argument)?)?),
         false,
     ));
-    if result_claim_requires_success {
-        body.push(Statement::SuccessfulReturnCover);
-    }
+    let after_call = body.len();
     let operation_label = super::escape_message_label(operation.name());
     let assertion = format!("{V2_INVARIANT_ASSERTION_MESSAGE} for operation {operation_label}");
     body.push(Statement::Assert {
@@ -405,12 +400,19 @@ fn lower(
         } else {
             "subject_result"
         };
-        body.push(Statement::Assert {
-            condition: expression(linked.result_predicate(&format!(
+        body.push(super::link::result_assertion(
+            &format!(
                 "i128::from({value}) >= {minimum}_i128 && i128::from({value}) <= {maximum}_i128"
-            )))?,
-            message: "the operation result lies within its declared domain".to_owned(),
-        });
+            ),
+            "the operation result lies within its declared domain".to_owned(),
+            linked.fallible,
+        )?);
+    }
+    if body[after_call..]
+        .iter()
+        .any(|statement| matches!(statement, Statement::FallibleResultAssert { .. }))
+    {
+        body.insert(after_call, Statement::SuccessfulReturnCover);
     }
 
     let constraint = clauses

@@ -267,7 +267,7 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
                 let result = run_group(
                     &[(0, &request), (1, &request)],
                     Phase::Proof,
-                    &[BoundCheckSites::default(); 2],
+                    &[BoundCheckSites::default(), BoundCheckSites::default()],
                 );
                 assert!(matches!(
                     (cancelled, result),
@@ -284,7 +284,7 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
                 ));
             } else {
                 let result =
-                    run_phase_single(&request, Phase::Proof, false, BoundCheckSites::default())
+                    run_phase_single(&request, Phase::Proof, false, &BoundCheckSites::default())
                         .unwrap();
                 assert!(matches!(
                     (cancelled, result.outcome),
@@ -312,7 +312,7 @@ fn launch_observer_has_zero_events_for_pre_spawn_stops_and_spawn_error() {
         &stand_in.request(&harness, T),
         Phase::Proof,
         false,
-        BoundCheckSites::default(),
+        &BoundCheckSites::default(),
     );
     assert!(matches!(
         result,
@@ -337,11 +337,11 @@ fn launch_observer_started_stops_keep_original_single_and_group_failure() {
                     run_group(
                         &[(0, &request), (1, &request)],
                         Phase::Proof,
-                        &[BoundCheckSites::default(); 2],
+                        &[BoundCheckSites::default(), BoundCheckSites::default()],
                     )
                     .map(|_| ())
                 } else {
-                    run_phase_single(&request, Phase::Proof, false, BoundCheckSites::default())
+                    run_phase_single(&request, Phase::Proof, false, &BoundCheckSites::default())
                         .map(|_| ())
                 }
             };
@@ -364,11 +364,11 @@ fn launch_observer_started_stops_keep_original_single_and_group_failure() {
                     run_group(
                         &[(0, &request), (1, &request)],
                         Phase::Proof,
-                        &[BoundCheckSites::default(); 2],
+                        &[BoundCheckSites::default(), BoundCheckSites::default()],
                     )
                     .map(|_| ())
                 } else {
-                    run_phase_single(&request, Phase::Proof, false, BoundCheckSites::default())
+                    run_phase_single(&request, Phase::Proof, false, &BoundCheckSites::default())
                         .map(|_| ())
                 }
             };
@@ -468,7 +468,7 @@ fn launch_observer_failure_retains_stream_and_report_refusals_without_prefixes()
             &stand_in.request(&harness, T),
             Phase::Proof,
             false,
-            BoundCheckSites::default(),
+            &BoundCheckSites::default(),
         )
         .unwrap_err();
         let expected_code = match case {

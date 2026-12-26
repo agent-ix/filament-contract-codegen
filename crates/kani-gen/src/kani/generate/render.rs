@@ -308,6 +308,13 @@ fn render_statements(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),
             ),
+            Statement::FallibleResultAssert { condition, message } => {
+                line(&mut source, super::clause::FALLIBLE_RESULT_ASSERTION_MARKER);
+                line(
+                    &mut source,
+                    &format!("assert!({}, \"{message}\");", condition.as_str()),
+                );
+            }
             Statement::Forget(name) => forgotten.push(name.as_str()),
             Statement::ConditionalProbe { condition, body } => {
                 line(&mut source, &format!("if {} {{", condition.as_str()));
