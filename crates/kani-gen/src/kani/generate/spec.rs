@@ -234,8 +234,10 @@ pub(super) enum Statement {
         condition: ExprText,
         message: String,
     },
-    /// Place the harness's single cover after drawing inputs and before proving the assertion.
+    /// Place the harness's premise cover after drawing inputs and before proving the assertion.
     CoverHere,
+    /// Require a reachable successful return independently of premise reachability.
+    SuccessfulReturnCover,
     /// The produced result's or state field's admitted domain, checked after the subject call and
     /// before invoking its clause oracle.
     ProducedResultDomainAssert {
@@ -655,6 +657,11 @@ impl HarnessSpec {
                         return Err(HarnessSpecError::InvalidExpression);
                     }
                     covered = true;
+                }
+                Statement::SuccessfulReturnCover => {
+                    if !covered || !names.contains("subject_result") {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
                 }
                 Statement::Let(binding) => {
                     bind(&mut names, &binding.name)?;

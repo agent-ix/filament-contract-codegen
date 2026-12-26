@@ -225,7 +225,7 @@ pub fn execute_kani_invariant_proof(
     Ok(evidence)
 }
 
-fn aggregate_invariant_operation_outcomes(
+pub(super) fn aggregate_invariant_operation_outcomes(
     outcomes: &[KaniRunOutcome],
 ) -> (Option<usize>, KaniRunOutcome) {
     if let Some((index, outcome)) = outcomes.iter().enumerate().find(|(_, outcome)| {

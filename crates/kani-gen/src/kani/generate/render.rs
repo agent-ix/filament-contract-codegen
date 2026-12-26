@@ -297,6 +297,13 @@ fn render_statements(
                 );
                 covered = true;
             }
+            Statement::SuccessfulReturnCover => line(
+                &mut source,
+                &format!(
+                    "kani::cover!(!check_preservation && subject_result.is_ok(), {:?});",
+                    super::clause::PRESERVATION_RESULT_COVER
+                ),
+            ),
             Statement::ProducedResultDomainAssert { condition, message } => line(
                 &mut source,
                 &format!("assert!({}, \"{message}\");", condition.as_str()),

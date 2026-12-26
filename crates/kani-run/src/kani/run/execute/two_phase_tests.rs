@@ -160,6 +160,7 @@ fn a_single_postcondition_cannot_take_check_credit_from_another_member() {
             assertion: 10,
             cover: 11,
         }),
+        preservation_return: None,
     };
     let finish = |member, checks| {
         finish_single(

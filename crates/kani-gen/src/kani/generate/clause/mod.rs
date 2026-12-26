@@ -4265,6 +4265,10 @@ const MACHINE_PARAMETER_GOAL: &str = "the independent machine-integer clause con
 const PARAMETER_GOAL: &str = "the V2 postcondition holds for the admitted parameter";
 const PARAMETER_COVER: &str = "the original V2 condition completes on an admitted parameter";
 
+/// The optional Kani cover of a preservation claim's conditional successful-return assertions.
+pub const PRESERVATION_RESULT_COVER: &str =
+    "successful return is reachable for conditional result checks";
+
 /// Resolve the designated goal and reachability cover in a sealed V2 postcondition artifact.
 /// The returned one-based lines are relative to the artifact, before staging in the library.
 #[implements("FR-017-AC-4")]

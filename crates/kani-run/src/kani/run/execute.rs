@@ -879,6 +879,22 @@ fn require_in_crate(
     Ok(BoundCheckSites {
         totality: totality_line,
         postcondition,
+        preservation_return: match request.harness.preservation_assertion() {
+            Some(assertion)
+                if harness
+                    .rust
+                    .contents
+                    .contains(crate::kani::generate::clause::PRESERVATION_RESULT_COVER) =>
+            {
+                Some(
+                    bound_preservation_return_checks(&library, &harness.rust.contents, assertion)
+                        .ok_or_else(|| KaniExecutionRefusal::HarnessProvenanceMismatch {
+                        harness_path: harness.rust.path.clone(),
+                    })?,
+                )
+            }
+            _ => None,
+        },
     })
 }
 
@@ -943,12 +959,49 @@ fn bind_artifact_line(library: &str, source: &str, artifact_line: u32) -> Option
 struct BoundCheckSites {
     totality: Option<u32>,
     postcondition: Option<PostconditionChecks>,
+    preservation_return: Option<PreservationReturnChecks>,
 }
 
 #[derive(Clone, Copy)]
 struct PostconditionChecks {
     assertion: u32,
     cover: u32,
+}
+
+#[derive(Clone, Copy)]
+struct PreservationReturnChecks {
+    premise: u32,
+    result: PostconditionChecks,
+}
+
+fn bound_preservation_return_checks(
+    library: &str,
+    source: &str,
+    assertion: &str,
+) -> Option<PreservationReturnChecks> {
+    let goal = format!(", \"{assertion}\");");
+    let success = crate::kani::generate::clause::PRESERVATION_RESULT_COVER;
+    let bind = |prefix: &str, label: &str| {
+        let mut lines = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.trim_start().starts_with(prefix) && line.contains(label));
+        let (index, _) = lines.next()?;
+        if lines.next().is_some() {
+            return None;
+        }
+        bind_artifact_line(library, source, u32::try_from(index).ok()?.checked_add(1)?)
+    };
+    let premise = bind(
+        "kani::cover!(",
+        "admitted pre-state is reachable for operation ",
+    )?;
+    let cover = bind("kani::cover!(", success)?;
+    let assertion = bind("assert!(", &goal)?;
+    (premise < cover && cover < assertion).then_some(PreservationReturnChecks {
+        premise,
+        result: PostconditionChecks { assertion, cover },
+    })
 }
 
 fn bound_postcondition_checks(
@@ -1314,6 +1367,9 @@ fn evidence_of(
             reason: KaniInconclusiveReason::VacuousProof,
         };
     }
+    if let Some(sites) = check_sites.preservation_return {
+        settle_preservation_return(&mut run, sites);
+    }
     ReportedExecution {
         symbolic_arguments: request.harness.symbolic_arguments(),
         value_clause: request.harness.value_clause_scope().cloned(),
@@ -1346,12 +1402,42 @@ fn totality_check_succeeded(checks: &[KaniCheckResult], line: u32) -> bool {
 impl PostconditionChecks {
     fn succeeded(self, checks: &[KaniCheckResult]) -> bool {
         totality_check_succeeded(checks, self.assertion)
-            && checks.iter().any(|check| {
-                check.class == KaniCheckClass::Cover
-                    && check.status == KaniCheckStatus::Satisfied
-                    && check.location.file == "src/lib.rs"
-                    && check.location.line == Some(self.cover)
-            })
+            && cover_status(checks, self.cover) == Some(KaniCheckStatus::Satisfied)
+    }
+}
+
+fn cover_status(checks: &[KaniCheckResult], line: u32) -> Option<KaniCheckStatus> {
+    let mut matches = checks.iter().filter(|check| {
+        check.class == KaniCheckClass::Cover
+            && check.location.file == "src/lib.rs"
+            && check.location.line == Some(line)
+    });
+    let check = matches.next()?;
+    matches.next().is_none().then_some(check.status)
+}
+
+#[implements("FR-015-AC-179")]
+fn settle_preservation_return(run: &mut ClassifiedRun, sites: PreservationReturnChecks) {
+    use KaniCheckStatus::{Satisfied, Unreachable, Unsatisfiable};
+
+    let premise = cover_status(&run.checks, sites.premise);
+    let valid = match run.outcome {
+        KaniRunOutcome::Verified => {
+            premise == Some(Satisfied) && sites.result.succeeded(&run.checks)
+        }
+        KaniRunOutcome::CoverUnsatisfied { .. } => {
+            // Only a checked unreachable premise can remain a skippable
+            // member outcome. A reached operation without Ok is inconclusive.
+            let success = cover_status(&run.checks, sites.result.cover);
+            matches!(premise, Some(Unsatisfiable | Unreachable))
+                && matches!(success, Some(Unsatisfiable | Unreachable))
+        }
+        _ => return,
+    };
+    if !valid {
+        run.outcome = KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::VacuousProof,
+        };
     }
 }
 
@@ -1572,10 +1658,9 @@ fn finish_single(
         .harness
         .preservation_assertion()
         .map(|assertion| (harness.selection.as_str(), assertion));
-    if let Some(bytes) = report
-        .as_deref()
-        .filter(|_| check_sites.postcondition.is_some())
-    {
+    if let Some(bytes) = report.as_deref().filter(|_| {
+        check_sites.postcondition.is_some() || check_sites.preservation_return.is_some()
+    }) {
         members_in_request_order(
             std::slice::from_ref(&harness.selection),
             &KaniHarnessReport::parse_batch(bytes)?,
@@ -2669,6 +2754,63 @@ mod tests {
         assert!(
             bound_postcondition_checks(&format!("{library}{source}"), source, "linked").is_none()
         );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-179")]
+    fn a_verified_sibling_only_covers_an_unreachable_preservation_premise() {
+        use crate::kani::run::user_source::aggregate_invariant_operation_outcomes;
+        let sites = PreservationReturnChecks {
+            premise: 10,
+            result: PostconditionChecks {
+                assertion: 12,
+                cover: 11,
+            },
+        };
+        let cover = |line, status| KaniCheckResult {
+            id: u64::from(line),
+            location: KaniCheckLocation {
+                file: "src/lib.rs".into(),
+                line: Some(line),
+            },
+            class: KaniCheckClass::Cover,
+            status,
+        };
+        for premise_reached in [false, true] {
+            let mut run = ClassifiedRun {
+                outcome: KaniRunOutcome::CoverUnsatisfied {
+                    satisfied: if premise_reached { 1 } else { 0 },
+                    total: 2,
+                },
+                success_checks: 1,
+                checks: vec![
+                    cover(
+                        sites.premise,
+                        if premise_reached {
+                            KaniCheckStatus::Satisfied
+                        } else {
+                            KaniCheckStatus::Unsatisfiable
+                        },
+                    ),
+                    cover(sites.result.cover, KaniCheckStatus::Unsatisfiable),
+                ],
+            };
+            settle_preservation_return(&mut run, sites);
+            let (operation, outcome) =
+                aggregate_invariant_operation_outcomes(&[KaniRunOutcome::Verified, run.outcome]);
+            if premise_reached {
+                assert_eq!(operation, Some(1));
+                assert_eq!(
+                    outcome,
+                    KaniRunOutcome::Inconclusive {
+                        reason: KaniInconclusiveReason::VacuousProof,
+                    }
+                );
+            } else {
+                assert_eq!(operation, None);
+                assert_eq!(outcome, KaniRunOutcome::Verified);
+            }
+        }
     }
 
     /// A parameter precondition harness has only its cover. This classifier decides it by the

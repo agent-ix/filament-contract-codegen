@@ -9401,10 +9401,29 @@ abstraction Bindings using links {{
         assert!(transfer.rust.contents.contains("subject_result.is_ok()"));
         let evidence = fixture.run(&generated);
         assert!(
-            matches!(evidence.outcome, KaniRunOutcome::CoverUnsatisfied { .. }),
+            matches!(
+                evidence.outcome,
+                KaniRunOutcome::Inconclusive {
+                    reason: KaniInconclusiveReason::VacuousProof
+                }
+            ),
             "{evidence:?}"
         );
         assert_eq!(evidence.operation.as_ref().unwrap().name, "transfer");
+        let transfer = &evidence.operations[1].proof.execution;
+        let covers = transfer
+            .checks
+            .iter()
+            .filter(|check| check.class == filament_contract_codegen::KaniCheckClass::Cover)
+            .map(|check| check.status)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            covers,
+            [
+                filament_contract_codegen::KaniCheckStatus::Satisfied,
+                filament_contract_codegen::KaniCheckStatus::Unsatisfiable,
+            ]
+        );
     }
 
     #[trace("FR-015-AC-179")]
