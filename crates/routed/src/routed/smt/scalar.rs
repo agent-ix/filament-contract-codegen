@@ -12,10 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use filament_exact::{Bounds, Cancel};
+use filament_exact::Cancel;
 use filament_process_runner::version::ToolVersionSet;
 use fsl_analyze::provider::InductionSelectionRefusal;
-use fsl_eval::context::{EvalContext, StorageSettings};
+use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::RequestIndex;
 use fsl_replay_base::{limits::SmtRunLimits, result::terminal_data::ModelCheckLimit};
@@ -155,8 +155,6 @@ pub struct ScalarSmtProvider {
     z3: Option<ScalarSmtSolverSelection>,
     process_limits: ProcessLimits,
     encoding_limits: crate::replay::SmtEncodingLimits,
-    bounds: std::sync::Arc<Bounds>,
-    storage: std::sync::Arc<filament_exact::StorageBudget>,
 }
 
 impl ScalarSmtProvider {
@@ -166,16 +164,12 @@ impl ScalarSmtProvider {
         z3: Option<ScalarSmtSolverSelection>,
         process_limits: ProcessLimits,
         encoding_limits: crate::replay::SmtEncodingLimits,
-        bounds: std::sync::Arc<Bounds>,
-        storage: std::sync::Arc<filament_exact::StorageBudget>,
     ) -> Self {
         Self {
             primary,
             z3,
             process_limits,
             encoding_limits,
-            bounds,
-            storage,
         }
     }
 }
@@ -197,20 +191,9 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         Vec<fsl_analyze::provider::ProviderAnswer>,
         fsl_foundation::budget::OutputAdmissionFailure,
     > {
-        let mut exec = EvalContext::route_root(
-            &self.bounds,
-            filament_eval::StorageLimits {
-                builder_bytes: self.storage.bound(),
-                pending_bytes: self.storage.bound(),
-            },
-            StorageSettings {
-                builder: "storage.builder_bytes",
-                pending: "storage.pending_bytes",
-            },
-        );
         let deadline = Instant::now().checked_add(Duration::from_millis(request.deadline_ms()));
         let caller = request.exec();
-        let mut induction_exec =
+        let mut exec =
             EvalContext::route_root_with_owner(caller.bounds(), caller.builder().clone());
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
@@ -224,7 +207,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                         &self.encoding_limits,
                         caller.bounds().cancel(),
                         output_admission,
-                        &mut induction_exec,
+                        &mut exec,
                     )? {
                         Some(answer) => answers.push(answer),
                         None => return Ok(answers),

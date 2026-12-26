@@ -861,7 +861,6 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
     };
     let cancel = Cancel::new();
     let solver = |executable, input_bytes| {
-        let (bounds, _) = bounds_storage(&cancel);
         ScalarSmtProvider::new(
             ScalarSmtSolverSelection {
                 executable,
@@ -875,11 +874,6 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
                 memory_bytes: NonZeroU64::new(16_000_000_000),
             },
             fsl_eval::smt::SmtEncodingLimits::default(),
-            Arc::new(bounds),
-            Arc::new(StorageBudget::new(
-                StorageClass::Workspace,
-                16 * 1024 * 1024,
-            )),
         )
     };
     let provider = |inner: Box<dyn ExternalProvider>| {
