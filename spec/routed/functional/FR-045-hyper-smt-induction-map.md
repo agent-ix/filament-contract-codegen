@@ -88,11 +88,12 @@ group when the ceiling is reached. CG retains a memory stop as
 `StoppedAtMemoryLimit` evidence that FSL settles as `Inconclusive`.
 
 CG SHALL probe the configured executable through the shared proof-tool
-version check before executing a query. The selection and final probes must
-agree on a tested version. The selected executable, checked version, argument
-vector and limits are retained in the bound run. A missing executable or
+version check before the first query of its routed group. The selection and
+final probes must agree on a tested version. The executable and checked
+version bind the group's exact query attempts. Each run retains that version,
+its own arguments and its effective limits. A missing executable or
 unadmitted probe yields typed unavailable evidence. Failure after admission
-is retained as execution failure.
+is retained as execution failure without restarting version admission.
 
 CG SHALL preserve caller cancellation and the original provider deadline
 across invocations. It stops each query at the smaller of the remaining

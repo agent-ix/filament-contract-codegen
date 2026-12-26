@@ -212,9 +212,10 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
     limits: ProcessLimits,
     cancel: Cancel,
 ) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
+    let mut solver = execution::CheckedSolver::new(execution::SolverTool::Cvc5, &executable);
     run_solver_query_until(
         selection,
-        executable,
+        &mut solver,
         arguments,
         execution::SolverRunLimits {
             process: limits,
@@ -228,7 +229,7 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
 #[implements("FR-045-AC-3", "FR-045-AC-8")]
 fn run_solver_query_until<Product, Item, Instance, Kind>(
     selection: QuerySelection<Product, Item, Instance, Kind>,
-    executable: PathBuf,
+    solver: &mut execution::CheckedSolver<'_>,
     arguments: Vec<OsString>,
     limits: execution::SolverRunLimits,
     cancel: Cancel,
@@ -237,9 +238,7 @@ fn run_solver_query_until<Product, Item, Instance, Kind>(
         selection,
         attempt: next_attempt()?,
     };
-    let run = execution::run_checked_query(
-        execution::SolverTool::Cvc5,
-        executable,
+    let run = solver.run_query(
         arguments,
         &association.selection.query_bytes,
         limits,

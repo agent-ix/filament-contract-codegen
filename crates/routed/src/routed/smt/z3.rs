@@ -12,7 +12,7 @@ use filament_process_runner::version::ToolVersionSet;
 use fsl_replay_base::limits::SmtRunLimits;
 use ix_trace_rs::implements;
 
-use super::execution::{run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool};
+use super::execution::{CheckedSolver, CheckedSolverRun, SolverRunLimits, SolverTool};
 use super::{
     next_attempt, ProcessLimits, ProcessOutcome, ProcessRun, SolverRunError, SolverStatus,
 };
@@ -102,6 +102,7 @@ pub(super) fn run_z3_cross_check_with_limits<Kind: Clone>(
     let Some(selection) = selection else {
         return absent_result(Vec::new());
     };
+    let mut solver = CheckedSolver::new(SolverTool::Z3, &selection.executable);
     run_encoded_queries(encoded.iter().cloned(), |bytes| {
         let CheckedSolverRun {
             process,
@@ -109,15 +110,9 @@ pub(super) fn run_z3_cross_check_with_limits<Kind: Clone>(
             version,
             process_error,
             ..
-        } = run_checked_query(
-            SolverTool::Z3,
-            selection.executable.clone(),
-            selection.arguments.clone(),
-            bytes,
-            limits,
-            cancel.clone(),
-        )
-        .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
+        } = solver
+            .run_query(selection.arguments.clone(), bytes, limits, cancel.clone())
+            .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
         Some(Z3Invocation {
             status,
             termination_signal: process.as_ref().and_then(termination_signal),

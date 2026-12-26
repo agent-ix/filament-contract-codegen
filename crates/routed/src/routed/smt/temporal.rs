@@ -24,7 +24,7 @@ use ix_trace_rs::implements;
 #[cfg(test)]
 use std::path::PathBuf;
 
-use super::execution::{run_checked_query, SolverRunLimits, SolverTool};
+use super::execution::{CheckedSolver, SolverRunLimits, SolverTool};
 use super::z3::{Z3CrossCheckResult, Z3SolverSelection};
 use super::{
     captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, ProcessLimits, ProcessRun,
@@ -265,18 +265,13 @@ pub(super) fn execute_temporal_queries(
 ) -> Result<(Vec<TemporalProofQuery>, Z3CrossCheckResult), TemporalSmtProofError> {
     let encoded = encode_proof_queries(request, basis, eval)?;
     let mut queries = Vec::with_capacity(encoded.len());
+    let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
     for (kind, bytes) in &encoded {
         let failure = |error| TemporalSmtProofError::Solver { kind: *kind, error };
         let attempt = next_attempt().map_err(failure)?;
-        let run = run_checked_query(
-            SolverTool::Cvc5,
-            executable.to_owned(),
-            arguments.to_vec(),
-            bytes,
-            limits,
-            cancel.clone(),
-        )
-        .map_err(failure)?;
+        let run = solver
+            .run_query(arguments.to_vec(), bytes, limits, cancel.clone())
+            .map_err(failure)?;
         let Some(process) = run.process else {
             return Err(failure(SolverRunError::Query {
                 status: run.status,

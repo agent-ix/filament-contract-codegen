@@ -17,7 +17,7 @@ use fsl_replay_base::limits::SmtRunLimits;
 use ix_trace_rs::implements;
 
 use super::execution::{
-    captured_bytes, run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool,
+    captured_bytes, CheckedSolver, CheckedSolverRun, SolverRunLimits, SolverTool,
 };
 use super::scalar::ScalarSmtSolverSelection;
 use super::{captured_alethe_proof, next_attempt, ProcessLimits, SolverStatus};
@@ -133,7 +133,7 @@ impl InductionInvocationEvidence for Execution<'_, '_> {
 /// Execute one already-associated query. FSL owns the grouping and accepts the artifacts.
 #[implements("FR-058-AC-9", "FR-058-AC-10")]
 fn run<'s, 'r>(
-    solver: &ScalarSmtSolverSelection,
+    solver: &mut CheckedSolver<'_>,
     invocation: InductionInvocation<'s, 'r>,
     budget: &mut ItemBudget,
     cancel: &Cancel,
@@ -171,12 +171,13 @@ pub(super) fn settle(
         Err(refusal) => return Ok(selection.unsupported_answer(&refusal).ok()),
     };
     let mut proofs = [None, None];
+    let mut solver = CheckedSolver::new(SolverTool::Cvc5, &solver.executable);
     for (slot, (part, witness_part)) in proofs.iter_mut().zip([
         (InductionQueryPart::Base, InductionQueryPart::BaseWitness),
         (InductionQueryPart::Step, InductionQueryPart::StepWitness),
     ]) {
         let result = match run_pair(part, witness_part, Execution::status, |part| {
-            invoke(selection, &queries, part, solver, &mut budget, cancel)
+            invoke(selection, &queries, part, &mut solver, &mut budget, cancel)
         }) {
             Ok(result) => result,
             Err(refusal) => return refusal.answer(selection, exec),
@@ -250,7 +251,7 @@ fn invoke<'s, 'r>(
     selection: &InductionSelection<'s, 'r>,
     queries: &InductionQueries,
     part: InductionQueryPart,
-    solver: &ScalarSmtSolverSelection,
+    solver: &mut CheckedSolver<'_>,
     budget: &mut ItemBudget,
     cancel: &Cancel,
 ) -> Result<Execution<'s, 'r>, InvocationRefusal> {
@@ -323,7 +324,7 @@ fn caller_stop(status: SolverStatus, cancel: &Cancel) -> Option<Stop> {
 }
 
 fn run_part(
-    solver: &ScalarSmtSolverSelection,
+    solver: &mut CheckedSolver<'_>,
     query: &[u8],
     proof: bool,
     budget: &mut ItemBudget,
@@ -347,19 +348,18 @@ fn run_part(
             .map(OsString::from),
         );
     }
-    let mut child = run_checked_query(
-        SolverTool::Cvc5,
-        solver.executable.clone(),
-        arguments,
-        query,
-        SolverRunLimits {
-            process: limits,
-            deadline: Some(budget.deadline),
-            query: SmtRunLimits::default(),
-        },
-        cancel.clone(),
-    )
-    .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
+    let mut child = solver
+        .run_query(
+            arguments,
+            query,
+            SolverRunLimits {
+                process: limits,
+                deadline: Some(budget.deadline),
+                query: SmtRunLimits::default(),
+            },
+            cancel.clone(),
+        )
+        .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
     budget.output = budget.output.saturating_sub(child.probe_output_bytes);
     if let Some(process) = &mut child.process {
         child.status = budget.charge_output(process, child.status);
@@ -420,14 +420,12 @@ mod tests {
         );
         assert!(excess.stdout.is_none() && excess.stderr.is_none());
 
-        let solver = ScalarSmtSolverSelection {
-            executable: PathBuf::from("/unused/cvc5"),
-            arguments: Vec::new(),
-        };
-        let input_stopped = run_part(&solver, b"query", false, &mut budget, &cancel);
+        let executable = PathBuf::from("/unused/cvc5");
+        let mut solver = CheckedSolver::new(SolverTool::Cvc5, &executable);
+        let input_stopped = run_part(&mut solver, b"query", false, &mut budget, &cancel);
         assert_eq!(input_stopped.status, SolverStatus::StoppedAtInputLimit);
         assert!(input_stopped.process.is_none());
-        let output_stopped = run_part(&solver, b"x", false, &mut budget, &cancel);
+        let output_stopped = run_part(&mut solver, b"x", false, &mut budget, &cancel);
         assert_eq!(output_stopped.status, SolverStatus::StoppedAtOutputLimit);
         assert!(output_stopped.process.is_none());
     }

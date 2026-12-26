@@ -15,7 +15,7 @@ use fsl_eval::context::EvalContext;
 use fsl_replay_base::limits::SmtRunLimits;
 
 use super::{
-    execution::SolverRunLimits,
+    execution::{CheckedSolver, SolverRunLimits, SolverTool},
     refinement::{
         refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole,
         RefinementRun,
@@ -181,10 +181,11 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
             deadline: Instant::now().checked_add(limits.wall_clock),
             query: SmtRunLimits::default(),
         };
+        let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
         self.execute_with(|selection| {
             run_solver_query_until(
                 selection,
-                executable.to_owned(),
+                &mut solver,
                 arguments.to_vec(),
                 limits,
                 cancel.clone(),
