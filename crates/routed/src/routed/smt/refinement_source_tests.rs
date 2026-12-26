@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     num::{NonZeroU64, NonZeroUsize},
+    path::Path,
     time::Duration,
 };
 
@@ -24,11 +25,36 @@ use serde_json::{json, Value};
 use super::{
     refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole, RefinementRun,
 };
-use crate::routed::smt::{run_solver_query, QuerySelection};
+use crate::routed::smt::{
+    refinement_driver::{PreparedRefinement, RefinementExecution, RefinementExecutionError},
+    run_unchecked_solver_query_for_test as run_solver_query, QuerySelection,
+};
 use filament_process_runner::process::ProcessLimits;
 
 const ABSTRACT: &str = "ir1120.test/abstract";
 const CONCRETE: &str = "ir1120.test/concrete";
+
+fn execute_fixture<'request, 'input>(
+    prepared: PreparedRefinement<'request, 'input>,
+    executable: &Path,
+    arguments: &[OsString],
+    cancel: &Cancel,
+) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>> {
+    prepared.execute_with(|selection| {
+        run_solver_query(
+            selection,
+            executable.to_owned(),
+            arguments.to_vec(),
+            ProcessLimits {
+                input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                wall_clock: Duration::from_secs(5),
+                output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
+                memory_bytes: None,
+            },
+            cancel.clone(),
+        )
+    })
+}
 
 fn key(package: &str, name: &str) -> String {
     format!("ix://{package}/{name}")
@@ -508,6 +534,15 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
             }
         }
         for (expected, record) in execution.expected().iter().zip(execution.records()) {
+            let version = record
+                .checked_version()
+                .expect("the actual process has a checked cvc5 version");
+            assert_eq!(version.versions()[0].component(), "cvc5");
+            assert_eq!(version.versions()[0].release(), "1.4.2");
+            assert_eq!(
+                record.process().limits.memory_bytes,
+                NonZeroU64::new(16_000_000_000)
+            );
             assert_eq!(record.item(), request.refinement_key());
             assert!(std::ptr::eq(record.subjects().request(), request));
             assert_eq!(record.query_bytes(), Some(expected.query_bytes.as_slice()));
@@ -583,6 +618,8 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
 #[test]
 fn production_refinement_zero_rows_preserves_missing_tool() {
     use crate::routed::smt::refinement_driver::prepare_refinement;
+    use crate::routed::smt::{SolverProbeError, SolverRunError};
+    use filament_process_runner::{process::ProcessOutcome, version::VersionCheckError};
     with_source_request(0, false, false, false, |request, eval, cancel| {
         let execution = prepare_refinement(request, eval, cancel)
             .expect("Initial encodes")
@@ -596,22 +633,19 @@ fn production_refinement_zero_rows_preserves_missing_tool() {
                     memory_bytes: None,
                 },
                 &cancel,
-            )
-            .expect("unavailable execution is a typed record");
-        assert_eq!(execution.records().len(), 1);
-        assert_eq!(execution.records()[0].role(), RefinementRole::Base);
-        assert_eq!(
-            execution.records()[0].status(),
-            crate::routed::smt::SolverStatus::MissingTool
-        );
-        assert!(!execution.records()[0].process().started);
-        assert!(execution.records()[0].proof_bytes().is_none());
-        assert_eq!(
-            execution.handoff(),
-            Err(RefinementHandoffError::NonProof(
-                crate::routed::smt::SolverStatus::MissingTool
-            ))
-        );
+            );
+        let Err(RefinementExecutionError::Process {
+            role: RefinementRole::Base,
+            error: SolverRunError::Version(failure),
+            completed,
+        }) = execution
+        else {
+            panic!("missing cvc5 prevents the Base query from launching");
+        };
+        assert!(matches!(failure.as_ref(), VersionCheckError::Probe {
+            source: SolverProbeError::Response(run), ..
+        } if !run.started && matches!(run.outcome, ProcessOutcome::MissingTool)));
+        assert!(completed.records().is_empty());
     });
 }
 
@@ -629,25 +663,18 @@ fn production_refinement_source_permutation_preserves_named_query_associations()
                     encode_refinement_query(request, kind, eval).expect("authoritative FSL query")
                 })
                 .collect::<Vec<_>>();
-            let execution = prepare_refinement(request, eval, cancel)
-                .expect("all source queries prepare")
-                .execute(
-                    std::path::Path::new("/bin/sh"),
-                    &[
-                        "-c".into(),
-                        "cat >&2; printf 'unsat\\n((proof))'".into(),
-                        "--dump-proofs".into(),
-                        "--proof-format-mode=alethe".into(),
-                    ],
-                    ProcessLimits {
-                        input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
-                        wall_clock: Duration::from_secs(5),
-                        output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
-                        memory_bytes: None,
-                    },
-                    &cancel,
-                )
-                .expect("production direct execution");
+            let execution = execute_fixture(
+                prepare_refinement(request, eval, cancel).expect("all source queries prepare"),
+                std::path::Path::new("/bin/sh"),
+                &[
+                    "-c".into(),
+                    "cat >&2; printf 'unsat\\n((proof))'".into(),
+                    "--dump-proofs".into(),
+                    "--proof-format-mode=alethe".into(),
+                ],
+                &cancel,
+            )
+            .expect("production direct execution");
             assert_eq!(execution.records().len(), 8);
             let mut retained = Vec::new();
             for (slot, ((expected, record), query)) in execution
@@ -731,20 +758,13 @@ fn production_refinement_executes_one_nonzero_step() {
         let expected_step =
             encode_refinement_query(request, RefinementQueryKind::Step { row: 0 }, eval)
                 .expect("the one authored refinement step encodes");
-        let execution = prepare_refinement(request, eval, cancel)
-            .expect("the Base and one Step prepare")
-            .execute(
-                std::path::Path::new("/bin/sh"),
-                &["-c".into(), "cat >&2; printf 'unsat\\n'".into()],
-                ProcessLimits {
-                    input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
-                    wall_clock: Duration::from_secs(5),
-                    output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
-                    memory_bytes: None,
-                },
-                &cancel,
-            )
-            .expect("the selected solver executes both genuine queries");
+        let execution = execute_fixture(
+            prepare_refinement(request, eval, cancel).expect("the Base and one Step prepare"),
+            std::path::Path::new("/bin/sh"),
+            &["-c".into(), "cat >&2; printf 'unsat\\n'".into()],
+            &cancel,
+        )
+        .expect("the selected solver executes both genuine queries");
 
         assert_eq!(execution.records().len(), 2);
         assert_eq!(execution.expected().len(), 2);
@@ -793,19 +813,12 @@ fn production_refinement_retains_completed_records_after_a_later_mechanism_error
     with_source_request(1, false, false, false, |request, eval, cancel| {
         let base_query = encode_refinement_query(request, RefinementQueryKind::Initial, eval)
             .expect("independent authoritative Base bytes");
-        let result = prepare_refinement(request, eval, cancel)
-            .expect("both queries prepare")
-            .execute(
-                &executable,
-                &["--dump-proofs".into(), "--proof-format-mode=alethe".into()],
-                ProcessLimits {
-                    input_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
-                    wall_clock: Duration::from_secs(5),
-                    output_bytes: NonZeroUsize::new(1 << 20).expect("finite"),
-                    memory_bytes: None,
-                },
-                &cancel,
-            );
+        let result = execute_fixture(
+            prepare_refinement(request, eval, cancel).expect("both queries prepare"),
+            &executable,
+            &["--dump-proofs".into(), "--proof-format-mode=alethe".into()],
+            &cancel,
+        );
         let Err(RefinementExecutionError::Process {
             role,
             error,

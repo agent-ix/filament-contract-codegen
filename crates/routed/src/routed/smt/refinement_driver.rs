@@ -2,7 +2,9 @@
 
 //! Production FR-315 preparation and direct execution of one selected refinement.
 
-use std::{collections::TryReserveError, ffi::OsString, num::NonZeroU64, path::Path};
+use std::{
+    collections::TryReserveError, ffi::OsString, num::NonZeroU64, path::Path, time::Instant,
+};
 
 use crate::replay::{
     encode_refinement_query, RefinementQueryKind, RefinementQueryRequest, SmtEncodingRefusal,
@@ -10,13 +12,15 @@ use crate::replay::{
 use filament_exact::NodeKey;
 use filament_exact::{Cancel, CancelCause};
 use fsl_eval::context::EvalContext;
+use fsl_replay_base::limits::SmtRunLimits;
 
 use super::{
+    execution::SolverRunLimits,
     refinement::{
         refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole,
         RefinementRun,
     },
-    run_solver_query, QuerySelection, SolverExecution, SolverRunError,
+    run_solver_query_until, QuerySelection, SolverExecution, SolverRunError,
 };
 use filament_process_runner::process::ProcessLimits;
 
@@ -172,8 +176,13 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
         cancel: &Cancel,
     ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
     {
+        let limits = SolverRunLimits {
+            process: limits,
+            deadline: Instant::now().checked_add(limits.wall_clock),
+            query: SmtRunLimits::default(),
+        };
         self.execute_with(|selection| {
-            run_solver_query(
+            run_solver_query_until(
                 selection,
                 executable.to_owned(),
                 arguments.to_vec(),

@@ -14,10 +14,9 @@ use std::{
 use filament_exact::Cancel;
 use ix_trace_rs::implements;
 
-use filament_process_runner::process::{
-    run_bounded_process, ProcessError, ProcessOutcome, ProcessRequest, ProcessRun,
-};
-use filament_process_runner::version::VersionCheckError;
+use filament_process_runner::process::{ProcessError, ProcessOutcome, ProcessRequest, ProcessRun};
+use filament_process_runner::version::{ToolVersionSet, VersionCheckError};
+use fsl_replay_base::{limits::SmtRunLimits, result::terminal_data::ModelCheckLimit};
 
 pub use crate::replay::SolverStatus;
 pub use execution::SolverProbeError;
@@ -85,6 +84,8 @@ pub struct SolverExecution<Product, Item, Instance, Kind> {
     query: QueryRun<Product, Item, Instance, Kind>,
     /// The exact owned child invocation record.
     process: ProcessRun,
+    version: Option<ToolVersionSet>,
+    query_stop: Option<(ModelCheckLimit, u64)>,
 }
 
 impl<Product, Item, Instance, Kind> SolverExecution<Product, Item, Instance, Kind> {
@@ -99,6 +100,18 @@ impl<Product, Item, Instance, Kind> SolverExecution<Product, Item, Instance, Kin
     pub fn process(&self) -> &ProcessRun {
         &self.process
     }
+
+    /// Return the checked solver identity associated with the invocation.
+    #[must_use]
+    pub fn checked_version(&self) -> Option<&ToolVersionSet> {
+        self.version.as_ref()
+    }
+
+    /// Return a named request limit established by this invocation.
+    #[must_use]
+    pub fn query_stop(&self) -> Option<(ModelCheckLimit, u64)> {
+        self.query_stop
+    }
 }
 
 /// Why CG could not produce an authenticated solver execution record.
@@ -108,6 +121,15 @@ pub enum SolverRunError {
     AttemptExhausted,
     /// A bounded selection or final probe could not admit the selected solver.
     Version(Box<VersionCheckError<SolverProbeError>>),
+    /// Query execution did not supply a trustworthy process record after admission.
+    Query {
+        /// Interpreted cause of this failed or stopped invocation.
+        status: SolverStatus,
+        /// Version checked before the attempted query.
+        version: Option<ToolVersionSet>,
+        /// Underlying mechanism failure, when available.
+        cause: Option<Box<SolverRunError>>,
+    },
     /// The bounded child mechanism failed before a trustworthy process result.
     Process(ProcessError),
 }
@@ -117,6 +139,7 @@ impl fmt::Display for SolverRunError {
         match self {
             Self::AttemptExhausted => write!(formatter, "solver attempt identities exhausted"),
             Self::Version(error) => write!(formatter, "solver version admission: {error:?}"),
+            Self::Query { status, .. } => write!(formatter, "solver query: {status:?}"),
             Self::Process(error) => write!(formatter, "solver process: {error}"),
         }
     }
@@ -125,6 +148,7 @@ impl fmt::Display for SolverRunError {
 impl std::error::Error for SolverRunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Query { cause, .. } => cause.as_deref().map(|cause| cause as _),
             Self::AttemptExhausted | Self::Version(_) => None,
             Self::Process(error) => Some(error),
         }
@@ -160,6 +184,7 @@ impl SolverRunError {
                 _ => SolverStatus::MissingTool,
             },
             Self::AttemptExhausted | Self::Process(_) => SolverStatus::ProcessFailed,
+            Self::Query { status, .. } => *status,
         }
     }
 }
@@ -176,11 +201,70 @@ fn next_attempt() -> Result<NonZeroU64, SolverRunError> {
     NonZeroU64::new(value).ok_or(SolverRunError::AttemptExhausted)
 }
 
-/// Invoke the selected solver directly for exactly one FSL-authored query.
+/// Invoke the selected cvc5 executable for exactly one FSL-authored query.
 ///
 /// This records a solver response; it never constructs a FSL outcome.
 #[implements("FR-045-AC-3")]
 pub fn run_solver_query<Product, Item, Instance, Kind>(
+    selection: QuerySelection<Product, Item, Instance, Kind>,
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: ProcessLimits,
+    cancel: Cancel,
+) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
+    run_solver_query_until(
+        selection,
+        executable,
+        arguments,
+        execution::SolverRunLimits {
+            process: limits,
+            deadline: None,
+            query: SmtRunLimits::default(),
+        },
+        cancel,
+    )
+}
+
+#[implements("FR-045-AC-3", "FR-045-AC-8")]
+fn run_solver_query_until<Product, Item, Instance, Kind>(
+    selection: QuerySelection<Product, Item, Instance, Kind>,
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    limits: execution::SolverRunLimits,
+    cancel: Cancel,
+) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
+    let association = QueryAssociation {
+        selection,
+        attempt: next_attempt()?,
+    };
+    let run = execution::run_checked_query(
+        execution::SolverTool::Cvc5,
+        executable,
+        arguments,
+        &association.selection.query_bytes,
+        limits,
+        cancel,
+    )?;
+    let Some(process) = run.process else {
+        return Err(SolverRunError::Query {
+            status: run.status,
+            version: run.version,
+            cause: run.process_error.map(Box::new),
+        });
+    };
+    Ok(SolverExecution {
+        query: QueryRun {
+            association,
+            status: run.status,
+        },
+        process,
+        version: run.version,
+        query_stop: run.query_stop,
+    })
+}
+
+#[cfg(test)]
+fn run_unchecked_solver_query_for_test<Product, Item, Instance, Kind>(
     selection: QuerySelection<Product, Item, Instance, Kind>,
     executable: PathBuf,
     arguments: Vec<OsString>,
@@ -193,10 +277,11 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         arguments,
         limits,
         cancel,
-        run_bounded_process,
+        filament_process_runner::process::run_bounded_process,
     )
 }
 
+#[cfg(test)]
 #[implements("FR-045-AC-3")]
 fn run_solver_query_with<Product, Item, Instance, Kind>(
     selection: QuerySelection<Product, Item, Instance, Kind>,
@@ -224,6 +309,8 @@ fn run_solver_query_with<Product, Item, Instance, Kind>(
             status,
         },
         process,
+        version: None,
+        query_stop: None,
     })
 }
 

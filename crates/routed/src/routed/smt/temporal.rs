@@ -218,7 +218,7 @@ pub fn run_and_settle_temporal_smt_proof(
         output_owner,
         eval,
         cancel,
-        super::run_bounded_process,
+        filament_process_runner::process::run_bounded_process,
     )
 }
 
