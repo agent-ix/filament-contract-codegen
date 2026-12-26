@@ -774,7 +774,10 @@ fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
     const SMT_BACKEND: &str = "codegen-authored-induction";
 
     #[derive(Debug)]
-    struct FillCallerStorage(ScalarSmtProvider);
+    struct FillCallerStorage {
+        inner: ScalarSmtProvider,
+        caller_bound: Arc<std::sync::OnceLock<u64>>,
+    }
 
     impl ExternalProvider for FillCallerStorage {
         fn settle(
@@ -784,8 +787,9 @@ fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
             output: &mut OutputAdmission,
         ) -> Result<Vec<ProviderAnswer>, OutputAdmissionFailure> {
             let caller = request.exec().builder();
+            self.caller_bound.set(caller.bound()).unwrap();
             let _occupied = caller.reserve(caller.bound() - caller.live()).unwrap();
-            self.0.settle(request, cancel, output)
+            self.inner.settle(request, cancel, output)
         }
     }
 
@@ -969,20 +973,16 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         assert!(stopped.get("certificate").is_none(), "{limited}");
 
         if name == "source-prove.json" {
-            let bound = 8 * 1024 * 1024;
-            let mut caller_limits = CommandLimits::prove();
-            caller_limits
-                .set(fsl_foundation::Setting::StorageBuilderBytes, bound)
-                .unwrap();
+            let caller_bound = Arc::new(std::sync::OnceLock::new());
             let refused = command::prove_with_providers_and_limits(
                 &path,
                 RunLimits::default(),
-                &caller_limits,
+                &CommandLimits::prove(),
                 &mut negotiate,
-                vec![provider(Box::new(FillCallerStorage(solver(
-                    directory.path.join("missing-cvc5"),
-                    1 << 20,
-                ))))],
+                vec![provider(Box::new(FillCallerStorage {
+                    inner: solver(directory.path.join("missing-cvc5"), 1 << 20),
+                    caller_bound: Arc::clone(&caller_bound),
+                }))],
                 &fsl_analyze::provider::ProviderOptions::default(),
                 &cancel,
             )
@@ -990,6 +990,9 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
             let command::RunCause::AnalyzeRefused(refusal) = refused.cause else {
                 panic!("expected the original caller stop, got {refused:?}");
             };
+            let bound = *caller_bound
+                .get()
+                .expect("entered the provider with a live ledger");
             assert!(
                 matches!(*refusal, AnalyzeRefusal::ValueKernelStop(
                     filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { bound: actual, .. })
