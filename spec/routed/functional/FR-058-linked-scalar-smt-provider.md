@@ -1,6 +1,6 @@
 ---
 id: FR-058
-title: "Execute scalar SMT obligations through the linked provider"
+title: "Execute SMT obligations through the linked provider"
 type: FR
 relationships:
   - target: ix://agent-ix/filament-contract-codegen/StR-001
@@ -24,24 +24,22 @@ relationships:
   - target: ix://agent-ix/filament-specification/FR-349
     type: depends_on
 ---
-# FR-058: Execute scalar SMT obligations through the linked provider
+# FR-058: Execute SMT obligations through the linked provider
 
 ## Description
 
-When an admitted scalar mathematical-integer item is negotiated to the SMT
-provider, CG SHALL obtain the actual item's canonical query from FSL, run
-cvc5 through the existing bounded solver mechanism and offer authenticated
-evidence to FSL's scalar settlement facade. CG owns invocation and evidence
-association. FSL owns query semantics, model decoding, native replay, core
-certificate checking and final settlement.
+When an admitted item is negotiated to the SMT provider, CG SHALL obtain the
+item's canonical query from FSL and run cvc5 through the existing bounded
+solver mechanism. CG owns invocation and evidence association. FSL owns
+query semantics, model decoding, native replay, core certificate checking
+and final settlement for value, temporal, refinement and two-run items.
 
 ## Inputs
 
 The FSL FR-950 request and paired target, IR's admitted typed projection,
-the negotiated exact capability/mode and obligation form, FSL's bound scalar
-query, selected cvc5 executable and arguments, optional Z3 configuration,
-caller deadline, cancellation and finite process limits. No source string or
-test-local SMT script is a replacement for the checked obligation.
+the negotiated exact capability and mode, the obligation form and FSL's bound
+query or query group. Execution uses the configured cvc5 executable, optional
+Z3 configuration, caller deadline, cancellation and finite process limits.
 
 ## Outputs
 
@@ -55,23 +53,25 @@ status and the model/proof bytes emitted by that invocation.
 
 ### Linked adapter and negotiation
 
-CG SHALL place scalar SMT orchestration in one linked adapter following
+CG SHALL place SMT orchestration in one linked adapter following
 [FR-026](./FR-026-backend-adapter-contract.md) and
 [ADR-002](../../decisions/ADR-002-backend-adapter-boundary.md) Q4's owning
 closed-seam review. This requirement creates no new enum variant, provider
 wire shape or generic process-provider host. `Process(BackendId)` remains
 the driver's hosted provider and SHALL NOT become CG's linked solver arm.
 
-The adapter SHALL use the one FSpec FR-349 SMT descriptor, cvc5 primary and
-optional Z3 inside that descriptor. Negotiation SHALL test exact capability
-kind/mode, extent and the declared obligation forms before encoding or
-launching. The scalar subset is exactly FSL
-[FR-1065](ix://agent-ix/filament-spec-language/FR-1065)'s declared syntax;
-the first slice is authentic div/rem/mod scalar-operation definedness with
-unbounded Integer result and total linear operands/guards. Bounded results,
-nonliteral multiplication and division-dependent operands/guards refuse;
-it advertises neither general quantifiers nor temporal/refinement forms on
-the strength of scalar support. A valid out-of-set form is unsupported with
+CG SHALL construct the matched linked engine and FSpec FR-349 descriptor with
+backend identity `smt` and FR-331 tool identity `filament-contract-codegen`
+at the linked package version. Executable probes run only for selected
+obligations. The descriptor advertises qualified capability, mode and
+obligation-form combinations. Negotiation and FSL's checked target selection
+test these combinations before encoding or launching. cvc5 is primary and Z3
+is an optional same-query cross-check in that engine. The value subset is FSL
+[FR-1065](ix://agent-ix/filament-spec-language/FR-1065)'s declared syntax.
+It includes authentic div/rem/mod scalar-operation definedness with an
+unbounded Integer result and total linear operands or guards, plus the exact
+FR-346 universal integer-set fragment encoded and replayed by FSL. A valid
+out-of-set form is unsupported with
 the existing located cause and warning. Invalid package/item/target binding
 retains invalid-request; a bounded-only candidate retains requires-bound for
 unbounded Integer rather than inventing an interval. One unsupported item
@@ -83,6 +83,17 @@ guards and ordered parameters. A typed FSL refusal SHALL be returned unchanged
 with no process invocation. CG SHALL NOT print its own scalar formula, duplicate
 arithmetic/definedness semantics, import FSL's private spine or synthesize a
 solver verdict.
+
+The adapter SHALL dispatch each qualified temporal, refinement or two-run
+target using its existing FSL query and settlement APIs. It retains each
+query role, exact bytes and distinct invocation attempt with the checked source
+or package binding. For temporal queries CG submits bounded or inductive
+evidence to FSL's exact-query certificate checker. For refinement it uses the
+FR-045 Base and Step handoff. For two-run work it carries the FSL-encoded
+product and instance into the existing hyper settlement. An SMT SAT response
+supplies candidate counterexample data to the appropriate native replay.
+An outcome that requires a model or checker rule outside the qualified
+fragment preserves the owning typed refusal or inconclusive result.
 
 ### Bounded invocation and immutable association
 
@@ -209,12 +220,12 @@ without proof credit.
 | FR-058-AC-9 | The registered linked provider runs the two FSL-owned authored induction parts using strict Alethe. The correct fixture and a broken fixture travel through source and compiled-package public requests. The correct case settles proved only after FSL checks both exact certificates. The broken case settles refuted only after native replay of a Base or strictly descending Step witness. Unsupported selected induction forms launch nothing. Ordinary scalar dispatch retains its existing selection and behavior. | Test |
 | FR-058-AC-10 | Both grouped parts and any dedicated witness runs use distinct attempts and their exact typed FSL parts. A dedicated witness result or a malformed or incomplete process response cannot supply a proof part. Input or output exhaustion and the original cancellation and absolute deadline apply across all invocations, and a remaining allowance that cannot fund the next invocation prevents its launch. | Test |
 | FR-058-AC-11 | The registered adapter uses the FR-045 runner for both probes and queries. The checked primary and alternate solver versions are associated with their own executions, and a failed probe starts no query for its solver. A started query that fails still supplies a terminal item through the existing provider handoff. Its process failure remains distinct from a probe refusal, a named step stop and a bare unknown. | Test |
+| FR-058-AC-12 | The `smt` linked engine and descriptor are constructed together. Checked value, temporal, refinement and two-run selections reach the corresponding FSL query and settlement APIs through that engine. Every advertised fragment has an actual configured-tool witness. A refused form launches neither solver, and a foreign query or attempt supplies no proof or counterexample evidence. | Test |
 
 ## Dependencies
 
 IR [FR-380](ix://agent-ix/filament-contract-ir/FR-380) owns typed admission;
 FSL [FR-1065](ix://agent-ix/filament-spec-language/FR-1065) owns scalar
 query/settlement and [FR-950](ix://agent-ix/filament-spec-language/FR-950)
-owns request construction. This is a specification of the missing scalar
-integration, not a claim that existing temporal/refinement helpers register
-it or that a live solver qualification has run.
+owns request construction. FSL FR-315 and FR-314 own canonical temporal and
+refinement queries and proof checks. FSL FR-182 owns two-run settlement.
