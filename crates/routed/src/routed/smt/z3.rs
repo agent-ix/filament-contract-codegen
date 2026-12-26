@@ -21,9 +21,9 @@ use super::{run_query_bytes_with, ProcessRequest};
 
 /// A Z3 invocation's kind, exact FSL query, and interpreted status.
 #[derive(Debug)]
-pub struct Z3QueryResult {
+pub struct Z3QueryResult<Kind = SmtQueryKind> {
     /// The query role selected by FSL.
-    pub kind: SmtQueryKind,
+    pub kind: Kind,
     /// The distinct CG invocation identity for this cross-check.
     pub attempt: NonZeroU64,
     /// The exact bytes encoded by FSL and sent to Z3.
@@ -42,13 +42,13 @@ pub struct Z3QueryResult {
 
 /// The aggregate result and the query invocations that support it.
 #[derive(Debug)]
-pub struct Z3CrossCheckResult {
+pub struct Z3CrossCheckResult<Kind = SmtQueryKind> {
     /// FSL's representation of the optional Z3 cross-check.
     pub run: CrossCheckRun,
-    /// Query attempts in FSL order. MissingTool retains a process row. Selection or spawn errors
-    /// have no query row; capture, wait, or other process errors keep a ProcessFailed row without
-    /// a ProcessRun.
-    pub queries: Vec<Z3QueryResult>,
+    /// Query attempts in FSL order. A probe refusal retains its typed failure
+    /// without a query process record. A completed or stopped query retains its
+    /// bounded process record.
+    pub queries: Vec<Z3QueryResult<Kind>>,
 }
 
 struct Z3Invocation {
@@ -93,16 +93,16 @@ pub fn run_z3_cross_check(
 }
 
 #[implements("FR-290-AC-21", "FR-045-AC-3", "FR-045-AC-8")]
-pub(super) fn run_z3_cross_check_with_limits(
-    encoded: &[(SmtQueryKind, Vec<u8>)],
+pub(super) fn run_z3_cross_check_with_limits<Kind: Clone>(
+    encoded: &[(Kind, Vec<u8>)],
     selection: Option<&Z3SolverSelection>,
     limits: SolverRunLimits,
     cancel: &Cancel,
-) -> Z3CrossCheckResult {
+) -> Z3CrossCheckResult<Kind> {
     let Some(selection) = selection else {
         return absent_result(Vec::new());
     };
-    run_encoded_queries(encoded.to_vec(), |bytes| {
+    run_encoded_queries(encoded.iter().cloned(), |bytes| {
         let CheckedSolverRun {
             process,
             status,
@@ -140,7 +140,7 @@ pub(super) fn run_z3_cross_check_with(
     let Some(selection) = selection else {
         return absent_result(Vec::new());
     };
-    run_encoded_queries(encoded.to_vec(), |query_bytes| {
+    run_encoded_queries(encoded.iter().cloned(), |query_bytes| {
         let (status, process) = match run_query_bytes_with(
             query_bytes,
             selection.executable.clone(),
@@ -200,14 +200,11 @@ fn termination_signal(process: &ProcessRun) -> Option<i32> {
 }
 
 #[implements("FR-290-AC-21")]
-fn run_encoded_queries(
-    encoded: Vec<(SmtQueryKind, Vec<u8>)>,
+fn run_encoded_queries<Kind>(
+    encoded: impl IntoIterator<Item = (Kind, Vec<u8>)>,
     mut invoke: impl FnMut(&[u8]) -> Option<Z3Invocation>,
-) -> Z3CrossCheckResult {
-    if encoded.is_empty() {
-        return ran_result(Vec::new(), CrossCheckVerdict::Inconclusive);
-    }
-    let mut queries = Vec::with_capacity(encoded.len());
+) -> Z3CrossCheckResult<Kind> {
+    let mut queries = Vec::new();
     for (kind, query_bytes) in encoded {
         let Ok(attempt) = next_attempt() else {
             return absent_result(queries);
@@ -236,9 +233,10 @@ fn run_encoded_queries(
             return ran_result(queries, CrossCheckVerdict::Refuted);
         }
     }
-    let verdict = if queries
-        .iter()
-        .all(|query| query.status == SolverStatus::Unsat)
+    let verdict = if !queries.is_empty()
+        && queries
+            .iter()
+            .all(|query| query.status == SolverStatus::Unsat)
     {
         CrossCheckVerdict::Proved
     } else {
@@ -247,7 +245,7 @@ fn run_encoded_queries(
     ran_result(queries, verdict)
 }
 
-fn absent_result(queries: Vec<Z3QueryResult>) -> Z3CrossCheckResult {
+fn absent_result<Kind>(queries: Vec<Z3QueryResult<Kind>>) -> Z3CrossCheckResult<Kind> {
     Z3CrossCheckResult {
         run: CrossCheckRun::Absent {
             tool: "z3".to_owned(),
@@ -256,7 +254,10 @@ fn absent_result(queries: Vec<Z3QueryResult>) -> Z3CrossCheckResult {
     }
 }
 
-fn ran_result(queries: Vec<Z3QueryResult>, verdict: CrossCheckVerdict) -> Z3CrossCheckResult {
+fn ran_result<Kind>(
+    queries: Vec<Z3QueryResult<Kind>>,
+    verdict: CrossCheckVerdict,
+) -> Z3CrossCheckResult<Kind> {
     Z3CrossCheckResult {
         run: CrossCheckRun::Ran(CrossCheck {
             tool: "z3".to_owned(),
@@ -338,6 +339,27 @@ mod tests {
             CrossCheckRun::Ran(check) => Some(check.verdict),
             CrossCheckRun::Absent { .. } => None,
         }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-6", "FR-058-AC-12")]
+    fn paired_refinement_queries_keep_their_native_roles_and_distinct_attempts() {
+        use crate::routed::smt::refinement::RefinementRole;
+
+        let encoded = [
+            (RefinementRole::Base, b"initial query".to_vec()),
+            (RefinementRole::Step { row: 6 }, b"step query".to_vec()),
+        ];
+        let double = Z3Double::new(vec![Some(SolverStatus::Unsat), Some(SolverStatus::Unsat)]);
+        let result = run_encoded_queries(encoded.iter().cloned(), |bytes| double.invoke(bytes));
+        assert_eq!(result.queries.len(), encoded.len());
+        assert!(result
+            .queries
+            .iter()
+            .zip(&encoded)
+            .all(|(observed, (role, bytes))| &observed.kind == role
+                && &observed.query_bytes == bytes));
+        assert_ne!(result.queries[0].attempt, result.queries[1].attempt);
     }
 
     #[trace("FR-290-AC-21")]
