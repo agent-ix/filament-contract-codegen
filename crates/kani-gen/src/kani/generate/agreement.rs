@@ -29,14 +29,17 @@ impl Domain {
             (Self::Sub, [(al, ah), (bl, bh)]) => {
                 al.checked_sub(*bh).is_some() && ah.checked_sub(*bl).is_some()
             }
-            // Products of i64 operands fit in i128. Keep the operation in i128 so the generated
-            // oracle agrees with the exact owner result even when the product exceeds i64.
+            // The agreement proof covers products that fit in i64. A bilinear
+            // product reaches both extrema at corners of the operand intervals.
             (Self::I64Product, [(al, ah), (bl, bh)]) => {
-                operands
-                    .iter()
-                    .all(|&(l, h)| i64::try_from(l).is_ok() && i64::try_from(h).is_ok())
-                    && al <= ah
-                    && bl <= bh
+                let signed =
+                    |lower, upper| i64::try_from(lower).ok().zip(i64::try_from(upper).ok());
+                let Some(((al, ah), (bl, bh))) = signed(*al, *ah).zip(signed(*bl, *bh)) else {
+                    return false;
+                };
+                [al, ah]
+                    .into_iter()
+                    .all(|a| [bl, bh].into_iter().all(|b| a.checked_mul(b).is_some()))
             }
             _ => false,
         }
@@ -114,7 +117,7 @@ mod tests {
         assert!(expression("integer.negate", &[d], "x", "").is_none());
         let wide = (i128::from(i64::MIN), i128::from(i64::MAX));
         assert!(expression("integer.mul", &[wide, one], "x", "y").is_some());
-        assert!(expression("integer.mul", &[wide, wide], "x", "y").is_some());
+        assert!(expression("integer.mul", &[wide, wide], "x", "y").is_none());
         assert!(expression("integer.mul", &[d, zero], "x", "y").is_none());
         for key in [
             "integer.div",
@@ -128,5 +131,28 @@ mod tests {
         assert!(expression("numeric.narrow", &[d, (0, 0)], "x", "").is_some());
         assert!(expression("numeric.narrow", &[(1, 0), (0, 0)], "x", "").is_none());
         assert!(expression("numeric.unknown", &[d], "x", "").is_none());
+    }
+
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn multiplication_requires_every_corner_to_fit_the_proved_signed_domain() {
+        let min = i128::from(i64::MIN);
+        let max = i128::from(i64::MAX);
+        let admitted = |left, right| expression("integer.mul", &[left, right], "x", "y").is_some();
+        assert!(!admitted((max, max), (2, 2)), "MAX * 2");
+        assert!(!admitted((min, min), (-1, -1)), "MIN * -1");
+        assert!(
+            !admitted((min, 0), (-1, 1)),
+            "only the lower-left corner overflows"
+        );
+        assert!(
+            !admitted((min, 0), (0, 2)),
+            "only the lower-right corner overflows"
+        );
+        assert!(admitted((max, max), (1, 1)), "MAX * 1");
+        assert!(
+            admitted((min, max), (0, 0)),
+            "the full signed interval times zero"
+        );
     }
 }
