@@ -183,9 +183,12 @@ query can supply a model for replay, and cannot supply proof evidence.
 
 Grouped proof and dedicated witness invocations for one item SHALL share fixed
 input and captured-output allowances, the original caller cancellation and
-one absolute deadline. FSL retains the request's output admission and witness
-limits across query preparation and settlement. Codegen SHALL hand off typed
-resource or process stops without proof credit.
+one absolute deadline. Both output streams SHALL charge the same retained-byte
+allowance during capture. The original absolute deadline applies before spawn.
+FSL retains the request's value bounds, live builder storage, output admission
+and witness limits across query preparation and settlement. Codegen SHALL hand
+off the original cancellation cause and typed resource or process stops
+without proof credit.
 
 ## Acceptance Criteria
 

@@ -206,9 +206,9 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             },
         );
         let deadline = Instant::now().checked_add(Duration::from_millis(request.deadline_ms()));
-        let induction_bounds = Bounds::new(*self.bounds.limits(), cancel.clone());
+        let caller = request.exec();
         let mut induction_exec =
-            EvalContext::route_root_with_owner(&induction_bounds, self.storage.as_ref().clone());
+            EvalContext::route_root_with_owner(caller.bounds(), caller.builder().clone());
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
             let index = item.index();
@@ -219,7 +219,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                         &self.primary,
                         super::induction::ItemBudget::new(self.process_limits, deadline),
                         &self.encoding_limits,
-                        cancel,
+                        caller.bounds().cancel(),
                         output_admission,
                         &mut induction_exec,
                     )? {

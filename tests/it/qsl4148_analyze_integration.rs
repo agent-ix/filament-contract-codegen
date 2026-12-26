@@ -755,6 +755,7 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
 
 #[trace(
     "FR-058-AC-9",
+    "FR-058-AC-10",
     "FSpec-FR-347-AC-3",
     "FSpec-FR-347-AC-5",
     "FSpec-FR-347-AC-6"
@@ -763,11 +764,31 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
 #[ignore = "requires installed cvc5 with Alethe support and host process-group memory enforcement"]
 fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
     use cg::smt::scalar::{ScalarSmtProvider, ScalarSmtSolverSelection};
+    use fsl_analyze::analyze::{AnalyzeRefusal, BackendTool};
+    use fsl_analyze::provider::{ExternalProvider, ProviderAnswer, ProviderRequest};
     use fsl_command::command::{self, CommandLimits, RunLimits};
+    use fsl_foundation::budget::OutputAdmissionFailure;
     use std::num::{NonZeroU64, NonZeroUsize};
     use std::time::Duration;
 
     const SMT_BACKEND: &str = "codegen-authored-induction";
+
+    #[derive(Debug)]
+    struct FillCallerStorage(ScalarSmtProvider);
+
+    impl ExternalProvider for FillCallerStorage {
+        fn settle(
+            &self,
+            request: &ProviderRequest<'_>,
+            cancel: &Cancel,
+            output: &mut OutputAdmission,
+        ) -> Result<Vec<ProviderAnswer>, OutputAdmissionFailure> {
+            let caller = request.exec().builder();
+            let _occupied = caller.reserve(caller.bound() - caller.live()).unwrap();
+            self.0.settle(request, cancel, output)
+        }
+    }
+
     let executable = std::env::var_os("FILAMENT_CVC5")
         .expect("FILAMENT_CVC5 must name the installed cvc5 executable");
     let directory = super::scratch_crate::TemporaryDirectory::new("codegen-authored-induction");
@@ -832,30 +853,33 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         calls: AtomicUsize::new(0),
     };
     let cancel = Cancel::new();
-    let provider = |executable, input_bytes| {
+    let solver = |executable, input_bytes| {
         let (bounds, _) = bounds_storage(&cancel);
+        ScalarSmtProvider::new(
+            ScalarSmtSolverSelection {
+                executable,
+                arguments: Vec::new(),
+            },
+            None,
+            cg::smt::ProcessLimits {
+                input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
+                output_bytes: NonZeroUsize::new(1 << 20).unwrap(),
+                wall_clock: Duration::from_secs(60),
+                memory_bytes: NonZeroU64::new(16_000_000_000),
+            },
+            fsl_eval::smt::SmtEncodingLimits::default(),
+            Arc::new(bounds),
+            Arc::new(StorageBudget::new(
+                StorageClass::Workspace,
+                16 * 1024 * 1024,
+            )),
+        )
+    };
+    let provider = |inner: Box<dyn ExternalProvider>| {
         fsl_analyze::analyze::Engine::external(
             descriptor.clone(),
-            fsl_analyze::analyze::BackendTool::new("cvc5", "1.4.2").unwrap(),
-            Box::new(ScalarSmtProvider::new(
-                ScalarSmtSolverSelection {
-                    executable,
-                    arguments: Vec::new(),
-                },
-                None,
-                cg::smt::ProcessLimits {
-                    input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
-                    output_bytes: NonZeroUsize::new(1 << 20).unwrap(),
-                    wall_clock: Duration::from_secs(60),
-                    memory_bytes: NonZeroU64::new(16_000_000_000),
-                },
-                fsl_eval::smt::SmtEncodingLimits::default(),
-                Arc::new(bounds),
-                Arc::new(StorageBudget::new(
-                    StorageClass::Workspace,
-                    16 * 1024 * 1024,
-                )),
-            )),
+            BackendTool::new("cvc5", "1.4.2").unwrap(),
+            inner,
         )
         .expect("register the linked induction provider")
     };
@@ -879,7 +903,10 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
             RunLimits::default(),
             &CommandLimits::prove(),
             &mut negotiate,
-            vec![provider(executable.clone().into(), 1 << 20)],
+            vec![provider(Box::new(solver(
+                executable.clone().into(),
+                1 << 20,
+            )))],
             &fsl_analyze::provider::ProviderOptions::default(),
             &cancel,
         )
@@ -923,7 +950,10 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
             RunLimits::default(),
             &CommandLimits::prove(),
             &mut negotiate,
-            vec![provider(directory.path.join("missing-cvc5"), 1)],
+            vec![provider(Box::new(solver(
+                directory.path.join("missing-cvc5"),
+                1,
+            )))],
             &fsl_analyze::provider::ProviderOptions::default(),
             &cancel,
         )
@@ -933,10 +963,40 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         let stopped = &limited["items"][0];
         assert_eq!(stopped["record"]["result"], "incomplete", "{limited}");
         assert_eq!(
-            stopped["record"]["cause"]["kind"], "resource-exhausted",
+            stopped["record"]["cause"]["kind"], "limit-reached",
             "{limited}"
         );
         assert!(stopped.get("certificate").is_none(), "{limited}");
+
+        if name == "source-prove.json" {
+            let bound = 8 * 1024 * 1024;
+            let mut caller_limits = CommandLimits::prove();
+            caller_limits
+                .set(fsl_foundation::Setting::StorageBuilderBytes, bound)
+                .unwrap();
+            let refused = command::prove_with_providers_and_limits(
+                &path,
+                RunLimits::default(),
+                &caller_limits,
+                &mut negotiate,
+                vec![provider(Box::new(FillCallerStorage(solver(
+                    directory.path.join("missing-cvc5"),
+                    1 << 20,
+                ))))],
+                &fsl_analyze::provider::ProviderOptions::default(),
+                &cancel,
+            )
+            .expect_err("live caller-owned storage is exhausted before solver lookup");
+            let command::RunCause::AnalyzeRefused(refusal) = refused.cause else {
+                panic!("expected the original caller stop, got {refused:?}");
+            };
+            assert!(
+                matches!(*refusal, AnalyzeRefusal::ValueKernelStop(
+                    filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { bound: actual, .. })
+                ) if actual == bound),
+                "{refusal:?}"
+            );
+        }
 
         for item in request["items"]
             .as_array_mut()

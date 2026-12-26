@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
-use filament_exact::Cancel;
-use filament_process_runner::process::{ProcessOutcome, ProcessRun};
+use filament_exact::{Cancel, Stop};
+use filament_process_runner::process::{run_bounded_process_until, ProcessOutcome, ProcessRun};
 use fsl_analyze::provider::{
     InductionEncodingRefusal, InductionEvidenceRefusal, InductionInvocation,
     InductionInvocationEvidence, InductionQueries, InductionQueryPart, InductionSelection,
@@ -16,36 +16,37 @@ use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use ix_trace_rs::implements;
 
 use super::scalar::ScalarSmtSolverSelection;
-use super::{captured_alethe_proof, next_attempt, run_query_bytes, ProcessLimits, SolverStatus};
+use super::{
+    captured_alethe_proof, next_attempt, run_query_bytes_with, ProcessLimits, SolverStatus,
+};
 
 /// One shared allowance for a selected item's grouped and witness invocations.
 pub(super) struct ItemBudget {
     initial: ProcessLimits,
-    started: Instant,
-    request_deadline: Option<Instant>,
+    deadline: Instant,
     input: usize,
     output: usize,
 }
 
 impl ItemBudget {
     pub(super) fn new(initial: ProcessLimits, request_deadline: Option<Instant>) -> Self {
+        let started = Instant::now();
+        let deadline = match (started.checked_add(initial.wall_clock), request_deadline) {
+            (Some(item), Some(request)) => item.min(request),
+            (Some(item), None) => item,
+            (None, Some(request)) => request,
+            (None, None) => started,
+        };
         Self {
             initial,
-            started: Instant::now(),
-            request_deadline,
+            deadline,
             input: initial.input_bytes.get(),
             output: initial.output_bytes.get(),
         }
     }
 
     fn remaining_wall_clock(&self) -> std::time::Duration {
-        let remaining = self
-            .initial
-            .wall_clock
-            .saturating_sub(self.started.elapsed());
-        self.request_deadline.map_or(remaining, |deadline| {
-            remaining.min(deadline.saturating_duration_since(Instant::now()))
-        })
+        self.deadline.saturating_duration_since(Instant::now())
     }
 
     fn check_time(&self, cancel: &Cancel) -> Result<std::time::Duration, SolverStatus> {
@@ -166,7 +167,7 @@ pub(super) fn settle(
     exec: &mut EvalContext<'_>,
 ) -> Result<Option<ProviderAnswer>, OutputAdmissionFailure> {
     if let Err(status) = budget.check_time(cancel) {
-        return Ok(selection.solver_refusal_answer(status).ok());
+        return Ok(solver_answer(selection, status, cancel));
     }
     let queries = match selection.encode(encoding_limits, output_admission, exec) {
         Ok(queries) => queries,
@@ -181,60 +182,75 @@ pub(super) fn settle(
         (InductionQueryPart::Base, InductionQueryPart::BaseWitness),
         (InductionQueryPart::Step, InductionQueryPart::StepWitness),
     ]) {
-        let execution = match invoke(selection, &queries, part, solver, &mut budget, cancel) {
-            Ok(execution) => execution,
+        let result = match run_pair(part, witness_part, Execution::status, |part| {
+            invoke(selection, &queries, part, solver, &mut budget, cancel)
+        }) {
+            Ok(result) => result,
             Err(refusal) => return refusal.answer(selection, exec),
         };
-        match execution.status() {
-            SolverStatus::Unsat => *slot = Some(execution),
-            SolverStatus::Sat => {
-                drop(execution);
-                let witness = match invoke(
-                    selection,
-                    &queries,
-                    witness_part,
-                    solver,
-                    &mut budget,
-                    cancel,
-                ) {
-                    Ok(witness) => witness,
-                    Err(refusal) => return refusal.answer(selection, exec),
-                };
-                match witness.status() {
-                    SolverStatus::Sat => {
-                        if let Err(status) = budget.check_time(cancel) {
-                            return Ok(selection.solver_refusal_answer(status).ok());
-                        }
-                        let result = selection.witness_answer(&queries, &witness, exec);
-                        if result.is_ok() {
-                            if let Err(status) = budget.check_time(cancel) {
-                                return Ok(selection.solver_refusal_answer(status).ok());
-                            }
-                        }
-                        return settle_evidence(selection, result, exec);
-                    }
-                    SolverStatus::Unsat => {}
-                    status => return Ok(selection.solver_refusal_answer(status).ok()),
+        match result {
+            PartEvidence::Proof(execution) => *slot = Some(execution),
+            PartEvidence::Witness(witness) => {
+                if let Err(status) = budget.check_time(cancel) {
+                    return Ok(solver_answer(selection, status, cancel));
                 }
+                let result = selection.witness_answer(&queries, &witness, exec);
+                if result.is_ok() {
+                    if let Err(status) = budget.check_time(cancel) {
+                        return Ok(solver_answer(selection, status, cancel));
+                    }
+                }
+                return settle_evidence(selection, result, exec);
             }
-            status => return Ok(selection.solver_refusal_answer(status).ok()),
+            PartEvidence::NoWitness => {}
+            PartEvidence::Refused(status) => return Ok(solver_answer(selection, status, cancel)),
         }
     }
     if let Err(status) = budget.check_time(cancel) {
-        return Ok(selection.solver_refusal_answer(status).ok());
+        return Ok(solver_answer(selection, status, cancel));
     }
     match proofs {
         [Some(base), Some(step)] => {
             let result = selection.certified_answer(&queries, &base, &step, output_admission, exec);
             if result.is_ok() {
                 if let Err(status) = budget.check_time(cancel) {
-                    return Ok(selection.solver_refusal_answer(status).ok());
+                    return Ok(solver_answer(selection, status, cancel));
                 }
             }
             settle_evidence(selection, result, exec)
         }
         _ => Ok(selection.inconclusive_answer().ok()),
     }
+}
+
+enum PartEvidence<T> {
+    Proof(T),
+    Witness(T),
+    NoWitness,
+    Refused(SolverStatus),
+}
+
+#[implements("FR-058-AC-9")]
+fn run_pair<T>(
+    grouped: InductionQueryPart,
+    dedicated: InductionQueryPart,
+    status: impl Fn(&T) -> SolverStatus,
+    mut run: impl FnMut(InductionQueryPart) -> Result<T, InvocationRefusal>,
+) -> Result<PartEvidence<T>, InvocationRefusal> {
+    let grouped_result = run(grouped)?;
+    Ok(match status(&grouped_result) {
+        SolverStatus::Unsat => PartEvidence::Proof(grouped_result),
+        SolverStatus::Sat => {
+            drop(grouped_result);
+            let witness = run(dedicated)?;
+            match status(&witness) {
+                SolverStatus::Sat => PartEvidence::Witness(witness),
+                SolverStatus::Unsat => PartEvidence::NoWitness,
+                other => PartEvidence::Refused(other),
+            }
+        }
+        other => PartEvidence::Refused(other),
+    })
 }
 
 fn invoke<'s, 'r>(
@@ -293,6 +309,26 @@ fn proof_part(part: InductionQueryPart) -> bool {
     matches!(part, InductionQueryPart::Base | InductionQueryPart::Step)
 }
 
+fn solver_answer(
+    selection: &InductionSelection<'_, '_>,
+    status: SolverStatus,
+    cancel: &Cancel,
+) -> Option<ProviderAnswer> {
+    match caller_stop(status, cancel) {
+        Some(stop) => selection.stopped_answer(stop),
+        None => selection.solver_refusal_answer(status),
+    }
+    .ok()
+}
+
+fn caller_stop(status: SolverStatus, cancel: &Cancel) -> Option<Stop> {
+    if status == SolverStatus::Cancelled {
+        cancel.cause().map(|cause| Stop::Cancelled { cause })
+    } else {
+        None
+    }
+}
+
 fn run_part(
     solver: &ScalarSmtSolverSelection,
     query: &[u8],
@@ -318,12 +354,13 @@ fn run_part(
             .map(OsString::from),
         );
     }
-    match run_query_bytes(
+    match run_query_bytes_with(
         query,
         solver.executable.clone(),
         arguments,
         limits,
         cancel.clone(),
+        |request| run_bounded_process_until(request, budget.deadline),
     ) {
         Ok((mut status, mut process)) => {
             if matches!(
@@ -406,6 +443,49 @@ mod tests {
 
     #[test]
     #[trace("FR-058-AC-10")]
+    fn later_real_capture_receives_only_the_previous_attempts_remainder() {
+        use filament_process_runner::process::ProcessRequest;
+        let limit = limits();
+        let cancel = Cancel::new();
+        let mut budget = ItemBudget::new(limit, None);
+        let launch = |limits, deadline| {
+            run_bounded_process_until(
+                ProcessRequest {
+                    executable: "/bin/sh".into(),
+                    arguments: ["-c", "printf 123; printf 456 >&2"]
+                        .map(OsString::from)
+                        .into(),
+                    stdin: Vec::new(),
+                    limits,
+                    cancel: cancel.clone(),
+                },
+                deadline,
+            )
+            .unwrap()
+        };
+        let deadline = budget.deadline;
+        let mut grouped = launch(budget.admit(1, &cancel).unwrap(), deadline);
+        assert!(matches!(
+            grouped.outcome,
+            ProcessOutcome::Completed { success: true, .. }
+        ));
+        budget.charge_output(&mut grouped, SolverStatus::Sat);
+        let limits = budget.admit(1, &cancel).unwrap();
+        assert_eq!(limits.output_bytes.get(), 4);
+        assert_eq!(budget.deadline, deadline);
+        let witness = launch(limits, budget.deadline);
+        assert!(matches!(
+            witness.outcome,
+            ProcessOutcome::OutputOverLimit { .. }
+        ));
+        assert_eq!(
+            witness.stdout.unwrap().len() + witness.stderr.unwrap().len(),
+            4
+        );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-10")]
     fn the_request_deadline_and_cancellation_precede_the_next_part() {
         let mut budget = ItemBudget::new(limits(), Some(Instant::now()));
         let cancel = Cancel::new();
@@ -415,5 +495,43 @@ mod tests {
         );
         cancel.cancel(filament_exact::CancelCause::Requested);
         assert_eq!(budget.admit(1, &cancel), Err(SolverStatus::Cancelled));
+    }
+
+    #[test]
+    #[trace("FR-058-AC-10")]
+    fn caller_deadline_cancellation_keeps_the_original_exact_cause() {
+        let cancel = Cancel::new();
+        cancel.cancel(filament_exact::CancelCause::Deadline);
+        assert_eq!(
+            caller_stop(SolverStatus::Cancelled, &cancel),
+            Some(Stop::Cancelled {
+                cause: filament_exact::CancelCause::Deadline
+            }),
+        );
+    }
+
+    #[test]
+    #[trace("FR-058-AC-9", "FR-1064-AC-13")]
+    fn a_structural_grouped_model_is_discarded_and_only_the_step_search_supplies_a_witness() {
+        use InductionQueryPart::{Step, StepWitness};
+        let mut launched = Vec::new();
+        let result = run_pair(
+            Step,
+            StepWitness,
+            |(status, _)| *status,
+            |part| {
+                launched.push(part);
+                match part {
+                    Step => Ok((SolverStatus::Sat, [0, 1])),
+                    StepWitness => Ok((SolverStatus::Sat, [2, 3])),
+                    _ => panic!("unexpected role {part:?}"),
+                }
+            },
+        );
+        assert_eq!(launched, [Step, StepWitness]);
+        assert!(matches!(
+            result,
+            Ok(PartEvidence::Witness((SolverStatus::Sat, [2, 3])))
+        ));
     }
 }
