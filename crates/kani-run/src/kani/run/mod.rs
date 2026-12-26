@@ -67,3 +67,56 @@ pub fn run_installed_control(
         ))),
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod installed_scope_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::{path::Path, process::Command, time::Duration};
+
+    const CHILD: &str = "FILAMENT_KANI_SCOPE_TEST_CHILD";
+
+    #[test]
+    #[ignore = "requires a delegated cgroup v2 memory scope; launches no proof"]
+    #[trace("FR-028-AC-21")]
+    fn installed_control_confirms_the_live_child_and_its_descendant() {
+        if std::env::var_os(CHILD).is_some() {
+            let group = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+            let path = group.trim().strip_prefix("0::/").unwrap();
+            let scope = Path::new("/sys/fs/cgroup").join(path);
+            assert_eq!(
+                std::fs::read_to_string(scope.join("memory.max"))
+                    .unwrap()
+                    .trim(),
+                execute::KANI_MEMORY_LIMIT_BYTES.to_string()
+            );
+            assert_eq!(
+                std::fs::read_to_string(scope.join("memory.swap.max"))
+                    .unwrap()
+                    .trim(),
+                "0"
+            );
+            let descendant = Command::new("cat")
+                .arg("/proc/self/cgroup")
+                .output()
+                .unwrap();
+            assert!(descendant.status.success());
+            assert_eq!(descendant.stdout, group.as_bytes());
+            println!("confirmed Kani control scope {path}");
+            return;
+        }
+
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .env(CHILD, "1")
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("kani::run::installed_scope_tests::installed_control_confirms_the_live_child_and_its_descendant");
+        let output = run_installed_control(command, Duration::from_secs(30), None).unwrap();
+        let transcript = output.streams.merged_text();
+        assert_eq!(output.exit_code, 0, "{transcript}");
+        assert!(
+            transcript.contains("confirmed Kani control scope"),
+            "{transcript}"
+        );
+    }
+}
