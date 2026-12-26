@@ -1022,6 +1022,7 @@ impl FrameReplay {
     pub fn replay(self) -> Result<FrameReplayResult, FrameReplayError> {
         let (wire, model_packages, envelope, bounds, storage, replay_limits, unranged) =
             self.prepare_e9()?.into_parts();
+        bounds.poll().map_err(FrameReplayError::Stopped)?;
         fsl_replay::replay_frame(
             wire,
             &model_packages,
