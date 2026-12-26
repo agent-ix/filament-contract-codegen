@@ -88,7 +88,7 @@ Text-admission identity rather than claiming a checked node or contract role.
   crate directory or native outcome for this operation.
 - The harness identity's `ProofCeilings`: `wall_clock` bounds one harness's run and
   `memory_bytes` is its requested memory ceiling. The runner enforces the smaller of that value and
-  the product-wide 16 GiB maximum and records the applied ceiling (FR-028-AC-21).
+  the product-wide 16 GB maximum and records the applied ceiling (FR-028-AC-21).
   `KaniExecutionRequest` carries the harness, installation and crate/target directories;
   it has no separate timeout field. The launcher's stdout and stderr are each bounded
   to 8 MiB per harness, and a stream over that is refused, never truncated.
@@ -257,7 +257,7 @@ Text-admission identity rather than claiming a checked node or contract role.
 - The generator shall hold each launched phase to the identity's wall-clock ceiling separately
   (FR-028), recording the ceilings declared for each launch in that phase's evidence and raising
   neither ceiling for the witness phase, so a two-phase run may take up to twice the wall-clock
-  ceiling end to end. Each launch enforces `min(identity memory ceiling, 16 GiB)` on its process
+  ceiling end to end. Each launch enforces `min(identity memory ceiling, 16 GB)` on its process
   group (FR-028-AC-21). The launched cgroup confirms `memory.oom.group=1`, so a memory overrun
   kills the tool and every descendant in that scope; a tool that ends with an exit code did not
   complete after a memory-group OOM. If the tool ends by signal, the runner classifies memory
@@ -386,7 +386,7 @@ Text-admission identity rather than claiming a checked node or contract role.
   `memory_bytes`), and start one launcher process per group.
   One process has one launcher, one working directory and one target directory, so requests that
   name different ones are never grouped. The group's `memory_bytes` is the smallest member identity
-  ceiling, capped at 16 GiB; the applied value is recorded for every member and is not multiplied by
+  ceiling, capped at 16 GB; the applied value is recorded for every member and is not multiplied by
   member count.
 - Where harnesses are run as a batch, the generator shall also never group requests whose
   `home_directory` differs (absent being one value), so that one group has one home directory for
