@@ -3,7 +3,6 @@
 
 use std::{
     fs, io,
-    io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -17,10 +16,7 @@ const REPORT_FILE_STEM: &str = "filament-kani-report";
 
 static REPORT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// Most bytes of the exported report this module reads. A report larger than this is refused,
-/// never truncated: a truncated report is not JSON, and reading part of one would invent a
-/// verdict.
-pub(super) const REPORT_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) use fsl_replay_settle::tool_launch::kani_report::{read_report, REPORT_LIMIT};
 
 pub(super) fn fresh_report_path(target_directory: &Path) -> PathBuf {
     let sequence = REPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -42,36 +38,6 @@ pub(super) fn remove_stale_report(path: &Path) -> Result<(), KaniReportRefusal> 
         }
         _ => Ok(()),
     }
-}
-
-/// Reads the exported report, bounded by [`REPORT_LIMIT`]. `None` is a report that was never
-/// written; one that cannot be read, or is too large, is refused.
-pub(super) fn read_report(path: &Path) -> Result<Option<Vec<u8>>, KaniReportRefusal> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(KaniReportRefusal::Unreadable {
-                detail: error.to_string(),
-            })
-        }
-    };
-    let mut bytes = Vec::new();
-    file.take(
-        u64::try_from(REPORT_LIMIT)
-            .unwrap_or(u64::MAX)
-            .saturating_add(1),
-    )
-    .read_to_end(&mut bytes)
-    .map_err(|error| KaniReportRefusal::Unreadable {
-        detail: error.to_string(),
-    })?;
-    if bytes.len() > REPORT_LIMIT {
-        return Err(KaniReportRefusal::TooLarge {
-            limit: REPORT_LIMIT,
-        });
-    }
-    Ok(Some(bytes))
 }
 
 #[cfg(test)]

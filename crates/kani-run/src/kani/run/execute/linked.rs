@@ -1,32 +1,33 @@
 //! Source attribution and evidence transfer from the ordinary selected Kani launch.
 
-use std::{fs::File, io::Read, num::NonZeroU32, ops::Range, path::Path, str};
+use std::{
+    fs::File,
+    io::{self, Read},
+    num::NonZeroU64,
+    path::Path,
+    process::Command,
+    time::Duration,
+};
 
 use filament_process_runner::proof::ProofBudget;
 use fsl_replay_settle::{
-    LinkedMemberLaunch, LinkedMemberReport, LinkedProperty, LinkedPropertyRole,
-    LinkedPropertyStatus,
+    tool_launch::{
+        run_kani_members, KaniCapturedReport, KaniLaunchMember, KaniLaunchSelection,
+        RegisteredProofTool,
+    },
+    LinkedMemberLaunch, LinkedMemberReport, LinkedPropertyRole,
 };
 use ix_trace_rs::implements;
 
 use super::{
-    bind_artifact_line, execute_kani_obligations_with_budget, plan_groups, KaniCheckClass,
-    KaniCheckResult, KaniCheckStatus, KaniExecutionRefusal, KaniExecutionRequest, KaniGroupRun,
+    bind_artifact_line, execute_kani_obligations_with_budget, plan_groups, BoundedLaunch,
+    KaniExecutionRefusal, KaniExecutionRequest, KaniGroupRun, KaniInstallation, KaniReportRefusal,
     KaniRunOutcome, Phase,
 };
 
-/// One role-bearing source location carried with the selected emitted member.
-pub struct KaniPropertySite<'a> {
-    /// The one-based line of the complete assertion or cover in the emitted artifact.
-    pub artifact_line: NonZeroU32,
-    /// What the emitter was required to establish at this position.
-    pub role: LinkedPropertyRole<'a>,
-}
-
-/// The original selectors and proof sites in the same order as the backend requests.
+/// One original member in the same order as the backend requests.
 pub struct KaniLinkedMember<'a> {
     pub launch: LinkedMemberLaunch<'a>,
-    pub sites: &'a [KaniPropertySite<'a>],
 }
 
 /// Why the selected launch could not transfer complete linked evidence.
@@ -63,24 +64,36 @@ pub fn execute_linked_kani_obligations(
     let capture = budget
         .retain(capture_bytes.saturating_mul(requests.len() as u64))
         .map_err(|_| KaniLinkedRefusal::Stopped)?;
-    let mut all_sites = Vec::new();
+    let required = members.len();
+    let mut inputs = Vec::new();
     let mut joint = false;
-    for (position, (request, member)) in requests.iter().zip(&members).enumerate() {
+    for (position, (request, member)) in requests.iter().zip(members).enumerate() {
         budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
         let library = read_library(
             &request.crate_directory.join("src/lib.rs"),
             budget,
             position,
         )?;
-        let sites = bind_member(request, member, library, position)
-            .ok_or(KaniLinkedRefusal::Attribution { position })?;
         joint |= !member.launch.contracts().is_empty();
-        all_sites.push(sites);
+        let sites = bind_member(request, &member, &library, position)
+            .ok_or(KaniLinkedRefusal::Attribution { position })?;
+        inputs.push(Some(BoundMember {
+            library,
+            authorization: KaniLaunchMember {
+                member: member.launch,
+                selector: request.harness.view().selection,
+                sites,
+            },
+        }));
     }
     if joint && plan_groups(requests.iter().enumerate(), Phase::Proof).len() != 1 {
         return Err(KaniLinkedRefusal::Attribution { position: 0 });
     }
-    let groups = execute_kani_obligations_with_budget(requests, Some(budget))
+    let mut linked = LinkedExecution {
+        inputs,
+        proofs: Vec::new(),
+    };
+    let groups = execute_kani_obligations_with_budget(requests, Some(budget), Some(&mut linked))
         .map_err(KaniLinkedRefusal::Execution)?;
     let mut run = KaniLinkedRun {
         groups,
@@ -90,7 +103,7 @@ pub fn execute_linked_kani_obligations(
     if joint && run.groups.len() != 1 {
         return Ok(run);
     }
-    let mut classified = vec![None; members.len()];
+    let mut classified = vec![false; required];
     for group in &run.groups {
         let Ok(evidence) = &group.evidence else {
             return Ok(run);
@@ -102,49 +115,82 @@ pub fn execute_linked_kani_obligations(
             let result = classified
                 .get_mut(position)
                 .ok_or(KaniLinkedRefusal::Attribution { position })?;
-            if !matches!(evidence.outcome, KaniRunOutcome::Verified)
-                || result.replace(evidence).is_some()
-            {
+            if !matches!(evidence.outcome, KaniRunOutcome::Verified) || *result {
                 return Ok(run);
             }
+            *result = true;
         }
     }
-    let Some(classified) = classified.into_iter().collect::<Option<Vec<_>>>() else {
-        return Ok(run);
-    };
-    let mut proofs = Vec::new();
-    for (position, (((member, bound), evidence), request)) in members
-        .into_iter()
-        .zip(all_sites)
-        .zip(classified)
-        .zip(requests)
-        .enumerate()
-    {
-        budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
-        if !matches_library(
-            &request.crate_directory.join("src/lib.rs"),
-            bound.library.bytes.as_bytes(),
-        ) {
-            return Err(KaniLinkedRefusal::Attribution { position });
-        }
-        let properties = attributed_properties(&evidence.checks, &bound.sites)
-            .ok_or(KaniLinkedRefusal::Attribution { position })?;
-        let contracts: Vec<_> = bound
-            .contracts
-            .iter()
-            .map(|(path, range)| fsl_package::ContractArtifact {
-                path,
-                bytes: &bound.library.bytes.as_bytes()[range.clone()],
-            })
-            .collect();
-        let proof = member
-            .launch
-            .complete_kani(&contracts, &properties)
-            .map_err(|_| KaniLinkedRefusal::Attribution { position })?;
-        proofs.push(proof);
+    if classified.into_iter().all(|present| present) && linked.proofs.len() == required {
+        linked
+            .proofs
+            .sort_unstable_by_key(|(position, _)| *position);
+        run.proofs = linked.proofs.into_iter().map(|(_, proof)| proof).collect();
     }
-    run.proofs = proofs;
     Ok(run)
+}
+
+pub(super) struct LinkedExecution<'a> {
+    inputs: Vec<Option<BoundMember<'a>>>,
+    proofs: Vec<(usize, LinkedMemberReport)>,
+}
+
+pub(super) struct AuthorizedGroup<'a, 'member> {
+    pub(super) run: &'a mut LinkedExecution<'member>,
+    pub(super) positions: &'a [usize],
+    pub(super) report_path: &'a Path,
+    pub(super) report: &'a mut Option<Result<Option<KaniCapturedReport>, KaniReportRefusal>>,
+}
+
+impl AuthorizedGroup<'_, '_> {
+    pub(super) fn launch(
+        self,
+        command: Command,
+        phase_limit: Duration,
+        memory: NonZeroU64,
+        tool: RegisteredProofTool<'_>,
+        installation: &KaniInstallation,
+    ) -> io::Result<(BoundedLaunch, NonZeroU64)> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Kani group does not match the prepared proof members",
+            )
+        };
+        let mut libraries = Vec::new();
+        let mut members = Vec::new();
+        for &position in self.positions {
+            let input = self
+                .run
+                .inputs
+                .get_mut(position)
+                .and_then(Option::take)
+                .ok_or_else(invalid)?;
+            libraries.push(input.library);
+            members.push(input.authorization);
+        }
+        let library = &libraries.first().ok_or_else(invalid)?.bytes;
+        if libraries.iter().any(|snapshot| snapshot.bytes != *library) {
+            return Err(invalid());
+        }
+        let launched = run_kani_members(
+            command,
+            phase_limit,
+            memory,
+            tool,
+            installation.owners(),
+            KaniLaunchSelection {
+                library,
+                report_path: self.report_path,
+                members,
+            },
+        )?;
+        self.run
+            .proofs
+            .extend(self.positions.iter().copied().zip(launched.proofs));
+        *self.report = Some(launched.report);
+        Ok((launched.launch, launched.memory_bytes))
+    }
 }
 
 struct BoundLibrary {
@@ -154,8 +200,7 @@ struct BoundLibrary {
 
 struct BoundMember<'a> {
     library: BoundLibrary,
-    contracts: Vec<(&'a str, Range<usize>)>,
-    sites: Vec<(u32, LinkedPropertyRole<'a>)>,
+    authorization: KaniLaunchMember<'a>,
 }
 
 fn read_library(
@@ -190,26 +235,12 @@ fn read_library(
     })
 }
 
-fn matches_library(path: &Path, expected: &[u8]) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let mut actual = [0; 4096];
-    for chunk in expected.chunks(actual.len()) {
-        let actual = &mut actual[..chunk.len()];
-        if file.read_exact(actual).is_err() || actual != chunk {
-            return false;
-        }
-    }
-    matches!(file.read(&mut actual[..1]), Ok(0))
-}
-
 fn bind_member<'a>(
     request: &KaniExecutionRequest<'_>,
     member: &KaniLinkedMember<'a>,
-    library: BoundLibrary,
+    library: &BoundLibrary,
     position: usize,
-) -> Option<BoundMember<'a>> {
+) -> Option<Vec<(u32, LinkedPropertyRole<'a>)>> {
     let harness = request.harness.view();
     let source = &harness.rust.contents;
     if position != member.launch.position()
@@ -217,48 +248,85 @@ fn bind_member<'a>(
     {
         return None;
     }
-    contract_targets(source, &harness.selection, &member.launch)?;
-    let mut contracts = Vec::new();
-    for contract in member.launch.contracts() {
-        let bytes = str::from_utf8(contract.bytes).ok()?;
-        let mut matched = library.bytes.match_indices(bytes);
-        let (start, _) = matched.next()?;
-        if matched.next().is_some() {
-            return None;
-        }
-        contracts.push((contract.path, start..start + bytes.len()));
+    contract_targets(source, &library.bytes, &harness.selection, &member.launch)?;
+    let super::KaniExecutableHarness::V2Clause(clause) = request.harness else {
+        return None;
+    };
+    if !clause.has_valid_provenance() || !member.launch.contracts().is_empty() {
+        // A contract substitution also needs generator-owned call-site goals.
+        return None;
     }
-    let sites = member
-        .sites
-        .iter()
-        .map(|site| {
-            let source_line = source
-                .lines()
-                .nth(usize::try_from(site.artifact_line.get() - 1).ok()?)?
-                .trim();
-            let expected_macro = match site.role {
-                LinkedPropertyRole::Cover => "kani::cover!(",
-                LinkedPropertyRole::Goal
-                | LinkedPropertyRole::CallerDomain(_)
-                | LinkedPropertyRole::CalleePreconditions(_) => "assert!(",
+    let binding = |line| bind_artifact_line(&library.bytes, source, line);
+    let (goal, cover) = match clause.identity.kind {
+        super::ObligationKind::Postcondition => {
+            let (goal, cover) = crate::kani::generate::clause::postcondition_check_lines(
+                source,
+                clause.identity.harness_symbol.as_str(),
+            )?;
+            (binding(goal)?, binding(cover)?)
+        }
+        super::ObligationKind::Precondition => {
+            let marker = request.harness.collection_precondition()?;
+            (
+                super::bound_totality_line(&library.bytes, source, marker.totality_assertion_line)?,
+                binding(single_property_line(source, "kani::cover!(", "")?)?,
+            )
+        }
+        super::ObligationKind::ValueClause => (
+            binding(single_property_line(
+                source,
+                "assert!(",
+                crate::kani::identity::V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
+            )?)?,
+            binding(single_property_line(
+                source,
+                "kani::cover!(",
+                "the value clause's admitted parameter population is reachable",
+            )?)?,
+        ),
+        super::ObligationKind::Invariant => {
+            let (goal, cover) = if let Some(operation) = &clause.identity.preservation_operation {
+                (
+                    operation.assertion.as_str(),
+                    "admitted pre-state is reachable for operation ",
+                )
+            } else {
+                (
+                    crate::kani::identity::V2_INVARIANT_ASSERTION_MESSAGE,
+                    "the V2 invariant's admitted state domain is reachable",
+                )
             };
-            if !source_line.starts_with(expected_macro) {
-                return None;
-            }
-            Some((
-                bind_artifact_line(&library.bytes, source, site.artifact_line.get())?,
-                site.role,
-            ))
-        })
-        .collect::<Option<_>>()?;
-    Some(BoundMember {
-        library,
-        contracts,
-        sites,
-    })
+            (
+                binding(single_property_line(source, "assert!(", goal)?)?,
+                binding(single_property_line(source, "kani::cover!(", cover)?)?,
+            )
+        }
+        super::ObligationKind::Frame => return None,
+    };
+    Some(vec![
+        (goal, LinkedPropertyRole::Goal),
+        (cover, LinkedPropertyRole::Cover),
+    ])
 }
 
-fn contract_targets(source: &str, selector: &str, member: &LinkedMemberLaunch<'_>) -> Option<()> {
+fn single_property_line(source: &str, macro_prefix: &str, label: &str) -> Option<u32> {
+    let mut selected = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with(macro_prefix) && line.contains(label));
+    let (index, _) = selected.next()?;
+    if selected.next().is_some() {
+        return None;
+    }
+    u32::try_from(index).ok()?.checked_add(1)
+}
+
+fn contract_targets(
+    source: &str,
+    library: &str,
+    selector: &str,
+    member: &LinkedMemberLaunch<'_>,
+) -> Option<()> {
     let parsed = syn::parse_file(source).ok()?;
     let mut path = selector.split("::").peekable();
     let mut items = parsed.items.as_slice();
@@ -277,8 +345,8 @@ fn contract_targets(source: &str, selector: &str, member: &LinkedMemberLaunch<'_
             _ => None,
         })?;
     };
-    let mut stubs = member.stub_targets();
-    let mut contract = member.contract_target();
+    let mut stubs = member.stub_contracts();
+    let mut contract = member.contract();
     for attribute in &harness.attrs {
         let mut path = attribute.path().segments.iter();
         if !path.next().is_some_and(|segment| segment.ident == "kani") {
@@ -295,93 +363,111 @@ fn contract_targets(source: &str, selector: &str, member: &LinkedMemberLaunch<'_
             continue;
         };
         let target = attribute.parse_args::<syn::Path>().ok()?;
-        if !target
-            .segments
-            .iter()
-            .map(|part| part.ident.to_string())
-            .eq(expected.iter().cloned())
-        {
+        let callee = crate::core::ir::clause::function_helper_name(
+            &expected.qualified_name().join("::"),
+            expected.declaration().ordinal,
+        );
+        let contract_source = std::str::from_utf8(expected.contract().bytes).ok()?;
+        let defined = syn::parse_file(contract_source).ok()?;
+        function_definition(&defined.items, &callee)?;
+        let library = syn::parse_file(library).ok()?;
+        let resolved = function_definition(&library.items, &callee)?;
+        if !matches_resolved_target(&target, selector, &resolved) {
             return None;
         }
     }
     (contract.is_none() && stubs.next().is_none()).then_some(())
 }
 
-fn attributed_properties<'a>(
-    checks: &[KaniCheckResult],
-    sites: &[(u32, LinkedPropertyRole<'a>)],
-) -> Option<Vec<LinkedProperty<'a>>> {
-    sites
-        .iter()
-        .map(|&(line, role)| {
-            let cover = matches!(role, LinkedPropertyRole::Cover);
-            let mut matches = checks.iter().filter(|check| {
-                check.location.file == "src/lib.rs"
-                    && check.location.line == Some(line)
-                    && match &check.class {
-                        KaniCheckClass::Cover => cover,
-                        KaniCheckClass::Other(class) => !cover && class.as_str() == "assertion",
-                        KaniCheckClass::Unwind | KaniCheckClass::RecursionUnwind => false,
+fn function_definition(items: &[syn::Item], name: &str) -> Option<Vec<String>> {
+    let mut pending = vec![(Vec::<String>::new(), items)];
+    let mut selected = None;
+    while let Some((path, items)) = pending.pop() {
+        for item in items {
+            match item {
+                syn::Item::Mod(module) => {
+                    if let Some((_, items)) = &module.content {
+                        let mut nested = path.clone();
+                        nested.push(module.ident.to_string());
+                        pending.push((nested, items));
                     }
-            });
-            let check = matches.next()?;
-            if matches.next().is_some() {
-                return None;
+                }
+                syn::Item::Fn(function) if function.sig.ident == name => {
+                    let mut declaration = path.clone();
+                    declaration.push(function.sig.ident.to_string());
+                    if selected.replace(declaration).is_some() {
+                        return None;
+                    }
+                }
+                _ => {}
             }
-            let status = match check.status {
-                KaniCheckStatus::Success => LinkedPropertyStatus::Held,
-                KaniCheckStatus::Satisfied => LinkedPropertyStatus::Reached,
-                _ => LinkedPropertyStatus::Unproved,
-            };
-            Some(LinkedProperty {
-                report_id: check.id,
-                role,
-                status,
-            })
-        })
-        .collect()
+        }
+    }
+    selected
+}
+
+fn matches_resolved_target(path: &syn::Path, selector: &str, resolved: &[String]) -> bool {
+    if path.leading_colon.is_some()
+        || path
+            .segments
+            .iter()
+            .any(|segment| !segment.arguments.is_empty())
+    {
+        return false;
+    }
+    let selected: Vec<_> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    if selected.first().is_some_and(|part| part == "crate") {
+        return selected[1..] == *resolved;
+    }
+    let mut module: Vec<_> = selector.split("::").collect();
+    module.pop();
+    let selected = selected
+        .strip_prefix(&["self".to_owned()])
+        .unwrap_or(&selected);
+    module
+        .into_iter()
+        .chain(selected.iter().map(String::as_str))
+        .eq(resolved.iter().map(String::as_str))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use ix_trace_rs::trace;
 
-    use super::*;
-    use crate::kani::{
-        classify::classify_member,
-        output::report::KaniHarnessReport,
-        test_support::{report, COVER_NO, COVER_OK, PASSED},
-    };
-
     #[test]
-    #[trace("FSpec-FR-331-AC-91")]
-    fn linked_kani_attributes_the_selected_classified_property_and_cover() {
-        let classify = |checks: &[(&str, &str)]| {
-            let members = KaniHarnessReport::parse_batch(&report("Success", checks)).unwrap();
-            classify_member(true, &members[0], || None, None)
-        };
-        let sites = [
-            (10, LinkedPropertyRole::Goal),
-            (10, LinkedPropertyRole::Cover),
-        ];
-        let verified = classify(&[PASSED, COVER_OK]);
-        assert!(matches!(verified.outcome, KaniRunOutcome::Verified));
-        let attributed = attributed_properties(&verified.checks, &sites).unwrap();
-        assert_eq!(attributed[0].report_id, 1);
-        assert_eq!(attributed[1].report_id, 2);
-        assert!(matches!(attributed[0].status, LinkedPropertyStatus::Held));
-        assert!(matches!(
-            attributed[1].status,
-            LinkedPropertyStatus::Reached
+    #[trace("FSpec-FR-196-AC-12")]
+    fn checked_contract_targets_require_the_original_definition_and_goal_site() {
+        let helper = crate::core::ir::clause::function_helper_name("Finance::eligible", 7);
+        let source = format!("mod generated {{ fn {helper}() {{}} }}");
+        let library = syn::parse_file(&source).unwrap();
+        let resolved = function_definition(&library.items, &helper).unwrap();
+        let path = |name: &str| syn::parse_str::<syn::Path>(name).unwrap();
+        assert!(matches_resolved_target(
+            &path(&helper),
+            "generated::candidate",
+            &resolved
         ));
+        assert!(!matches_resolved_target(
+            &path(&format!("crate::foreign::{helper}")),
+            "generated::candidate",
+            &resolved
+        ));
+        let duplicate =
+            syn::parse_file(&format!("{source} mod foreign {{ fn {helper}() {{}} }}")).unwrap();
+        assert!(function_definition(&duplicate.items, &helper).is_none());
 
-        let wrong_line = [(11, LinkedPropertyRole::Goal), sites[1]];
-        assert!(attributed_properties(&verified.checks, &wrong_line).is_none());
-        let missing_goal = classify(&[COVER_OK]);
-        assert!(attributed_properties(&missing_goal.checks, &sites).is_none());
-        let duplicate_goal = classify(&[PASSED, COVER_OK, PASSED]);
-        assert!(attributed_properties(&duplicate_goal.checks, &sites).is_none());
-        let unreachable = classify(&[PASSED, COVER_NO]);
-        assert!(!matches!(unreachable.outcome, KaniRunOutcome::Verified));
+        let rust =
+            "assert!(true, \"unrelated successful check\");\nassert!(goal, \"checked goal\");";
+        assert_eq!(
+            single_property_line(rust, "assert!(", "checked goal"),
+            Some(2)
+        );
+        let ambiguous = format!("{rust}\nassert!(true, \"checked goal\");");
+        assert!(single_property_line(&ambiguous, "assert!(", "checked goal").is_none());
     }
 }

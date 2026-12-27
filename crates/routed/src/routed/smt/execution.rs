@@ -130,6 +130,14 @@ pub(super) struct ItemBudget {
 
 impl ItemBudget {
     pub(super) fn new(limits: SolverRunLimits, cancel: &Cancel) -> Self {
+        Self::under(limits, cancel, None)
+    }
+
+    pub(super) fn under(
+        limits: SolverRunLimits,
+        cancel: &Cancel,
+        enclosing_memory: Option<u64>,
+    ) -> Self {
         let initial = limits.process;
         let proof = ProofBudget::new(
             Instant::now(),
@@ -138,7 +146,7 @@ impl ItemBudget {
                 wall_clock: initial.wall_clock,
             },
             limits.deadline,
-            None,
+            enclosing_memory,
             cancel,
         );
         let captures = proof
@@ -153,6 +161,10 @@ impl ItemBudget {
             query_timed_out: false,
             captures,
         }
+    }
+
+    pub(super) fn proof(&self) -> &ProofBudget {
+        &self.proof
     }
 
     pub(super) fn capture_exhausted(&self) -> bool {

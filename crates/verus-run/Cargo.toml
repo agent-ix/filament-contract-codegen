@@ -10,7 +10,6 @@ workspace = true
 
 [dependencies]
 fsl-replay-settle.workspace = true
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "203442d83d81cc6cc064b38d1b4f9afc2606d487" }
 filament-exact = { workspace = true }
 filament-codegen-core = { path = "../core" }
 filament-codegen-verus-gen = { path = "../verus-gen" }

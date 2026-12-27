@@ -532,7 +532,6 @@ pub use kani::output::report::{
 };
 pub use kani::run::execute::linked::{
     execute_linked_kani_obligations, KaniLinkedMember, KaniLinkedRefusal, KaniLinkedRun,
-    KaniPropertySite,
 };
 pub use kani::run::execute::refinement::{
     execute_kani_refinement, KaniRefinementRefusal, KaniRefinementRequest, RefinementEvidence,

@@ -26,6 +26,7 @@ use std::{
 use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::Cancel;
 use filament_process_runner::proof::ProofBudget;
+use fsl_replay_settle::tool_launch::{KaniCapturedReport, RegisteredProofTool};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
@@ -44,7 +45,7 @@ use crate::kani::{
         report::{
             members_in_request_order, KaniCheckClass, KaniCheckLocation, KaniCheckResult,
             KaniCheckStatus, KaniFailureCause, KaniHarnessReport, KaniHarnessStatus,
-            KaniReportRefusal,
+            KaniMemberReport, KaniReportRefusal,
         },
     },
     run::{
@@ -1070,7 +1071,7 @@ fn start(
     ),
     KaniExecutionRefusal,
 > {
-    start_with_budget(request, command, timeout, harnesses, None)
+    start_with_budget(request, command, timeout, harnesses, None, None)
 }
 
 fn start_with_budget(
@@ -1079,6 +1080,7 @@ fn start_with_budget(
     timeout: Duration,
     harnesses: NonZeroUsize,
     proof: Option<&ProofBudget>,
+    authorized: Option<linked::AuthorizedGroup<'_, '_>>,
 ) -> Result<
     (
         BoundedLaunch,
@@ -1088,6 +1090,18 @@ fn start_with_budget(
     KaniExecutionRefusal,
 > {
     let cancel = proof.map_or(request.cancel, ProofBudget::cancel);
+    let mut registered = match (authorized.as_ref(), proof) {
+        (Some(_), Some(proof)) => Some(
+            RegisteredProofTool::kani(&request.installation.launcher, proof).map_err(|error| {
+                KaniExecutionRefusal::ToolUnavailableBeforeAdmission(KaniToolError::Io {
+                    tool: KaniTool::Launcher,
+                    path: request.installation.launcher.clone(),
+                    error,
+                })
+            })?,
+        ),
+        _ => None,
+    };
     let identity = request.harness.view().ceilings;
     let applied = crate::kani::identity::ProofCeilings {
         memory_bytes: identity.memory_bytes.min(KANI_MEMORY_LIMIT),
@@ -1164,6 +1178,7 @@ fn start_with_budget(
                 applied.memory_bytes,
                 super::versions::PROBE_BUDGET,
                 proof,
+                registered.as_mut(),
             )
         } else {
             select_version(request.installation, cancel, deadline, applied.memory_bytes)
@@ -1171,6 +1186,7 @@ fn start_with_budget(
         return match launch_after_selection(selection, |selection| {
             launch_with_policy(
                 request, command, timeout, harnesses, deadline, applied, selection, proof,
+                authorized, registered,
             )
         })? {
             Ok(result) => Ok(result),
@@ -1198,6 +1214,8 @@ fn launch_with_policy(
     applied: crate::kani::identity::ProofCeilings,
     selection: filament_process_runner::version::VersionSelection,
     proof: Option<&ProofBudget>,
+    authorized: Option<linked::AuthorizedGroup<'_, '_>>,
+    registered: Option<RegisteredProofTool<'_>>,
 ) -> Result<
     (
         BoundedLaunch,
@@ -1214,24 +1232,39 @@ fn launch_with_policy(
         deadline,
         applied.memory_bytes,
         proof,
-        |_versions| {
-            let (launch, memory_bytes) = super::launch_selected(
-                command,
-                timeout,
-                harnesses,
-                deadline,
-                cancel,
-                request.installation.owners(),
-                applied.memory_bytes,
-                proof,
-            )
-            .map_err(|error| {
-                KaniExecutionRefusal::Tool(KaniToolError::Io {
-                    tool: KaniTool::Launcher,
-                    path: request.installation.launcher.clone(),
-                    error,
-                })
-            })?;
+        registered,
+        |_versions, registered| {
+            let (launch, memory_bytes) =
+                if let (Some(authorized), Some(registered)) = (authorized, registered) {
+                    let phase = deadline.map_or(timeout, |until| {
+                        timeout.min(until.saturating_duration_since(Instant::now()))
+                    });
+                    authorized.launch(
+                        command,
+                        phase,
+                        applied.memory_bytes,
+                        registered,
+                        request.installation,
+                    )
+                } else {
+                    super::launch_selected(
+                        command,
+                        timeout,
+                        harnesses,
+                        deadline,
+                        cancel,
+                        request.installation.owners(),
+                        applied.memory_bytes,
+                        proof,
+                    )
+                }
+                .map_err(|error| {
+                    KaniExecutionRefusal::Tool(KaniToolError::Io {
+                        tool: KaniTool::Launcher,
+                        path: request.installation.launcher.clone(),
+                        error,
+                    })
+                })?;
             let mut launch = launch;
             // A launcher ended by a signal, with its scope torn down and no exhaustion evidence,
             // is a launch with no verdict and not a failed enforcement (FR-028-AC-24, AC-25).
@@ -1306,18 +1339,23 @@ fn admit_version_then<T>(
         deadline,
         memory_ceiling,
         None,
-        launch,
+        None,
+        |versions, _| launch(versions),
     )
 }
 
-fn admit_version_then_with_proof<T>(
+fn admit_version_then_with_proof<'a, T>(
     selection: filament_process_runner::version::VersionSelection,
     installation: &KaniInstallation,
     cancel: &Cancel,
     deadline: Option<Instant>,
     memory_ceiling: NonZeroU64,
     proof: Option<&ProofBudget>,
-    launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
+    mut registered: Option<RegisteredProofTool<'a>>,
+    launch: impl FnOnce(
+        &KaniToolVersions,
+        Option<RegisteredProofTool<'a>>,
+    ) -> Result<T, KaniExecutionRefusal>,
 ) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal>
 {
     let versions = if proof.is_some() {
@@ -1328,12 +1366,13 @@ fn admit_version_then_with_proof<T>(
             deadline,
             memory_ceiling,
             proof,
+            registered.as_mut(),
         )
     } else {
         confirm_version(selection, installation, cancel, deadline, memory_ceiling)
     };
     match versions {
-        Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
+        Ok(versions) => launch(&versions, registered).map(|launched| Ok((launched, versions))),
         Err(failure) => version_stop_or_refusal(failure).map(Err),
     }
 }
@@ -1451,6 +1490,25 @@ fn take_bounded_report(
         Ok(None)
     } else {
         take_report(&launch.outcome, report_path)
+    }
+}
+
+fn take_selected_report(
+    launch: &BoundedLaunch,
+    report_path: &Path,
+    captured: Option<Result<Option<KaniCapturedReport>, KaniReportRefusal>>,
+) -> (
+    Result<Option<Vec<u8>>, KaniReportRefusal>,
+    Option<Result<Vec<KaniMemberReport>, KaniReportRefusal>>,
+) {
+    match captured {
+        Some(Ok(Some(capture))) => {
+            let (bytes, members) = capture.into_parts();
+            (Ok(Some(bytes)), Some(members))
+        }
+        Some(Ok(None)) => (Ok(None), None),
+        Some(Err(error)) => (Err(error), None),
+        None => (take_bounded_report(launch, report_path), None),
     }
 }
 
@@ -1722,17 +1780,39 @@ fn run_phase_single(
     library_only: bool,
     check_sites: &BoundCheckSites,
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
+    run_phase_single_with_authorization(request, phase, library_only, check_sites, None)
+}
+
+fn run_phase_single_with_authorization(
+    request: &KaniExecutionRequest<'_>,
+    phase: Phase,
+    library_only: bool,
+    check_sites: &BoundCheckSites,
+    linked: Option<(usize, &mut linked::LinkedExecution<'_>)>,
+) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) = launch_command(request, phase, &report_path, library_only);
+    let positions = linked.as_ref().map(|(position, _)| [*position]);
+    let mut captured = None;
+    let authorized =
+        linked
+            .zip(positions.as_ref())
+            .map(|((_, run), positions)| linked::AuthorizedGroup {
+                run,
+                positions,
+                report_path: &report_path,
+                report: &mut captured,
+            });
     let (launch, applied, versions) = start_with_budget(
         request,
         command,
         request.harness.view().ceilings.wall_clock,
         NonZeroUsize::MIN,
         check_sites.proof,
+        authorized,
     )?;
-    let report = take_bounded_report(&launch, &report_path);
+    let (report, parsed) = take_selected_report(&launch, &report_path, captured);
     let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
     let observed_outcome = memory_stop_outcome.as_ref().unwrap_or(&launch.outcome);
     let capture_error = launch.launcher.and_then(|launcher_pid| {
@@ -1760,11 +1840,12 @@ fn run_phase_single(
     // ceiling stop is left to replace the launch outcome.
     launch_memory_stop(&launch.memory_stop)?;
     let outcome = memory_stop_outcome.unwrap_or(launch.outcome);
-    finish_single(request, arguments, outcome, report?, check_sites)
+    finish_single_with_parsed(request, arguments, outcome, report?, parsed, check_sites)
         .map(|reported| reported.with_launch(launch.memory, applied, versions))
 }
 
 /// Classify one captured launch and its own report, without asserting memory enforcement.
+#[cfg(test)]
 fn finish_single(
     request: &KaniExecutionRequest<'_>,
     arguments: Vec<String>,
@@ -1772,24 +1853,47 @@ fn finish_single(
     report: Option<Vec<u8>>,
     check_sites: &BoundCheckSites,
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
+    finish_single_with_parsed(request, arguments, outcome, report, None, check_sites)
+}
+
+fn finish_single_with_parsed(
+    request: &KaniExecutionRequest<'_>,
+    arguments: Vec<String>,
+    outcome: LaunchOutcome,
+    report: Option<Vec<u8>>,
+    parsed: Option<Result<Vec<KaniMemberReport>, KaniReportRefusal>>,
+    check_sites: &BoundCheckSites,
+) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
     let preservation = request
         .harness
         .preservation_assertion()
         .map(|assertion| (harness.selection.as_str(), assertion));
+    let parsed = parsed
+        .transpose()?
+        .and_then(|members| members.into_iter().next());
     if let Some(bytes) = report.as_deref().filter(|_| {
-        check_sites.proof.is_some()
-            || check_sites.postcondition.is_some()
-            || check_sites.preservation_return.is_some()
+        parsed.is_none()
+            && (check_sites.proof.is_some()
+                || check_sites.postcondition.is_some()
+                || check_sites.preservation_return.is_some())
     }) {
         members_in_request_order(
             std::slice::from_ref(&harness.selection),
             &KaniHarnessReport::parse_batch(bytes)?,
         )?;
     }
-    let (run, exit_code, streams) =
-        launch_evidence_with_preservation(outcome, report.as_deref(), harness.kind, preservation)?;
-    let exit_status = single_exit_status(&run, report.as_deref());
+    let (run, exit_code, streams) = launch_evidence_with_preservation(
+        outcome,
+        report.as_deref(),
+        harness.kind,
+        preservation,
+        parsed.as_ref(),
+    )?;
+    let exit_status = match parsed {
+        Some(member) => member.report.exit_status,
+        None => single_exit_status(&run, report.as_deref()),
+    };
     let record = Record::of(
         &run,
         exit_status.as_deref(),
@@ -1912,12 +2016,13 @@ pub struct KaniGroupRun {
 pub fn execute_kani_obligations(
     requests: &[KaniExecutionRequest<'_>],
 ) -> Result<Vec<KaniGroupRun>, KaniExecutionRefusal> {
-    execute_kani_obligations_with_budget(requests, None)
+    execute_kani_obligations_with_budget(requests, None, None)
 }
 
 fn execute_kani_obligations_with_budget(
     requests: &[KaniExecutionRequest<'_>],
     proof: Option<&ProofBudget>,
+    mut linked: Option<&mut linked::LinkedExecution<'_>>,
 ) -> Result<Vec<KaniGroupRun>, KaniExecutionRefusal> {
     if requests
         .iter()
@@ -1934,11 +2039,20 @@ fn execute_kani_obligations_with_budget(
     for group in plan_groups(requests.iter().enumerate(), Phase::Proof) {
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let evidence = match group.as_slice() {
-            [(position, only)] => {
-                run_phase_single(only, Phase::Proof, false, &check_sites[*position])
-                    .map(|evidence| vec![evidence])
-            }
-            _ => run_group(&group, Phase::Proof, &check_sites),
+            [(position, only)] => run_phase_single_with_authorization(
+                only,
+                Phase::Proof,
+                false,
+                &check_sites[*position],
+                linked.as_deref_mut().map(|run| (*position, run)),
+            )
+            .map(|evidence| vec![evidence]),
+            _ => run_group_with_authorization(
+                &group,
+                Phase::Proof,
+                &check_sites,
+                linked.as_deref_mut(),
+            ),
         };
         match evidence {
             Ok(evidence) => {
@@ -2111,6 +2225,15 @@ fn run_group(
     phase: Phase,
     check_sites: &[BoundCheckSites],
 ) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
+    run_group_with_authorization(group, phase, check_sites, None)
+}
+
+fn run_group_with_authorization(
+    group: &[(usize, &KaniExecutionRequest<'_>)],
+    phase: Phase,
+    check_sites: &[BoundCheckSites],
+    linked: Option<&mut linked::LinkedExecution<'_>>,
+) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
     let (Some((_, first)), Some(count)) = (group.first(), NonZeroUsize::new(group.len())) else {
         return Ok(Vec::new());
     };
@@ -2122,14 +2245,23 @@ fn run_group(
     let report_path = fresh_report_path(first.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) = batch_launch_command(first, &selections, phase, &report_path);
+    let positions: Vec<_> = group.iter().map(|(position, _)| *position).collect();
+    let mut captured = None;
+    let authorized = linked.map(|run| linked::AuthorizedGroup {
+        run,
+        positions: &positions,
+        report_path: &report_path,
+        report: &mut captured,
+    });
     let (launch, applied, versions) = start_with_budget(
         first,
         command,
         outer_bound(first.harness.view().ceilings.wall_clock, group.len()),
         count,
         check_sites[group[0].0].proof,
+        authorized,
     )?;
-    let report = take_bounded_report(&launch, &report_path);
+    let (report, parsed) = take_selected_report(&launch, &report_path, captured);
     let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
     let observed_outcome = memory_stop_outcome.as_ref().unwrap_or(&launch.outcome);
     let capture_error = launch.launcher.and_then(|launcher_pid| {
@@ -2226,6 +2358,7 @@ fn run_group(
         exit_code,
         &streams,
         report?,
+        parsed,
         check_sites,
     )
     .map(|reported| {
@@ -2321,6 +2454,7 @@ fn finish_group(
     exit_code: Option<i32>,
     streams: &CapturedStreams,
     report: Option<Vec<u8>>,
+    parsed: Option<Result<Vec<KaniMemberReport>, KaniReportRefusal>>,
     check_sites: &[BoundCheckSites],
 ) -> Result<Vec<ReportedExecution>, KaniExecutionRefusal> {
     let Some((_, first)) = group.first() else {
@@ -2391,7 +2525,10 @@ fn finish_group(
             ))
         };
     };
-    let members = members_in_request_order(&selections, &KaniHarnessReport::parse_batch(&report)?)?;
+    let members = match parsed {
+        Some(parsed) => parsed?,
+        None => members_in_request_order(&selections, &KaniHarnessReport::parse_batch(&report)?)?,
+    };
     let text = streams.merged_text();
     let blocks = playback_blocks(&text);
     if let Some(block) = blocks
@@ -2599,7 +2736,7 @@ pub(super) fn launch_evidence(
     report: Option<&[u8]>,
     kind: Option<ObligationKind>,
 ) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
-    launch_evidence_with_preservation(launch, report, kind, None)
+    launch_evidence_with_preservation(launch, report, kind, None, None)
 }
 
 fn launch_evidence_with_preservation(
@@ -2607,6 +2744,7 @@ fn launch_evidence_with_preservation(
     report: Option<&[u8]>,
     kind: Option<ObligationKind>,
     preservation: Option<(&str, &str)>,
+    parsed: Option<&KaniMemberReport>,
 ) -> Result<(ClassifiedRun, Option<i32>, Option<CapturedStreams>), KaniExecutionRefusal> {
     let stopped = |reason| {
         (
@@ -2624,23 +2762,21 @@ fn launch_evidence_with_preservation(
             exited_successfully,
             exit_code,
             streams,
-        } => Ok((
-            classify_kani_run(
-                exited_successfully,
-                report,
-                match preservation {
-                    Some((harness, assertion)) => preservation_counterexample(
-                        &playback_blocks(&streams.merged_text()),
-                        harness,
-                        assertion,
-                    ),
-                    None => select_counterexample(&streams.merged_text(), None),
-                },
-                kind,
-            )?,
-            exit_code,
-            Some(streams),
-        )),
+        } => {
+            let playback = || match preservation {
+                Some((harness, assertion)) => preservation_counterexample(
+                    &playback_blocks(&streams.merged_text()),
+                    harness,
+                    assertion,
+                ),
+                None => select_counterexample(&streams.merged_text(), None),
+            };
+            let run = match parsed {
+                Some(member) => classify_member(exited_successfully, member, playback, kind),
+                None => classify_kani_run(exited_successfully, report, playback(), kind)?,
+            };
+            Ok((run, exit_code, Some(streams)))
+        }
         Concluded::Cancelled { source } => Ok((
             ClassifiedRun {
                 outcome: KaniRunOutcome::Cancelled { source },

@@ -203,8 +203,6 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
     > {
         let deadline = Instant::now().checked_add(Duration::from_millis(request.deadline_ms()));
         let caller = request.exec();
-        let mut exec =
-            EvalContext::route_root_with_owner(caller.bounds(), caller.builder().clone());
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
             let index = item.index();
@@ -231,14 +229,24 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             let query_limits = request
                 .smt_run_limits(index)
                 .expect("each selected provider item has an admitted SMT limit pair");
-            let mut budget = ItemBudget::new(
+            let enclosing_memory = caller
+                .builder()
+                .bound()
+                .saturating_sub(caller.builder().live());
+            let mut budget = ItemBudget::under(
                 SolverRunLimits {
                     process: self.process_limits,
                     deadline,
                     query: query_limits,
                 },
-                cancel,
+                caller.bounds().cancel(),
+                Some(enclosing_memory),
             );
+            let bounds = budget
+                .proof()
+                .scoped_bounds(caller.bounds().limits().clone());
+            let mut exec =
+                EvalContext::route_root_with_owner(&bounds, budget.proof().memory().clone());
             let group = SolverGroup {
                 primary: &self.primary,
                 z3: self.z3.as_ref(),

@@ -2558,7 +2558,8 @@ pub fn function_recursion_measure(
     })
 }
 
-fn function_helper_name(name: &str, ordinal: u64) -> String {
+/// Name the Rust helper of the checked function declaration identified by name and ordinal.
+pub fn function_helper_name(name: &str, ordinal: u64) -> String {
     let suffix = name
         .chars()
         .map(|character| {

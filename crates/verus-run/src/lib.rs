@@ -22,8 +22,13 @@ use filament_process_runner::version::{
     confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
     VersionCheckError,
 };
-use fsl_replay_base::proof_result::VerusProofTool;
-use fsl_replay_settle::{LinkedMemberLaunch, LinkedMemberReport};
+use fsl_replay_settle::{
+    tool_launch::{
+        recognized_verus_success as recognized_success, run_verus_member,
+        versions::parse_verus_versions, RegisteredProofTool,
+    },
+    LinkedMemberLaunch, LinkedMemberReport,
+};
 use ix_trace_rs::implements;
 #[cfg(test)]
 use ix_trace_rs::trace;
@@ -32,9 +37,9 @@ use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
 /// Verus release accepted by this runner.
-pub const SUPPORTED_VERUS_VERSION: &str = "0.2026.11.02.8bf68ee";
+pub const SUPPORTED_VERUS_VERSION: &str = fsl_replay_settle::tool_launch::VERUS_VERSION;
 /// Rust toolchain selected by this Verus release.
-pub const SUPPORTED_VERUS_RUST_TOOLCHAIN: &str = "1.99.1-x86_64-unknown-linux-gnu";
+pub const SUPPORTED_VERUS_RUST_TOOLCHAIN: &str = fsl_replay_settle::tool_launch::VERUS_TOOLCHAIN;
 
 /// Finite resource ceilings applied to both the version probe and verification run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,7 +171,7 @@ pub struct VerusRunResult {
 #[implements("FR-059-AC-9")]
 #[implements("FR-059-AC-10")]
 pub fn run_verus(request: VerusRunRequest<'_>) -> VerusRunResult {
-    run_verus_with_budget(request, None)
+    run_verus_with_budget(request, None, None).0
 }
 
 /// Classification and sealed evidence of the original selected Verus member.
@@ -203,35 +208,7 @@ pub fn run_linked_verus(
     let capture = budget
         .retain(request.limits.output_bytes.get() as u64)
         .map_err(|_| VerusLinkedRefusal::Stopped)?;
-    let run = run_verus_with_budget(request, Some(budget));
-    let proof = if run.outcome == VerusRunOutcome::Proved {
-        budget.poll().map_err(|_| VerusLinkedRefusal::Stopped)?;
-        let record = run
-            .record
-            .as_ref()
-            .filter(|record| record.selected_function == artifact.function().join("::"))
-            .ok_or(VerusLinkedRefusal::Attribution)?;
-        let options = record
-            .arguments
-            .iter()
-            .map(|arg| arg.to_str().map(str::to_owned))
-            .collect::<Option<_>>()
-            .ok_or(VerusLinkedRefusal::Attribution)?;
-        Some(
-            member
-                .complete_verus(
-                    artifact.function().to_vec(),
-                    VerusProofTool {
-                        name: "verus".to_owned(),
-                        version: record.version.clone(),
-                        options,
-                    },
-                )
-                .map_err(|_| VerusLinkedRefusal::Attribution)?,
-        )
-    } else {
-        None
-    };
+    let (run, proof) = run_verus_with_budget(request, Some(budget), Some(member));
     Ok(VerusLinkedRun {
         run,
         proof,
@@ -242,9 +219,25 @@ pub fn run_linked_verus(
 fn run_verus_with_budget(
     request: VerusRunRequest<'_>,
     budget: Option<&ProofBudget>,
-) -> VerusRunResult {
+    mut member: Option<LinkedMemberLaunch<'_>>,
+) -> (VerusRunResult, Option<LinkedMemberReport>) {
     let artifact = request.artifact;
-    run_source_with(
+    let mut registered = match (member.as_ref(), budget) {
+        (Some(_), Some(budget)) => match RegisteredProofTool::verus(&request.executable, budget) {
+            Ok(tool) => Some(tool),
+            Err(error) => {
+                return (
+                    refused(format!(
+                        "selected Verus executable could not be registered: {error}"
+                    )),
+                    None,
+                )
+            }
+        },
+        _ => None,
+    };
+    let mut proof = None;
+    let run = run_source_with(
         request.executable,
         ArtifactSource {
             source_path: artifact.library_root(),
@@ -254,9 +247,24 @@ fn run_verus_with_budget(
         },
         request.limits,
         budget.map_or(request.cancel, |budget| budget.cancel().clone()),
-        |tool, args, limits, cancel| execute_with_budget(tool, args, limits, cancel, budget),
+        |tool, args, limits, cancel| {
+            let authorized = if args.len() == 1 && args[0] == "--version" {
+                registered.as_mut().map(VerusLaunch::Probe)
+            } else {
+                member
+                    .take()
+                    .zip(registered.take())
+                    .map(|(member, tool)| VerusLaunch::Proof {
+                        member,
+                        tool,
+                        proof: &mut proof,
+                    })
+            };
+            execute_with_budget(tool, args, limits, cancel, budget, authorized)
+        },
         Instant::now,
-    )
+    );
+    (run, proof)
 }
 
 #[implements("FR-059-AC-10")]
@@ -483,76 +491,11 @@ fn run_source_with(
     }
 }
 
-fn recognized_verus_release(version: &str) -> bool {
-    let parts = version.split('.').collect::<Vec<_>>();
-    let ["0", year, month, day, revision] = parts.as_slice() else {
-        return false;
-    };
-    year.len() == 4
-        && year.chars().all(|character| character.is_ascii_digit())
-        && month.len() == 2
-        && month.chars().all(|character| character.is_ascii_digit())
-        && month
-            .parse::<u8>()
-            .is_ok_and(|month| (1..=12).contains(&month))
-        && day.len() == 2
-        && day.chars().all(|character| character.is_ascii_digit())
-        && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
-        && revision.len() == 7
-        && revision
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
-}
-
 fn supported_verus_versions() -> Vec<ToolVersionSet> {
     vec![ToolVersionSet::new([
         ToolVersion::new("Verus", SUPPORTED_VERUS_VERSION),
         ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
     ])]
-}
-
-fn parse_verus_versions(stdout: &[u8]) -> Option<ToolVersionSet> {
-    let stdout = std::str::from_utf8(stdout).ok()?;
-    let component = |prefix: &str, name: &str, validate: fn(&str) -> bool| {
-        let values = stdout
-            .lines()
-            .map(str::trim)
-            .filter_map(|line| line.strip_prefix(prefix))
-            .map(str::trim)
-            .collect::<Vec<_>>();
-        let [value] = values.as_slice() else {
-            return None;
-        };
-        let mut fields = value.split_whitespace();
-        let release = fields.next()?;
-        let annotation = fields.collect::<Vec<_>>().join(" ");
-        if (!annotation.is_empty()
-            && annotation != "(overridden by environment variable RUSTUP_TOOLCHAIN)")
-            || !validate(release)
-        {
-            return None;
-        }
-        Some(ToolVersion::new(name, release))
-    };
-    Some(ToolVersionSet::new([
-        component("Version:", "Verus", recognized_verus_release)?,
-        component("Toolchain:", "Rust toolchain", recognized_rust_toolchain)?,
-    ]))
-}
-
-fn recognized_rust_toolchain(value: &str) -> bool {
-    let Some((version, target)) = value.split_once('-') else {
-        return false;
-    };
-    let version_parts = version.split('.').collect::<Vec<_>>();
-    version_parts.len() >= 3
-        && version_parts.iter().all(|part| {
-            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
-        })
-        && !target.is_empty()
-        && target
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 fn version_component<'a>(versions: &'a ToolVersionSet, component: &str) -> Option<&'a str> {
@@ -2716,7 +2659,16 @@ fn execute(
     limits: RunLimits,
     cancel: Cancel,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
-    execute_with_budget(executable, arguments, limits, cancel, None)
+    execute_with_budget(executable, arguments, limits, cancel, None, None)
+}
+
+enum VerusLaunch<'budget, 'member, 'observation> {
+    Probe(&'observation mut RegisteredProofTool<'budget>),
+    Proof {
+        tool: RegisteredProofTool<'budget>,
+        member: LinkedMemberLaunch<'member>,
+        proof: &'observation mut Option<LinkedMemberReport>,
+    },
 }
 
 fn execute_with_budget(
@@ -2725,6 +2677,7 @@ fn execute_with_budget(
     limits: RunLimits,
     cancel: Cancel,
     budget: Option<&ProofBudget>,
+    authorized: Option<VerusLaunch<'_, '_, '_>>,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
     let request = ProcessRequest {
         executable: executable.to_owned(),
@@ -2739,7 +2692,24 @@ fn execute_with_budget(
         cancel,
     };
     let env_remove = &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")];
-    let run = if let Some(budget) = budget {
+    let run = if let Some(authorized) = authorized {
+        match authorized {
+            VerusLaunch::Probe(tool) => tool.observe_verus(request),
+            VerusLaunch::Proof {
+                tool,
+                member,
+                proof,
+            } => {
+                let result = run_verus_member(member, request, tool).map_err(|error| {
+                    VerusRunOutcome::Refused {
+                        reason: format!("linked verifier launch failed: {error:?}"),
+                    }
+                })?;
+                *proof = result.proof;
+                Ok(result.run)
+            }
+        }
+    } else if let Some(budget) = budget {
         let child =
             budget
                 .child(Some(limits.memory_bytes))
@@ -2797,37 +2767,6 @@ fn map_stop(outcome: ProcessOutcome) -> Option<VerusRunOutcome> {
         _ => return None,
     };
     Some(VerusRunOutcome::Stopped { cause })
-}
-
-fn recognized_success(stdout: &[u8], verify_module: &str, selected_function: &str) -> bool {
-    if verify_module.is_empty()
-        || verify_module.chars().any(char::is_whitespace)
-        || selected_function.is_empty()
-        || selected_function.chars().any(char::is_whitespace)
-    {
-        return false;
-    }
-    let Ok(summary) = serde_json::from_slice::<serde_json::Value>(stdout) else {
-        return false;
-    };
-    let results = &summary["verification-results"];
-    let qualified = format!("lib::{selected_function}");
-    let Some(details) = summary["func-details"].as_object() else {
-        return false;
-    };
-    let Some(target) = details.get(&qualified) else {
-        return false;
-    };
-    let notes_clear = target["obligation_proof_notes"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-        && target["failed_proof_notes"]
-            .as_array()
-            .is_some_and(Vec::is_empty);
-    results["is-verifying-entire-crate"] == false
-        && results["verified"].as_u64() == Some(1)
-        && results["errors"].as_u64() == Some(0)
-        && notes_clear
 }
 
 #[implements("FR-059-AC-10")]

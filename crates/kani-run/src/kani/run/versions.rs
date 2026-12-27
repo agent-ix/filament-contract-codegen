@@ -20,6 +20,9 @@ use filament_process_runner::{
         VersionCheckError, VersionProbePoint, VersionSelection,
     },
 };
+use fsl_replay_settle::tool_launch::{
+    versions::parse_kani_versions as parse_version_set, RegisteredProofTool,
+};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
@@ -169,6 +172,7 @@ pub(super) fn select_version_with_budget(
         memory_ceiling,
         probe_budget,
         None,
+        None,
     )
 }
 
@@ -179,6 +183,7 @@ pub(super) fn select_version_with_proof(
     memory_ceiling: NonZeroU64,
     probe_budget: Duration,
     proof: Option<&ProofBudget>,
+    registered: Option<&mut RegisteredProofTool<'_>>,
 ) -> Result<VersionSelection, KaniVersionCheckFailure> {
     let supported = supported_versions();
     let observed = probe_version(
@@ -188,6 +193,7 @@ pub(super) fn select_version_with_proof(
         memory_ceiling,
         probe_budget,
         proof,
+        registered,
     );
     select_supported_version(&supported, observed).map_err(|error| map_check_error(error, None))
 }
@@ -208,6 +214,7 @@ pub(super) fn confirm_version(
         deadline,
         memory_ceiling,
         None,
+        None,
     )
 }
 
@@ -218,6 +225,7 @@ pub(super) fn confirm_version_with_proof(
     deadline: Option<Instant>,
     memory_ceiling: NonZeroU64,
     proof: Option<&ProofBudget>,
+    registered: Option<&mut RegisteredProofTool<'_>>,
 ) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
     let observed = probe_version(
         installation,
@@ -226,6 +234,7 @@ pub(super) fn confirm_version_with_proof(
         memory_ceiling,
         PROBE_BUDGET,
         proof,
+        registered,
     );
     let selected = confirm_selected_version(selection, observed)
         .map_err(|error| map_check_error(error, Some(VersionProbePoint::Final)))?;
@@ -240,6 +249,7 @@ fn probe_version(
     memory_ceiling: NonZeroU64,
     probe_budget: Duration,
     proof: Option<&ProofBudget>,
+    registered: Option<&mut RegisteredProofTool<'_>>,
 ) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     if let Some(source) = cancel.cause() {
         return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
@@ -278,16 +288,21 @@ fn probe_version(
             .filter(|directory| !directory.as_os_str().is_empty())
             .map_or_else(std::env::temp_dir, Path::to_path_buf),
     );
-    let (launch, _) = super::launch_selected(
-        command,
-        budget,
-        NonZeroUsize::MIN,
-        stop_deadline,
-        cancel,
-        installation.owners(),
-        memory_ceiling,
-        proof,
-    )
+    let launch = if let Some(tool) = registered {
+        tool.observe_kani(budget, memory_ceiling, installation.owners())
+    } else {
+        super::launch_selected(
+            command,
+            budget,
+            NonZeroUsize::MIN,
+            stop_deadline,
+            cancel,
+            installation.owners(),
+            memory_ceiling,
+            proof,
+        )
+        .map(|(launch, _)| launch)
+    }
     .map_err(|error| {
         KaniVersionProbeFailure::Unavailable(format!("probe launch failed: {error}"))
     })?;
@@ -513,34 +528,6 @@ fn observation_of(versions: ToolVersionSet) -> KaniToolVersionObservation {
                 .join(", "),
         },
     }
-}
-
-#[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
-fn parse_version_set(text: &str) -> Option<ToolVersionSet> {
-    fn release<'a>(text: &'a str, prefix: &str, annotation: &str) -> Option<&'a str> {
-        let matches = text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix(prefix))
-            .map(str::trim)
-            .collect::<Vec<_>>();
-        let [value] = matches.as_slice() else {
-            return None;
-        };
-        let value = value.strip_suffix(annotation)?;
-        let valid = value.starts_with(|c: char| c.is_ascii_digit())
-            && !value.chars().any(char::is_whitespace)
-            && value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
-        valid.then_some(value)
-    }
-    Some(ToolVersionSet::new([
-        ToolVersion::new(
-            "Kani",
-            release(text, "Kani Rust Verifier ", " (cargo plugin)")?,
-        ),
-        ToolVersion::new("CBMC", release(text, "CBMC ", "")?),
-    ]))
 }
 
 #[cfg(test)]
