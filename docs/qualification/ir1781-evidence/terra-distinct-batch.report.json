@@ -1,0 +1,1582 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "timestamp": "2026-12-27T19:05:46.257828616Z",
+    "kani_version": "0.68.0",
+    "target": "x86_64-unknown-linux-gnu",
+    "build_mode": "release"
+  },
+  "project": {
+    "crate_name": [
+      "ir1781_x1"
+    ],
+    "workspace_root": null,
+    "output_dir": "/REDACTED/experiment/cold-two-distinct-failures"
+  },
+  "tools": {
+    "kani": "0.68.0",
+    "rustc": "rustc 1.100.0-nightly (8925ea358 2026-08-20)",
+    "cbmc": "6.11.0 (cbmc-6.11.0)",
+    "goto_cc": "gcc (goto-cc 6.11.0 (cbmc-6.11.0)) 11.4.0",
+    "goto_instrument": "6.11.0 (cbmc-6.11.0)",
+    "solvers": [
+      {
+        "name": "cadical",
+        "version": null
+      }
+    ]
+  },
+  "harness_metadata": [
+    {
+      "pretty_name": "x1::assertion_mutant",
+      "mangled_name": "_RNvNtCs5VwKgeUyjEr_9ir1781_x12x116assertion_mutant",
+      "crate_name": "ir1781_x1",
+      "source": {
+        "file": "ir1781_x1.rs",
+        "start_line": 148,
+        "end_line": 151
+      },
+      "goto_file": "/REDACTED/experiment/cold-two-distinct-failures/ir1781_x1__RNvNtCs5VwKgeUyjEr_9ir1781_x12x116assertion_mutant.symtab.out",
+      "attributes": {
+        "kind": "Proof",
+        "should_panic": false
+      },
+      "contract": {
+        "contracted_function_name": null,
+        "recursion_tracker": null
+      },
+      "has_loop_contracts": false,
+      "is_automatically_generated": false,
+      "is_bounded": false,
+      "is_ctor_based": false
+    },
+    {
+      "pretty_name": "x1::distinct_second_failure",
+      "mangled_name": "_RNvNtCs5VwKgeUyjEr_9ir1781_x12x123distinct_second_failure",
+      "crate_name": "ir1781_x1",
+      "source": {
+        "file": "ir1781_x1.rs",
+        "start_line": 162,
+        "end_line": 170
+      },
+      "goto_file": "/REDACTED/experiment/cold-two-distinct-failures/ir1781_x1__RNvNtCs5VwKgeUyjEr_9ir1781_x12x123distinct_second_failure.symtab.out",
+      "attributes": {
+        "kind": "Proof",
+        "should_panic": false
+      },
+      "contract": {
+        "contracted_function_name": null,
+        "recursion_tracker": null
+      },
+      "has_loop_contracts": false,
+      "is_automatically_generated": false,
+      "is_bounded": false,
+      "is_ctor_based": false
+    }
+  ],
+  "error_details": [
+    {
+      "harness_id": "x1::assertion_mutant",
+      "has_errors": true,
+      "error_type": "assertion_failure",
+      "failed_properties_type": "PanicsOnly",
+      "exit_status": "properties_failed"
+    },
+    {
+      "harness_id": "x1::distinct_second_failure",
+      "has_errors": true,
+      "error_type": "assertion_failure",
+      "failed_properties_type": "PanicsOnly",
+      "exit_status": "properties_failed"
+    }
+  ],
+  "property_details": [
+    {
+      "harness_id": "x1::assertion_mutant",
+      "property_details": {
+        "total_properties": 113,
+        "passed": 111,
+        "failed": 1,
+        "unreachable": 0,
+        "undetermined": 0,
+        "solver_error": 0,
+        "satisfied": 1,
+        "unsatisfiable": 0,
+        "covered": 0,
+        "uncovered": 0
+      }
+    },
+    {
+      "harness_id": "x1::distinct_second_failure",
+      "property_details": {
+        "total_properties": 2,
+        "passed": 0,
+        "failed": 1,
+        "unreachable": 0,
+        "undetermined": 0,
+        "solver_error": 0,
+        "satisfied": 1,
+        "unsatisfiable": 0,
+        "covered": 0,
+        "uncovered": 0
+      }
+    }
+  ],
+  "cbmc": [
+    {
+      "harness_id": "x1::assertion_mutant",
+      "cbmc_metadata": {
+        "version": "6.11.0",
+        "os_info": "x86_64 linux unix"
+      },
+      "configuration": {
+        "object_bits": 16,
+        "solver": "cadical"
+      },
+      "cbmc_stats": {
+        "runtime_symex_s": 0.0367044,
+        "size_program_expression": 825,
+        "slicing_removed_assignments": 4,
+        "vccs_generated": 114,
+        "vccs_remaining": 6,
+        "runtime_postprocess_equation_s": 0.00011391,
+        "runtime_convert_ssa_s": 0.00632852,
+        "runtime_post_process_s": 7.1e-6,
+        "runtime_solver_s": 0.000062805,
+        "runtime_decision_procedure_s": 0.000393132
+      }
+    },
+    {
+      "harness_id": "x1::distinct_second_failure",
+      "cbmc_metadata": {
+        "version": "6.11.0",
+        "os_info": "x86_64 linux unix"
+      },
+      "configuration": {
+        "object_bits": 16,
+        "solver": "cadical"
+      },
+      "cbmc_stats": {
+        "runtime_symex_s": 0.00290364,
+        "size_program_expression": 207,
+        "slicing_removed_assignments": 4,
+        "vccs_generated": 4,
+        "vccs_remaining": 4,
+        "runtime_postprocess_equation_s": 0.000046904,
+        "runtime_convert_ssa_s": 0.000744661,
+        "runtime_post_process_s": 0.000010501,
+        "runtime_solver_s": 0.000044903,
+        "runtime_decision_procedure_s": 0.000129811
+      }
+    }
+  ],
+  "verification_results": {
+    "summary": {
+      "total_harnesses": 2,
+      "executed": 2,
+      "status": "completed",
+      "successful": 0,
+      "failed": 2,
+      "duration_ms": 341
+    },
+    "results": [
+      {
+        "harness_id": "x1::distinct_second_failure",
+        "status": "Failure",
+        "duration_ms": 53,
+        "checks": [
+          {
+            "id": 1,
+            "function": "x1::distinct_second_failure",
+            "status": "Satisfied",
+            "description": "x1 distinct second cover",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "165",
+              "column": "9"
+            },
+            "category": "cover"
+          },
+          {
+            "id": 2,
+            "function": "x1::distinct_second_failure",
+            "status": "Failure",
+            "description": "\"x1 distinct second assertion failed\"",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "166",
+              "column": "9"
+            },
+            "category": "assertion"
+          }
+        ]
+      },
+      {
+        "harness_id": "x1::assertion_mutant",
+        "status": "Failure",
+        "duration_ms": 288,
+        "checks": [
+          {
+            "id": 1,
+            "function": "x1::draws",
+            "status": "Satisfied",
+            "description": "x1 edge input",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "134",
+              "column": "9"
+            },
+            "category": "cover"
+          },
+          {
+            "id": 2,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::contains::<u16>",
+            "status": "Success",
+            "description": "unreachable code",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "0",
+              "column": "0"
+            },
+            "category": "unreachable"
+          },
+          {
+            "id": 3,
+            "function": "score",
+            "status": "Success",
+            "description": "attempt to add with overflow",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "9",
+              "column": "5"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 4,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::contains::<i8>",
+            "status": "Success",
+            "description": "unreachable code",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "0",
+              "column": "0"
+            },
+            "category": "unreachable"
+          },
+          {
+            "id": 5,
+            "function": "x1::assertion_mutant",
+            "status": "Failure",
+            "description": "\"x1 wrong threshold\"",
+            "location": {
+              "file": "ir1781_x1.rs",
+              "line": "150",
+              "column": "9"
+            },
+            "category": "assertion"
+          },
+          {
+            "id": 6,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 7,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 8,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 9,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 10,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 11,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 12,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 13,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 14,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 15,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 16,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 17,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 18,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 19,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 20,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 21,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 22,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 23,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 24,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 25,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 26,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 27,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 28,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 29,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 30,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 31,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 32,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 33,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 34,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 35,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 36,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 37,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 38,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 39,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 40,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 41,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 42,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 43,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 44,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 45,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 46,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 47,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 48,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 49,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 50,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 51,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 52,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 53,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &i8>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 54,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 55,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 56,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 57,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 58,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 59,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 60,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 61,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 62,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 63,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 64,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 65,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2422",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 66,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 67,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 68,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 69,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 70,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 71,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "28"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 72,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 73,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 74,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 75,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 76,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 77,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for &u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2418",
+              "column": "35"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 78,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 79,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 80,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 81,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 82,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 83,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 84,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 85,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 86,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 87,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 88,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 89,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::le",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2194",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 90,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 91,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 92,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 93,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 94,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 95,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "50"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 96,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 97,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 98,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 99,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 100,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 101,
+            "function": "std::cmp::impls::<impl std::cmp::PartialOrd for u16>::lt",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/cmp.rs",
+              "line": "2192",
+              "column": "59"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 102,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 103,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 104,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 105,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 106,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 107,
+            "function": "<std::ops::RangeInclusive<i8> as std::ops::RangeBounds<i8>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 108,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: pointer NULL",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 109,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: pointer invalid",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 110,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: deallocated dynamic object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 111,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: dead object",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 112,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: pointer outside object bounds",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          },
+          {
+            "id": 113,
+            "function": "<std::ops::RangeInclusive<u16> as std::ops::RangeBounds<u16>>::end_bound",
+            "status": "Success",
+            "description": "dereference failure: invalid integer address",
+            "location": {
+              "file": "/REDACTED/toolchains/nightly-2026-08-21-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/ops/range.rs",
+              "line": "1141",
+              "column": "12"
+            },
+            "category": "pointer_dereference"
+          }
+        ]
+      }
+    ]
+  },
+  "coverage": {
+    "enabled": false
+  }
+}

@@ -131,13 +131,13 @@ mod x1 {
         let signed = kani::any();
         let unsigned = kani::any();
         kani::assume(admitted(flag, signed, unsigned));
-        kani::cover!(flag && signed == -3 && unsigned == 258, "x1 edge input");
         (flag, signed, unsigned)
     }
 
     #[kani::proof]
     fn healthy_assertion() {
         let (flag, signed, unsigned) = draws();
+        kani::cover!(flag && signed == -3 && unsigned == 258, "x1 edge input");
         assert!(
             healthy_holds(flag, signed, unsigned),
             "x1 healthy threshold"
@@ -147,6 +147,10 @@ mod x1 {
     #[kani::proof]
     fn assertion_mutant() {
         let (flag, signed, unsigned) = draws();
+        kani::cover!(
+            flag && signed == -3 && unsigned == 259,
+            "x1 mutant passing edge input"
+        );
         assert!(mutant_holds(flag, signed, unsigned), "x1 wrong threshold");
     }
 
@@ -155,7 +159,7 @@ mod x1 {
         let value: u8 = kani::any();
         kani::assume(value == 7);
         kani::cover!(true, "x1 second assertion reached");
-        assert!(value < 7, "x1 second assertion failed");
+        assert!(super::second_holds(value), "x1 second assertion failed");
     }
 
     #[kani::proof]
@@ -164,7 +168,7 @@ mod x1 {
         kani::assume(super::distinct_second_admitted(value));
         kani::cover!(value == 6, "x1 distinct second cover");
         assert!(
-            super::distinct_second_holds(value),
+            super::second_holds(value),
             "x1 distinct second assertion failed"
         );
     }
@@ -174,6 +178,6 @@ pub(crate) fn distinct_second_admitted(value: u8) -> bool {
     matches!(value, 6 | 7)
 }
 
-pub(crate) fn distinct_second_holds(value: u8) -> bool {
+pub(crate) fn second_holds(value: u8) -> bool {
     value < 7
 }

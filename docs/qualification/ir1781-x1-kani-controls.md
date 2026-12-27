@@ -114,3 +114,35 @@ r2056. The published hashes bind the linked copies.
 | [Selected mutant stdout](ir1781-evidence/assertion-mutant.stdout.txt) | `88b815193d59560a926ac3f660fe6cbef0650381f2aa3144eb6f89146bc46686` | `22ae86f0c88e120151f2255e0d81370f75286b36f199e12abf3c8865448ddb74` |
 | [Same-draw batch report](ir1781-evidence/cover-only-batch.report.json) | `123dd47cb8852b4f073ddaf3b77efbdfc16de5bd26e3b6652a7795c1517d9843` | `ec266f903791a724f9ff22e39ec5a7665094c4d06a3b101f5277105e38676014` |
 | [Same-draw batch stdout](ir1781-evidence/cover-only-batch.stdout.txt) | `e9f300f742d4ce5560d79a638c1d1b25db0d12a1c90a396f341a0c408153a548` | `a73aab76e163774d51af98ae84be22103fe11f46cf7435945f6a818c666c51ce` |
+
+### Terra r3967
+
+The run at `ed521b36` used handwritten source
+`b8d58ebdc1a717d4a414ee251e2a782f4b88b0b2ad365ea6d3cf04ad70d877f8` and the Terra launcher
+identified above. The hard limit was 16,000,000,000 bytes with swap disabled, and the enclosing
+lifetime peak was 10,863,824,896 bytes. Twenty-eight of 34 rows met their expectations. All six
+remaining rows reported the primary mutant's authored assertion failure and a satisfied cover
+but printed only the cover block for that harness. Luna had printed the assertion for those
+same shared draws.
+
+The distinct second harness printed both blocks on Terra, with cover byte `6` and assertion
+byte `7`. Its cold report lists the second harness at 53 ms and the primary mutant at 288 ms.
+The unchanged same-draw second harness printed its byte-`7` cover and no assertion on Terra.
+The same-draw control accepts the exact cover-only refusal or an exact assertion witness
+confirmed against the native subject, since the pin can select different block kinds for shared
+draws. Both outcomes require the report to identify the failed assertion.
+
+| r3967 case | First wall ms / peak B | Repeat wall ms / peak B |
+|---|---:|---:|
+| Selected assertion mutant | 713 / 7,086,555,136 | 814 / 7,083,311,104 |
+| Same-draw batch | 895 / 7,087,271,936 | 917 / 7,084,478,464 |
+| Distinct batch | 890 / 7,086,936,064 | 978 / 7,084,384,256 |
+
+The primary mutant now covers the passing draw `true, -3_i8, 259_u16` and retains the unique
+failure at `true, -3_i8, 258_u16`. The healthy threshold still covers the original edge at
+`258`. Live qualification of the revised primary and the complete distinct pair is pending.
+
+| File | Original SHA-256 | Published SHA-256 |
+|---|---|---|
+| [Terra distinct batch report](ir1781-evidence/terra-distinct-batch.report.json) | `96b0a31b8d60bf05dfff11a0387114e26bb711fc710493fefb60a14200990596` | `603f4b30e97a3d317c50e4479d24f5bc17083f0992babd08502cf44a8acd3788` |
+| [Terra distinct batch stdout](ir1781-evidence/terra-distinct-batch.stdout.txt) | `b0597dcfc292e5a474028b5cd9e13b62d897776489bef5393d901eabbb63532b` | `834e001ee2ff9e50bdc4091b7906225b736f2ac446ff1a9e905dac07b059d13c` |

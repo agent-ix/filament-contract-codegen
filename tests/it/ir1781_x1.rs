@@ -37,6 +37,7 @@ const TRIAL_LIMIT: Duration = Duration::from_secs(300);
 // Leave the existing scope owner time to kill, drain, and reap before the overall deadline.
 const LAUNCH_LIMIT: Duration = Duration::from_secs(290);
 const REPORT_LIMIT: usize = 16 * 1024 * 1024;
+const MUTANT_COVER: &str = "x1 mutant passing edge input";
 
 #[derive(Clone, Copy)]
 enum Expected {
@@ -47,7 +48,7 @@ enum Expected {
     MissingCover,
     PropertyFailure,
     Mutant,
-    CoverOnlySecond,
+    SameDrawSecond,
     TwoFailures,
 }
 
@@ -102,7 +103,7 @@ impl Case {
         }
         if matches!(
             self.expected,
-            Expected::Mutant | Expected::CoverOnlySecond | Expected::TwoFailures
+            Expected::Mutant | Expected::SameDrawSecond | Expected::TwoFailures
         ) {
             args.extend([
                 "-Z".to_owned(),
@@ -217,7 +218,7 @@ const CASES: &[Case] = &[
         "two-failures",
         &["x1::assertion_mutant", "x1::second_failure"],
         "5",
-        Expected::CoverOnlySecond,
+        Expected::SameDrawSecond,
     ),
     Case::single(
         "two-distinct-failures",
@@ -332,9 +333,12 @@ fn replay_mutant(playback: &Playback<'_>) -> Result<Value, String> {
     }
     let (flag, signed, unsigned) = decoded;
     if !playback.check_clause.contains("x1 wrong threshold")
+        || (flag, signed, unsigned) != (true, -3, 258)
         || !subject::admitted(flag, signed, unsigned)
         || !subject::healthy_holds(flag, signed, unsigned)
         || subject::mutant_holds(flag, signed, unsigned)
+        || !subject::admitted(true, -3, 259)
+        || !subject::mutant_holds(true, -3, 259)
     {
         return Err(
             "the handwritten native subject did not reproduce the selected failure".to_owned(),
@@ -388,7 +392,10 @@ struct X1Check {
     description: String,
 }
 
-fn authored_descriptions(harness: &str) -> (&'static str, Option<&'static str>) {
+fn authored_descriptions(
+    harness: &str,
+    mutant_cover: &'static str,
+) -> (&'static str, Option<&'static str>) {
     match harness {
         "x1::loop_zero" | "x1::loop_one" | "x1::loop_four" => {
             (r#""x1 loop count""#, Some("x1 loop reached exit"))
@@ -407,7 +414,7 @@ fn authored_descriptions(harness: &str) -> (&'static str, Option<&'static str>) 
         ),
         "x1::panic_control" => ("x1 observed panic", Some("x1 panic input")),
         "x1::healthy_assertion" => (r#""x1 healthy threshold""#, Some("x1 edge input")),
-        "x1::assertion_mutant" => (r#""x1 wrong threshold""#, Some("x1 edge input")),
+        "x1::assertion_mutant" => (r#""x1 wrong threshold""#, Some(mutant_cover)),
         "x1::second_failure" => (
             r#""x1 second assertion failed""#,
             Some("x1 second assertion reached"),
@@ -452,8 +459,12 @@ struct AuthoredStatuses {
     cover: Option<KaniCheckStatus>,
 }
 
-fn authored_statuses(raw: &X1Member, member: &KaniMemberReport) -> AuthoredStatuses {
-    let (assertion, cover) = authored_descriptions(&member.harness_id);
+fn authored_statuses(
+    raw: &X1Member,
+    member: &KaniMemberReport,
+    mutant_cover: &'static str,
+) -> AuthoredStatuses {
+    let (assertion, cover) = authored_descriptions(&member.harness_id, mutant_cover);
     let assertion_class = KaniCheckClass::from("assertion".to_owned());
     AuthoredStatuses {
         assertion: authored_check(raw, member, assertion, &assertion_class)
@@ -471,6 +482,16 @@ fn inspect_report(
     report: &[u8],
     stdout: &[u8],
     exit: Option<i32>,
+) -> Result<Value, String> {
+    inspect_report_with_cover(case, report, stdout, exit, MUTANT_COVER)
+}
+
+fn inspect_report_with_cover(
+    case: Case,
+    report: &[u8],
+    stdout: &[u8],
+    exit: Option<i32>,
+    mutant_cover: &'static str,
 ) -> Result<Value, String> {
     use KaniCheckStatus::{Failure, Satisfied, Success, Unreachable};
 
@@ -492,7 +513,10 @@ fn inspect_report(
                 .iter()
                 .find(|raw| raw.harness_id == member.harness_id)
                 .ok_or_else(|| format!("no measurements for {}", member.harness_id))?;
-            Ok((raw.duration_ms, authored_statuses(raw, member)))
+            Ok((
+                raw.duration_ms,
+                authored_statuses(raw, member, mutant_cover),
+            ))
         })
         .collect::<Result<_, String>>()?;
     let checks: Vec<_> = ordered
@@ -559,12 +583,13 @@ fn inspect_report(
             "native_confirmed_failure",
             assertion_replay(console()?, case.harnesses[0])?,
         ),
-        Expected::CoverOnlySecond | Expected::TwoFailures if property_failed => {
+        Expected::SameDrawSecond | Expected::TwoFailures if property_failed => {
             let console = console()?;
             let first = sole_assertion(console, case.harnesses[0])?;
             let first = replay_mutant(&first)?;
             let second = sole_assertion(console, case.harnesses[1]);
-            if matches!(case.expected, Expected::CoverOnlySecond) {
+            let same_draw = matches!(case.expected, Expected::SameDrawSecond);
+            if same_draw && matches!(&second, Err(error) if error == "assertion playback absent") {
                 let blocks = playback_blocks(console);
                 let mut selected = blocks
                     .iter()
@@ -584,7 +609,6 @@ fn inspect_report(
                         parse_assertion_playback(cover.test, SOURCE_NAME, case.harnesses[1], 128 * 1024, 8),
                         Err(error) if error.code == PlaybackRefusalCode::Cover
                     )
-                    || second.err().as_deref() != Some("assertion playback absent")
                 {
                     return Err("expected only the second cover draw at byte seven".to_owned());
                 }
@@ -608,15 +632,19 @@ fn inspect_report(
                 let [value] = bytes.as_slice() else {
                     return Err("second assertion draw is not one byte".to_owned());
                 };
-                if !second
-                    .check_clause
-                    .contains("x1 distinct second assertion failed")
+                let assertion = if same_draw {
+                    r#": ""x1 second assertion failed"""#
+                } else {
+                    r#": ""x1 distinct second assertion failed"""#
+                };
+                if second.check_clause.lines().next() != Some(assertion)
                     || *value != 7
                     || comment.integer != Some(i64::from(*value))
-                    || !subject::distinct_second_admitted(*value)
-                    || subject::distinct_second_holds(*value)
-                    || !subject::distinct_second_admitted(6)
-                    || !subject::distinct_second_holds(6)
+                    || subject::second_holds(*value)
+                    || (!same_draw
+                        && (!subject::distinct_second_admitted(*value)
+                            || !subject::distinct_second_admitted(6)
+                            || !subject::second_holds(6)))
                 {
                     return Err(
                         "native second assertion did not distinguish the cover and failure draws"
@@ -624,7 +652,11 @@ fn inspect_report(
                     );
                 }
                 (
-                    "two_distinct_failures",
+                    if same_draw {
+                        "same_draw_second_assertion_confirmed"
+                    } else {
+                        "two_distinct_failures"
+                    },
                     json!({"first":first,"second":{
                         "value":value,"native_reproduced":true,
                     }}),
@@ -653,11 +685,12 @@ fn ir1781_x1_refuses_the_retained_cover_only_second_witness() {
         .copied()
         .find(|case| case.name == "two-failures")
         .unwrap();
-    let evidence = inspect_report(
+    let evidence = inspect_report_with_cover(
         case,
         include_bytes!("../../docs/qualification/ir1781-evidence/cover-only-batch.report.json"),
         include_bytes!("../../docs/qualification/ir1781-evidence/cover-only-batch.stdout.txt"),
         Some(1),
+        "x1 edge input",
     )
     .unwrap();
     assert_eq!(evidence["observed"], "refused_cover_only_second_witness");
