@@ -430,47 +430,6 @@ pub(super) fn captured_alethe_proof(stdout: &[u8]) -> Result<Option<&[u8]>, Solv
     Ok(Some(proof))
 }
 
-// The exact model invocation does not request a proof. Preserve a proof
-// container if one was actually present in a completed UNSAT response.
-pub(super) fn captured_exact_alethe_proof(stdout: &[u8]) -> Result<Option<&[u8]>, SolverStatus> {
-    fn skip_framing(mut bytes: &[u8]) -> &[u8] {
-        loop {
-            bytes = bytes.trim_ascii_start();
-            if bytes.starts_with(b";") {
-                bytes = bytes
-                    .iter()
-                    .position(|byte| *byte == b'\n')
-                    .map_or(&[], |end| &bytes[end + 1..]);
-            } else if let Some(rest) = bytes.strip_prefix(b"success") {
-                if rest.first().is_none_or(u8::is_ascii_whitespace) {
-                    bytes = rest;
-                } else {
-                    return bytes;
-                }
-            } else {
-                return bytes;
-            }
-        }
-    }
-
-    let Some((SolverStatus::Unsat, tail)) = status_and_tail(stdout) else {
-        return Err(SolverStatus::MalformedResponse);
-    };
-    let tail = skip_framing(tail);
-    if tail.is_empty() {
-        return Ok(None);
-    }
-    if !tail.starts_with(b"(") {
-        return Err(SolverStatus::MalformedResponse);
-    }
-    let end = sexpr_end(tail, 0).ok_or(SolverStatus::MalformedResponse)?;
-    let proof = &tail[1..end - 1];
-    if !skip_framing(&tail[end..]).is_empty() || !valid_proof_commands(proof) {
-        return Err(SolverStatus::MalformedResponse);
-    }
-    Ok(Some(proof))
-}
-
 fn valid_proof_commands(proof: &[u8]) -> bool {
     let mut index = 0;
     while index < proof.len() {
@@ -665,14 +624,12 @@ mod pair_tests;
 mod proof_tests {
     use ix_trace_rs::trace;
 
-    use super::{
-        captured_alethe_proof, captured_exact_alethe_proof, parse_solver_status, SolverStatus,
-    };
+    use super::{captured_alethe_proof, parse_solver_status, SolverStatus};
 
     #[trace("TC-059", "FR-045-AC-7")]
     #[test]
     fn exact_model_unsat_preserves_absent_empty_and_supplied_proof() {
-        let parse = captured_exact_alethe_proof;
+        let parse = fsl_analyze::provider::capture_exact_temporal_proof;
         assert_eq!(parse(b"unsat\n; no proof\nsuccess\n"), Ok(None));
         assert_eq!(parse(b"unsat\n()\n"), Ok(Some(b"".as_slice())));
         assert_eq!(

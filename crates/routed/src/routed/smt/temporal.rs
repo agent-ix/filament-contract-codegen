@@ -288,11 +288,46 @@ pub(super) fn execute_encoded_temporal_queries(
     budget: &mut ItemBudget,
     cancel: &Cancel,
 ) -> TemporalQueryGroup {
+    execute_encoded_temporal_queries_with_attempt(
+        encoded,
+        executable,
+        arguments,
+        z3_selection,
+        budget,
+        cancel,
+        None,
+    )
+}
+
+#[implements("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-12")]
+pub(super) fn execute_encoded_temporal_queries_with_attempt(
+    encoded: &[(SmtQueryKind, Vec<u8>)],
+    executable: &Path,
+    arguments: &[OsString],
+    z3_selection: Option<&Z3SolverSelection>,
+    budget: &mut ItemBudget,
+    cancel: &Cancel,
+    mut first_attempt: Option<NonZeroU64>,
+) -> TemporalQueryGroup {
     let mut queries = Vec::with_capacity(encoded.len());
     let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
     let mut failure = None;
     for (kind, bytes) in encoded {
-        match run_temporal_query(&mut solver, *kind, bytes, arguments, budget, cancel) {
+        let query = first_attempt
+            .take()
+            .map_or_else(next_attempt, Ok)
+            .and_then(|attempt| {
+                run_temporal_query(
+                    &mut solver,
+                    *kind,
+                    bytes,
+                    arguments,
+                    budget,
+                    cancel,
+                    attempt,
+                )
+            });
+        match query {
             Ok(query) => queries.push(query),
             Err(error) => {
                 failure = Some((*kind, error));
@@ -316,8 +351,8 @@ fn run_temporal_query(
     arguments: &[OsString],
     budget: &mut ItemBudget,
     cancel: &Cancel,
+    attempt: NonZeroU64,
 ) -> Result<TemporalProofQuery, SolverRunError> {
-    let attempt = next_attempt()?;
     let run = solver.run_query(arguments.to_vec(), bytes, budget, cancel.clone())?;
     let Some(process) = run.process else {
         return Err(run.unrecorded_query_error());
