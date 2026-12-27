@@ -208,7 +208,7 @@ fn check_standalone(source: &str, function: &str) -> Verdict {
     verify_with_count(directory.path(), source, function, false)
 }
 
-#[trace("FSpec-FR-350-AC-1")]
+#[trace("FSpec-FR-350-AC-11", "FSpec-FR-350-AC-12")]
 #[test]
 #[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
 fn standalone_templates_prove_loop_termination_recursive_hints_numeric_scope_and_erasure() {
@@ -230,7 +230,7 @@ fn standalone_templates_prove_loop_termination_recursive_hints_numeric_scope_and
     }
 }
 
-#[trace("FSpec-FR-350-AC-1")]
+#[trace("FSpec-FR-350-AC-11", "FSpec-FR-350-AC-12")]
 #[test]
 #[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
 fn standalone_negative_templates_reject_bad_hints_scope_invariants_and_recursion() {
