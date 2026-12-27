@@ -24,7 +24,6 @@ use fsl_replay::{
     NativeParityObservation, ProofBasis, ReplayLimits, ReplayPackage, TerminalValue, WitnessValue,
 };
 use ix_trace_rs::trace;
-use std::collections::BTreeMap;
 
 pub(super) struct Fixture {
     pub(super) corpus: Corpus,
@@ -75,7 +74,7 @@ fn copy_operands(operands: &[WitnessValue; 2]) -> [WitnessValue; 2] {
 }
 
 /// A fixture over a context with these replay and stage limits.
-fn fixture_in(replay_limits: ReplayLimits, stage_limits: BTreeMap<String, u64>) -> Fixture {
+fn fixture_in(replay_limits: ReplayLimits, stage_limits: fsl_replay::StageLimits) -> Fixture {
     let corpus = corpus();
     let compiled = fixture::compile(fixture::BOUNDED_CASE);
     let context = filament_contract_codegen::OriginalCompositeEqContext::new(
@@ -148,7 +147,7 @@ fn fixture_in(replay_limits: ReplayLimits, stage_limits: BTreeMap<String, u64>) 
 }
 
 pub(super) fn fixture_default() -> Fixture {
-    fixture_in(ReplayLimits::default(), BTreeMap::new())
+    fixture_in(ReplayLimits::default(), fsl_replay::StageLimits::default())
 }
 
 impl Fixture {
@@ -980,9 +979,9 @@ fn tc_048_each_native_observation_pairs_only_with_its_own_artifact_outcome() {
     }
 }
 
-/// FR-033: the configured encoded-input-byte limit admits the original request before anything is
-/// recompiled, so a limit below the request's size refuses with the decoder's refusal. The limit
-/// here still admits the witness packet; the request also carries the whole package.
+/// FR-033: the encoded-input-byte limit also applies to the full replay request. This limit
+/// admits the original compilation and the witness packet, while the complete request includes
+/// the package and exceeds the limit.
 #[trace("TC-048", "FR-033-AC-4")]
 #[test]
 fn tc_048_an_original_request_over_the_input_byte_limit_is_refused() {
@@ -993,7 +992,7 @@ fn tc_048_an_original_request_over_the_input_byte_limit_is_refused() {
     let limit = u64::try_from(package_bytes).expect("fixture package size");
     let fx = fixture_in(
         ReplayLimits::default().with_input_bytes(limit),
-        BTreeMap::new(),
+        fsl_replay::StageLimits::default(),
     );
     let packet = fx
         .context
@@ -1055,7 +1054,9 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
     );
     let staged = fixture_in(
         ReplayLimits::default(),
-        BTreeMap::from([("s1.input_bytes".to_owned(), 1 << 20)]),
+        fsl_replay::StageLimits::default()
+            .with_named("s1.input_bytes", 1 << 20)
+            .unwrap(),
     );
     let by_stage = authenticated_in(
         &staged,
@@ -1066,7 +1067,7 @@ fn tc_048_an_artifact_of_other_bounds_limits_or_context_refuses_with_no_value() 
     );
     let narrow = fixture_in(
         ReplayLimits::default().with_input_bytes(ReplayLimits::default().input_bytes * 2),
-        BTreeMap::new(),
+        fsl_replay::StageLimits::default(),
     );
     let by_replay_limits = authenticated_in(
         &narrow,

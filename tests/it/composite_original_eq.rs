@@ -3,7 +3,7 @@
 
 //! Constructor and public facade controls, without a claim of generated backend verification.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use filament_contract_codegen::{
     CompositeBuildError, CompositePacketMember, DependencyLock, LockedSource,
@@ -114,7 +114,7 @@ fn inputs(source: &str) -> ReplayInputs {
             filament_exact::StorageClass::Workspace,
             1 << 24,
         )),
-        stage_limits: BTreeMap::new(),
+        stage_limits: fsl_replay::StageLimits::default(),
         supplied_limits: None,
         declared_domains: Vec::new(),
         replay_limits: ReplayLimits::default(),
@@ -1513,7 +1513,10 @@ fn original_stage_limit_stops_recompile_before_invocation() {
     let (node, mut occurrence) = application(&package, "f");
     occurrence.ordinal = u64::MAX;
     let mut retained = inputs(SOURCE);
-    retained.stage_limits.insert("s1.input_bytes".to_owned(), 1);
+    retained.stage_limits = retained
+        .stage_limits
+        .with_named("s1.input_bytes", 1)
+        .unwrap();
     let context = package
         .into_context(
             &inputs(SOURCE).source,
@@ -1717,9 +1720,10 @@ fn original_request_preserves_the_above_reader_resource_refusal() {
     let package = checked(SOURCE);
     let (node, occurrence) = application(&package, "f");
     let mut retained = inputs(SOURCE);
-    retained
+    retained.stage_limits = retained
         .stage_limits
-        .insert("s1.input_bytes".to_owned(), u64::MAX);
+        .with_named("s1.input_bytes", u64::MAX)
+        .unwrap();
     let original = package
         .into_context(
             &inputs(SOURCE).source,

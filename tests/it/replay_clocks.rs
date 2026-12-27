@@ -79,7 +79,7 @@ fn inputs(program: &str, with_library: bool, clocks: ReplayClocks) -> ReplayInpu
             filament_exact::StorageClass::Workspace,
             1 << 20,
         )),
-        stage_limits: BTreeMap::new(),
+        stage_limits: fsl_replay::StageLimits::default(),
         supplied_limits: None,
         declared_domains: Vec::new(),
         replay_limits: ReplayLimits::default(),

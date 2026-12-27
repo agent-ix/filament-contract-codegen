@@ -13,7 +13,7 @@ use filament_contract_model::{
 use filament_exact::Outcome;
 use fsl_replay::{EqualityOperator, ReplayLimits, WitnessValue};
 use ix_trace_rs::trace;
-use std::{collections::BTreeMap, fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf, process::Command};
 
 fn source() -> LockedSource {
     LockedSource {
@@ -68,7 +68,7 @@ fn context(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
             )),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),

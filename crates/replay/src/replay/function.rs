@@ -29,14 +29,15 @@ use fsl_replay::replay;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay::WitnessArmResult;
 use fsl_replay::{
-    decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StateEnvironment,
-    Witness,
+    decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StageLimits,
+    StateEnvironment, Witness,
 };
 #[cfg(any(test, feature = "test-support"))]
 use fsl_replay_base::result::EvaluatedValue;
 use fsl_replay_base::{
     bounds::ReplayLimits,
     identity::DeclaredDomain,
+    limits::spine_limits::StageLimitsExt,
     outcome::{call_site_refusal::CallSiteRefusal, front_end_refusal::DependencyInputRefusal},
     request::{DependencyEntryWire, ReplayPackage as FslReplayPackage},
     result::{DisagreementCause, ReplayResult, ReplaySource, WitnessSettlement},
@@ -520,8 +521,8 @@ pub struct ReplayInputs {
     pub bounds: std::sync::Arc<Bounds>,
     /// The same request's caller-owned storage budget.
     pub storage: std::sync::Arc<StorageBudget>,
-    /// The proving run's named stage bounds. Omitted names use FSL's published defaults.
-    pub stage_limits: BTreeMap<String, u64>,
+    /// The proving run's original stage limits, admitted by FSL.
+    pub stage_limits: StageLimits,
     /// The configured supplied-value ceilings. Absence selects FSL's published defaults.
     pub supplied_limits: Option<SuppliedLimits>,
     /// The proving run's declared finite domains, keyed by their original proof positions.
@@ -730,7 +731,7 @@ impl ReplayInputs {
             backend: BACKEND_IDENTITY.to_owned(),
             state_environment: StateEnvironment::new(Vec::new()),
             value_limits: *self.bounds.limits(),
-            stage_limits: self.stage_limits.clone(),
+            stage_limits: self.stage_limits.to_wire(),
             supplied_limits: self.supplied_limits,
             declared_domains,
             byte_provision,
@@ -1911,7 +1912,7 @@ fn compile_corpus_fsl_package(
                 Cancel::new(),
             )),
             storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, maximum)),
-            stage_limits: BTreeMap::new(),
+            stage_limits: StageLimits::default(),
             supplied_limits: None,
             declared_domains: Vec::new(),
             replay_limits: ReplayLimits::default(),
@@ -2545,7 +2546,9 @@ mod tests {
             dependencies: Vec::new(),
             bounds: std::sync::Arc::new(Bounds::new(limits, Cancel::new())),
             storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, 1 << 20)),
-            stage_limits: BTreeMap::from([("s1.input_bytes".to_owned(), 1 << 20)]),
+            stage_limits: StageLimits::default()
+                .with_named("s1.input_bytes", 1 << 20)
+                .unwrap(),
             supplied_limits: None,
             declared_domains: Vec::new(),
             replay_limits: ReplayLimits::default(),

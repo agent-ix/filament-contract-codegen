@@ -34,10 +34,9 @@ use fsl_replay::{
     compile_admitted, decode_replay_request, parity_obligation, settle_verified_shadow,
     BoundEntries, CompositeEvidence, CompositeIdentity, CompositeParityClaim, Domain,
     FalsifiedParity, OperandIdentity, ParityArgument, ParityPreimage, ReplayRequestWire,
-    StageLimitNameRefusal, StageLimits, VerifiedShadow, VerifiedShadowReport,
+    StageLimits, VerifiedShadow, VerifiedShadowReport,
 };
 use fsl_replay_base::{
-    limits::spine_limits::StageLimitsExt,
     request::ReplayRequestRefusal,
     target::{ReplayTarget, ReplayTargetMembers, RequestTargetWire},
     witness::{EnvelopeSource, NoPayload, WitnessEnvelope, WitnessPacket, WitnessRefusal},
@@ -83,8 +82,6 @@ pub enum CompositeBuildError {
     ContextMismatch,
     /// The selected dependency's original source bytes were not supplied.
     DependencyBytesMissing(String),
-    /// A configured stage limit was not admitted by FSL.
-    StageLimits(StageLimitNameRefusal),
     /// The selected function identifier is invalid.
     InvalidFunction,
     /// The selected function is absent from the original package.
@@ -184,7 +181,6 @@ impl fmt::Display for CompositeBuildError {
                     "original bytes missing for selected dependency {identity:?}"
                 )
             }
-            Self::StageLimits(error) => error.fmt(f),
             Self::InvalidFunction => f.write_str("invalid function identifier"),
             Self::UnknownFunction => f.write_str("function is absent from original package"),
             Self::NodeIdentity => f.write_str("node identity is not representable"),
@@ -881,7 +877,6 @@ pub struct OriginalReplayContext {
     dependencies: DependencyInput,
     pub(super) selection: QualifiedName,
     read_limits: CheckedPackageReadLimits,
-    stage_limits: StageLimits,
     admitted: Mutex<Option<Arc<EmittedUnit<AdmittedContext>>>>,
 }
 
@@ -913,8 +908,6 @@ impl OriginalReplayContext {
         }
         let (inputs, dependencies, _clocks) =
             inputs.admit().map_err(CompositeBuildError::Dependencies)?;
-        let stage_limits = StageLimits::decode(inputs.stage_limits.clone(), false)
-            .map_err(CompositeBuildError::StageLimits)?;
         let selections = &original.lock().dependency_selections;
         for selection in selections {
             inputs.bounds.poll().map_err(CompositeBuildError::Stopped)?;
@@ -976,14 +969,13 @@ impl OriginalReplayContext {
             dependencies,
             selection,
             read_limits,
-            stage_limits,
             admitted: Mutex::new(None),
         })
     }
 
     /// The original typed stage limits admitted by FSL.
     pub fn stage_limits(&self) -> &StageLimits {
-        &self.stage_limits
+        &self.inputs.stage_limits
     }
 
     /// Check the replacement request against the originally authenticated compile.
@@ -996,10 +988,10 @@ impl OriginalReplayContext {
         {
             return Err(CompositeBuildError::ContextMismatch);
         }
-        // Decoding applies the replay limits, `input_bytes` included, before any recompile.
+        // Apply the replay limits to the complete wire request before accepting a replacement.
         let request = decode_replay_request(wire, self.inputs.replay_limits)
             .map_err(|cause| CompositeBuildError::RequestDecode(Box::new(cause)))?;
-        if request.stage_limits() != &self.stage_limits {
+        if request.stage_limits() != self.stage_limits() {
             return Err(CompositeBuildError::ContextMismatch);
         }
         self.authenticate_original()
@@ -1047,7 +1039,7 @@ impl OriginalReplayContext {
             },
             &packages,
             &self.dependencies,
-            self.stage_limits.clone(),
+            self.stage_limits().clone(),
             self.inputs.replay_limits,
         );
         input.integer_division = division.as_ref();

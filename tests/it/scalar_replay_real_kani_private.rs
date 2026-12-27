@@ -289,7 +289,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             dependencies: vec![],
             bounds: Arc::clone(&bounds),
             storage: Arc::clone(&storage),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),

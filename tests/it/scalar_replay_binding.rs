@@ -12,7 +12,6 @@ use filament_exact::{Bounds, Cancel, Integer, StorageBudget, StorageClass};
 use fsl_replay::{InconclusiveCause, NativeOutcome, OperatorParityResult, ReplayLimits};
 use ix_trace_rs::trace;
 use std::{
-    collections::BTreeMap,
     fs,
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -100,7 +99,7 @@ pub(super) fn context_with_cancel(
                 cancel,
             )),
             storage: std::sync::Arc::new(StorageBudget::new(StorageClass::Workspace, u64::MAX)),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),

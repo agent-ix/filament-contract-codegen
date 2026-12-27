@@ -3171,10 +3171,9 @@ impl Twin {
             dependencies: Vec::<DependencyLock>::new(),
             bounds,
             storage,
-            stage_limits: std::collections::BTreeMap::from([(
-                "s1.input_bytes".to_owned(),
-                DEFAULT_REPLAY_INPUT_BYTES,
-            )]),
+            stage_limits: StageLimits::default()
+                .with_named("s1.input_bytes", DEFAULT_REPLAY_INPUT_BYTES)
+                .unwrap(),
             supplied_limits: None,
             declared_domains: Vec::new(),
             replay_limits: ReplayLimits::default(),
