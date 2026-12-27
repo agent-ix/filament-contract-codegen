@@ -1,0 +1,443 @@
+shape	rule	kani	verus	lean	obligation
+S01	R01	finite-exhaustive	universal	model-proof	split true/false
+S01	R02	finite-exhaustive	universal	model-proof	guard both truth values
+S01	R03	finite-exhaustive	universal	model-proof	cover both truth values
+S01	R04	finite-exhaustive	universal	model-proof	call then split true/false
+S01	R05	finite-exhaustive	universal	model-proof	protect bit
+S01	R06	finite-exhaustive	universal	model-proof	initialize both truth values
+S01	R07	finite-exhaustive	universal	model-proof	recheck split true/false
+S01	R08	finite-exhaustive	universal	model-proof	filter both truth values
+S01	R09	finite-exhaustive	universal	model-proof	return and split true/false
+S01	R10	bounded-refutation	independent-safety-only	model-proof	trace both truth values · V impossible
+S01	R11	bounded-refutation	independent-safety-only	model-proof	lasso on both truth values · V impossible
+S01	R12	bounded-refutation	independent-safety-only	model-proof	close over both truth values · V impossible
+S01	R13	finite-exhaustive	universal	model-proof	pair both truth values
+S01	R14	finite-exhaustive	universal	model-proof	step both, protect bit
+S01	R15	monitored-timing	universal	model-proof	timestamp both truth values
+S01	R16	finite-exhaustive	universal	model-proof	role exit, protect bit
+S01	R17	finite-exhaustive	universal	model-proof	simulate via split true/false
+S02	R01	finite-exhaustive	universal	model-proof	check widened result · K ND division
+S02	R02	finite-exhaustive	universal	model-proof	guard offset in range · K ND division
+S02	R03	finite-exhaustive	universal	model-proof	cover offset in range · K ND division
+S02	R04	finite-exhaustive	universal	model-proof	call then check widened result · K ND division
+S02	R05	finite-exhaustive	universal	model-proof	preserve endpoint · K ND division
+S02	R06	finite-exhaustive	universal	model-proof	initialize offset in range · K ND division
+S02	R07	finite-exhaustive	universal	model-proof	recheck check widened result · K ND division
+S02	R08	finite-exhaustive	universal	model-proof	filter offset in range · K ND division
+S02	R09	finite-exhaustive	universal	model-proof	return and check widened result · K ND division
+S02	R10	bounded-refutation	independent-safety-only	model-proof	trace offset in range · K ND division · V impossible
+S02	R11	bounded-refutation	independent-safety-only	model-proof	lasso on offset in range · K ND division · V impossible
+S02	R12	bounded-refutation	independent-safety-only	model-proof	close over offset in range · K ND division · V impossible
+S02	R13	finite-exhaustive	universal	model-proof	pair offset in range · K ND division
+S02	R14	finite-exhaustive	universal	model-proof	step both, preserve endpoint · K ND division
+S02	R15	monitored-timing	universal	model-proof	timestamp offset in range · K ND division
+S02	R16	finite-exhaustive	universal	model-proof	role exit, preserve endpoint · K ND division
+S02	R17	finite-exhaustive	universal	model-proof	simulate via check widened result · K ND division
+S03	R01	finite-exhaustive	universal	model-proof	normalize zero and sign · K finite only, V ND bigint
+S03	R02	finite-exhaustive	universal	model-proof	guard signed limbs · K finite only, V ND bigint
+S03	R03	finite-exhaustive	universal	model-proof	cover signed limbs · K finite only, V ND bigint
+S03	R04	finite-exhaustive	universal	model-proof	call then normalize zero and sign · K finite only, V ND bigint
+S03	R05	finite-exhaustive	universal	model-proof	compare decoded integers · K finite only, V ND bigint
+S03	R06	finite-exhaustive	universal	model-proof	initialize signed limbs · K finite only, V ND bigint
+S03	R07	finite-exhaustive	universal	model-proof	recheck normalize zero and sign · K finite only, V ND bigint
+S03	R08	finite-exhaustive	universal	model-proof	filter signed limbs · K finite only, V ND bigint
+S03	R09	finite-exhaustive	universal	model-proof	return and normalize zero and sign · K finite only, V ND bigint
+S03	R10	bounded-refutation	independent-safety-only	model-proof	trace signed limbs · K finite only, V ND bigint · V impossible
+S03	R11	bounded-refutation	independent-safety-only	model-proof	lasso on signed limbs · K finite only, V ND bigint · V impossible
+S03	R12	bounded-refutation	independent-safety-only	model-proof	close over signed limbs · K finite only, V ND bigint · V impossible
+S03	R13	finite-exhaustive	universal	model-proof	pair signed limbs · K finite only, V ND bigint
+S03	R14	finite-exhaustive	universal	model-proof	step both, compare decoded integers · K finite only, V ND bigint
+S03	R15	monitored-timing	universal	model-proof	timestamp signed limbs · K finite only, V ND bigint
+S03	R16	finite-exhaustive	universal	model-proof	role exit, compare decoded integers · K finite only, V ND bigint
+S03	R17	finite-exhaustive	universal	model-proof	simulate via normalize zero and sign · K finite only, V ND bigint
+S04	R01	finite-exhaustive	universal	model-proof	cross multiply and reduce · K ND Q
+S04	R02	finite-exhaustive	universal	model-proof	guard coprime pair · K ND Q
+S04	R03	finite-exhaustive	universal	model-proof	cover coprime pair · K ND Q
+S04	R04	finite-exhaustive	universal	model-proof	call then cross multiply and reduce · K ND Q
+S04	R05	finite-exhaustive	universal	model-proof	preserve quotient · K ND Q
+S04	R06	finite-exhaustive	universal	model-proof	initialize coprime pair · K ND Q
+S04	R07	finite-exhaustive	universal	model-proof	recheck cross multiply and reduce · K ND Q
+S04	R08	finite-exhaustive	universal	model-proof	filter coprime pair · K ND Q
+S04	R09	finite-exhaustive	universal	model-proof	return and cross multiply and reduce · K ND Q
+S04	R10	bounded-refutation	independent-safety-only	model-proof	trace coprime pair · K ND Q · V impossible
+S04	R11	bounded-refutation	independent-safety-only	model-proof	lasso on coprime pair · K ND Q · V impossible
+S04	R12	bounded-refutation	independent-safety-only	model-proof	close over coprime pair · K ND Q · V impossible
+S04	R13	finite-exhaustive	universal	model-proof	pair coprime pair · K ND Q
+S04	R14	finite-exhaustive	universal	model-proof	step both, preserve quotient · K ND Q
+S04	R15	monitored-timing	universal	model-proof	timestamp coprime pair · K ND Q
+S04	R16	finite-exhaustive	universal	model-proof	role exit, preserve quotient · K ND Q
+S04	R17	finite-exhaustive	universal	model-proof	simulate via cross multiply and reduce · K ND Q
+S05	R01	finite-exhaustive	universal	model-proof	check tie and loss · K ND M
+S05	R02	finite-exhaustive	universal	model-proof	guard scale and coefficient · K ND M
+S05	R03	finite-exhaustive	universal	model-proof	cover scale and coefficient · K ND M
+S05	R04	finite-exhaustive	universal	model-proof	call then check tie and loss · K ND M
+S05	R05	finite-exhaustive	universal	model-proof	preserve declared scale · K ND M
+S05	R06	finite-exhaustive	universal	model-proof	initialize scale and coefficient · K ND M
+S05	R07	finite-exhaustive	universal	model-proof	recheck check tie and loss · K ND M
+S05	R08	finite-exhaustive	universal	model-proof	filter scale and coefficient · K ND M
+S05	R09	finite-exhaustive	universal	model-proof	return and check tie and loss · K ND M
+S05	R10	bounded-refutation	independent-safety-only	model-proof	trace scale and coefficient · K ND M · V impossible
+S05	R11	bounded-refutation	independent-safety-only	model-proof	lasso on scale and coefficient · K ND M · V impossible
+S05	R12	bounded-refutation	independent-safety-only	model-proof	close over scale and coefficient · K ND M · V impossible
+S05	R13	finite-exhaustive	universal	model-proof	pair scale and coefficient · K ND M
+S05	R14	finite-exhaustive	universal	model-proof	step both, preserve declared scale · K ND M
+S05	R15	monitored-timing	universal	model-proof	timestamp scale and coefficient · K ND M
+S05	R16	finite-exhaustive	universal	model-proof	role exit, preserve declared scale · K ND M
+S05	R17	finite-exhaustive	universal	model-proof	simulate via check tie and loss · K ND M
+S06	R01	finite-exhaustive	universal	model-proof	compare rounded bits and flags · K+V NOT DESIGNED F
+S06	R02	finite-exhaustive	universal	model-proof	guard all IEEE classes · K+V NOT DESIGNED F
+S06	R03	finite-exhaustive	universal	model-proof	cover all IEEE classes · K+V NOT DESIGNED F
+S06	R04	finite-exhaustive	universal	model-proof	call then compare rounded bits and flags · K+V NOT DESIGNED F
+S06	R05	finite-exhaustive	universal	model-proof	preserve NaN payload · K+V NOT DESIGNED F
+S06	R06	finite-exhaustive	universal	model-proof	initialize all IEEE classes · K+V NOT DESIGNED F
+S06	R07	finite-exhaustive	universal	model-proof	recheck compare rounded bits and flags · K+V NOT DESIGNED F
+S06	R08	finite-exhaustive	universal	model-proof	filter all IEEE classes · K+V NOT DESIGNED F
+S06	R09	finite-exhaustive	universal	model-proof	return and compare rounded bits and flags · K+V NOT DESIGNED F
+S06	R10	bounded-refutation	independent-safety-only	model-proof	trace all IEEE classes · K+V NOT DESIGNED F · V impossible
+S06	R11	bounded-refutation	independent-safety-only	model-proof	lasso on all IEEE classes · K+V NOT DESIGNED F · V impossible
+S06	R12	bounded-refutation	independent-safety-only	model-proof	close over all IEEE classes · K+V NOT DESIGNED F · V impossible
+S06	R13	finite-exhaustive	universal	model-proof	pair all IEEE classes · K+V NOT DESIGNED F
+S06	R14	finite-exhaustive	universal	model-proof	step both, preserve NaN payload · K+V NOT DESIGNED F
+S06	R15	monitored-timing	universal	model-proof	timestamp all IEEE classes · K+V NOT DESIGNED F
+S06	R16	finite-exhaustive	universal	model-proof	role exit, preserve NaN payload · K+V NOT DESIGNED F
+S06	R17	finite-exhaustive	universal	model-proof	simulate via compare rounded bits and flags · K+V NOT DESIGNED F
+S07	R01	finite-exhaustive	universal	model-proof	prove conversion ratio · inherit carrier
+S07	R02	finite-exhaustive	universal	model-proof	guard magnitude with unit · inherit carrier
+S07	R03	finite-exhaustive	universal	model-proof	cover magnitude with unit · inherit carrier
+S07	R04	finite-exhaustive	universal	model-proof	call then prove conversion ratio · inherit carrier
+S07	R05	finite-exhaustive	universal	model-proof	retain carrier and unit · inherit carrier
+S07	R06	finite-exhaustive	universal	model-proof	initialize magnitude with unit · inherit carrier
+S07	R07	finite-exhaustive	universal	model-proof	recheck prove conversion ratio · inherit carrier
+S07	R08	finite-exhaustive	universal	model-proof	filter magnitude with unit · inherit carrier
+S07	R09	finite-exhaustive	universal	model-proof	return and prove conversion ratio · inherit carrier
+S07	R10	bounded-refutation	independent-safety-only	model-proof	trace magnitude with unit · inherit carrier · V impossible
+S07	R11	bounded-refutation	independent-safety-only	model-proof	lasso on magnitude with unit · inherit carrier · V impossible
+S07	R12	bounded-refutation	independent-safety-only	model-proof	close over magnitude with unit · inherit carrier · V impossible
+S07	R13	finite-exhaustive	universal	model-proof	pair magnitude with unit · inherit carrier
+S07	R14	finite-exhaustive	universal	model-proof	step both, retain carrier and unit · inherit carrier
+S07	R15	monitored-timing	universal	model-proof	timestamp magnitude with unit · inherit carrier
+S07	R16	finite-exhaustive	universal	model-proof	role exit, retain carrier and unit · inherit carrier
+S07	R17	finite-exhaustive	universal	model-proof	simulate via prove conversion ratio · inherit carrier
+S08	R01	finite-exhaustive	universal	model-proof	check normalization boundary · V ND std text
+S08	R02	finite-exhaustive	universal	model-proof	guard valid scalar prefix · V ND std text
+S08	R03	finite-exhaustive	universal	model-proof	cover valid scalar prefix · V ND std text
+S08	R04	finite-exhaustive	universal	model-proof	call then check normalization boundary · V ND std text
+S08	R05	finite-exhaustive	universal	model-proof	compare scalar sequence · V ND std text
+S08	R06	finite-exhaustive	universal	model-proof	initialize valid scalar prefix · V ND std text
+S08	R07	finite-exhaustive	universal	model-proof	recheck check normalization boundary · V ND std text
+S08	R08	finite-exhaustive	universal	model-proof	filter valid scalar prefix · V ND std text
+S08	R09	finite-exhaustive	universal	model-proof	return and check normalization boundary · V ND std text
+S08	R10	bounded-refutation	independent-safety-only	model-proof	trace valid scalar prefix · V ND std text · V impossible
+S08	R11	bounded-refutation	independent-safety-only	model-proof	lasso on valid scalar prefix · V ND std text · V impossible
+S08	R12	bounded-refutation	independent-safety-only	model-proof	close over valid scalar prefix · V ND std text · V impossible
+S08	R13	finite-exhaustive	universal	model-proof	pair valid scalar prefix · V ND std text
+S08	R14	finite-exhaustive	universal	model-proof	step both, compare scalar sequence · V ND std text
+S08	R15	monitored-timing	universal	model-proof	timestamp valid scalar prefix · V ND std text
+S08	R16	finite-exhaustive	universal	model-proof	role exit, compare scalar sequence · V ND std text
+S08	R17	finite-exhaustive	universal	model-proof	simulate via check normalization boundary · V ND std text
+S09	R01	finite-exhaustive	universal	model-proof	check byte offsets · V ND std bytes
+S09	R02	finite-exhaustive	universal	model-proof	guard octet prefix · V ND std bytes
+S09	R03	finite-exhaustive	universal	model-proof	cover octet prefix · V ND std bytes
+S09	R04	finite-exhaustive	universal	model-proof	call then check byte offsets · V ND std bytes
+S09	R05	finite-exhaustive	universal	model-proof	preserve untouched octets · V ND std bytes
+S09	R06	finite-exhaustive	universal	model-proof	initialize octet prefix · V ND std bytes
+S09	R07	finite-exhaustive	universal	model-proof	recheck check byte offsets · V ND std bytes
+S09	R08	finite-exhaustive	universal	model-proof	filter octet prefix · V ND std bytes
+S09	R09	finite-exhaustive	universal	model-proof	return and check byte offsets · V ND std bytes
+S09	R10	bounded-refutation	independent-safety-only	model-proof	trace octet prefix · V ND std bytes · V impossible
+S09	R11	bounded-refutation	independent-safety-only	model-proof	lasso on octet prefix · V ND std bytes · V impossible
+S09	R12	bounded-refutation	independent-safety-only	model-proof	close over octet prefix · V ND std bytes · V impossible
+S09	R13	finite-exhaustive	universal	model-proof	pair octet prefix · V ND std bytes
+S09	R14	finite-exhaustive	universal	model-proof	step both, preserve untouched octets · V ND std bytes
+S09	R15	monitored-timing	universal	model-proof	timestamp octet prefix · V ND std bytes
+S09	R16	finite-exhaustive	universal	model-proof	role exit, preserve untouched octets · V ND std bytes
+S09	R17	finite-exhaustive	universal	model-proof	simulate via check byte offsets · V ND std bytes
+S10	R01	finite-exhaustive	universal	model-proof	descend active children · V ND JSON library
+S10	R02	finite-exhaustive	universal	model-proof	guard tagged arena · V ND JSON library
+S10	R03	finite-exhaustive	universal	model-proof	cover tagged arena · V ND JSON library
+S10	R04	finite-exhaustive	universal	model-proof	call then descend active children · V ND JSON library
+S10	R05	finite-exhaustive	universal	model-proof	compare key sets and child values · V ND JSON library
+S10	R06	finite-exhaustive	universal	model-proof	initialize tagged arena · V ND JSON library
+S10	R07	finite-exhaustive	universal	model-proof	recheck descend active children · V ND JSON library
+S10	R08	finite-exhaustive	universal	model-proof	filter tagged arena · V ND JSON library
+S10	R09	finite-exhaustive	universal	model-proof	return and descend active children · V ND JSON library
+S10	R10	bounded-refutation	independent-safety-only	model-proof	trace tagged arena · V ND JSON library · V impossible
+S10	R11	bounded-refutation	independent-safety-only	model-proof	lasso on tagged arena · V ND JSON library · V impossible
+S10	R12	bounded-refutation	independent-safety-only	model-proof	close over tagged arena · V ND JSON library · V impossible
+S10	R13	finite-exhaustive	universal	model-proof	pair tagged arena · V ND JSON library
+S10	R14	finite-exhaustive	universal	model-proof	step both, compare key sets and child values · V ND JSON library
+S10	R15	monitored-timing	universal	model-proof	timestamp tagged arena · V ND JSON library
+S10	R16	finite-exhaustive	universal	model-proof	role exit, compare key sets and child values · V ND JSON library
+S10	R17	finite-exhaustive	universal	model-proof	simulate via descend active children · V ND JSON library
+S11	R01	finite-exhaustive	universal	model-proof	check version mask
+S11	R02	finite-exhaustive	universal	model-proof	guard 16 bytes
+S11	R03	finite-exhaustive	universal	model-proof	cover 16 bytes
+S11	R04	finite-exhaustive	universal	model-proof	call then check version mask
+S11	R05	finite-exhaustive	universal	model-proof	preserve canonical order
+S11	R06	finite-exhaustive	universal	model-proof	initialize 16 bytes
+S11	R07	finite-exhaustive	universal	model-proof	recheck check version mask
+S11	R08	finite-exhaustive	universal	model-proof	filter 16 bytes
+S11	R09	finite-exhaustive	universal	model-proof	return and check version mask
+S11	R10	bounded-refutation	independent-safety-only	model-proof	trace 16 bytes · V impossible
+S11	R11	bounded-refutation	independent-safety-only	model-proof	lasso on 16 bytes · V impossible
+S11	R12	bounded-refutation	independent-safety-only	model-proof	close over 16 bytes · V impossible
+S11	R13	finite-exhaustive	universal	model-proof	pair 16 bytes
+S11	R14	finite-exhaustive	universal	model-proof	step both, preserve canonical order
+S11	R15	monitored-timing	universal	model-proof	timestamp 16 bytes
+S11	R16	finite-exhaustive	universal	model-proof	role exit, preserve canonical order
+S11	R17	finite-exhaustive	universal	model-proof	simulate via check version mask
+S12	R01	finite-exhaustive	universal	model-proof	prove precision conversion
+S12	R02	finite-exhaustive	universal	model-proof	guard signed ticks
+S12	R03	finite-exhaustive	universal	model-proof	cover signed ticks
+S12	R04	finite-exhaustive	universal	model-proof	call then prove precision conversion
+S12	R05	finite-exhaustive	universal	model-proof	preserve epoch offset
+S12	R06	finite-exhaustive	universal	model-proof	initialize signed ticks
+S12	R07	finite-exhaustive	universal	model-proof	recheck prove precision conversion
+S12	R08	finite-exhaustive	universal	model-proof	filter signed ticks
+S12	R09	finite-exhaustive	universal	model-proof	return and prove precision conversion
+S12	R10	bounded-refutation	independent-safety-only	model-proof	trace signed ticks · V impossible
+S12	R11	bounded-refutation	independent-safety-only	model-proof	lasso on signed ticks · V impossible
+S12	R12	bounded-refutation	independent-safety-only	model-proof	close over signed ticks · V impossible
+S12	R13	finite-exhaustive	universal	model-proof	pair signed ticks
+S12	R14	finite-exhaustive	universal	model-proof	step both, preserve epoch offset
+S12	R15	monitored-timing	universal	model-proof	timestamp signed ticks
+S12	R16	finite-exhaustive	universal	model-proof	role exit, preserve epoch offset
+S12	R17	finite-exhaustive	universal	model-proof	simulate via prove precision conversion
+S13	R01	finite-exhaustive	universal	model-proof	resolve lane slot
+S13	R02	finite-exhaustive	universal	model-proof	guard place and epoch
+S13	R03	finite-exhaustive	universal	model-proof	cover place and epoch
+S13	R04	finite-exhaustive	universal	model-proof	call then resolve lane slot
+S13	R05	finite-exhaustive	universal	model-proof	preserve clock identity
+S13	R06	finite-exhaustive	universal	model-proof	initialize place and epoch
+S13	R07	finite-exhaustive	universal	model-proof	recheck resolve lane slot
+S13	R08	finite-exhaustive	universal	model-proof	filter place and epoch
+S13	R09	finite-exhaustive	universal	model-proof	return and resolve lane slot
+S13	R10	bounded-refutation	independent-safety-only	model-proof	trace place and epoch · V impossible
+S13	R11	bounded-refutation	independent-safety-only	model-proof	lasso on place and epoch · V impossible
+S13	R12	bounded-refutation	independent-safety-only	model-proof	close over place and epoch · V impossible
+S13	R13	finite-exhaustive	universal	model-proof	pair place and epoch
+S13	R14	finite-exhaustive	universal	model-proof	step both, preserve clock identity
+S13	R15	monitored-timing	universal	model-proof	timestamp place and epoch
+S13	R16	finite-exhaustive	universal	model-proof	role exit, preserve clock identity
+S13	R17	finite-exhaustive	universal	model-proof	simulate via resolve lane slot
+S14	R01	finite-exhaustive	universal	model-proof	match actual variant
+S14	R02	finite-exhaustive	universal	model-proof	guard declared ranks
+S14	R03	finite-exhaustive	universal	model-proof	cover declared ranks
+S14	R04	finite-exhaustive	universal	model-proof	call then match actual variant
+S14	R05	finite-exhaustive	universal	model-proof	preserve discriminant
+S14	R06	finite-exhaustive	universal	model-proof	initialize declared ranks
+S14	R07	finite-exhaustive	universal	model-proof	recheck match actual variant
+S14	R08	finite-exhaustive	universal	model-proof	filter declared ranks
+S14	R09	finite-exhaustive	universal	model-proof	return and match actual variant
+S14	R10	bounded-refutation	independent-safety-only	model-proof	trace declared ranks · V impossible
+S14	R11	bounded-refutation	independent-safety-only	model-proof	lasso on declared ranks · V impossible
+S14	R12	bounded-refutation	independent-safety-only	model-proof	close over declared ranks · V impossible
+S14	R13	finite-exhaustive	universal	model-proof	pair declared ranks
+S14	R14	finite-exhaustive	universal	model-proof	step both, preserve discriminant
+S14	R15	monitored-timing	universal	model-proof	timestamp declared ranks
+S14	R16	finite-exhaustive	universal	model-proof	role exit, preserve discriminant
+S14	R17	finite-exhaustive	universal	model-proof	simulate via match actual variant
+S15	R01	finite-exhaustive	universal	model-proof	guard absence
+S15	R02	finite-exhaustive	universal	model-proof	guard tag then active child
+S15	R03	finite-exhaustive	universal	model-proof	cover tag then active child
+S15	R04	finite-exhaustive	universal	model-proof	call then guard absence
+S15	R05	finite-exhaustive	universal	model-proof	compare presence before value
+S15	R06	finite-exhaustive	universal	model-proof	initialize tag then active child
+S15	R07	finite-exhaustive	universal	model-proof	recheck guard absence
+S15	R08	finite-exhaustive	universal	model-proof	filter tag then active child
+S15	R09	finite-exhaustive	universal	model-proof	return and guard absence
+S15	R10	bounded-refutation	independent-safety-only	model-proof	trace tag then active child · V impossible
+S15	R11	bounded-refutation	independent-safety-only	model-proof	lasso on tag then active child · V impossible
+S15	R12	bounded-refutation	independent-safety-only	model-proof	close over tag then active child · V impossible
+S15	R13	finite-exhaustive	universal	model-proof	pair tag then active child
+S15	R14	finite-exhaustive	universal	model-proof	step both, compare presence before value
+S15	R15	monitored-timing	universal	model-proof	timestamp tag then active child
+S15	R16	finite-exhaustive	universal	model-proof	role exit, compare presence before value
+S15	R17	finite-exhaustive	universal	model-proof	simulate via guard absence
+S16	R01	finite-exhaustive	universal	model-proof	check each getter law · V ND unproved getters
+S16	R02	finite-exhaustive	universal	model-proof	guard effective fields · V ND unproved getters
+S16	R03	finite-exhaustive	universal	model-proof	cover effective fields · V ND unproved getters
+S16	R04	finite-exhaustive	universal	model-proof	call then check each getter law · V ND unproved getters
+S16	R05	finite-exhaustive	universal	model-proof	compare off-frame projections · V ND unproved getters
+S16	R06	finite-exhaustive	universal	model-proof	initialize effective fields · V ND unproved getters
+S16	R07	finite-exhaustive	universal	model-proof	recheck check each getter law · V ND unproved getters
+S16	R08	finite-exhaustive	universal	model-proof	filter effective fields · V ND unproved getters
+S16	R09	finite-exhaustive	universal	model-proof	return and check each getter law · V ND unproved getters
+S16	R10	bounded-refutation	independent-safety-only	model-proof	trace effective fields · V ND unproved getters · V impossible
+S16	R11	bounded-refutation	independent-safety-only	model-proof	lasso on effective fields · V ND unproved getters · V impossible
+S16	R12	bounded-refutation	independent-safety-only	model-proof	close over effective fields · V ND unproved getters · V impossible
+S16	R13	finite-exhaustive	universal	model-proof	pair effective fields · V ND unproved getters
+S16	R14	finite-exhaustive	universal	model-proof	step both, compare off-frame projections · V ND unproved getters
+S16	R15	monitored-timing	universal	model-proof	timestamp effective fields · V ND unproved getters
+S16	R16	finite-exhaustive	universal	model-proof	role exit, compare off-frame projections · V ND unproved getters
+S16	R17	finite-exhaustive	universal	model-proof	simulate via check each getter law · V ND unproved getters
+S17	R01	finite-exhaustive	universal	model-proof	project by index
+S17	R02	finite-exhaustive	universal	model-proof	guard positional product
+S17	R03	finite-exhaustive	universal	model-proof	cover positional product
+S17	R04	finite-exhaustive	universal	model-proof	call then project by index
+S17	R05	finite-exhaustive	universal	model-proof	freeze other positions
+S17	R06	finite-exhaustive	universal	model-proof	initialize positional product
+S17	R07	finite-exhaustive	universal	model-proof	recheck project by index
+S17	R08	finite-exhaustive	universal	model-proof	filter positional product
+S17	R09	finite-exhaustive	universal	model-proof	return and project by index
+S17	R10	bounded-refutation	independent-safety-only	model-proof	trace positional product · V impossible
+S17	R11	bounded-refutation	independent-safety-only	model-proof	lasso on positional product · V impossible
+S17	R12	bounded-refutation	independent-safety-only	model-proof	close over positional product · V impossible
+S17	R13	finite-exhaustive	universal	model-proof	pair positional product
+S17	R14	finite-exhaustive	universal	model-proof	step both, freeze other positions
+S17	R15	monitored-timing	universal	model-proof	timestamp positional product
+S17	R16	finite-exhaustive	universal	model-proof	role exit, freeze other positions
+S17	R17	finite-exhaustive	universal	model-proof	simulate via project by index
+S18	R01	finite-exhaustive	universal	model-proof	check payload under tag
+S18	R02	finite-exhaustive	universal	model-proof	guard arm ordinal
+S18	R03	finite-exhaustive	universal	model-proof	cover arm ordinal
+S18	R04	finite-exhaustive	universal	model-proof	call then check payload under tag
+S18	R05	finite-exhaustive	universal	model-proof	compare tag then payload
+S18	R06	finite-exhaustive	universal	model-proof	initialize arm ordinal
+S18	R07	finite-exhaustive	universal	model-proof	recheck check payload under tag
+S18	R08	finite-exhaustive	universal	model-proof	filter arm ordinal
+S18	R09	finite-exhaustive	universal	model-proof	return and check payload under tag
+S18	R10	bounded-refutation	independent-safety-only	model-proof	trace arm ordinal · V impossible
+S18	R11	bounded-refutation	independent-safety-only	model-proof	lasso on arm ordinal · V impossible
+S18	R12	bounded-refutation	independent-safety-only	model-proof	close over arm ordinal · V impossible
+S18	R13	finite-exhaustive	universal	model-proof	pair arm ordinal
+S18	R14	finite-exhaustive	universal	model-proof	step both, compare tag then payload
+S18	R15	monitored-timing	universal	model-proof	timestamp arm ordinal
+S18	R16	finite-exhaustive	universal	model-proof	role exit, compare tag then payload
+S18	R17	finite-exhaustive	universal	model-proof	simulate via check payload under tag
+S19	R01	finite-exhaustive	universal	model-proof	prove index bounds · V ND Vec
+S19	R02	finite-exhaustive	universal	model-proof	guard active prefix · V ND Vec
+S19	R03	finite-exhaustive	universal	model-proof	cover active prefix · V ND Vec
+S19	R04	finite-exhaustive	universal	model-proof	call then prove index bounds · V ND Vec
+S19	R05	finite-exhaustive	universal	model-proof	compare every unaffected index · V ND Vec
+S19	R06	finite-exhaustive	universal	model-proof	initialize active prefix · V ND Vec
+S19	R07	finite-exhaustive	universal	model-proof	recheck prove index bounds · V ND Vec
+S19	R08	finite-exhaustive	universal	model-proof	filter active prefix · V ND Vec
+S19	R09	finite-exhaustive	universal	model-proof	return and prove index bounds · V ND Vec
+S19	R10	bounded-refutation	independent-safety-only	model-proof	trace active prefix · V ND Vec · V impossible
+S19	R11	bounded-refutation	independent-safety-only	model-proof	lasso on active prefix · V ND Vec · V impossible
+S19	R12	bounded-refutation	independent-safety-only	model-proof	close over active prefix · V ND Vec · V impossible
+S19	R13	finite-exhaustive	universal	model-proof	pair active prefix · V ND Vec
+S19	R14	finite-exhaustive	universal	model-proof	step both, compare every unaffected index · V ND Vec
+S19	R15	monitored-timing	universal	model-proof	timestamp active prefix · V ND Vec
+S19	R16	finite-exhaustive	universal	model-proof	role exit, compare every unaffected index · V ND Vec
+S19	R17	finite-exhaustive	universal	model-proof	simulate via prove index bounds · V ND Vec
+S20	R01	finite-exhaustive	universal	model-proof	prove membership equivalence · V ND std set
+S20	R02	finite-exhaustive	universal	model-proof	guard unique sorted keys · V ND std set
+S20	R03	finite-exhaustive	universal	model-proof	cover unique sorted keys · V ND std set
+S20	R04	finite-exhaustive	universal	model-proof	call then prove membership equivalence · V ND std set
+S20	R05	finite-exhaustive	universal	model-proof	freeze domain difference · V ND std set
+S20	R06	finite-exhaustive	universal	model-proof	initialize unique sorted keys · V ND std set
+S20	R07	finite-exhaustive	universal	model-proof	recheck prove membership equivalence · V ND std set
+S20	R08	finite-exhaustive	universal	model-proof	filter unique sorted keys · V ND std set
+S20	R09	finite-exhaustive	universal	model-proof	return and prove membership equivalence · V ND std set
+S20	R10	bounded-refutation	independent-safety-only	model-proof	trace unique sorted keys · V ND std set · V impossible
+S20	R11	bounded-refutation	independent-safety-only	model-proof	lasso on unique sorted keys · V ND std set · V impossible
+S20	R12	bounded-refutation	independent-safety-only	model-proof	close over unique sorted keys · V ND std set · V impossible
+S20	R13	finite-exhaustive	universal	model-proof	pair unique sorted keys · V ND std set
+S20	R14	finite-exhaustive	universal	model-proof	step both, freeze domain difference · V ND std set
+S20	R15	monitored-timing	universal	model-proof	timestamp unique sorted keys · V ND std set
+S20	R16	finite-exhaustive	universal	model-proof	role exit, freeze domain difference · V ND std set
+S20	R17	finite-exhaustive	universal	model-proof	simulate via prove membership equivalence · V ND std set
+S21	R01	finite-exhaustive	universal	model-proof	sum counts per key · V ND count store
+S21	R02	finite-exhaustive	universal	model-proof	guard sorted repeats · V ND count store
+S21	R03	finite-exhaustive	universal	model-proof	cover sorted repeats · V ND count store
+S21	R04	finite-exhaustive	universal	model-proof	call then sum counts per key · V ND count store
+S21	R05	finite-exhaustive	universal	model-proof	preserve off-key multiplicities · V ND count store
+S21	R06	finite-exhaustive	universal	model-proof	initialize sorted repeats · V ND count store
+S21	R07	finite-exhaustive	universal	model-proof	recheck sum counts per key · V ND count store
+S21	R08	finite-exhaustive	universal	model-proof	filter sorted repeats · V ND count store
+S21	R09	finite-exhaustive	universal	model-proof	return and sum counts per key · V ND count store
+S21	R10	bounded-refutation	independent-safety-only	model-proof	trace sorted repeats · V ND count store · V impossible
+S21	R11	bounded-refutation	independent-safety-only	model-proof	lasso on sorted repeats · V ND count store · V impossible
+S21	R12	bounded-refutation	independent-safety-only	model-proof	close over sorted repeats · V ND count store · V impossible
+S21	R13	finite-exhaustive	universal	model-proof	pair sorted repeats · V ND count store
+S21	R14	finite-exhaustive	universal	model-proof	step both, preserve off-key multiplicities · V ND count store
+S21	R15	monitored-timing	universal	model-proof	timestamp sorted repeats · V ND count store
+S21	R16	finite-exhaustive	universal	model-proof	role exit, preserve off-key multiplicities · V ND count store
+S21	R17	finite-exhaustive	universal	model-proof	simulate via sum counts per key · V ND count store
+S22	R01	finite-exhaustive	universal	model-proof	check first index · V ND ordered store
+S22	R02	finite-exhaustive	universal	model-proof	guard distinct insertion order · V ND ordered store
+S22	R03	finite-exhaustive	universal	model-proof	cover distinct insertion order · V ND ordered store
+S22	R04	finite-exhaustive	universal	model-proof	call then check first index · V ND ordered store
+S22	R05	finite-exhaustive	universal	model-proof	preserve relative rank · V ND ordered store
+S22	R06	finite-exhaustive	universal	model-proof	initialize distinct insertion order · V ND ordered store
+S22	R07	finite-exhaustive	universal	model-proof	recheck check first index · V ND ordered store
+S22	R08	finite-exhaustive	universal	model-proof	filter distinct insertion order · V ND ordered store
+S22	R09	finite-exhaustive	universal	model-proof	return and check first index · V ND ordered store
+S22	R10	bounded-refutation	independent-safety-only	model-proof	trace distinct insertion order · V ND ordered store · V impossible
+S22	R11	bounded-refutation	independent-safety-only	model-proof	lasso on distinct insertion order · V ND ordered store · V impossible
+S22	R12	bounded-refutation	independent-safety-only	model-proof	close over distinct insertion order · V ND ordered store · V impossible
+S22	R13	finite-exhaustive	universal	model-proof	pair distinct insertion order · V ND ordered store
+S22	R14	finite-exhaustive	universal	model-proof	step both, preserve relative rank · V ND ordered store
+S22	R15	monitored-timing	universal	model-proof	timestamp distinct insertion order · V ND ordered store
+S22	R16	finite-exhaustive	universal	model-proof	role exit, preserve relative rank · V ND ordered store
+S22	R17	finite-exhaustive	universal	model-proof	simulate via check first index · V ND ordered store
+S23	R01	finite-exhaustive	universal	model-proof	prove lookup and collision law · V ND std map
+S23	R02	finite-exhaustive	universal	model-proof	guard distinct key pairs · V ND std map
+S23	R03	finite-exhaustive	universal	model-proof	cover distinct key pairs · V ND std map
+S23	R04	finite-exhaustive	universal	model-proof	call then prove lookup and collision law · V ND std map
+S23	R05	finite-exhaustive	universal	model-proof	freeze domain and values off writes · V ND std map
+S23	R06	finite-exhaustive	universal	model-proof	initialize distinct key pairs · V ND std map
+S23	R07	finite-exhaustive	universal	model-proof	recheck prove lookup and collision law · V ND std map
+S23	R08	finite-exhaustive	universal	model-proof	filter distinct key pairs · V ND std map
+S23	R09	finite-exhaustive	universal	model-proof	return and prove lookup and collision law · V ND std map
+S23	R10	bounded-refutation	independent-safety-only	model-proof	trace distinct key pairs · V ND std map · V impossible
+S23	R11	bounded-refutation	independent-safety-only	model-proof	lasso on distinct key pairs · V ND std map · V impossible
+S23	R12	bounded-refutation	independent-safety-only	model-proof	close over distinct key pairs · V ND std map · V impossible
+S23	R13	finite-exhaustive	universal	model-proof	pair distinct key pairs · V ND std map
+S23	R14	finite-exhaustive	universal	model-proof	step both, freeze domain and values off writes · V ND std map
+S23	R15	monitored-timing	universal	model-proof	timestamp distinct key pairs · V ND std map
+S23	R16	finite-exhaustive	universal	model-proof	role exit, freeze domain and values off writes · V ND std map
+S23	R17	finite-exhaustive	universal	model-proof	simulate via prove lookup and collision law · V ND std map
+S24	R01	finite-exhaustive	universal	model-proof	check ancestry before dereference
+S24	R02	finite-exhaustive	universal	model-proof	guard typed identity
+S24	R03	finite-exhaustive	universal	model-proof	cover typed identity
+S24	R04	finite-exhaustive	universal	model-proof	call then check ancestry before dereference
+S24	R05	finite-exhaustive	universal	model-proof	preserve universe and key
+S24	R06	finite-exhaustive	universal	model-proof	initialize typed identity
+S24	R07	finite-exhaustive	universal	model-proof	recheck check ancestry before dereference
+S24	R08	finite-exhaustive	universal	model-proof	filter typed identity
+S24	R09	finite-exhaustive	universal	model-proof	return and check ancestry before dereference
+S24	R10	bounded-refutation	independent-safety-only	model-proof	trace typed identity · V impossible
+S24	R11	bounded-refutation	independent-safety-only	model-proof	lasso on typed identity · V impossible
+S24	R12	bounded-refutation	independent-safety-only	model-proof	close over typed identity · V impossible
+S24	R13	finite-exhaustive	universal	model-proof	pair typed identity
+S24	R14	finite-exhaustive	universal	model-proof	step both, preserve universe and key
+S24	R15	monitored-timing	universal	model-proof	timestamp typed identity
+S24	R16	finite-exhaustive	universal	model-proof	role exit, preserve universe and key
+S24	R17	finite-exhaustive	universal	model-proof	simulate via check ancestry before dereference
+S25	R01	finite-exhaustive	universal	model-proof	check fresh and deleted keys · V ND extent store
+S25	R02	finite-exhaustive	universal	model-proof	guard live mask and extent · V ND extent store
+S25	R03	finite-exhaustive	universal	model-proof	cover live mask and extent · V ND extent store
+S25	R04	finite-exhaustive	universal	model-proof	call then check fresh and deleted keys · V ND extent store
+S25	R05	finite-exhaustive	universal	model-proof	freeze surviving fields and edges · V ND extent store
+S25	R06	finite-exhaustive	universal	model-proof	initialize live mask and extent · V ND extent store
+S25	R07	finite-exhaustive	universal	model-proof	recheck check fresh and deleted keys · V ND extent store
+S25	R08	finite-exhaustive	universal	model-proof	filter live mask and extent · V ND extent store
+S25	R09	finite-exhaustive	universal	model-proof	return and check fresh and deleted keys · V ND extent store
+S25	R10	bounded-refutation	independent-safety-only	model-proof	trace live mask and extent · V ND extent store · V impossible
+S25	R11	bounded-refutation	independent-safety-only	model-proof	lasso on live mask and extent · V ND extent store · V impossible
+S25	R12	bounded-refutation	independent-safety-only	model-proof	close over live mask and extent · V ND extent store · V impossible
+S25	R13	finite-exhaustive	universal	model-proof	pair live mask and extent · V ND extent store
+S25	R14	finite-exhaustive	universal	model-proof	step both, freeze surviving fields and edges · V ND extent store
+S25	R15	monitored-timing	universal	model-proof	timestamp live mask and extent · V ND extent store
+S25	R16	finite-exhaustive	universal	model-proof	role exit, freeze surviving fields and edges · V ND extent store
+S25	R17	finite-exhaustive	universal	model-proof	simulate via check fresh and deleted keys · V ND extent store
+S26	R01	finite-exhaustive	universal	model-proof	induct on child size · inherit all children
+S26	R02	finite-exhaustive	universal	model-proof	guard bounded arena · inherit all children
+S26	R03	finite-exhaustive	universal	model-proof	cover bounded arena · inherit all children
+S26	R04	finite-exhaustive	universal	model-proof	call then induct on child size · inherit all children
+S26	R05	finite-exhaustive	universal	model-proof	compare visited pairs once · inherit all children
+S26	R06	finite-exhaustive	universal	model-proof	initialize bounded arena · inherit all children
+S26	R07	finite-exhaustive	universal	model-proof	recheck induct on child size · inherit all children
+S26	R08	finite-exhaustive	universal	model-proof	filter bounded arena · inherit all children
+S26	R09	finite-exhaustive	universal	model-proof	return and induct on child size · inherit all children
+S26	R10	bounded-refutation	independent-safety-only	model-proof	trace bounded arena · inherit all children · V impossible
+S26	R11	bounded-refutation	independent-safety-only	model-proof	lasso on bounded arena · inherit all children · V impossible
+S26	R12	bounded-refutation	independent-safety-only	model-proof	close over bounded arena · inherit all children · V impossible
+S26	R13	finite-exhaustive	universal	model-proof	pair bounded arena · inherit all children
+S26	R14	finite-exhaustive	universal	model-proof	step both, compare visited pairs once · inherit all children
+S26	R15	monitored-timing	universal	model-proof	timestamp bounded arena · inherit all children
+S26	R16	finite-exhaustive	universal	model-proof	role exit, compare visited pairs once · inherit all children
+S26	R17	finite-exhaustive	universal	model-proof	simulate via induct on child size · inherit all children

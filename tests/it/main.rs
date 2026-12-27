@@ -464,6 +464,7 @@ mod model_enum_scalar;
 mod native_v2_helper_playback;
 mod no_generation_panics;
 mod proof_coverage_inventory;
+mod installed_proof_fixtures;
 mod qsl4148_analyze_integration;
 mod replay_clocks;
 mod replay_clocks_paths;

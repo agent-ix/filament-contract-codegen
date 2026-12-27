@@ -1,0 +1,46 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "program": {
+      "source": {
+        "file": "wallet.fsl",
+        "authority": "agent-ix",
+        "identity": "w01/wallet",
+        "document": "Rules",
+        "formal_revision": 1
+      }
+    },
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "w01/model",
+          "document": "Model",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "items": [
+      {
+        "claim": "M::Wallet::debit",
+        "kind": "operation-contract",
+        "backend": "verus",
+        "options": {
+          "crate": "./Cargo.toml",
+          "toolchain": "./bin/verus"
+        }
+      },
+      {
+        "claim": "Debit",
+        "kind": "operation-contract",
+        "backend": "verus",
+        "options": {
+          "crate": "./Cargo.toml",
+          "toolchain": "./bin/verus"
+        }
+      }
+    ]
+  }
+}

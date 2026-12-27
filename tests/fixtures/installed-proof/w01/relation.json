@@ -1,0 +1,37 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "program": {
+      "source": {
+        "file": "relation.fsl",
+        "authority": "agent-ix",
+        "identity": "w01/relation",
+        "document": "Rules",
+        "formal_revision": 1
+      }
+    },
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "w01/model",
+          "document": "Model",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "items": [
+      {
+        "claim": "Independent",
+        "kind": "operation-contract",
+        "backend": "kani",
+        "options": {
+          "crate": "./Cargo.toml",
+          "toolchain": "./bin/kani"
+        }
+      }
+    ]
+  }
+}

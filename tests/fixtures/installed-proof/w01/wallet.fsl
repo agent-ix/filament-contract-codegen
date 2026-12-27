@@ -1,0 +1,24 @@
+language "ix:native" edition "1-draft";
+profile State = "filament.model.complete/v1";
+model M = "w01/proof-fixture";
+
+abstraction WalletView using State {
+  type M::Wallet to "Wallet" construct "Wallet::new"(balance,audit) {
+    balance to get "Wallet::cents";
+    audit to get "Wallet::audit";
+  };
+  operation M::Wallet::debit to "Wallet::debit" receiver "self"
+    (amount to "a") result means M::DebitResult cases { "Ok" as success; "Err::Short" as short; } effects (balance);
+  operation M::Wallet::deposit to "Wallet::deposit" receiver "self"
+    (amount to "amount") effects (balance);
+}
+
+pre Empty using State on M::Wallet::deposit { self.balance = 0 }
+post Added using State on M::Wallet::deposit {
+  self.balance = pre(self.balance) + amount and result = self.balance
+}
+post Debit using State on M::Wallet::debit {
+  self.audit = pre(self.audit) and
+  (if amount <= pre(self.balance) then result = M::DebitResult::success and self.balance = pre(self.balance) - amount
+   else result = M::DebitResult::short and self.balance = pre(self.balance))
+}

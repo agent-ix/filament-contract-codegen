@@ -1,0 +1,16 @@
+language "ix:native" edition "1-draft";
+profile State = "filament.model.complete/v1";
+model M = "w01/proof-fixture";
+
+abstraction QuoteView using State {
+  type M::Quote to "Quote" construct "Quote::new"(tier,cached) {
+    tier to get "Quote::tier";
+    cached to get "Quote::cached";
+  };
+  operation M::Quote::quote to "Quote::quote" receiver "self"
+    (amount to "amount") effects ();
+}
+
+relation Independent using State over (x: M::Quote::quote, y: M::Quote::quote) {
+  (pre(x.self.tier) = pre(y.self.tier) and x.amount = y.amount) implies x.result = y.result
+}

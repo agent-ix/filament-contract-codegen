@@ -1,0 +1,383 @@
+{
+  "format": "w01-proof-fixtures/1",
+  "design": {
+    "revision": "a40aadd025b6cd14fcf8d9b0776fa9d22f91a3fe",
+    "section": "ADR-005 sections 8.3 and 11"
+  },
+  "proof_ceilings": {
+    "wall_seconds": 300,
+    "memory_bytes": 16000000000
+  },
+  "matrix": {
+    "file": "matrix.tsv",
+    "shapes": 26,
+    "rules": 17,
+    "tools": [
+      "kani",
+      "verus",
+      "lean"
+    ],
+    "tool_keys": 1326
+  },
+  "cases": [
+    {
+      "id": "deposit",
+      "request": "deposit.json",
+      "shape": "S02",
+      "rules": [
+        "R03",
+        "R04"
+      ]
+    },
+    {
+      "id": "withdrawal",
+      "request": "withdrawal.json",
+      "shape": "S16",
+      "rules": [
+        "R04",
+        "R05"
+      ]
+    },
+    {
+      "id": "relation",
+      "request": "relation.json",
+      "shape": "S14",
+      "rules": [
+        "R13"
+      ]
+    },
+    {
+      "id": "brake",
+      "request": "brake.json",
+      "shape": "S19",
+      "rules": [
+        "R04",
+        "R10"
+      ]
+    },
+    {
+      "id": "queue",
+      "request": "queue.json",
+      "shape": "S15",
+      "rules": [
+        "R17"
+      ]
+    }
+  ],
+  "finite_tables": [
+    {
+      "file": "role-calls.tsv",
+      "rows": 48,
+      "rule": "R16"
+    },
+    {
+      "file": "ring-transitions.tsv",
+      "rows": 42,
+      "rule": "R17"
+    }
+  ],
+  "controls": [
+    {
+      "id": "deposit/healthy",
+      "input": "deposit.json",
+      "expected": "proved",
+      "example": {
+        "symbolic_amounts": 1001
+      }
+    },
+    {
+      "id": "deposit/wrong-amount",
+      "input": "deposit.json",
+      "expected": "refuted",
+      "example": {
+        "balance": 0,
+        "amount": 999,
+        "audit": 0
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "self.balance += amount;",
+        "after": "self.balance += if amount == 999 { 998 } else { amount };"
+      },
+      "replay": {
+        "calls": 1,
+        "observed_balance": 998,
+        "observed_result": 998,
+        "expected_balance": 999,
+        "expected_result": 999
+      }
+    },
+    {
+      "id": "withdrawal/healthy",
+      "input": "withdrawal.json",
+      "expected": "proved",
+      "example": {
+        "tools": [
+          "verus",
+          "kani"
+        ],
+        "audit_values": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "id": "withdrawal/wrong-tag",
+      "input": "withdrawal.json",
+      "expected": "refuted",
+      "example": {
+        "balance": 0,
+        "amount": 1,
+        "audit": 0
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "if self.balance < a {\n            return Err(Short);\n        }",
+        "after": "if self.balance < a {\n            return Ok(());\n        }"
+      },
+      "replay": {
+        "calls": 1,
+        "observed_tag": "success",
+        "expected_tag": "short",
+        "frame_holds": true
+      }
+    },
+    {
+      "id": "withdrawal/frame-audit",
+      "input": "withdrawal.json",
+      "expected": "refuted",
+      "example": {
+        "balance": 0,
+        "amount": 1,
+        "audit": 1
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "if self.balance < a {\n            return Err(Short);\n        }",
+        "after": "if self.balance < a {\n            self.audit = 0;\n            return Err(Short);\n        }"
+      },
+      "replay": {
+        "calls": 1,
+        "observed_tag": "short",
+        "observed_audit": 0,
+        "expected_audit": 1,
+        "unauthorized_location": "audit"
+      }
+    },
+    {
+      "id": "relation/healthy",
+      "input": "relation.json",
+      "expected": "proved",
+      "example": {
+        "independent_cache_values": [
+          false,
+          true
+        ],
+        "cover": "equal tier and equal amount"
+      }
+    },
+    {
+      "id": "relation/cache-dependence",
+      "input": "relation.json",
+      "expected": "refuted",
+      "example": {
+        "tier": "High",
+        "amount": 1,
+        "left_cached": false,
+        "right_cached": true
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "pub fn quote(&self, amount: u32) -> u32 {\n        amount\n    }",
+        "after": "pub fn quote(&self, amount: u32) -> u32 {\n        amount + u32::from(self.tier == Tier::High && self.cached)\n    }"
+      },
+      "replay": {
+        "calls": 2,
+        "left_result": 1,
+        "right_result": 2
+      }
+    },
+    {
+      "id": "brake/healthy",
+      "input": "brake.json",
+      "expected": "bound-reached",
+      "example": {
+        "steps": 3
+      }
+    },
+    {
+      "id": "brake/threshold",
+      "input": "brake.json",
+      "expected": "refuted",
+      "example": {
+        "packet": [
+          18,
+          true,
+          0
+        ]
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "self.brake = !valid || stale || speed >= 18;",
+        "after": "self.brake = !valid || stale || speed > 18;"
+      },
+      "replay": {
+        "observed_brake": false,
+        "expected_brake": true,
+        "location": "first fresh valid tick at speed 18"
+      }
+    },
+    {
+      "id": "brake/decoder",
+      "input": "brake.json",
+      "expected": "refuted",
+      "expected_item": "DecodeMatches",
+      "example": {
+        "packet": [
+          18,
+          true,
+          0
+        ]
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "(speed, valid, age > 0)",
+        "after": "(speed.saturating_sub(1).max(17), valid, age > 0)"
+      },
+      "replay": {
+        "observed_speed": 17,
+        "expected_speed": 18,
+        "observed_brake": false,
+        "expected_brake": true
+      }
+    },
+    {
+      "id": "brake/stale",
+      "input": "brake.json",
+      "expected": "refuted",
+      "expected_item": "DecodeMatches",
+      "example": {
+        "packet": [
+          17,
+          true,
+          1
+        ]
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "(speed, valid, age > 0)",
+        "after": "(speed, valid, age > 1)"
+      },
+      "replay": {
+        "observed_stale": false,
+        "expected_stale": true,
+        "observed_brake": false,
+        "expected_brake": true
+      }
+    },
+    {
+      "id": "brake/validity",
+      "input": "brake.json",
+      "expected": "refuted",
+      "example": {
+        "packet": [
+          17,
+          false,
+          0
+        ]
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "self.brake = !valid || stale || speed >= 18;",
+        "after": "self.brake = stale || speed >= 18;"
+      },
+      "replay": {
+        "observed_brake": false,
+        "expected_brake": true
+      }
+    },
+    {
+      "id": "queue/healthy",
+      "input": "queue.json",
+      "expected": "proved",
+      "example": {
+        "transitions": 42
+      }
+    },
+    {
+      "id": "queue/head-wrap",
+      "input": "queue.json",
+      "expected": "refuted",
+      "example": {
+        "case_id": "ring-h1-AB-dequeue",
+        "head": 1,
+        "items": "AB"
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "self.head = (self.head + 1) % self.slots.len();",
+        "after": "if self.head == 0 {\n            self.head = 1;\n        }"
+      },
+      "replay": {
+        "calls": 1,
+        "observed_head": 1,
+        "expected_head": 0,
+        "result": "A",
+        "representation_valid": false
+      }
+    },
+    {
+      "id": "role/healthy",
+      "input": "role-calls.tsv",
+      "expected": "proved",
+      "example": {
+        "invocations": 48
+      }
+    },
+    {
+      "id": "role/wrong-token",
+      "input": "role-calls.tsv",
+      "expected": "refuted",
+      "example": {
+        "case_id": "authorize-b1-a1-u0",
+        "balance": 1,
+        "amount": 1,
+        "audit": 0
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "Some(Token { amount })",
+        "after": "Some(Token { amount: amount + 1 })"
+      },
+      "replay": {
+        "calls": 1,
+        "observed_token": 2,
+        "expected_token": 1,
+        "frame_holds": true
+      }
+    },
+    {
+      "id": "role/frame-audit",
+      "input": "role-calls.tsv",
+      "expected": "refuted",
+      "example": {
+        "case_id": "authorize-b1-a1-u1",
+        "balance": 1,
+        "amount": 1,
+        "audit": 1
+      },
+      "edit": {
+        "file": "src/lib.rs",
+        "before": "state.role = Role::Authorized;",
+        "after": "state.role = Role::Authorized;\n    state.audit = 0;"
+      },
+      "replay": {
+        "calls": 1,
+        "observed_audit": 0,
+        "expected_audit": 1,
+        "unauthorized_location": "audit"
+      }
+    }
+  ]
+}

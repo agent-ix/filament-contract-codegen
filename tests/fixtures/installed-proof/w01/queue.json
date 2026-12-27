@@ -1,0 +1,47 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "program": {
+      "source": {
+        "file": "queue.fsl",
+        "authority": "agent-ix",
+        "identity": "w01/queue",
+        "document": "Rules",
+        "formal_revision": 1
+      }
+    },
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "w01/model",
+          "document": "Model",
+          "formal_revision": 1
+        }
+      },
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "queue-model.fsl",
+          "authority": "agent-ix",
+          "identity": "w01/queue-model",
+          "document": "Model",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "items": [
+      {
+        "claim": "Fifo",
+        "kind": "operation-contract",
+        "backend": "kani",
+        "options": {
+          "crate": "./Cargo.toml",
+          "toolchain": "./bin/kani"
+        }
+      }
+    ]
+  }
+}

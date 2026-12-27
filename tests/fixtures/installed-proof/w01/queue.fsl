@@ -1,0 +1,32 @@
+language "ix:native" edition "1-draft";
+profile State = "filament.model.complete/v1";
+profile Inf = "filament.temporal.infinite-trace/v1";
+model M = "w01/proof-fixture";
+model A = "w01/abstract-queue";
+
+abstraction QueueView using State {
+  type M::Ring to "Ring" construct "Ring::new"(head,size,slots) {
+    head to "head";
+    size to "size";
+    slots to "slots";
+  };
+  operation M::Ring::enqueue to "Ring::enqueue" receiver "self"
+    (item to "item") effects (size,slots);
+  operation M::Ring::dequeue to "Ring::dequeue" receiver "self"
+    () effects (head,size,slots);
+}
+
+refinement Fifo using Inf abstract A concrete M {
+  population A::queues from M::rings;
+  object A::Queue from M::Ring {
+    items = seq(i in 0 .. self.size - 1: value(self.slots[(self.head + i) mod 2]));
+  }
+  step M::Ring::enqueue -> A::Queue::enqueue(self,item);
+  step M::Ring::dequeue -> A::Queue::dequeue(self);
+}
+
+invariant Valid using State on M::Ring at current {
+  self.head < 2 and self.size <= 2 and
+  (present(self.slots[self.head]) = (self.size > 0)) and
+  (present(self.slots[1 - self.head]) = (self.size = 2))
+}

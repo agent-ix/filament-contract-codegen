@@ -1,0 +1,53 @@
+{
+  "format": "native-prove/1",
+  "request": {
+    "program": {
+      "source": {
+        "file": "brake.fsl",
+        "authority": "agent-ix",
+        "identity": "w01/brake",
+        "document": "Rules",
+        "formal_revision": 1
+      }
+    },
+    "models": [
+      {
+        "format": "native-model-unit/1",
+        "source": {
+          "file": "model.fsl",
+          "authority": "agent-ix",
+          "identity": "w01/model",
+          "document": "Model",
+          "formal_revision": 1
+        }
+      }
+    ],
+    "items": [
+      {
+        "claim": "Safe",
+        "kind": "temporal-satisfaction",
+        "backend": "kani",
+        "options": {
+          "crate": "./Cargo.toml",
+          "toolchain": "./bin/kani",
+          "steps": "3"
+        }
+      },
+      {
+        "claim": "DecodeMatches",
+        "kind": "operation-contract",
+        "backend": "kani",
+        "options": {
+          "crate": "./Cargo.toml",
+          "toolchain": "./bin/kani"
+        }
+      }
+    ],
+    "clocks": {
+      "events": {
+        "kind": "event_position",
+        "sequence_authority": "ticks"
+      }
+    }
+  }
+}
