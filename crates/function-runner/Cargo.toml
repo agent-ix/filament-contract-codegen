@@ -14,7 +14,6 @@ filament-codegen-rule-function.workspace = true
 filament-codegen-user-source = { path = "../user-source" }
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
 filament-exact.workspace = true
-fsl-foundation.workspace = true
 fsl-semantics.workspace = true
 ix-trace-rs.workspace = true
 serde = { version = "1.0.228", features = ["derive"] }

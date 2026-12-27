@@ -1226,6 +1226,26 @@ mod tests {
         .expect("fixture node key")
     }
 
+    fn identifier(value: &str) -> filament_exact::Identifier {
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        filament_exact::Identifier::construct(value.to_owned(), &bounds, &storage)
+            .expect("fixture identifier")
+    }
+
     fn function() -> ResolvedFunction {
         ResolvedFunction {
             model_operation: "mutate".to_owned(),
@@ -1414,7 +1434,7 @@ mod tests {
         let mut linked = function();
         let type_node = linked.declaring_object.clone();
         linked.value_views.fields.insert(
-            filament_exact::Identifier::new("count"),
+            identifier("count"),
             ValueView {
                 type_node: type_node.clone(),
                 members: BTreeMap::from([(
