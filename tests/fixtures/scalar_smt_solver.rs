@@ -21,11 +21,10 @@ fn main() -> io::Result<()> {
             .create_new(true)
             .open(capture.with_extension("lease"))?;
         lease.lock()?;
-        OpenOptions::new()
-            .append(true)
-            .open(capture)?
-            .write_all(b"\n--qsl3125-run--\n")?;
+        let mut evidence = OpenOptions::new().append(true).open(capture)?;
+        evidence.write_all(b"\n--qsl3125-run--\n")?;
         thread::sleep(Duration::from_secs(5));
+        evidence.write_all(b"\n--qsl3125-descendant-expired--\n")?;
         return Ok(());
     }
     let response = args.next().expect("solver response");

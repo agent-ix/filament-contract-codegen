@@ -1923,6 +1923,12 @@ fn cancellation_after_query_dispatch_terminates_the_solver_child() {
     lease
         .try_lock()
         .expect("the canceled process group released the descendant's lease");
+    let bytes = std::fs::read(&paths[0]).expect("the child capture remains inspectable");
+    let expiry = b"--qsl3125-descendant-expired--";
+    assert!(
+        !bytes.windows(expiry.len()).any(|window| window == expiry),
+        "the descendant must be killed rather than reach its fallback timeout"
+    );
     drop(lease);
     std::fs::remove_file(lease_path).expect("the descendant lease file is removed");
     std::fs::remove_file(&paths[0]).expect("the captured query file is removed");
