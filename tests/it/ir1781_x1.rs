@@ -11,7 +11,7 @@ use std::{
 };
 
 use filament_contract_codegen::kani::output::{
-    playback::{parse_assertion_playback, playback_blocks, Playback},
+    playback::{parse_assertion_playback, playback_blocks, Playback, PlaybackRefusalCode},
     report::{
         members_in_request_order, KaniCheckClass, KaniCheckResult, KaniCheckStatus,
         KaniHarnessReport, KaniHarnessStatus, KaniMemberReport,
@@ -563,9 +563,6 @@ fn inspect_report(
             let console = console()?;
             let first = sole_assertion(console, case.harnesses[0])?;
             let first = replay_mutant(&first)?;
-            if parse_assertion_playback(console, SOURCE_NAME, "all", 128 * 1024, 8).is_ok() {
-                return Err("unselected batch returned an assertion witness".to_owned());
-            }
             let second = sole_assertion(console, case.harnesses[1]);
             if matches!(case.expected, Expected::CoverOnlySecond) {
                 let blocks = playback_blocks(console);
@@ -583,6 +580,10 @@ fn inspect_report(
                     .ok_or_else(|| "missing selected second cover block".to_owned())?;
                 if selected.next().is_some()
                     || !cover.test.lines().any(|line| line.trim() == "vec![7],")
+                    || !matches!(
+                        parse_assertion_playback(cover.test, SOURCE_NAME, case.harnesses[1], 128 * 1024, 8),
+                        Err(error) if error.code == PlaybackRefusalCode::Cover
+                    )
                     || second.err().as_deref() != Some("assertion playback absent")
                 {
                     return Err("expected only the second cover draw at byte seven".to_owned());
@@ -594,6 +595,12 @@ fn inspect_report(
                     }}),
                 )
             } else {
+                if !matches!(
+                    parse_assertion_playback(console, SOURCE_NAME, "all", 128 * 1024, 8),
+                    Err(error) if error.code == PlaybackRefusalCode::MultipleAssertions
+                ) {
+                    return Err("unselected batch did not refuse multiple assertions".to_owned());
+                }
                 let second = second?;
                 let [(comment, bytes)] = second.entries.as_slice() else {
                     return Err("expected exactly one u8 draw for the second assertion".to_owned());
