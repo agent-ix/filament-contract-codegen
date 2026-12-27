@@ -80,6 +80,13 @@ pub use routed::smt;
 
 /// Confined replay of a linked Rust function on a sealed user-source snapshot.
 pub use filament_codegen_function_runner as function_runner;
+pub use filament_codegen_rule_function::{
+    Invocation, PreparedMember, PreparedShapes, ReadSite, ReadSiteOrigin,
+    ResolveCode as ProofInvocationRefusalCode, ResolveError as ProofInvocationRefusal,
+    ResolvedPreservationFunction as ResolvedProofFunction,
+};
+pub use filament_codegen_user_source::UserSourceSnapshot;
+pub use filament_codegen_verus_run as verus_run;
 
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(any(test, feature = "test-support"))]
@@ -523,6 +530,9 @@ pub use kani::output::report::{
     KaniCheckClass, KaniCheckLocation, KaniCheckResult, KaniCheckStatus, KaniFailureCause,
     KaniReportRefusal, OtherCheckClass,
 };
+pub use kani::run::execute::linked::{
+    execute_linked_kani_obligations, KaniLinkedMember, KaniLinkedRefusal, KaniLinkedRun,
+};
 pub use kani::run::execute::refinement::{
     execute_kani_refinement, KaniRefinementRefusal, KaniRefinementRequest, RefinementEvidence,
 };
@@ -707,6 +717,7 @@ pub use replay::witness::{
 };
 pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};
 
+pub use filament_process_runner::proof::{ProofBudget, ProofDeadlineOwner};
 /// Resource ceilings bound into each generated proof identity.
 pub use kani::identity::{ProofCeilings, SymbolicArgumentBounds, SymbolicBounds};
 

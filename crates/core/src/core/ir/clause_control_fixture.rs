@@ -19,6 +19,7 @@ const SOURCE: &str = concat!(
     "function finite_area using v(s: FiniteShape): Integer pure { case s { Empty: 0; Circle(r): r; Flag(enabled): if enabled then 1 else 0; } }\n",
     "function texts using v(c: Boolean, t: Text[0, 8; nfc]): Text[0, 8; nfc] pure { if c then t else t }\n",
     "function plain using v(c: Boolean): Integer pure { if c then 1 else 2 }\n",
+    "function add using v(a: Int[0, 9], b: Int[0, 9]): Integer pure { a + b }\n",
 );
 
 pub fn package() -> CheckedPackageV2 {

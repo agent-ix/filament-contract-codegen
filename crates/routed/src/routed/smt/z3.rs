@@ -123,11 +123,14 @@ pub fn run_z3_cross_check(
     run_z3_cross_check_with_budget(
         encoded,
         selection,
-        &mut ItemBudget::new(SolverRunLimits {
-            process: limits,
-            deadline: None,
-            query: SmtRunLimits::default(),
-        }),
+        &mut ItemBudget::new(
+            SolverRunLimits {
+                process: limits,
+                deadline: None,
+                query: SmtRunLimits::default(),
+            },
+            cancel,
+        ),
         cancel,
     )
 }
@@ -453,6 +456,7 @@ mod tests {
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: if started {
                 ProcessOutcome::TimedOut
             } else {
@@ -792,6 +796,7 @@ mod tests {
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::MissingTool,
         };
         let (status, termination_signal) = status_for_process(&process);
@@ -835,6 +840,7 @@ mod tests {
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::MemoryEnforcementUnavailable {
                 detail: "no hard process-group memory scope".into(),
             },

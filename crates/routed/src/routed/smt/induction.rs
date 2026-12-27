@@ -92,7 +92,7 @@ pub(super) fn settle(
         cancel,
         cross_check_tool,
     } = group;
-    if let Err(status) = budget.check_time(cancel) {
+    if let Err(status) = budget.check_time() {
         return Ok(solver_answer(selection, status, cancel));
     }
     let queries = match selection.encode(encoding_limits, output_admission, exec) {
@@ -141,7 +141,7 @@ pub(super) fn settle(
         }
     };
     if let Some(stop) = budget
-        .shared_stop(cancel)
+        .shared_stop()
         .or(comparison_stop.filter(|_| !primary.reached_step_limit))
     {
         let mut answer = solver_answer(selection, stop, cancel);
@@ -237,12 +237,12 @@ fn settle_primary(
         match result {
             PartEvidence::Proof(execution) => *slot = Some(execution),
             PartEvidence::Witness(witness) => {
-                if let Err(status) = budget.check_time(cancel) {
+                if let Err(status) = budget.check_time() {
                     return Ok(solver_answer(selection, status, cancel));
                 }
                 let result = selection.witness_answer(queries, &witness, exec);
                 if result.is_ok() {
-                    if let Err(status) = budget.check_time(cancel) {
+                    if let Err(status) = budget.check_time() {
                         return Ok(solver_answer(selection, status, cancel));
                     }
                 }
@@ -252,14 +252,14 @@ fn settle_primary(
             PartEvidence::Refused(status) => return Ok(solver_answer(selection, status, cancel)),
         }
     }
-    if let Err(status) = budget.check_time(cancel) {
+    if let Err(status) = budget.check_time() {
         return Ok(solver_answer(selection, status, cancel));
     }
     match proofs {
         [Some(base), Some(step)] => {
             let result = selection.certified_answer(queries, &base, &step, output_admission, exec);
             if result.is_ok() {
-                if let Err(status) = budget.check_time(cancel) {
+                if let Err(status) = budget.check_time() {
                     return Ok(solver_answer(selection, status, cancel));
                 }
             }

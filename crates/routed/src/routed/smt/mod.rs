@@ -211,11 +211,14 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         selection,
         &mut solver,
         arguments,
-        &mut execution::ItemBudget::new(execution::SolverRunLimits {
-            process: limits,
-            deadline: None,
-            query: SmtRunLimits::default(),
-        }),
+        &mut execution::ItemBudget::new(
+            execution::SolverRunLimits {
+                process: limits,
+                deadline: None,
+                query: SmtRunLimits::default(),
+            },
+            &cancel,
+        ),
         cancel,
     )
 }
@@ -320,6 +323,7 @@ fn run_query_bytes_with(
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::InputOverLimit,
         }
     } else {
@@ -734,6 +738,7 @@ mod tests {
                     stdout: None,
                     stderr: None,
                     memory_enforcement_error: None,
+                    proof_memory_ceiling: None,
                     outcome: ProcessOutcome::MemoryEnforcementUnavailable {
                         detail: "no hard process-group memory scope".into(),
                     },

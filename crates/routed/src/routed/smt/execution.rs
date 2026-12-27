@@ -8,12 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use filament_exact::Cancel;
+use filament_exact::{Cancel, CancelCause, StopCause, StopRecord, StorageLease};
 use filament_process_runner::{
-    process::{
-        run_bounded_process_until, ProcessError, ProcessFailurePhase, ProcessOutcome,
-        ProcessRequest, ProcessRun,
-    },
+    process::{ProcessError, ProcessFailurePhase, ProcessOutcome, ProcessRequest, ProcessRun},
+    proof::{ProofBudget, ProofCeilings, PROOF_MEMORY_BYTES},
     version::{
         confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
         VersionCheckError,
@@ -25,8 +23,6 @@ use ix_trace_rs::implements;
 use super::{
     parse_solver_status, run_query_bytes_with, ProcessLimits, SolverRunError, SolverStatus,
 };
-
-const SMT_MEMORY_CEILING: NonZeroU64 = NonZeroU64::new(16_000_000_000).unwrap();
 
 #[cfg(test)]
 type TestLauncher = Box<dyn FnMut(ProcessRequest, Instant) -> Result<ProcessRun, ProcessError>>;
@@ -122,49 +118,91 @@ pub(super) struct SolverRunLimits {
     pub(super) query: SmtRunLimits,
 }
 
-/// The process allowance shared by all solver probes and queries for one item.
+/// Cumulative SMT transport allowances under the original item's proof account.
 pub(super) struct ItemBudget {
-    initial: ProcessLimits,
-    deadline: Instant,
+    proof: ProofBudget,
     input: usize,
     output: usize,
     query_limits: SmtRunLimits,
+    query_timed_out: bool,
+    captures: StorageLease,
 }
 
 impl ItemBudget {
-    pub(super) fn new(limits: SolverRunLimits) -> Self {
+    pub(super) fn new(limits: SolverRunLimits, cancel: &Cancel) -> Self {
+        Self::under(limits, cancel, None)
+    }
+
+    pub(super) fn under(
+        limits: SolverRunLimits,
+        cancel: &Cancel,
+        enclosing_memory: Option<u64>,
+    ) -> Self {
         let initial = limits.process;
-        let started = Instant::now();
-        let deadline = [started.checked_add(initial.wall_clock), limits.deadline]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap_or(started);
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings {
+                memory_bytes: initial.memory_bytes.unwrap_or(PROOF_MEMORY_BYTES),
+                wall_clock: initial.wall_clock,
+            },
+            limits.deadline,
+            enclosing_memory,
+            cancel,
+        );
+        let captures = proof
+            .memory()
+            .reserve(0)
+            .expect("an empty capture reserves no bytes");
         Self {
-            initial,
-            deadline,
+            proof,
             input: initial.input_bytes.get(),
             output: initial.output_bytes.get(),
             query_limits: limits.query,
+            query_timed_out: false,
+            captures,
         }
+    }
+
+    pub(super) fn proof(&self) -> &ProofBudget {
+        &self.proof
     }
 
     pub(super) fn capture_exhausted(&self) -> bool {
         self.output == 0
     }
 
-    pub(super) fn shared_stop(&self, cancel: &Cancel) -> Option<SolverStatus> {
-        if cancel.cause().is_some() {
-            Some(SolverStatus::Cancelled)
-        } else if Instant::now() >= self.deadline {
-            Some(SolverStatus::StoppedAtWallClockLimit)
-        } else {
-            None
+    pub(super) fn shared_stop(&self) -> Option<SolverStatus> {
+        let stop = self.proof.poll().err()?;
+        Some(match stop.cause {
+            StopCause::Deadline if self.proof.timed_out() && self.query_timed_out => {
+                SolverStatus::StoppedAtQueryTimeLimit {
+                    bound: self.query_limits.max_solver_time,
+                }
+            }
+            StopCause::Deadline if self.proof.timed_out() => SolverStatus::StoppedAtWallClockLimit,
+            StopCause::Deadline | StopCause::Cancelled => SolverStatus::Cancelled,
+            StopCause::StorageLimit if stop.setting == Some("proof.output_bytes") => {
+                SolverStatus::StoppedAtOutputLimit
+            }
+            StopCause::StorageLimit => SolverStatus::StoppedAtMemoryLimit,
+            StopCause::InputLimit => SolverStatus::StoppedAtInputLimit,
+            StopCause::SearchLimit | StopCause::ValueLimit | StopCause::LiveFrames => {
+                SolverStatus::ProcessFailed
+            }
+        })
+    }
+
+    pub(super) fn cancellation(&self) -> Option<CancelCause> {
+        let stop = self.proof.poll().err()?;
+        match stop.cause {
+            StopCause::Deadline if !self.proof.timed_out() => Some(CancelCause::Deadline),
+            StopCause::Cancelled => Some(CancelCause::Requested),
+            _ => None,
         }
     }
 
-    pub(super) fn check_time(&self, cancel: &Cancel) -> Result<(), SolverStatus> {
-        self.shared_stop(cancel).map_or(Ok(()), Err)
+    pub(super) fn check_time(&self) -> Result<(), SolverStatus> {
+        self.shared_stop().map_or(Ok(()), Err)
     }
 
     #[implements("FR-045-AC-3")]
@@ -178,29 +216,39 @@ impl ItemBudget {
             input_bytes,
             output_bytes,
             wall_clock: deadline.saturating_duration_since(Instant::now()),
-            memory_bytes: Some(
-                self.initial
-                    .memory_bytes
-                    .map_or(SMT_MEMORY_CEILING, |caller| caller.min(SMT_MEMORY_CEILING)),
-            ),
+            memory_bytes: NonZeroU64::new(self.proof.memory().bound()),
         }
     }
 
     fn query_deadline(&self) -> (Instant, bool) {
+        let deadline = self.proof.deadline();
         match Instant::now().checked_add(Duration::from_secs(self.query_limits.max_solver_time)) {
-            Some(query) if query < self.deadline => (query, true),
-            _ => (self.deadline, false),
+            Some(query) if query < deadline => (query, true),
+            _ => (deadline, false),
         }
     }
 
     #[implements("FR-058-AC-10")]
     fn charge_output(&mut self, run: &mut ProcessRun) -> bool {
         let captured = captured_bytes(run);
-        let within_allowance = captured <= self.output;
+        let mut within_allowance = captured <= self.output;
         if matches!(run.outcome, ProcessOutcome::OutputOverLimit { .. }) {
             self.output = 0;
         } else {
             self.output = self.output.saturating_sub(captured);
+        }
+        if within_allowance {
+            let retained = self
+                .captures
+                .bytes()
+                .saturating_add(filament_exact::length_amount(captured));
+            if let Err(stop) = self.captures.resize(retained) {
+                let Ok(stop) = StopRecord::from_kernel(stop, "storage.workspace_bytes") else {
+                    unreachable!("capture retention charges workspace bytes")
+                };
+                self.proof.stop(stop);
+                within_allowance = false;
+            }
         }
         if !within_allowance {
             run.stdout = None;
@@ -299,19 +347,37 @@ impl<'a> CheckedSolver<'a> {
                 TEST_LAUNCHER.with(|slot| slot.borrow_mut().as_mut().unwrap()(request, deadline))
             });
         }
-        self.run_query_with(arguments, query, budget, cancel, run_bounded_process_until)
+        self.run_query_with_proof(arguments, query, budget, cancel, launch_proof_query)
     }
 
-    #[implements("FR-045-AC-3", "FR-045-AC-8")]
+    #[cfg(test)]
     fn run_query_with(
         &mut self,
-        mut arguments: Vec<OsString>,
+        arguments: Vec<OsString>,
         query: &[u8],
         budget: &mut ItemBudget,
         cancel: Cancel,
         mut launch: impl FnMut(ProcessRequest, Instant) -> Result<ProcessRun, ProcessError>,
     ) -> Result<CheckedSolverRun, SolverRunError> {
-        if let Some(status) = budget.shared_stop(&cancel) {
+        self.run_query_with_proof(arguments, query, budget, cancel, |request, deadline, _| {
+            launch(request, deadline)
+        })
+    }
+
+    #[implements("FR-045-AC-3", "FR-045-AC-8")]
+    fn run_query_with_proof(
+        &mut self,
+        mut arguments: Vec<OsString>,
+        query: &[u8],
+        budget: &mut ItemBudget,
+        cancel: Cancel,
+        mut launch: impl FnMut(
+            ProcessRequest,
+            Instant,
+            &ProofBudget,
+        ) -> Result<ProcessRun, ProcessError>,
+    ) -> Result<CheckedSolverRun, SolverRunError> {
+        if let Some(status) = budget.shared_stop() {
             return Ok(CheckedSolverRun::stopped(status));
         }
         let Some(input_bytes) = NonZeroUsize::new(budget.input) else {
@@ -355,15 +421,19 @@ impl<'a> CheckedSolver<'a> {
             ) {
                 Ok(version) => self.version = Some(version),
                 Err(failure) => {
-                    return Ok(CheckedSolverRun::refused(
+                    let mut refused = CheckedSolverRun::refused(
                         SolverRunError::Version(Box::new(failure)),
                         &cancel,
-                    ));
+                    );
+                    if let Some(status) = budget.shared_stop() {
+                        refused.status = status;
+                    }
+                    return Ok(refused);
                 }
             }
         }
         let version = self.version.clone();
-        if let Some(status) = budget.shared_stop(&cancel).or_else(|| {
+        if let Some(status) = budget.shared_stop().or_else(|| {
             budget
                 .capture_exhausted()
                 .then_some(SolverStatus::StoppedAtOutputLimit)
@@ -387,7 +457,7 @@ impl<'a> CheckedSolver<'a> {
             arguments,
             budget.bounded_process(input_bytes, output_bytes, deadline),
             cancel.clone(),
-            |request| launch(request, deadline),
+            |request| launch(request, deadline, &budget.proof),
         );
         if let Err(SolverRunError::Process(error)) = &result {
             budget.charge_unrecorded_capture(error);
@@ -400,6 +470,14 @@ impl<'a> CheckedSolver<'a> {
             steps,
             &cancel,
         );
+        if query_deadline
+            && run
+                .process
+                .as_ref()
+                .is_some_and(|process| matches!(process.outcome, ProcessOutcome::TimedOut))
+        {
+            budget.query_timed_out = true;
+        }
         if let Some(process) = &mut run.process {
             if !budget.charge_output(process)
                 && matches!(
@@ -411,8 +489,36 @@ impl<'a> CheckedSolver<'a> {
                 run.status = SolverStatus::StoppedAtOutputLimit;
             }
         }
+        if let Some(status) = budget.shared_stop() {
+            run.status = status;
+        }
         Ok(run)
     }
+}
+
+fn launch_proof_query(
+    mut request: ProcessRequest,
+    deadline: Instant,
+    proof: &ProofBudget,
+) -> Result<ProcessRun, ProcessError> {
+    let interrupted = |_| ProcessError::Io {
+        phase: ProcessFailurePhase::Selection,
+        source: io::Error::from(io::ErrorKind::Interrupted),
+    };
+    // Both streams share the stated output allowance. The request holds its own input bytes.
+    let transport = request
+        .limits
+        .output_bytes
+        .get()
+        .saturating_add(request.stdin.len());
+    let _transport = proof
+        .retain(filament_exact::length_amount(transport))
+        .map_err(interrupted)?;
+    let child = proof
+        .child(request.limits.memory_bytes)
+        .map_err(interrupted)?;
+    request.limits.wall_clock = deadline.saturating_duration_since(Instant::now());
+    child.run_process(request, &[])
 }
 
 #[implements("FR-045-AC-3", "FR-045-AC-8")]
@@ -475,10 +581,10 @@ fn check_version(
     budget: &mut ItemBudget,
     input_bytes: NonZeroUsize,
     cancel: &Cancel,
-    mut launch: impl FnMut(ProcessRequest, Instant) -> Result<ProcessRun, ProcessError>,
+    mut launch: impl FnMut(ProcessRequest, Instant, &ProofBudget) -> Result<ProcessRun, ProcessError>,
 ) -> Result<ToolVersionSet, VersionCheckError<SolverProbeError>> {
     let mut observation = || {
-        let deadline = budget.deadline;
+        let deadline = budget.proof.deadline();
         let output_bytes = NonZeroUsize::new(budget.output).ok_or(SolverProbeError::OutputLimit)?;
         let mut run = launch(
             ProcessRequest {
@@ -489,6 +595,7 @@ fn check_version(
                 cancel: cancel.clone(),
             },
             deadline,
+            &budget.proof,
         )
         .inspect_err(|error| budget.charge_unrecorded_capture(error))
         .map_err(SolverProbeError::Process)?;
@@ -603,6 +710,7 @@ mod tests {
             stdout: Some(output.to_vec()),
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::Completed {
                 success: true,
                 exit_code: Some(0),
@@ -628,11 +736,11 @@ mod tests {
                 "/solver".into(),
                 Vec::new(),
                 QUERY,
-                &mut ItemBudget::new(limits()),
+                &mut ItemBudget::new(limits(), &Cancel::new()),
                 Cancel::new(),
                 |request, _| {
                     calls += 1;
-                    assert_eq!(request.limits.memory_bytes, Some(SMT_MEMORY_CEILING));
+                    assert_eq!(request.limits.memory_bytes, Some(PROOF_MEMORY_BYTES));
                     let output = if calls <= 2 {
                         assert_eq!(request.arguments, [tool.version_switch()]);
                         assert!(request.stdin.is_empty());
@@ -661,7 +769,7 @@ mod tests {
             let limit = NonZeroU64::new(1_000_000).unwrap();
             let mut limits = limits();
             limits.process.memory_bytes = Some(limit);
-            let mut budget = ItemBudget::new(limits);
+            let mut budget = ItemBudget::new(limits, &Cancel::new());
             let result = run_checked_query_with(
                 SolverTool::Cvc5,
                 "/solver".into(),
@@ -724,7 +832,7 @@ mod tests {
         ] {
             let mut calls = 0;
             let mut outcome = Some(outcome);
-            let mut budget = ItemBudget::new(limits());
+            let mut budget = ItemBudget::new(limits(), &Cancel::new());
             let result = run_checked_query_with(
                 SolverTool::Cvc5,
                 "/solver".into(),
@@ -760,7 +868,7 @@ mod tests {
             (None, SolverStatus::StoppedAtQueryTimeLimit { bound: 60 }),
             (
                 Some(original + Duration::from_secs(10)),
-                SolverStatus::StoppedAtWallClockLimit,
+                SolverStatus::Cancelled,
             ),
         ];
         for (deadline, status) in candidate {
@@ -770,10 +878,13 @@ mod tests {
                 "/solver".into(),
                 Vec::new(),
                 QUERY,
-                &mut ItemBudget::new(SolverRunLimits {
-                    deadline,
-                    ..limits()
-                }),
+                &mut ItemBudget::new(
+                    SolverRunLimits {
+                        deadline,
+                        ..limits()
+                    },
+                    &Cancel::new(),
+                ),
                 Cancel::new(),
                 |request, _| {
                     if request.stdin.is_empty() {
@@ -781,7 +892,13 @@ mod tests {
                         return Ok(completed(request, b"cvc5 1.4.2\n"));
                     }
                     let mut process = completed(request, b"");
-                    process.outcome = ProcessOutcome::TimedOut;
+                    process.outcome = if deadline.is_some() {
+                        ProcessOutcome::Cancelled {
+                            source: CancelCause::Deadline,
+                        }
+                    } else {
+                        ProcessOutcome::TimedOut
+                    };
                     Ok(process)
                 },
             )
@@ -796,7 +913,7 @@ mod tests {
     #[trace("FR-045-AC-8", "FR-058-AC-11")]
     fn losing_a_tool_between_group_queries_retains_the_checked_version_and_run_failure() {
         let mut solver = CheckedSolver::new(SolverTool::Cvc5, Path::new("/solver"));
-        let mut budget = ItemBudget::new(limits());
+        let mut budget = ItemBudget::new(limits(), &Cancel::new());
         let mut probes = 0;
         let mut query_calls = 0;
         let mut launch = |request: ProcessRequest, _| {
@@ -853,7 +970,7 @@ mod tests {
             limits.deadline = Some(deadline);
             limits.process.input_bytes = NonZeroUsize::new(2 * QUERY.len() + extra_input).unwrap();
             limits.process.output_bytes = NonZeroUsize::new(total_capture + extra_output).unwrap();
-            let mut budget = ItemBudget::new(limits);
+            let mut budget = ItemBudget::new(limits, &Cancel::new());
             let mut primary = CheckedSolver::new(SolverTool::Cvc5, Path::new("/cvc5"));
             let mut alternate = CheckedSolver::new(SolverTool::Z3, Path::new("/z3"));
             let mut captured = 0;
@@ -938,7 +1055,7 @@ mod tests {
                 "/solver".into(),
                 Vec::new(),
                 QUERY,
-                &mut ItemBudget::new(limits()),
+                &mut ItemBudget::new(limits(), &cancel),
                 cancel.clone(),
                 |request, _| {
                     if request.stdin.is_empty() {
@@ -962,7 +1079,7 @@ mod tests {
         let cvc5 =
             PathBuf::from(std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN"));
         let z3 = PathBuf::from(std::env::var_os("FILAMENT_Z3_BIN").expect("set FILAMENT_Z3_BIN"));
-        let mut budget = ItemBudget::new(limits());
+        let mut budget = ItemBudget::new(limits(), &Cancel::new());
         let primary = CheckedSolver::new(SolverTool::Cvc5, &cvc5)
             .run_query(
                 vec!["--lang=smt2".into()],
@@ -984,7 +1101,11 @@ mod tests {
         );
         assert_eq!(
             primary.process.unwrap().limits.memory_bytes,
-            Some(SMT_MEMORY_CEILING)
+            NonZeroU64::new(
+                PROOF_MEMORY_BYTES.get()
+                    - limits().process.output_bytes.get() as u64
+                    - QUERY.len() as u64
+            )
         );
         let alternate = CheckedSolver::new(SolverTool::Z3, &z3)
             .run_query(
@@ -1001,7 +1122,11 @@ mod tests {
         );
         assert_eq!(
             alternate.process.unwrap().limits.memory_bytes,
-            Some(SMT_MEMORY_CEILING)
+            NonZeroU64::new(
+                PROOF_MEMORY_BYTES.get()
+                    - limits().process.output_bytes.get() as u64
+                    - QUERY.len() as u64
+            )
         );
     }
 }

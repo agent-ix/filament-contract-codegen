@@ -1,7 +1,6 @@
 //! Classification of one Kani run from the report Kani exported for it (FR-017).
 
-use filament_contract_ir::kani::{KaniCancellationSource, KaniOutcome, KaniOutcomeKind};
-use filament_contract_model::Std001Code;
+use filament_contract_ir::kani::KaniCancellationSource;
 use serde::Serialize;
 
 use crate::kani::{
@@ -153,14 +152,9 @@ pub struct ClassifiedRun {
 /// any report [`KaniReportRefusal`] describes, is a refusal: the run is not read as
 /// inconclusive, because that would let a change in Kani's output pass as a result.
 ///
-/// Before consulting the covers, a report listing no successful check is routed through
-/// [`KaniOutcome::proved_from_checks`] -- the one implementation of "a proof backed by zero
-/// checks proved nothing" that this module and `filament-contract-ir` share
-/// (agent-ix/filament-contract-codegen#99). A verdict of `Inconclusive` under
-/// [`KaniOutcomeKind::Inconclusive`]'s `kani_vacuous_proof` cause is not reported as-is — that
-/// would violate FR-017-CON-2, which forbids reporting a generation-time classification as an
-/// execution outcome — it is mapped into this module's own [`KaniInconclusiveReason::VacuousProof`].
-/// The count it classifies is read from this run's own report, never from generation time.
+/// The shared report classifier checks the actual assertion count before the covers.
+/// Members requiring assertions need a successful check to avoid
+/// [`KaniInconclusiveReason::VacuousProof`].
 ///
 /// `pub` so a test asserting "this run proves falsification" can route through the same
 /// classifier production uses (IR-220), instead of re-implementing the check and misreading an
@@ -266,26 +260,19 @@ fn classify_report(
 }
 
 fn classify_success(report: &KaniHarnessReport, kind: Option<ObligationKind>) -> KaniRunOutcome {
-    if kind != Some(ObligationKind::Precondition) {
-        let checks_outcome = KaniOutcome::proved_from_checks(
-            usize::try_from(report.property_successes()).unwrap_or(usize::MAX),
-            "kani_execution::classify_kani_run",
-            "report_checks",
-        );
-        if checks_outcome.kind() == KaniOutcomeKind::Inconclusive
-            && checks_outcome.code() == Std001Code::KANI_VACUOUS_PROOF
-        {
-            return inconclusive(KaniInconclusiveReason::VacuousProof);
+    use fsl_replay_settle::tool_launch::kani_report::KaniSuccessSummary;
+    match report.success_summary(kind != Some(ObligationKind::Precondition)) {
+        KaniSuccessSummary::Verified => KaniRunOutcome::Verified,
+        KaniSuccessSummary::Vacuous => inconclusive(KaniInconclusiveReason::VacuousProof),
+        KaniSuccessSummary::MissingCover => {
+            inconclusive(KaniInconclusiveReason::MissingCoverSummary)
         }
-    }
-    let (satisfied, total) = (report.covers_satisfied(), report.covers_total());
-    match (satisfied, total) {
-        (_, 0) => inconclusive(KaniInconclusiveReason::MissingCoverSummary),
-        (satisfied, total) if satisfied == total => KaniRunOutcome::Verified,
-        (satisfied, total) => KaniRunOutcome::CoverUnsatisfied {
-            satisfied: u64::from(satisfied),
-            total: u64::from(total),
-        },
+        KaniSuccessSummary::UnreachableCover { satisfied, total } => {
+            KaniRunOutcome::CoverUnsatisfied {
+                satisfied: u64::from(satisfied),
+                total: u64::from(total),
+            }
+        }
     }
 }
 

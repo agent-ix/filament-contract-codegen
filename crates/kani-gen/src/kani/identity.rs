@@ -4,8 +4,6 @@
 //! them, so they live below both: a harness is run from its identity and its source text, and
 //! no reader imports a generator.
 
-use std::{num::NonZeroU64, time::Duration};
-
 use filament_canonical::FixedShape;
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
@@ -13,6 +11,7 @@ use filament_contract_model::{
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
+pub use filament_process_runner::proof::ProofCeilings;
 use fsl_package::ObligationIdentity;
 
 use crate::{
@@ -25,16 +24,6 @@ use crate::{
 
 /// Contract IR's admitted identity for Boolean implication.
 pub const BOOLEAN_IMPLIES_IDENTITY: &str = "filament.op.boolean.implies";
-
-/// Resource ceilings bound into a proof identity (FR-028).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProofCeilings {
-    /// Maximum aggregate resident memory of the backend tree, in bytes.
-    pub memory_bytes: NonZeroU64,
-    /// Maximum duration of one harness run.
-    pub wall_clock: Duration,
-}
 
 /// The inclusive domain of one symbolic argument, recorded in execution evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -688,6 +677,101 @@ enum ClauseProvenance {
 }
 
 impl KaniV2ClauseObligationHarness {
+    /// Issue the exact retained statement for an original verified-stub call site.
+    pub fn linked_call_property<'a>(
+        &'a self,
+        contract: &fsl_package::ContractProof<'a>,
+        role: fsl_package::LinkedPropertyRole<'a>,
+    ) -> Option<fsl_package::EmittedKaniProperty<'a>> {
+        let (site, kind) = role.contract_site()?;
+        let message = contract.property_label(site, kind)?;
+        let prefix = if role.is_cover() {
+            "kani::cover!("
+        } else {
+            "assert!("
+        };
+        let statement =
+            unique_property_statement(&self.generated_rust.contents, prefix, Some(&message))?;
+        Some(fsl_package::EmittedKaniProperty { role, statement })
+    }
+
+    /// Issue the goal and the admitted-population cover retained in the generated Rust.
+    pub fn linked_member_properties(&self) -> Option<[fsl_package::EmittedKaniProperty<'_>; 2]> {
+        use fsl_package::{EmittedKaniProperty, LinkedPropertyRole};
+
+        let source = &self.generated_rust.contents;
+        let identity = &self.generated_identity;
+        let line = |line: u32| {
+            source
+                .lines()
+                .nth(usize::try_from(line.checked_sub(1)?).ok()?)
+        };
+        let assertion = |label| unique_property_statement(source, "assert!(", Some(label));
+        let cover = |label| unique_property_statement(source, "kani::cover!(", label);
+        let (goal, cover) = match identity.kind {
+            ObligationKind::Postcondition => {
+                let (goal, cover) = crate::kani::generate::clause::postcondition_check_lines(
+                    source,
+                    identity.harness_symbol.as_str(),
+                )?;
+                (line(goal)?, line(cover)?)
+            }
+            ObligationKind::Precondition => {
+                let goal = line(
+                    identity
+                        .collection_precondition
+                        .as_ref()?
+                        .totality_assertion_line,
+                )?;
+                if goal.trim() != collection_precondition_totality_assertion() {
+                    return None;
+                }
+                (goal, cover(None)?)
+            }
+            ObligationKind::ValueClause => (
+                assertion(V2_VALUE_CLAUSE_ASSERTION_MESSAGE)?,
+                cover(Some(
+                    "the value clause's admitted parameter population is reachable",
+                ))?,
+            ),
+            ObligationKind::Invariant => {
+                let (goal, cover_label) = match &identity.preservation_operation {
+                    Some(operation) => {
+                        let operation_label = operation
+                            .assertion
+                            .strip_prefix(V2_INVARIANT_ASSERTION_MESSAGE)?
+                            .strip_prefix(" for operation ")?;
+                        (
+                            operation.assertion.as_str(),
+                            format!(
+                                "admitted pre-state is reachable for operation {operation_label}"
+                            ),
+                        )
+                    }
+                    None => (
+                        V2_INVARIANT_ASSERTION_MESSAGE,
+                        "the V2 invariant's admitted state domain is reachable".to_owned(),
+                    ),
+                };
+                (
+                    assertion(goal)?,
+                    unique_property_statement(source, "kani::cover!(", Some(&cover_label))?,
+                )
+            }
+            ObligationKind::Frame => return None,
+        };
+        Some([
+            EmittedKaniProperty {
+                role: LinkedPropertyRole::Goal,
+                statement: goal.trim(),
+            },
+            EmittedKaniProperty {
+                role: LinkedPropertyRole::Cover,
+                statement: cover.trim(),
+            },
+        ])
+    }
+
     /// Construct generator-owned sealed output.
     pub(crate) fn generated(
         identity: V2ClauseObligationIdentity,
@@ -811,6 +895,24 @@ impl KaniV2ClauseObligationHarness {
             && self.rust == self.generated_rust
             && self.record == self.generated_record
     }
+}
+
+fn unique_property_statement<'a>(
+    source: &'a str,
+    prefix: &str,
+    label: Option<&str>,
+) -> Option<&'a str> {
+    let mut matches = source.lines().map(str::trim).filter(|statement| {
+        statement.starts_with(prefix)
+            && label.is_none_or(|expected| {
+                statement
+                    .strip_suffix("\");")
+                    .and_then(|line| line.rsplit_once(", \""))
+                    .is_some_and(|(_, actual)| actual == expected)
+            })
+    });
+    let statement = matches.next()?;
+    matches.next().is_none().then_some(statement)
 }
 
 fn has_union_payload_layout(identity: &V2ClauseObligationIdentity) -> bool {

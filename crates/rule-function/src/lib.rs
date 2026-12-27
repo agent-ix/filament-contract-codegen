@@ -3,11 +3,15 @@
 
 //! Resolves an admitted FSL rule binding to its concrete Rust function.
 
+mod invocation;
 mod source;
+
+pub use invocation::{Invocation, PreparedMember, PreparedShapes, ReadSite, ReadSiteOrigin};
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
+use filament_codegen_core::core::shape::{IntegerDomain, Interval, Scalar, Shape};
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
@@ -22,6 +26,33 @@ pub struct IntegerRange {
     pub lower: i64,
     /// Inclusive upper bound.
     pub upper: i64,
+}
+
+impl IntegerRange {
+    /// The common encoding of this admitted signed range.
+    pub fn shape(self) -> Shape<'static> {
+        Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(Interval {
+            lower: i128::from(self.lower),
+            upper: i128::from(self.upper),
+        })))
+    }
+}
+
+/// Whether the entire original integer domain fits the resolved signed ABI.
+pub fn fits_signed_integer(range: IntegerRange, width: u32) -> bool {
+    let Shape::Scalar(Scalar::Integer(domain)) = range.shape() else {
+        return false;
+    };
+    domain.fits_signed_rust(width)
+}
+
+/// Check a concrete playback word against the same resolved signed ABI.
+pub fn fits_signed_word(value: i128, width: u32) -> bool {
+    IntegerDomain::Inline(Interval {
+        lower: value,
+        upper: value,
+    })
+    .fits_signed_rust(width)
 }
 
 /// Model range facts supplied by the checked-clause lowering path.
@@ -324,22 +355,66 @@ fn resolve_source(
     if frame.receiver != RustReceiver::SelfValue {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
-    let function = path_components(frame.function.as_str())
-        .ok_or_else(|| fail(ResolveCode::InvalidPath, frame.function.as_str()))?;
+    let resolve_key = |key| {
+        fsl_semantics::model::key::object_type_node_key(key, bounds, storage).map_err(|stop| {
+            ResolveError {
+                code: ResolveCode::Stopped,
+                element: key.node.as_str().to_owned(),
+                stop: Some(stop),
+            }
+        })
+    };
+    let layout = RustBindingLayout {
+        operation: operation.operation.as_str(),
+        declaring_object: resolve_key(&operation.declaring)?,
+        receiver_object: resolve_key(object_key)?,
+        function: frame.function.as_str(),
+        receiver: object.rust_type.as_str(),
+        fields: object
+            .fields
+            .iter()
+            .map(|(name, field)| (name.as_str(), field.as_str()))
+            .collect(),
+        parameters: frame
+            .parameters
+            .iter()
+            .map(|(name, parameter)| (name.as_str(), parameter.as_str()))
+            .collect(),
+    };
+    resolve_layout(layout, library, ranges, verus_profile, allow_fallible)
+}
+
+struct RustBindingLayout<'a> {
+    operation: &'a str,
+    declaring_object: filament_exact::NodeKey,
+    receiver_object: filament_exact::NodeKey,
+    function: &'a str,
+    receiver: &'a str,
+    fields: Vec<(&'a str, &'a str)>,
+    parameters: Vec<(&'a str, &'a str)>,
+}
+
+fn resolve_layout(
+    layout: RustBindingLayout<'_>,
+    library: LibrarySource,
+    ranges: &RangeFacts,
+    verus_profile: bool,
+    allow_fallible: bool,
+) -> Result<ResolvedPreservationFunction, ResolveError> {
+    let fail = |code, element: &str| source::error(code, element);
+    let function = path_components(layout.function)
+        .ok_or_else(|| fail(ResolveCode::InvalidPath, layout.function))?;
     let (method_name, receiver) = function
         .split_last()
-        .ok_or_else(|| fail(ResolveCode::InvalidPath, frame.function.as_str()))?;
-    let receiver_path = path_components(object.rust_type.as_str())
-        .ok_or_else(|| fail(ResolveCode::InvalidPath, object.rust_type.as_str()))?;
+        .ok_or_else(|| fail(ResolveCode::InvalidPath, layout.function))?;
+    let receiver_path = path_components(layout.receiver)
+        .ok_or_else(|| fail(ResolveCode::InvalidPath, layout.receiver))?;
     if receiver != receiver_path.as_slice() {
-        return Err(fail(
-            ResolveCode::InvalidReceiver,
-            object.rust_type.as_str(),
-        ));
+        return Err(fail(ResolveCode::InvalidReceiver, layout.receiver));
     }
     let (type_name, modules) = receiver_path
         .split_last()
-        .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
+        .ok_or_else(|| fail(ResolveCode::InvalidReceiver, layout.receiver))?;
     let selected = library.select(modules, verus_profile)?;
     let items = selected.items.as_slice();
     let mut receiver_struct = None;
@@ -347,37 +422,31 @@ fn resolve_source(
         Item::Struct(item) if item.ident == type_name => Some(item),
         _ => None,
     }) {
-        linked_attributes(&item.attrs, object.rust_type.as_str())?;
+        linked_attributes(&item.attrs, layout.receiver)?;
         if receiver_struct.replace(item).is_some() {
-            return Err(fail(
-                ResolveCode::InvalidReceiver,
-                object.rust_type.as_str(),
-            ));
+            return Err(fail(ResolveCode::InvalidReceiver, layout.receiver));
         }
     }
-    let receiver_struct = receiver_struct
-        .ok_or_else(|| source::unresolved(items, type_name, object.rust_type.as_str()))?;
+    let receiver_struct =
+        receiver_struct.ok_or_else(|| source::unresolved(items, type_name, layout.receiver))?;
     if !verus_profile {
-        require_public(&receiver_struct.vis, object.rust_type.as_str())?;
+        require_public(&receiver_struct.vis, layout.receiver)?;
     }
     if receiver_struct.attrs.iter().any(|attr| {
         verus_profile || !(attr.path().is_ident("derive") || attr.path().is_ident("doc"))
     }) || !receiver_struct.generics.params.is_empty()
         || receiver_struct.generics.where_clause.is_some()
     {
-        return Err(fail(
-            ResolveCode::InvalidReceiver,
-            object.rust_type.as_str(),
-        ));
+        return Err(fail(ResolveCode::InvalidReceiver, layout.receiver));
     }
     let (implementation, method) =
-        inherent_method(items, &receiver_path, method_name, frame.function.as_str())?;
+        inherent_method(items, &receiver_path, method_name, layout.function)?;
     if !verus_profile {
-        require_public(&method.vis, frame.function.as_str())?;
+        require_public(&method.vis, layout.function)?;
     }
     let signature = &method.sig;
     let Some(receiver_arg) = signature.receiver() else {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, layout.function));
     };
     if receiver_arg.reference.is_none()
         || receiver_arg.mutability.is_none()
@@ -394,7 +463,7 @@ fn resolve_source(
         || signature.abi.is_some()
         || signature.variadic.is_some()
     {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, layout.function));
     }
     let return_ty = match &signature.output {
         syn::ReturnType::Default => None,
@@ -415,7 +484,7 @@ fn resolve_source(
                 .and_then(syn::Path::get_ident)
                 .is_some_and(|name| name == "bool" && !can_shadow_type(items, name))
             {
-                return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+                return Err(fail(ResolveCode::InvalidFunction, layout.function));
             }
             Some(ty.to_token_stream_string())
         }
@@ -429,18 +498,13 @@ fn resolve_source(
                 return_union = Some(union);
                 Some(spelling)
             } else {
-                let (spelling, _, aggregate) =
-                    method_abi(ty, false, items, modules).ok_or_else(|| {
-                        fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str())
-                    })?;
+                let (spelling, _, aggregate) = method_abi(ty, false, items, modules)
+                    .ok_or_else(|| fail(ResolveCode::UnsupportedResultAbi, layout.function))?;
                 if aggregate
                     .as_ref()
                     .is_some_and(|shape| shape.passing != AggregatePassing::Value)
                 {
-                    return Err(fail(
-                        ResolveCode::UnsupportedResultAbi,
-                        frame.function.as_str(),
-                    ));
+                    return Err(fail(ResolveCode::UnsupportedResultAbi, layout.function));
                 }
                 return_aggregate = aggregate;
                 Some(spelling)
@@ -448,8 +512,7 @@ fn resolve_source(
         }
     };
     let mut fields = Vec::new();
-    for (model_name, rust_field) in &object.fields {
-        let rust_name = rust_field.as_str();
+    for &(model_name, rust_name) in &layout.fields {
         let field = named_field(receiver_struct, rust_name)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         linked_attributes(&field.attrs, rust_name)?;
@@ -466,17 +529,16 @@ fn resolve_source(
         let (rust_type, rust_width) = abi_type(&field.ty, verus_profile, items)
             .ok_or_else(|| fail(ResolveCode::InvalidField, rust_name))?;
         fields.push(ResolvedField {
-            model_name: model_name.as_str().to_owned(),
+            model_name: model_name.to_owned(),
             rust_name: rust_name.to_owned(),
             rust_type,
             rust_width,
-            model_range: ranges.fields.get(model_name.as_str()).copied(),
+            model_range: ranges.fields.get(model_name).copied(),
         });
     }
     let receiver_field_count = receiver_struct.fields.len();
     let single_field_receiver = receiver_field_count == 1;
-    let parameters = frame.parameters.iter().map(|(name, rust_name)| {
-        let spelling = rust_name.as_str();
+    let parameters = layout.parameters.iter().map(|&(name, spelling)| {
         let (rust_position, argument) = signature.inputs.iter().skip(1).enumerate().find_map(|(index, arg)| match arg {
             syn::FnArg::Typed(argument) if matches!(argument.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == spelling) => Some((index, argument)),
             _ => None,
@@ -489,52 +551,36 @@ fn resolve_source(
             .ok_or_else(|| if verus_profile {
                 fail(ResolveCode::InvalidFunction, spelling)
             } else {
-                fail(ResolveCode::UnsupportedParameterAbi, name.as_str())
+                fail(ResolveCode::UnsupportedParameterAbi, name)
             })?;
         Ok(ResolvedParameter {
-            model_name: name.as_str().to_owned(),
+            model_name: name.to_owned(),
             rust_name: spelling.to_owned(),
             rust_type,
             rust_width,
             rust_position,
-            model_range: ranges.parameters.get(name.as_str()).copied(),
+            model_range: ranges.parameters.get(name).copied(),
             aggregate,
             union,
         })
     }).collect::<Result<Vec<_>, ResolveError>>()?;
     let expected_args = 1 + parameters.len();
     if signature.inputs.len() != expected_args {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, layout.function));
     }
     if signature.inputs.iter().any(|argument| match argument {
         syn::FnArg::Typed(argument) => !argument.attrs.is_empty(),
         syn::FnArg::Receiver(argument) => !argument.attrs.is_empty(),
     }) {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, layout.function));
     }
     if verus_profile && parameters.is_empty() != return_type.is_some() {
-        return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
+        return Err(fail(ResolveCode::InvalidFunction, layout.function));
     }
     let function = ResolvedFunction {
-        model_operation: operation.operation.as_str().to_owned(),
-        declaring_object: fsl_semantics::model::key::object_type_node_key(
-            &operation.declaring,
-            bounds,
-            storage,
-        )
-        .map_err(|stop| ResolveError {
-            code: ResolveCode::Stopped,
-            element: operation.declaring.node.as_str().to_owned(),
-            stop: Some(stop),
-        })?,
-        receiver_object: fsl_semantics::model::key::object_type_node_key(
-            object_key, bounds, storage,
-        )
-        .map_err(|stop| ResolveError {
-            code: ResolveCode::Stopped,
-            element: object_key.node.as_str().to_owned(),
-            stop: Some(stop),
-        })?,
+        model_operation: layout.operation.to_owned(),
+        declaring_object: layout.declaring_object,
+        receiver_object: layout.receiver_object,
         function,
         receiver: receiver_path,
         fields,

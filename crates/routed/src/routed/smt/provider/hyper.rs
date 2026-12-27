@@ -128,7 +128,7 @@ fn settle_bound_hyper(
     let z3 =
         run_z3_cross_check_with_budget(&exact_queries, solver.z3, solver.budget, solver.cancel);
     *solver.cross_check_tool = z3.checked_tool()?;
-    let shared_stop = solver.budget.shared_stop(solver.cancel);
+    let shared_stop = solver.budget.shared_stop();
     if shared_stop.is_none() {
         if let Some(cause) = unavailable {
             return tool_availability_answer(request, index, cause, z3.run, version.as_ref());
@@ -155,7 +155,8 @@ fn settle_bound_hyper(
         retain_primary_tool(&mut answer, version.as_ref())?;
         return Ok(answer);
     }
-    let result = match product_result(non_proof, method, depth.get(), solver.cancel.cause()) {
+    let result = match product_result(non_proof, method, depth.get(), solver.budget.cancellation())
+    {
         Ok(result) => result,
         Err(error) => {
             let mut answer = request.hyper_smt_failure(index, error)?;
@@ -210,8 +211,8 @@ fn late_stop_answer(
     solver: &SolverGroup<'_>,
     cross_check: &CrossCheckRun,
 ) -> Option<Result<ProviderAnswer, TemporalSmtAnswerRefusal>> {
-    let status = solver.budget.shared_stop(solver.cancel)?;
-    let failure = match solver.cancel.cause() {
+    let status = solver.budget.shared_stop()?;
+    let failure = match solver.budget.cancellation() {
         Some(cause) => HyperSmtFailure::Stopped(Stop::Cancelled { cause }),
         None => HyperSmtFailure::Solver {
             status,

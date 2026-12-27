@@ -1,8 +1,9 @@
 //! The one Kani generator: the request and result vocabulary, the negotiation entry and the
 //! family lowerers.
 
+use filament_codegen_core::core::agreement;
+
 // Dependency census validation shared with bounded corpus generation.
-mod agreement;
 pub mod census_validation;
 pub mod checked_rule;
 pub mod context;

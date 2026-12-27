@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#[path = "../../../crates/kani-gen/src/kani/generate/proof_table.rs"]
-mod table;
+use filament_codegen_core::core::agreement::{self as table, PROOFS};
 use ix_trace_rs::trace;
 use std::collections::BTreeSet;
-use table::{CONTROLS, PROOFS};
 
 #[test]
 #[trace("FR-038-AC-4")]
@@ -26,8 +24,7 @@ fn every_selector_names_a_generated_proof() {
     }
     for name in PROOFS
         .iter()
-        .map(|row| row.2)
-        .chain(CONTROLS.iter().map(|row| row.1))
+        .flat_map(|row| [row.selector(), row.control()])
         .chain([
             table::COMPOSITE_EQUALITY_STEP,
             table::COMPOSITE_EQUALITY_STEP_CONTROL,
@@ -44,8 +41,7 @@ fn every_selector_names_a_generated_proof() {
 fn installed_agreement() {
     for (name, control) in PROOFS
         .iter()
-        .map(|row| (row.2, false))
-        .chain(CONTROLS.iter().map(|row| (row.1, true)))
+        .flat_map(|row| [(row.selector(), false), (row.control(), true)])
         .chain([
             (table::COMPOSITE_EQUALITY_STEP, false),
             (table::COMPOSITE_EQUALITY_STEP_CONTROL, true),
@@ -81,7 +77,7 @@ fn check_installed_agreement(name: &str, control: bool) {
     ]);
     let output = filament_codegen_kani_run::kani::run::run_installed_control(
         command,
-        std::time::Duration::from_secs(600),
+        std::time::Duration::from_secs(300),
         None,
     )
     .expect("run the agreement selector under an enforced memory scope");

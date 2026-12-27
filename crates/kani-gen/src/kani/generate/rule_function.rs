@@ -262,13 +262,7 @@ pub(super) fn crate_path(parts: &[String]) -> String {
     )
 }
 
-pub(super) fn fits_width(range: IntegerRange, width: u32) -> bool {
-    if width >= 64 {
-        return true;
-    }
-    let half = 1_i64 << (width - 1);
-    -half <= range.lower && range.upper < half
-}
+pub(super) use filament_codegen_rule_function::fits_signed_integer as fits_width;
 
 pub(super) fn link_error(code: ResolveCode, element: impl Into<String>) -> ResolveError {
     ResolveError {

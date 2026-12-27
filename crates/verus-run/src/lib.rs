@@ -3,23 +3,32 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, OpenOptions},
+    io::Write,
     num::{NonZeroU64, NonZeroUsize},
     ops::RangeInclusive,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use filament_codegen_verus_gen::VerusArtifact;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process_with_env_removed, ProcessLimits, ProcessOutcome, ProcessRequest,
+    ProcessLimits, ProcessOutcome, ProcessRequest, run_bounded_process_with_env_removed,
 };
+use filament_process_runner::proof::ProofBudget;
 use filament_process_runner::version::{
-    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
-    VersionCheckError,
+    ToolVersion, ToolVersionSet, VersionCheckError, confirm_selected_version,
+    select_supported_version,
+};
+use fsl_replay_settle::{
+    LinkedInvocation, LinkedMemberLaunch, LinkedMemberObservation, LinkedMemberReport,
+    tool_launch::{
+        RegisteredProofTool, recognized_verus_success as recognized_success, run_verus_member,
+        versions::parse_verus_versions,
+    },
 };
 use ix_trace_rs::implements;
 #[cfg(test)]
@@ -28,10 +37,12 @@ use proc_macro2::{TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
+mod source;
+use source::read_bounded_source;
 /// Verus release accepted by this runner.
-pub const SUPPORTED_VERUS_VERSION: &str = "0.2026.11.02.8bf68ee";
+pub const SUPPORTED_VERUS_VERSION: &str = fsl_replay_settle::tool_launch::VERUS_VERSION;
 /// Rust toolchain selected by this Verus release.
-pub const SUPPORTED_VERUS_RUST_TOOLCHAIN: &str = "1.99.1-x86_64-unknown-linux-gnu";
+pub const SUPPORTED_VERUS_RUST_TOOLCHAIN: &str = fsl_replay_settle::tool_launch::VERUS_TOOLCHAIN;
 
 /// Finite resource ceilings applied to both the version probe and verification run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +68,7 @@ struct ArtifactSource<'a> {
     source_sha256: &'a [u8; 32],
     function: &'a [String],
     generated_source: &'a str,
+    budget: Option<&'a ProofBudget>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -163,20 +175,135 @@ pub struct VerusRunResult {
 #[implements("FR-059-AC-9")]
 #[implements("FR-059-AC-10")]
 pub fn run_verus(request: VerusRunRequest<'_>) -> VerusRunResult {
+    run_verus_with_budget(request, None, None).0
+}
+
+/// Classification and sealed evidence of the original selected Verus member.
+pub struct VerusLinkedRun {
+    run: VerusRunResult,
+    evidence: LinkedVerusEvidence,
+    _capture: filament_exact::StorageLease,
+}
+
+impl VerusLinkedRun {
+    /// Borrow the original verifier outcome for diagnostics and accounting.
+    pub const fn run(&self) -> &VerusRunResult {
+        &self.run
+    }
+
+    /// Borrow a completed verifier report only for its original invocation.
+    pub fn observed_member(&self, invocation: &LinkedInvocation<'_>) -> Option<&VerusRunResult> {
+        let observation = self.evidence.observation.as_ref()?;
+        invocation.observed_member(0, observation).then_some(&self.run)
+    }
+
+    /// Transfer the proof issued from this report to FSL settlement.
+    pub fn into_proof(self) -> Option<LinkedMemberReport> {
+        self.evidence.proof
+    }
+}
+
+#[derive(Default)]
+struct LinkedVerusEvidence {
+    proof: Option<LinkedMemberReport>,
+    observation: Option<LinkedMemberObservation>,
+}
+
+/// Why Verus could not associate positive evidence with the original selected member.
+#[derive(Debug)]
+pub enum VerusLinkedRefusal {
+    /// The emitted source, selected function or captured arguments did not match the launch.
+    Attribution,
+    /// The original proof budget stopped before the evidence could be retained.
+    Stopped,
+}
+
+/// Classify the selected Verus run and seal its actual function, tool and arguments.
+#[implements("FSpec-FR-331-AC-91", "FSpec-FR-833-AC-27")]
+pub fn run_linked_verus(
+    request: VerusRunRequest<'_>,
+    member: LinkedMemberLaunch<'_>,
+    budget: &ProofBudget,
+) -> Result<VerusLinkedRun, VerusLinkedRefusal> {
     let artifact = request.artifact;
-    run_source_with(
+    if member.position() != 0
+        || !member.matches_artifact(&artifact.rust().path, &artifact.rust().contents)
+        || !member.matches_verus_function(artifact.function())
+        || !member.contracts().is_empty()
+    {
+        return Err(VerusLinkedRefusal::Attribution);
+    }
+    let capture = budget
+        .retain(request.limits.output_bytes.get() as u64)
+        .map_err(|_| VerusLinkedRefusal::Stopped)?;
+    let (run, evidence) = run_verus_with_budget(request, Some(budget), Some(member));
+    budget.poll().map_err(|_| VerusLinkedRefusal::Stopped)?;
+    Ok(VerusLinkedRun {
+        run,
+        evidence,
+        _capture: capture,
+    })
+}
+
+fn run_verus_with_budget(
+    request: VerusRunRequest<'_>,
+    budget: Option<&ProofBudget>,
+    mut member: Option<LinkedMemberLaunch<'_>>,
+) -> (VerusRunResult, LinkedVerusEvidence) {
+    let artifact = request.artifact;
+    let mut registered = match (member.as_ref(), budget) {
+        (Some(_), Some(budget)) => match RegisteredProofTool::verus(&request.executable, budget) {
+            Ok(tool) => Some(tool),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (
+                    VerusRunResult {
+                        record: None,
+                        outcome: VerusRunOutcome::MissingTool,
+                    },
+                    LinkedVerusEvidence::default(),
+                );
+            }
+            Err(error) => {
+                return (
+                    refused(format!(
+                        "selected Verus executable could not be registered: {error}"
+                    )),
+                    LinkedVerusEvidence::default(),
+                )
+            }
+        },
+        _ => None,
+    };
+    let mut evidence = LinkedVerusEvidence::default();
+    let run = run_source_with(
         request.executable,
         ArtifactSource {
             source_path: artifact.library_root(),
             source_sha256: artifact.source_sha256(),
             function: artifact.function(),
             generated_source: &artifact.rust().contents,
+            budget,
         },
         request.limits,
-        request.cancel,
-        execute,
+        budget.map_or(request.cancel, |budget| budget.cancel().clone()),
+        |tool, args, limits, cancel| {
+            let authorized = if args.len() == 1 && args[0] == "--version" {
+                registered.as_mut().map(VerusLaunch::Probe)
+            } else {
+                member
+                    .take()
+                    .zip(registered.take())
+                    .map(|(member, tool)| VerusLaunch::Proof {
+                        member,
+                        tool,
+                        evidence: &mut evidence,
+                    })
+            };
+            execute_with_budget(tool, args, limits, cancel, budget, authorized)
+        },
         Instant::now,
-    )
+    );
+    (run, evidence)
 }
 
 #[implements("FR-059-AC-10")]
@@ -201,24 +328,25 @@ fn run_source_with(
         return refused("generator artifact has an invalid Rust target");
     };
     let target = function.join("::");
-    let source = match read_bounded_source(artifact.source_path) {
+    let source = match read_bounded_source(artifact.source_path, artifact.budget) {
         Ok(source) => source,
         Err(reason) => {
             return refused(format!(
                 "artifact original library source is stale: {reason}"
-            ))
+            ));
         }
     };
-    let source_sha256: [u8; 32] = Sha256::digest(&source).into();
+    let source_sha256: [u8; 32] = Sha256::digest(&source.bytes).into();
     if &source_sha256 != artifact.source_sha256 {
         return refused("stale artifact: original library source digest changed");
     }
-    let Ok(source) = std::str::from_utf8(&source) else {
+    let Ok(source_text) = std::str::from_utf8(&source.bytes) else {
         return refused("artifact original library source is not UTF-8");
     };
-    if let Err(reason) = validate_user_source(source) {
+    if let Err(reason) = validate_user_source(source_text) {
         return refused(reason);
     }
+    drop(source);
     let staged = match stage_artifact(artifact.generated_source.as_bytes()) {
         Ok(staged) => staged,
         Err(error) => return refused(format!("could not stage generated artifact: {error}")),
@@ -293,17 +421,18 @@ fn run_source_with(
             },
         };
     };
-    let source_after_probe = match read_bounded_source(artifact.source_path) {
+    let source_after_probe = match read_bounded_source(artifact.source_path, artifact.budget) {
         Ok(source) => source,
         Err(reason) => {
             return refused(format!(
                 "artifact source changed or became unreadable during the version probe: {reason}"
-            ))
+            ));
         }
     };
-    if <[u8; 32]>::from(Sha256::digest(&source_after_probe)) != *artifact.source_sha256 {
+    if <[u8; 32]>::from(Sha256::digest(&source_after_probe.bytes)) != *artifact.source_sha256 {
         return refused("artifact source changed during the version probe");
     }
+    drop(source_after_probe);
 
     let mut arguments = vec![
         lib.clone().into_os_string(),
@@ -355,20 +484,23 @@ fn run_source_with(
                     expected: supported,
                     observed: vec![selected, final_observation],
                 },
-            }
+            };
         }
     }
-    let source_after_final_probe = match read_bounded_source(artifact.source_path) {
+    let source_after_final_probe = match read_bounded_source(artifact.source_path, artifact.budget)
+    {
         Ok(source) => source,
         Err(reason) => {
             return refused(format!(
                 "artifact source changed or became unreadable during final version probe: {reason}"
-            ))
+            ));
         }
     };
-    if <[u8; 32]>::from(Sha256::digest(&source_after_final_probe)) != *artifact.source_sha256 {
+    if <[u8; 32]>::from(Sha256::digest(&source_after_final_probe.bytes)) != *artifact.source_sha256
+    {
         return refused("artifact source changed during final version probe");
     }
+    drop(source_after_final_probe);
     let record = VerusRunRecord {
         version,
         rust_toolchain,
@@ -403,76 +535,11 @@ fn run_source_with(
     }
 }
 
-fn recognized_verus_release(version: &str) -> bool {
-    let parts = version.split('.').collect::<Vec<_>>();
-    let ["0", year, month, day, revision] = parts.as_slice() else {
-        return false;
-    };
-    year.len() == 4
-        && year.chars().all(|character| character.is_ascii_digit())
-        && month.len() == 2
-        && month.chars().all(|character| character.is_ascii_digit())
-        && month
-            .parse::<u8>()
-            .is_ok_and(|month| (1..=12).contains(&month))
-        && day.len() == 2
-        && day.chars().all(|character| character.is_ascii_digit())
-        && day.parse::<u8>().is_ok_and(|day| (1..=31).contains(&day))
-        && revision.len() == 7
-        && revision
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
-}
-
 fn supported_verus_versions() -> Vec<ToolVersionSet> {
     vec![ToolVersionSet::new([
         ToolVersion::new("Verus", SUPPORTED_VERUS_VERSION),
         ToolVersion::new("Rust toolchain", SUPPORTED_VERUS_RUST_TOOLCHAIN),
     ])]
-}
-
-fn parse_verus_versions(stdout: &[u8]) -> Option<ToolVersionSet> {
-    let stdout = std::str::from_utf8(stdout).ok()?;
-    let component = |prefix: &str, name: &str, validate: fn(&str) -> bool| {
-        let values = stdout
-            .lines()
-            .map(str::trim)
-            .filter_map(|line| line.strip_prefix(prefix))
-            .map(str::trim)
-            .collect::<Vec<_>>();
-        let [value] = values.as_slice() else {
-            return None;
-        };
-        let mut fields = value.split_whitespace();
-        let release = fields.next()?;
-        let annotation = fields.collect::<Vec<_>>().join(" ");
-        if (!annotation.is_empty()
-            && annotation != "(overridden by environment variable RUSTUP_TOOLCHAIN)")
-            || !validate(release)
-        {
-            return None;
-        }
-        Some(ToolVersion::new(name, release))
-    };
-    Some(ToolVersionSet::new([
-        component("Version:", "Verus", recognized_verus_release)?,
-        component("Toolchain:", "Rust toolchain", recognized_rust_toolchain)?,
-    ]))
-}
-
-fn recognized_rust_toolchain(value: &str) -> bool {
-    let Some((version, target)) = value.split_once('-') else {
-        return false;
-    };
-    let version_parts = version.split('.').collect::<Vec<_>>();
-    version_parts.len() >= 3
-        && version_parts.iter().all(|part| {
-            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
-        })
-        && !target.is_empty()
-        && target
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 fn version_component<'a>(versions: &'a ToolVersionSet, component: &str) -> Option<&'a str> {
@@ -499,54 +566,6 @@ fn stage_artifact(contents: &[u8]) -> std::io::Result<tempfile::TempDir> {
     permissions.set_readonly(true);
     fs::set_permissions(path, permissions)?;
     Ok(directory)
-}
-
-fn read_bounded_source(path: &Path) -> Result<Vec<u8>, &'static str> {
-    if !path.is_absolute() {
-        return Err("source path is not absolute");
-    }
-    let path_metadata =
-        fs::symlink_metadata(path).map_err(|_| "source metadata could not be read")?;
-    if !path_metadata.file_type().is_file() {
-        return Err("source is not a regular file");
-    }
-    if path_metadata.len() > MAX_GENERATED_SOURCE_BYTES as u64 {
-        return Err("source exceeds the generator byte limit");
-    }
-    let file = open_regular_source(path).map_err(|_| "source file could not be opened")?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| "source metadata could not be read")?;
-    if !metadata.is_file() {
-        return Err("source is not a regular file");
-    }
-    if metadata.len() > MAX_GENERATED_SOURCE_BYTES as u64 {
-        return Err("source exceeds the generator byte limit");
-    }
-    let capacity = usize::try_from(metadata.len()).unwrap_or(MAX_GENERATED_SOURCE_BYTES);
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "source bytes could not be read")?;
-    if bytes.len() > MAX_GENERATED_SOURCE_BYTES {
-        return Err("source exceeds the generator byte limit");
-    }
-    Ok(bytes)
-}
-
-#[cfg(unix)]
-fn open_regular_source(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_regular_source(path: &Path) -> std::io::Result<File> {
-    File::open(path)
 }
 
 fn validate_user_source(source: &str) -> Result<(), String> {
@@ -1290,6 +1309,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: &generated,
@@ -1333,6 +1353,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -1390,6 +1411,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1428,10 +1450,10 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
-                generated_source:
-                    "mod root { struct Version; impl Version { fn attempt_update() {} } }",
+                generated_source: "mod root { struct Version; impl Version { fn attempt_update() {} } }",
             },
             limits(Duration::from_secs(10)),
             Cancel::new(),
@@ -1479,6 +1501,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1503,6 +1526,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1555,6 +1579,7 @@ abstraction A using v {
                 executable(),
                 ArtifactSource {
                     source_path: &path,
+                    budget: None,
                     source_sha256: &digest,
                     function: &function,
                     generated_source: source,
@@ -1583,6 +1608,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1612,6 +1638,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1918,6 +1945,7 @@ abstraction A using v {
             executable.into(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -1953,6 +1981,7 @@ abstraction A using v {
             executable.into(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -1984,6 +2013,7 @@ abstraction A using v {
             executable.into(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -2068,6 +2098,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2123,6 +2154,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2185,6 +2217,7 @@ abstraction A using v {
                 executable(),
                 ArtifactSource {
                     source_path: &path,
+                    budget: None,
                     source_sha256: &digest,
                     function: &function,
                     generated_source: "fn identity() {}",
@@ -2329,6 +2362,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2360,6 +2394,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2629,11 +2664,32 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
     }
 }
 
+#[cfg(test)]
 fn execute(
     executable: &Path,
     arguments: Vec<OsString>,
     limits: RunLimits,
     cancel: Cancel,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
+    execute_with_budget(executable, arguments, limits, cancel, None, None)
+}
+
+enum VerusLaunch<'budget, 'member, 'observation> {
+    Probe(&'observation mut RegisteredProofTool<'budget>),
+    Proof {
+        tool: RegisteredProofTool<'budget>,
+        member: LinkedMemberLaunch<'member>,
+        evidence: &'observation mut LinkedVerusEvidence,
+    },
+}
+
+fn execute_with_budget(
+    executable: &Path,
+    arguments: Vec<OsString>,
+    limits: RunLimits,
+    cancel: Cancel,
+    budget: Option<&ProofBudget>,
+    authorized: Option<VerusLaunch<'_, '_, '_>>,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
     let request = ProcessRequest {
         executable: executable.to_owned(),
@@ -2647,11 +2703,39 @@ fn execute(
         },
         cancel,
     };
-    let run =
-        run_bounded_process_with_env_removed(request, &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")])
-            .map_err(|error| VerusRunOutcome::Refused {
-                reason: format!("bounded process failed: {error}"),
-            })?;
+    let env_remove = &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")];
+    let run = if let Some(authorized) = authorized {
+        match authorized {
+            VerusLaunch::Probe(tool) => tool.observe_verus(request),
+            VerusLaunch::Proof {
+                tool,
+                member,
+                evidence,
+            } => {
+                let result = run_verus_member(member, request, tool).map_err(|error| {
+                    VerusRunOutcome::Refused {
+                        reason: format!("linked verifier launch failed: {error:?}"),
+                    }
+                })?;
+                evidence.proof = result.proof;
+                evidence.observation = result.observation;
+                Ok(result.run)
+            }
+        }
+    } else if let Some(budget) = budget {
+        let child =
+            budget
+                .child(Some(limits.memory_bytes))
+                .map_err(|stop| VerusRunOutcome::Refused {
+                    reason: format!("proof child was not admitted: {:?}", stop.cause),
+                })?;
+        child.run_process(request, env_remove)
+    } else {
+        run_bounded_process_with_env_removed(request, env_remove)
+    }
+    .map_err(|error| VerusRunOutcome::Refused {
+        reason: format!("bounded process failed: {error}"),
+    })?;
     match run.outcome {
         ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),
@@ -2696,37 +2780,6 @@ fn map_stop(outcome: ProcessOutcome) -> Option<VerusRunOutcome> {
         _ => return None,
     };
     Some(VerusRunOutcome::Stopped { cause })
-}
-
-fn recognized_success(stdout: &[u8], verify_module: &str, selected_function: &str) -> bool {
-    if verify_module.is_empty()
-        || verify_module.chars().any(char::is_whitespace)
-        || selected_function.is_empty()
-        || selected_function.chars().any(char::is_whitespace)
-    {
-        return false;
-    }
-    let Ok(summary) = serde_json::from_slice::<serde_json::Value>(stdout) else {
-        return false;
-    };
-    let results = &summary["verification-results"];
-    let qualified = format!("lib::{selected_function}");
-    let Some(details) = summary["func-details"].as_object() else {
-        return false;
-    };
-    let Some(target) = details.get(&qualified) else {
-        return false;
-    };
-    let notes_clear = target["obligation_proof_notes"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-        && target["failed_proof_notes"]
-            .as_array()
-            .is_some_and(Vec::is_empty);
-    results["is-verifying-entire-crate"] == false
-        && results["verified"].as_u64() == Some(1)
-        && results["errors"].as_u64() == Some(0)
-        && notes_clear
 }
 
 #[implements("FR-059-AC-10")]

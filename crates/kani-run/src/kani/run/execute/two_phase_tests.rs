@@ -990,6 +990,35 @@ fn the_witness_vector_is_the_proof_vector_with_the_playback_options() {
     );
 }
 
+#[trace("FR-017-AC-69", "FSpec-FR-331-AC-91")]
+#[test]
+fn linked_proof_and_witness_select_the_same_cargo_library() {
+    let fixture = member("a", "check", 4);
+    let cancel = filament_exact::Cancel::new();
+    let installation = KaniInstallation::new("cargo-kani");
+    let request = KaniExecutionRequest {
+        cancel: &cancel,
+        installation: &installation,
+        harness: (&fixture).into(),
+        crate_directory: Path::new("/crate"),
+        target_directory: Path::new("/target"),
+        home_directory: None,
+    };
+    let selections = ["a::check".to_owned(), "b::check".to_owned()];
+    let report = Path::new("/target/report.json");
+    for phase in [Phase::Proof, Phase::Witness] {
+        let single = |library_only| launch_command(&request, phase, report, library_only).0;
+        let batch = |library_only| {
+            batch_launch_command(&request, &selections, phase, report, library_only).0
+        };
+        for (linked, unlinked) in [(single(true), single(false)), (batch(true), batch(false))] {
+            assert_eq!(linked.iter().filter(|arg| *arg == "--lib").count(), 1);
+            let other: Vec<_> = linked.into_iter().filter(|arg| arg != "--lib").collect();
+            assert_eq!(other, unlinked);
+        }
+    }
+}
+
 /// FR-028-AC-23: the run's evidence names the vector that produced each part of the verdict.
 #[trace("TC-039", "FR-028-AC-23")]
 #[test]

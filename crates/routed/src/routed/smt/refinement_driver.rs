@@ -196,11 +196,14 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
         cancel: &Cancel,
     ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
     {
-        let mut budget = ItemBudget::new(SolverRunLimits {
-            process: limits,
-            deadline: None,
-            query: SmtRunLimits::default(),
-        });
+        let mut budget = ItemBudget::new(
+            SolverRunLimits {
+                process: limits,
+                deadline: None,
+                query: SmtRunLimits::default(),
+            },
+            cancel,
+        );
         let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
         self.execute_with(|selection| {
             run_solver_query_until(

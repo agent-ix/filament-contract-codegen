@@ -2558,19 +2558,7 @@ pub fn function_recursion_measure(
     })
 }
 
-fn function_helper_name(name: &str, ordinal: u64) -> String {
-    let suffix = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    format!("__fsl_function_{suffix}_{ordinal}")
-}
+pub use fsl_package::function_helper_name;
 
 fn imported_function_helper_name(package_id: &str, node_id: &CheckedNodeId) -> String {
     let identity = format!("{package_id}:{node_id:?}");

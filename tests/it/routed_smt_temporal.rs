@@ -103,6 +103,7 @@ fn query(kind: SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
             stdout: Some(response.to_vec()),
             stderr: Some(Vec::new()),
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::Completed {
                 success: true,
                 exit_code: Some(0),
@@ -501,6 +502,7 @@ fn completed_process(request: ProcessRequest, stdout: &[u8]) -> ProcessRun {
         stdout: Some(stdout.to_vec()),
         stderr: Some(Vec::new()),
         memory_enforcement_error: None,
+        proof_memory_ceiling: None,
         outcome: ProcessOutcome::Completed {
             success: true,
             exit_code: Some(0),
@@ -611,6 +613,7 @@ fn temporal_memory_stop_is_retained_as_fsl_nonproof_status() {
                 stdout: Some(b"partial output".to_vec()),
                 stderr: Some(Vec::new()),
                 memory_enforcement_error: None,
+                proof_memory_ceiling: None,
                 outcome: ProcessOutcome::MemoryLimitExceeded,
             })
         },
@@ -669,6 +672,7 @@ fn temporal_memory_enforcement_unavailable_stays_visible_in_the_process_record()
                 stdout: None,
                 stderr: None,
                 memory_enforcement_error: None,
+                proof_memory_ceiling: None,
                 outcome: ProcessOutcome::MemoryEnforcementUnavailable {
                     detail: "no hard process-group memory scope".into(),
                 },
@@ -739,6 +743,7 @@ fn temporal_route_sends_the_same_fsl_query_bytes_to_cvc5_and_z3() {
                 stdout: Some(b"unsat\n".to_vec()),
                 stderr: Some(Vec::new()),
                 memory_enforcement_error: None,
+                proof_memory_ceiling: None,
                 outcome: ProcessOutcome::Completed {
                     success: true,
                     exit_code: Some(0),
