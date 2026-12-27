@@ -18,7 +18,6 @@ post DecodeMatches using State on M::Controller::tick {
   self.speed = packet.0 and self.valid = packet.1 and self.stale = (packet.2 > 0)
 }
 
-temporal Safe using Events over (c: M::Controller) clock "events" on origin {
-  always holds((not c.valid or c.stale or c.speed >= 18) implies c.brake)
+temporal Safe using Events over (c: M::Controller) clock "model-steps" on origin {
+  always[0,3] holds((not c.valid or c.stale or c.speed >= 18) implies c.brake)
 }
-guarantee Monitor of Safe using BrakeView { initial to "Controller::new"; }

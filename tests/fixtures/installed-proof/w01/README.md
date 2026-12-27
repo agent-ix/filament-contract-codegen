@@ -36,6 +36,13 @@ The matrix IDs follow the rule ordering in ADR-005 section 6 and the
 W01 inventory. The two-run relation is R13 in that ordering. Section 11
 labels that walk R14.
 
+The brake walk selects `Safe` as an event-position temporal property over the
+derived `model-steps` clock. The property covers positions 0 through 3 and
+the Kani search is limited to three transitions. The expected healthy
+disposition is `BoundReached`.
+`DecodeMatches` is a separate operation postcondition for decoder and stale
+input controls.
+
 These inputs use the binding syntax and event-position monitor described
 in ADR-005. The released 0.4.2 parser already accepts both model units and
 refuses the rule units at the proposed binding syntax. The host-oracle tests

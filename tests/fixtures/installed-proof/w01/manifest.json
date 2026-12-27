@@ -202,6 +202,7 @@
       "id": "brake/healthy",
       "input": "brake.json",
       "expected": "bound-reached",
+      "expected_item": "Safe",
       "example": {
         "steps": 3
       }
@@ -210,6 +211,7 @@
       "id": "brake/threshold",
       "input": "brake.json",
       "expected": "refuted",
+      "expected_item": "Safe",
       "example": {
         "packet": [
           18,
@@ -280,6 +282,7 @@
       "id": "brake/validity",
       "input": "brake.json",
       "expected": "refuted",
+      "expected_item": "Safe",
       "example": {
         "packet": [
           17,

@@ -42,12 +42,6 @@
           "toolchain": "./bin/kani"
         }
       }
-    ],
-    "clocks": {
-      "events": {
-        "kind": "event_position",
-        "sequence_authority": "ticks"
-      }
-    }
+    ]
   }
 }
