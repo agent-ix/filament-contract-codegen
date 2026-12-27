@@ -14,7 +14,7 @@ use filament_exact::ComparisonOperator;
 use filament_specification::ACME_COLORS_COMPARISON_SOURCE;
 use ix_trace_rs::trace;
 
-#[trace("FR-018-AC-33", "FR-014-AC-2", "FR-014-AC-6")]
+#[trace("FR-014-AC-2")]
 #[test]
 fn candidate_lift_document_refuses_bad_copy_and_restores_through_current_codegen_reader() {
     let fixture_root =
