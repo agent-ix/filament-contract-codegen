@@ -409,6 +409,7 @@ mod bound_census;
 mod bound_populations;
 mod bounded_kani_corpus;
 mod capability_settlement;
+mod candidate_semantic_ir;
 mod composite_artifact_binding;
 mod composite_equality_agreement;
 mod composite_equality_closure;

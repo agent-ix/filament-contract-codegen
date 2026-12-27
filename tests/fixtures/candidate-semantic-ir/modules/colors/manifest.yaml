@@ -1,0 +1,43 @@
+manifest_version: 1.0.0
+name: colors
+version: 1.0.0
+description: Minimal enum module for the candidate semantic IR consumer canary
+semantic:
+  contract_version: 1.0.0
+  package: acme/colors
+  exports: [variant]
+  imports: {}
+  targets: [json-schema]
+  mappings: [typed-table]
+  compatibility_posture: additive
+  legacy_forms: warning
+archetypes: []
+grammars: []
+artifact_types: []
+lint_rules: []
+object_types:
+  - name: variant
+    roles: []
+    construct:
+      identity: value
+      shape: enumeration
+      members: {variants: required, fields: forbidden, relationships: forbidden, operations: forbidden}
+      rules: []
+      meaning: filament.meaning.model.variant-type/v1
+    allowed_links:
+      references: [variant]
+    data_schema:
+      schema: schemas/Variant.json
+    body_extraction:
+      yield_pattern:
+        match:
+          id: {from: frontmatter_field, path: [id], required: true}
+          title: {from: frontmatter_field, path: [title], required: true}
+          type: {from: frontmatter_field, path: [type], required: true}
+          values:
+            from: table_row
+            under_section: Values
+            required: true
+            assert:
+              columns: [Value, Description]
+              min_rows: 1

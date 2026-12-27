@@ -118,6 +118,8 @@ sha2 = "0.10.9"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+# Invoke the candidate's public lift API in an integration canary; its output is wire bytes consumed by the unchanged FSL intake pins.
+agent-ix-extraction-frontend = { version = "0.2.2", git = "https://github.com/agent-ix/filament-core-data", rev = "189e1fc305ccc49ddd31ba43b339914a5a5d2e18" }
 filament-codegen-core = { path = "crates/core", features = ["test-support"] }
 filament-codegen-kani-gen = { path = "crates/kani-gen", features = ["test-support"] }
 filament-codegen-kani-run = { path = "crates/kani-run", features = ["test-support"] }
@@ -139,6 +141,7 @@ filament-contract-runtime = { version = "0.1.2", git = "https://github.com/agent
 # The home of the checked-operation catalog Contract IR validates against; tests select law
 # definitions from it instead of copying them.
 filament-verification-contracts = { version = "0.3.1", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "29389d6335599f8eabb20b78009e0fa4e31899fd" }
+tempfile = "3.27.0"
 
 
 [profile.release]

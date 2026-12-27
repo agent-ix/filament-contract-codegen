@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agent-ix.org/acme/colors/1.0.0/Variant.json",
+  "type": "object",
+  "properties": {
+    "values": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {"type": "string"},
+          "description": {"type": "string"}
+        },
+        "required": ["value", "description"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["values"],
+  "additionalProperties": false
+}
