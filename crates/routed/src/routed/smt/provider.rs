@@ -110,7 +110,7 @@ pub fn linked_smt_engine(
         },
         encoding,
     );
-    let engine = Engine::external(descriptor.clone(), adapter, Box::new(provider))?;
+    let engine = Engine::trusted_linked_smt(descriptor.clone(), adapter, Box::new(provider))?;
     Ok((descriptor, engine))
 }
 
