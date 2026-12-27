@@ -50,6 +50,8 @@ installed Kani through CG's runner. This case is planned. Every mutant fails at 
 10. Inspect the corpus file for the fields including `route` on every row, the seed families, the
     native-route measurement families of FR-056-AC-10 (add, multiply and multiply-then-add chain as Boolean-result postconditions over one operand; the two-parameter native shape cannot render; reported as present or missing, not assumed)
     and a measurement source on every row (FR-056-AC-10).
+    Include the current relational and compound Boolean cases, with
+    the measured healthy and falsified control for each.
 11. Run the scoring test. Assert it prints false-refuse and false-accept, passes at the recorded
     baseline, and fails for an always-`Refuse` decider and an always-`Run` decider
     (FR-056-AC-11).
@@ -111,3 +113,11 @@ unchanged.
 ## Status
 
 Steps 1 to 9, 11 and 12 are implemented and tagged (IR-1526) and the route additions (steps 2 to 4, 7a and 10) are implemented (IR-1530); step 14 is implemented and tagged (IR-1530); steps 15 and 16 (FR-056-AC-15, AC-16 and AC-17) are implemented and tagged (IR-260, IR-258, IR-854, IR-1562); step 10 is partial (see FR-056 Status). Step 13 is coded as a kani-lane test and was executed under installed Kani 0.68.0 (Verified, 235.5 s); the multiply refusal half runs as a host test until an installed-Kani run covers it.
+
+IR-1773 adds four measured rows at generator 0.1.2 and kernel 7.
+The relational and compound Boolean healthy clauses verified and
+their mutants falsified with concrete playback. The corpus scored zero
+false refusals and zero false accepts. See the
+[current receipts](../../../docs/qualification/ir1773-clause-measurements.md).
+The full-width Decimal case still stops at generation or package admission,
+depending on its checked form. Its measured backend verdict remains open.

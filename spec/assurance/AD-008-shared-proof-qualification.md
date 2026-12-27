@@ -85,7 +85,9 @@ call outside a qualified machine row's complete domain, or return the
 applicable named refusal when there is no lawful route for the request.
 Kani checks finite Rust executions. Verus checks implementation
 obligations that need deduction or cannot finish with bounded
-execution. Lean continues to check exported model evidence.
+execution. Lean model evidence continues through FSL's checked import
+in `fsl-export/src/evidence/lean.rs`. It binds the admitted theorem to the
+exact exported proposition and the checked import closure.
 
 Keep the measured tractability table as data. Match receipts to their
 actual shape, route, law, input and intermediate bounds, selected

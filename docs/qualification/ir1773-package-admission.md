@@ -15,8 +15,9 @@ The original selected predicate is
 bindings. Its structural path includes the text `min/2/max` and omits
 the second `2`.
 
-At the pinned FSL revision, `fsl-semantics-check/src/check/lowering.rs`
-retains repeated bound text for `integer_range` and `decimal_range`.
+At the pinned FSL revision, `retains_bound_text` in
+`fsl-semantics-check/src/check/lowering.rs` retains repeated bound text
+for `integer_range` and `decimal_range`.
 The `collection_bounds` form uses the text-deduplicating walk. Contract
 IR's `MemberType::node_id_in` builds a structural path containing both
 limit positions, including two occurrences of `2`. The selected member
@@ -46,6 +47,9 @@ In the equivalent inline form, the checked equality refers directly
 to the `filament.op.decimal.mul` application. The emitted term contains
 no conversion application. The corresponding equality-decision row
 retains a left-side `conversion_target` equal to its `source_type`.
+The writer in `fsl-package-write/src/emit.rs` includes that target
+from the authored operand plan even when the effective argument
+is directly the product.
 Contract IR derives the expected conversion from the actual argument
 term and refuses with `InvalidPackage/InvalidValue` at
 `/checked_term_data/equality_decisions/0/left/conversion_target`.
