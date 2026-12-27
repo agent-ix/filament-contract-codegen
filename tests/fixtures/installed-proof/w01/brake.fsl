@@ -1,0 +1,23 @@
+language "ix:native" edition "1-draft";
+profile State = "filament.model.complete/v1";
+profile Events = "filament.temporal.event-position.false-extension/v1";
+model M = "w01/proof-fixture";
+
+abstraction BrakeView using State {
+  type M::Controller to "Controller" {
+    speed to "speed";
+    valid to "valid";
+    stale to "stale";
+    brake to "brake";
+  };
+  operation M::Controller::tick to "Controller::tick" receiver "self"
+    (packet to "packet") effects (speed,valid,stale,brake);
+}
+
+post DecodeMatches using State on M::Controller::tick {
+  self.speed = packet.0 and self.valid = packet.1 and self.stale = (packet.2 > 0)
+}
+
+temporal Safe using Events over (c: M::Controller) clock "model-steps" on origin {
+  always[0,3] holds((not c.valid or c.stale or c.speed >= 18) implies c.brake)
+}

@@ -1,0 +1,35 @@
+language "ix:native" edition "1-draft";
+domain "w01/proof-fixture";
+
+union DebitResult { success, short }
+object Wallet {
+  balance: Int[0,1000];
+  audit: Int[0,1];
+  operation debit(amount: Int[0,1000]): DebitResult modifies self.balance;
+  operation deposit(amount: Int[0,1000]): Int[0,2000] modifies self.balance;
+}
+
+ordered enum Tier { Low, High }
+object Quote {
+  tier: Tier;
+  cached: Boolean;
+  operation quote(amount: Int[0,1000]): Int[0,1001];
+}
+
+tuple Packet(Int[17,19], Boolean, Int[0,1]);
+object Controller {
+  speed: Int[17,19];
+  valid: Boolean;
+  stale: Boolean;
+  brake: Boolean;
+  operation tick(packet: Packet) modifies self.speed, self.valid, self.stale, self.brake;
+}
+
+object Ring {
+  head: Int[0,1];
+  size: Int[0,2];
+  slots: Sequence<Option<Boolean>>[2,2];
+  operation enqueue(item: Boolean): Boolean modifies self.size, self.slots;
+  operation dequeue(): Option<Boolean> modifies self.head, self.size, self.slots;
+}
+population rings: Ring;

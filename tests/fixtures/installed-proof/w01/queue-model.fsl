@@ -1,0 +1,9 @@
+language "ix:native" edition "1-draft";
+domain "w01/abstract-queue";
+
+object Queue {
+  items: Sequence<Boolean>[0,2];
+  operation enqueue(item: Boolean): Boolean modifies self.items;
+  operation dequeue(): Option<Boolean> modifies self.items;
+}
+population queues: Queue;
