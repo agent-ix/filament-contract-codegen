@@ -12,7 +12,10 @@ use std::{
 use filament_process_runner::proof::ProofBudget;
 use fsl_replay_settle::{
     LinkedInvocation, LinkedMemberLaunch, LinkedMemberObservation, LinkedMemberReport,
-    tool_launch::{KaniCapturedReport, KaniLaunchSelection, RegisteredProofTool, run_kani_members},
+    tool_launch::{
+        run_kani_members, KaniCapturedReport, KaniLaunchMembers, KaniLaunchSelection,
+        KaniWitnessMember, RegisteredProofTool,
+    },
 };
 use ix_trace_rs::implements;
 
@@ -41,7 +44,9 @@ pub enum KaniLinkedRefusal {
 pub struct KaniLinkedRun {
     groups: Vec<KaniGroupRun>,
     proofs: Vec<LinkedMemberReport>,
-    observations: Vec<(usize, LinkedMemberObservation)>,
+    proof_observations: Vec<LinkedMemberObservation>,
+    witness_observations: Vec<LinkedMemberObservation>,
+    _witness_capture: Vec<filament_exact::StorageLease>,
     _capture: filament_exact::StorageLease,
 }
 
@@ -51,18 +56,38 @@ impl KaniLinkedRun {
         &self.groups
     }
 
-    /// Borrow an actual report only for its original invocation and member.
+    /// Borrow the original matched witness report, with its retained proof report.
     pub fn observed_member(
         &self,
         invocation: &LinkedInvocation<'_>,
         position: usize,
     ) -> Option<&super::KaniExecutionEvidence> {
-        self.observations.iter().find(|(reported, observation)| {
-            *reported == position && invocation.observed_member(position, observation)
+        self.proof_observations.iter().find(|observation| {
+            invocation.observed_member(position, observation)
         })?;
-        self.groups.iter().find_map(|group| {
+        self.witness_observations.iter().find(|observation| {
+            invocation.candidate_member(position, observation)
+        })?;
+        let witness = self.groups.iter().find_map(|group| {
             let offset = group.members.iter().position(|member| *member == position)?;
             group.evidence.as_ref().ok()?.get(offset)
+        })?;
+        if !matches!(witness.outcome, KaniRunOutcome::Falsified { .. }) {
+            return None;
+        }
+        witness.proof_phase.as_ref()?;
+        Some(witness)
+    }
+
+    /// Transfer the matched witness report's original seal for one concrete recheck.
+    pub fn into_candidate_observation(
+        self,
+        invocation: &LinkedInvocation<'_>,
+        position: usize,
+    ) -> Option<LinkedMemberObservation> {
+        self.observed_member(invocation, position)?;
+        self.witness_observations.into_iter().find(|observation| {
+            invocation.candidate_member(position, observation)
         })
     }
 
@@ -82,10 +107,8 @@ pub fn execute_linked_kani_obligations(
     if requests.len() != members.len() || requests.is_empty() {
         return Err(KaniLinkedRefusal::Attribution { position: 0 });
     }
-    let capture_bytes = (2 * filament_process_runner::launch::CAPTURE_LIMIT
-        + super::super::report_file::REPORT_LIMIT) as u64;
     let capture = budget
-        .retain(capture_bytes.saturating_mul(requests.len() as u64))
+        .retain(capture_bytes(requests.len()))
         .map_err(|_| KaniLinkedRefusal::Stopped)?;
     let required = members.len();
     let mut inputs = Vec::new();
@@ -102,7 +125,7 @@ pub fn execute_linked_kani_obligations(
             .ok_or(KaniLinkedRefusal::Attribution { position })?;
         inputs.push(Some(BoundMember {
             library,
-            authorization: member.launch,
+            authorization: Authorization::Proof(member.launch),
         }));
     }
     if joint && plan_groups(requests.iter().enumerate(), Phase::Proof).len() != 1 {
@@ -111,7 +134,9 @@ pub fn execute_linked_kani_obligations(
     let mut linked = LinkedExecution {
         inputs,
         proofs: Vec::new(),
-        observations: Vec::new(),
+        proof_observations: Vec::new(),
+        witness_observations: Vec::new(),
+        witness_capture: Vec::new(),
     };
     let executed = execute_kani_obligations_with_budget(requests, Some(budget), Some(&mut linked));
     budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
@@ -119,7 +144,9 @@ pub fn execute_linked_kani_obligations(
     let mut run = KaniLinkedRun {
         groups,
         proofs: Vec::new(),
-        observations: linked.observations,
+        proof_observations: linked.proof_observations,
+        witness_observations: linked.witness_observations,
+        _witness_capture: linked.witness_capture,
         _capture: capture,
     };
     if joint && run.groups.len() != 1 {
@@ -154,15 +181,24 @@ pub fn execute_linked_kani_obligations(
     Ok(run)
 }
 
+fn capture_bytes(count: usize) -> u64 {
+    let capture = 2 * filament_process_runner::launch::CAPTURE_LIMIT
+        + super::super::report_file::REPORT_LIMIT;
+    (capture as u64).saturating_mul(count as u64)
+}
+
 pub(super) struct LinkedExecution<'a> {
     inputs: Vec<Option<BoundMember<'a>>>,
     proofs: Vec<(usize, LinkedMemberReport)>,
-    observations: Vec<(usize, LinkedMemberObservation)>,
+    proof_observations: Vec<LinkedMemberObservation>,
+    witness_observations: Vec<LinkedMemberObservation>,
+    witness_capture: Vec<filament_exact::StorageLease>,
 }
 
 pub(super) struct AuthorizedGroup<'a, 'member> {
     pub(super) run: &'a mut LinkedExecution<'member>,
     pub(super) positions: &'a [usize],
+    pub(super) phase: Phase,
     pub(super) report_path: &'a Path,
     pub(super) report: &'a mut Option<Result<Option<KaniCapturedReport>, KaniReportRefusal>>,
 }
@@ -175,6 +211,7 @@ impl AuthorizedGroup<'_, '_> {
         memory: NonZeroU64,
         tool: RegisteredProofTool<'_>,
         installation: &KaniInstallation,
+        budget: &ProofBudget,
     ) -> io::Result<(BoundedLaunch, NonZeroU64)> {
         let invalid = || {
             io::Error::new(
@@ -183,7 +220,8 @@ impl AuthorizedGroup<'_, '_> {
             )
         };
         let mut libraries = Vec::new();
-        let mut members = Vec::new();
+        let mut proofs = Vec::new();
+        let mut witnesses = Vec::new();
         for &position in self.positions {
             let input = self
                 .run
@@ -192,12 +230,25 @@ impl AuthorizedGroup<'_, '_> {
                 .and_then(Option::take)
                 .ok_or_else(invalid)?;
             libraries.push(input.library);
-            members.push(input.authorization);
+            match (self.phase, input.authorization) {
+                (Phase::Proof, Authorization::Proof(member)) => proofs.push(member),
+                (Phase::Witness, Authorization::Witness(member)) => witnesses.push(member),
+                _ => return Err(invalid()),
+            }
         }
         let library = &libraries.first().ok_or_else(invalid)?.bytes;
         if libraries.iter().any(|snapshot| snapshot.bytes != *library) {
             return Err(invalid());
         }
+        let members = match self.phase {
+            Phase::Proof => KaniLaunchMembers::Proof(proofs),
+            Phase::Witness => {
+                let capture = budget.retain(capture_bytes(witnesses.len()))
+                    .map_err(|_| io::Error::from(io::ErrorKind::Interrupted))?;
+                self.run.witness_capture.push(capture);
+                KaniLaunchMembers::Witness(witnesses)
+            }
+        };
         let launched = run_kani_members(
             command,
             phase_limit,
@@ -213,9 +264,20 @@ impl AuthorizedGroup<'_, '_> {
         self.run
             .proofs
             .extend(self.positions.iter().copied().zip(launched.proofs));
-        self.run
-            .observations
-            .extend(self.positions.iter().copied().zip(launched.observations));
+        match self.phase {
+            Phase::Proof => self.run.proof_observations.extend(launched.observations),
+            Phase::Witness => self.run.witness_observations.extend(launched.observations),
+        }
+        let mut continuations = launched.witnesses.into_iter().peekable();
+        for (&position, library) in self.positions.iter().zip(libraries) {
+            if continuations.peek().is_some_and(|member| member.position() == position) {
+                let authorization = Authorization::Witness(continuations.next().ok_or_else(invalid)?);
+                self.run.inputs[position] = Some(BoundMember { library, authorization });
+            }
+        }
+        if continuations.next().is_some() {
+            return Err(invalid());
+        }
         *self.report = Some(launched.report);
         Ok((launched.launch, launched.memory_bytes))
     }
@@ -228,7 +290,12 @@ struct BoundLibrary {
 
 struct BoundMember<'a> {
     library: BoundLibrary,
-    authorization: LinkedMemberLaunch<'a>,
+    authorization: Authorization<'a>,
+}
+
+enum Authorization<'a> {
+    Proof(LinkedMemberLaunch<'a>),
+    Witness(KaniWitnessMember<'a>),
 }
 
 fn read_library(

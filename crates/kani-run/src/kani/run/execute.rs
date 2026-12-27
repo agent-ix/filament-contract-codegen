@@ -1259,6 +1259,7 @@ fn launch_with_policy(
                         applied.memory_bytes,
                         registered,
                         request.installation,
+                        proof.expect("linked launch has the original proof budget"),
                     )
                 } else {
                     super::launch_selected(
@@ -1815,6 +1816,7 @@ fn run_phase_single_with_authorization(
             .map(|((_, run), positions)| linked::AuthorizedGroup {
                 run,
                 positions,
+                phase,
                 report_path: &report_path,
                 report: &mut captured,
             });
@@ -2104,15 +2106,20 @@ fn execute_kani_obligations_with_budget(
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let witnessed = match group.as_slice() {
             [(position, only)] => {
-                run_phase_single(only, Phase::Witness, library_only, &check_sites[*position])
-                    .map(|evidence| vec![evidence])
+                run_phase_single_with_authorization(
+                    only,
+                    Phase::Witness,
+                    library_only,
+                    &check_sites[*position],
+                    linked.as_deref_mut().map(|run| (*position, run)),
+                ).map(|evidence| vec![evidence])
             }
             _ => run_group_with_authorization(
                 &group,
                 Phase::Witness,
                 library_only,
                 &check_sites,
-                None,
+                linked.as_deref_mut(),
             ),
         };
         let mut proofs = Vec::with_capacity(members.len());
@@ -2270,6 +2277,7 @@ fn run_group_with_authorization(
     let authorized = linked.map(|run| linked::AuthorizedGroup {
         run,
         positions: &positions,
+        phase,
         report_path: &report_path,
         report: &mut captured,
     });
