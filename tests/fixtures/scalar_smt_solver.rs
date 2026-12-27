@@ -49,7 +49,7 @@ fn main() -> io::Result<()> {
         OpenOptions::new()
             .create(true)
             .append(true)
-            .open(capture)?
+            .open(&capture)?
             .write_all(&query)?;
         match mode.to_str().expect("UTF-8 fixture mode") {
             "immediate" | "nonzero" => {}

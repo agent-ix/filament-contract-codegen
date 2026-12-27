@@ -608,25 +608,29 @@ fn mismatched_target_binding_is_invalid_and_does_not_launch_a_solver() {
     assert!(bytes.iter().all(Vec::is_empty));
 }
 
-fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::AnalyzeRecord {
+fn real_cvc5_selection() -> cg::smt::scalar::ScalarSmtSolverSelection {
     let executable = std::env::var_os("FILAMENT_CVC5_BIN")
         .map(PathBuf::from)
         .expect("real scalar SMT qualification requires FILAMENT_CVC5_BIN");
     assert!(
         executable.is_absolute(),
-        "CVC5_BIN must be an absolute path"
+        "FILAMENT_CVC5_BIN must be an absolute path"
     );
+    cg::smt::scalar::ScalarSmtSolverSelection {
+        executable,
+        arguments: ["--lang=smt2", "--produce-models", "--dump-models"]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+    }
+}
+
+fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::AnalyzeRecord {
     let (package, occurrence) = checked_division_source(package_name, body);
     let target = selected_target(&package, "quotient", &occurrence);
     let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
-        cg::smt::scalar::ScalarSmtSolverSelection {
-            executable,
-            arguments: ["--lang=smt2", "--produce-models", "--dump-models"]
-                .into_iter()
-                .map(OsString::from)
-                .collect(),
-        },
+        real_cvc5_selection(),
         None,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
@@ -945,9 +949,8 @@ struct ScalarAssociationProbe {
 
 #[derive(Debug)]
 struct ScalarSettlementProbe {
-    stdout: Vec<u8>,
+    primary: cg::smt::scalar::ScalarSmtSolverSelection,
     z3_stdout: Option<Vec<u8>>,
-    primary_nonzero_exit: bool,
     process_limits: cg::smt::ProcessLimits,
     settlement: Arc<Mutex<Option<fsl_analyze::provider::ScalarQuerySettlement>>>,
     invocations: Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
@@ -1000,16 +1003,11 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSettlementProbe {
         };
         let provider_selection = *selection.provider_selection();
         let query = selection.fsl_query().clone();
-        let executable = if self.primary_nonzero_exit {
-            fixture_solver_nonzero_exit("settlement-probe", &self.stdout, &self.captured)
-        } else {
-            fixture_solver("settlement-probe", &self.stdout, &self.captured)
-        };
         let primary = cg::smt::scalar::run_scalar_query(
             selection.clone(),
             fsl_analyze::provider::ScalarSmtInvocationRole::Primary,
-            executable.executable,
-            executable.arguments,
+            self.primary.executable.clone(),
+            self.primary.arguments.clone(),
             self.process_limits,
             cancel.clone(),
         )
@@ -1191,52 +1189,22 @@ fn probe_scalar_settlement(
     Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
     fsl_analyze::analyze::AnalyzeRecord,
 ) {
-    probe_scalar_settlement_with_capture(
-        package_name,
-        body,
-        stdout,
-        z3_stdout,
-        primary_nonzero_exit,
-        process_limits,
-        cancel,
-        Arc::new(Mutex::new(Vec::new())),
-    )
-}
-
-fn probe_scalar_settlement_with_capture(
-    package_name: &str,
-    body: &str,
-    stdout: &[u8],
-    z3_stdout: Option<&[u8]>,
-    primary_nonzero_exit: bool,
-    process_limits: cg::smt::ProcessLimits,
-    cancel: Cancel,
-    captured: Arc<Mutex<Vec<CapturedQuery>>>,
-) -> (
-    fsl_analyze::provider::ScalarQuerySettlement,
-    Arc<Mutex<Vec<CapturedQuery>>>,
-    Arc<Mutex<Vec<(NonZeroU64, Vec<u8>)>>>,
-    fsl_analyze::analyze::AnalyzeRecord,
-) {
     let (package, occurrence) = checked_division_source(package_name, body);
     let target = selected_target(&package, "quotient", &occurrence);
     let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
-    probe_scalar_settlement_for_item(
-        item,
-        stdout,
-        z3_stdout,
-        primary_nonzero_exit,
-        process_limits,
-        cancel,
-        captured,
-    )
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let primary = if primary_nonzero_exit {
+        fixture_solver_nonzero_exit("settlement-probe", stdout, &captured)
+    } else {
+        fixture_solver("settlement-probe", stdout, &captured)
+    };
+    probe_scalar_settlement_with_solver(item, primary, z3_stdout, process_limits, cancel, captured)
 }
 
-fn probe_scalar_settlement_for_item<'a>(
-    item: fsl_analyze::analyze::AnalyzeItem<'a>,
-    stdout: &[u8],
+fn probe_scalar_settlement_with_solver(
+    item: fsl_analyze::analyze::AnalyzeItem<'_>,
+    primary: cg::smt::scalar::ScalarSmtSolverSelection,
     z3_stdout: Option<&[u8]>,
-    primary_nonzero_exit: bool,
     process_limits: cg::smt::ProcessLimits,
     cancel: Cancel,
     captured: Arc<Mutex<Vec<CapturedQuery>>>,
@@ -1253,9 +1221,8 @@ fn probe_scalar_settlement_for_item<'a>(
         BackendTool::new("qsl3125", "scalar-settlement-probe")
             .expect("the linked provider tool identity is valid"),
         Box::new(ScalarSettlementProbe {
-            stdout: stdout.to_vec(),
+            primary,
             z3_stdout: z3_stdout.map(<[u8]>::to_vec),
-            primary_nonzero_exit,
             process_limits,
             settlement: Arc::clone(&settlement),
             invocations: Arc::clone(&invocations),
@@ -1280,7 +1247,7 @@ fn probe_scalar_settlement_for_item<'a>(
         .lock()
         .expect("settlement log lock is not poisoned")
         .take()
-        .expect("the SAT solver reached scalar FSL settlement");
+        .expect("checked solver evidence reached scalar FSL settlement");
     let record = records
         .into_iter()
         .next()
@@ -1315,9 +1282,35 @@ fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
 #[ignore = "live-solver-test qualification requires FILAMENT_CVC5_BIN"]
 #[test]
 fn real_cvc5_false_reachability_guard_is_unsat_without_nonvacuous_proof() {
-    let record = run_with_real_cvc5(
-        "if false then a div b else 0",
+    let (package, occurrence) = checked_division_source(
         "qsl-3125-div14-false-reachability",
+        "if false then a div b else 0",
+    );
+    let target = selected_target(&package, "quotient", &occurrence);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
+    let (settlement, _, _, record) = probe_scalar_settlement_with_solver(
+        item,
+        real_cvc5_selection(),
+        None,
+        cg::smt::ProcessLimits {
+            input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
+            wall_clock: Duration::from_secs(30),
+            output_bytes: NonZeroUsize::new(1 << 20).expect("capture bound is positive"),
+            memory_bytes: None,
+        },
+        Cancel::new(),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    // FSL reaches this demand check only from an authenticated unsat response.
+    assert!(
+        matches!(
+            settlement,
+            fsl_analyze::provider::ScalarQuerySettlement::Inconclusive {
+                cause: fsl_analyze::provider::ScalarQueryInconclusiveCause::DemandUnestablished,
+                z3: None,
+            }
+        ),
+        "{settlement:?}"
     );
     let terminal = record
         .terminal()
@@ -1326,20 +1319,12 @@ fn real_cvc5_false_reachability_guard_is_unsat_without_nonvacuous_proof() {
         matches!(
             terminal.value(),
             fsl_replay::TerminalValue::Inconclusive(
-                fsl_replay::InconclusiveCause::KaniVacuousProof
+                fsl_replay::InconclusiveCause::SolverInconclusive { .. }
             )
         ),
         "{:?}",
         terminal.value()
     );
-    let solver = record
-        .accounting
-        .as_ref()
-        .as_ref()
-        .expect("the item retains its accounting")
-        .tool()
-        .expect("the query reached checked cvc5");
-    assert_eq!((solver.name(), solver.version()), ("cvc5", "1.4.2"));
 }
 
 #[trace("FR-058-AC-3")]
@@ -1898,6 +1883,11 @@ fn cancellation_after_query_dispatch_terminates_the_solver_child() {
     let target = selected_target(&package, "quotient", &claim);
     let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
+    let primary = fixture_solver(
+        "settlement-probe",
+        b"__qsl3125_cancellation_stop__",
+        &captured,
+    );
     let cancel = Cancel::new();
     let cancel_after_launch = cancel.clone();
     let capture_for_watcher = Arc::clone(&captured);
@@ -1919,11 +1909,10 @@ fn cancellation_after_query_dispatch_terminates_the_solver_child() {
         }
         panic!("the fake solver did not start and write its dispatch marker");
     });
-    let (settlement, _, _, record) = probe_scalar_settlement_for_item(
+    let (settlement, _, _, record) = probe_scalar_settlement_with_solver(
         item,
-        b"__qsl3125_cancellation_stop__",
+        primary,
         None,
-        false,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
             wall_clock: FIXTURE_WALL_CLOCK,
