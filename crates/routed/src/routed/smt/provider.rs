@@ -943,7 +943,10 @@ mod tests {
         match execution {
             PrimaryLost | PrimaryStepLimit => {}
             AlternateProbeRefused => {
-                invocations.push((true, true, true, Some(b"Z3 version 0.0.0\n"), complete()))
+                invocations.extend([
+                    (true, true, true, Some(b"Z3 version 0.0.0\n"), complete()),
+                    (true, true, true, Some(b"Z3 version 0.0.0\n"), complete()),
+                ]);
             }
             _ => {
                 invocations.extend([
