@@ -9,6 +9,10 @@ relationships:
     type: depends_on
   - target: ix://agent-ix/filament-specification/FR-290
     type: references
+  - target: ix://agent-ix/filament-specification/FR-838
+    type: references
+  - target: ix://agent-ix/filament-specification/FR-776
+    type: references
   - target: ix://agent-ix/filament-specification/FR-272
     type: references
   - target: ix://agent-ix/filament-specification/FR-331
@@ -542,12 +546,26 @@ of their arms):
 Every criterion below that needs the new variant, FR-019-AC-11 to AC-13 and AC-16 to AC-23, remains IR-629 work and
 requires its exhaustive arms to compile. FR-019-AC-14 is a property of the return type.
 
-### Linked Verus operation-contract items
+### Linked implementation items
 
-FSpec FR-290 admits linked `verus` only for an explicit `backend: "verus"`
-item selection in the first delivery. Codegen SHALL preserve that selection
-and the upstream candidate set. The `crate` and `toolchain` options do not
-name a candidate.
+FSL applies FSpec FR-290 and FR-838 to select a candidate for the exact
+admitted implementation obligation. Automatic selection prefers Kani for a
+qualified exhaustive finite check within its admitted envelope and selects an
+eligible Verus candidate for a Verus-only universal or inductive obligation.
+Codegen SHALL consume the candidate set that FSL supplies and preserve the
+selected backend, checked occurrence, claim extent and request index. The
+`crate` and `toolchain` options do not select a candidate. FR-776 still governs
+narrowing by a producer's published claim-form rule. The generic FR-290 table
+still governs the resulting set, including TC-271 NG-02 for an unnamed item
+with several candidates left after selection.
+
+TC-271 NG-28's explicit Kani selection for a Verus-only obligation stops in
+FSL before Codegen dispatch. FSL owns the `unsupported` disposition with
+`unsupported_projection`/`unsupported-requested-capability`, `backend: kani`
+and `required_backend: verus`. The Codegen consumer does not substitute a
+provider or turn a finite search into proof of the original universal claim.
+The automatic finite and inductive handoffs remain planned until those routes
+are qualified. The explicit `VersionAdvances` control remains available.
 
 When the negotiated registration is linked Verus, the closed-kind arm SHALL
 apply the typed item scope of [FR-059](FR-059-linked-verus-operation-contract.md)
@@ -581,7 +599,8 @@ produces no artifact or run evidence.
 | FR-019-AC-53 | Given an admitted package with bound driver items at driver indexes 0 and 2 around an excluded accounting-only position at index 1 whose accounting is `lowered` with a Kani-supported form, an FR-331 envelope with exactly two items settles the bound items without an `EnvelopeItemCount` refusal. Both `ContractItemSettlement.request_index` and its nested `ItemSettlement.request_index` equal 0 and 2 respectively, not envelope indexes 0 and 1. The excluded position produces no settlement or claim, and its own classifier-call and Kani-preflight-read counts are both zero. An envelope with fewer or more than two items returns the typed `EnvelopeItemCount` refusal. A context-only root changes neither count nor driver indexes. | Test (TC-030) |
 | FR-019-AC-54 | A `Refused(refusal)` outcome from the Kani oracle-function preflight reader produces `Err(EnvelopeRefusal::ContractPackageReadRefused { refusal: ContractPackageRefusalProjection })` for the whole request, copying the reader's `code`, nonempty ordered typed `loci` including paths and source regions, `cause`, `locus`, `contract_version`, `document_pointer`, `extension_detail` and `protocol_detail` without loss or reinterpretation. The obsolete `path`, `expected` and `actual` projection members are absent. No item settlement or artifact is returned. Distinct extension and protocol refusals retain their exact detail payloads. | Test (TC-030) |
 | FR-019-AC-55 | Over the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }` under the routed lowering profile, a `V2ValueClause` item for the function's body root at its `claim` or `declaration` occurrence settles `supported` for bounded Kani; the same node as a `V2ScalarClaim` item keeps its scalar-form `invalid-request` refusal, and as a `V2ValueClause` at its `expression` occurrence, or at a `claim`/`declaration` ordinal the node does not carry, settles `invalid-request` `ValueClauseOccurrenceMismatch`. A node absent from the package settles `invalid-request` `UnknownNode`, a node that is not an `expression` node (a function declaration, for one) settles `ValueClauseNotExpression`, and a function whose body root is not Boolean settles `invalid-request` `ValueClauseNotBoolean`. | Test (TC-030) |
-| FR-019-AC-56 | The exact admitted FR-485 `VersionAdvances` `clause`/`postcondition` item explicitly selecting `backend: "verus"` with its linked descriptor settles `supported`, preserves its unbounded extent, occurrence and request index, and produces no artifact or run. An unnamed item with the same options retains its existing candidates. The built-in lookup maps `verus` to `Verus`, while the descriptor conversion independently maps process-origin `verus` to `Process("verus")`. The category order is Kani, Verus, Process for either registration order. | Test |
+| FR-019-AC-56 | The exact admitted FR-485 `VersionAdvances` `clause`/`postcondition` item explicitly selecting `backend: "verus"` with its linked descriptor settles `supported`, preserves its unbounded extent, occurrence and request index, and produces no artifact or run. For an unnamed item with a candidate set already supplied by FSL, Codegen retains that set when only `crate` or `toolchain` changes. The built-in lookup maps `verus` to `Verus`, while the descriptor conversion independently maps process-origin `verus` to `Process("verus")`. The category order is Kani, Verus, Process for either registration order. | Test |
+| FR-019-AC-57 | PLANNED (IR-1691, TC-271 NG-28 consumer). From FSL-selected singleton candidates, a qualified exhaustive finite implementation item keeps its Kani identity and bounded extent, and an eligible Verus-only inductive implementation item keeps its Verus identity and original extent. Each item settles `supported` through its ordinary backend arm with its original occurrence and request index. Codegen neither reranks candidates nor narrows the extent. FSL/Driver owns the zero dispatch refusal and the one dispatch per positive item through its combined route. | Test (TC-030) |
 | FR-019-AC-7 | An envelope whose `capability_vocabulary` is not exactly `filament.capability-kind/v1`, or is absent, is refused as `invalid_capability`/`unsupported-version` with none of its kinds read. | Test (TC-030) |
 | FR-019-AC-8 | An item with an absent extent classification settles `invalid-request` with `invalid_capability`/`absent-extent`, and an absent or unknown kind settles before the candidate table is consulted. | Test (TC-030) |
 | FR-019-AC-9 | A backend kind added without a negotiation arm does not compile: the dispatch is an exhaustive `match` over the closed kind with no catch-all arm. | Analysis |

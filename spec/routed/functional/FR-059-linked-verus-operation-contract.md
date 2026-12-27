@@ -26,6 +26,8 @@ relationships:
     type: depends_on
   - target: ix://agent-ix/filament-specification/FR-833
     type: depends_on
+  - target: ix://agent-ix/filament-specification/FR-838
+    type: references
 ---
 # FR-059: Verify a bound Rust operation postcondition with Verus
 
@@ -87,12 +89,16 @@ FR-331 settlement, which defines the wire basis and certification.
 
 The linked adapter SHALL follow [FR-026](FR-026-backend-adapter-contract.md)
 and [ADR-002](../../decisions/ADR-002-backend-adapter-boundary.md) Q4. The
-linked descriptor is `verus` and advertises only `operation-contract` in
-`unbounded` mode, with no finite-bound domains. FSpec FR-290 admits this
-provider as a candidate only when the item explicitly names `verus` in
-`backend`. Existing unnamed prove and analyze requests keep their candidate
-sets. Supplying `crate` and `toolchain` alone does not select Verus. The
-negotiated provider, item index and claim occurrence SHALL carry through
+linked descriptor for the existing slice is `verus` and advertises only
+`operation-contract` in `unbounded` mode, with no finite-bound domains.
+FSL owns candidate selection under FSpec FR-290 and FR-838 as specified
+at the Codegen boundary by FR-019. It may supply an eligible Verus candidate
+automatically or from an admitted named selection. The `crate` and `toolchain`
+options supply execution configuration after selection. The existing
+`VersionAdvances` control uses explicit selection. The automatic inductive
+route is planned and this requirement's qualified slice supplies no evidence
+for a wider Verus scope. The negotiated provider, item index and claim
+occurrence SHALL carry through
 [FR-022](FR-022-routed-generation.md) unchanged. The Verus generator
 SHALL consume the checked clause and the full binding projection for that
 occurrence. A membership-only result does not establish the Rust spelling

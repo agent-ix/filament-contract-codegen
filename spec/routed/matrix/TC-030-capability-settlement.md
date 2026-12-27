@@ -41,6 +41,18 @@ own row, including whole-envelope refusal for a repeated backend identity.
 
 ## Test Procedure
 
+For planned FR-019-AC-57, consume two FSL-selected positive cases from
+TC-271 NG-28, one qualified exhaustive finite Kani item and one eligible
+Verus-only inductive item. For each singleton candidate, assert `supported`
+from its ordinary Codegen arm while preserving the
+backend, original extent, occurrence and request index. A consumer that
+changes the candidate, narrows the extent or substitutes an occurrence fails
+the control. Retain the generic TC-271 NG-02 ambiguous-backend case when
+several candidates remain. Keep the explicit `VersionAdvances` control of
+FR-019-AC-56. The zero dispatch for an explicit Kani selection on a Verus-only
+item and the single dispatch for each positive case are checked by the FSL
+and Driver NG-28 control.
+
 For FR-014-AC-55, use a plain strict V1 read containing a represented
 quantity-conversion operation. A routed request that reaches its unauthenticated
 member or mode view returns the whole-call
