@@ -41,7 +41,7 @@ fn main() -> io::Result<()> {
         fs::write(&capture, query)?;
         let mut child = Command::new(env::current_exe()?)
             .arg("descendant")
-            .arg(capture)
+            .arg(&capture)
             .spawn()?;
         child.wait()?;
     } else {
@@ -54,7 +54,7 @@ fn main() -> io::Result<()> {
         match mode.to_str().expect("UTF-8 fixture mode") {
             "immediate" | "nonzero" => {}
             "wall-clock" => thread::sleep(Duration::from_secs(12)),
-            "primary-delay" | "z3-delay" => thread::sleep(Duration::from_secs(5)),
+            "primary-delay" | "z3-delay" => thread::sleep(Duration::from_secs(13)),
             "memory" => {
                 let pressure = vec![1_u8; 64 * 1024 * 1024];
                 std::hint::black_box(pressure);
@@ -63,6 +63,12 @@ fn main() -> io::Result<()> {
         }
     }
     io::stdout().write_all(response.as_encoded_bytes())?;
+    if mode == "primary-delay" || mode == "z3-delay" {
+        OpenOptions::new()
+            .append(true)
+            .open(&capture)?
+            .write_all(b"--qsl3125-completed--\n")?;
+    }
     if mode == "nonzero" {
         process::exit(7);
     }

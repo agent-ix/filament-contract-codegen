@@ -221,7 +221,7 @@ fn scalar_division_claim_for_out_of_fragment(
             )
             .then(|| occurrence.clone())
         })
-        .expect("the function has a division occurrence with an out-of-fragment operand")
+        .unwrap_or_else(|| panic!("{owner} has no out-of-fragment division occurrence"))
 }
 
 fn selected_target<'a>(
@@ -325,6 +325,7 @@ fn scalar_provider_descriptor() -> BackendDescriptor {
         },
     )
     .expect("the scalar SMT descriptor is valid")
+    .with_obligation_forms([fsl_route::ObligationForm::MathematicalInteger])
 }
 
 fn broad_scalar_test_descriptor() -> BackendDescriptor {
@@ -874,7 +875,7 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
         alternate,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: FIXTURE_WALL_CLOCK,
+            wall_clock: Duration::from_secs(30),
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: None,
         },
@@ -1313,15 +1314,32 @@ fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
 #[trace("FR-058-AC-2")]
 #[ignore = "live-solver-test qualification requires FILAMENT_CVC5_BIN"]
 #[test]
-fn real_cvc5_false_reachability_guard_proves_the_division_safe() {
+fn real_cvc5_false_reachability_guard_is_unsat_without_nonvacuous_proof() {
     let record = run_with_real_cvc5(
         "if false then a div b else 0",
         "qsl-3125-div14-false-reachability",
     );
-    assert!(matches!(
-        record.terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Proved { .. })
-    ));
+    let terminal = record
+        .terminal()
+        .expect("the vacuous query settles through FSL");
+    assert!(
+        matches!(
+            terminal.value(),
+            fsl_replay::TerminalValue::Inconclusive(
+                fsl_replay::InconclusiveCause::KaniVacuousProof
+            )
+        ),
+        "{:?}",
+        terminal.value()
+    );
+    let solver = record
+        .accounting
+        .as_ref()
+        .as_ref()
+        .expect("the item retains its accounting")
+        .tool()
+        .expect("the query reached checked cvc5");
+    assert_eq!((solver.name(), solver.version()), ("cvc5", "1.4.2"));
 }
 
 #[trace("FR-058-AC-3")]
@@ -1457,7 +1475,7 @@ fn quantified_and_object_navigation_operands_are_refused_before_solver_launch() 
         "qsl-3125-quantifier-object-fragment",
         "profile m = \"filament.model.complete/v1\";\n\
          object Dog identity (age) { age: Integer; }\n\
-         function quantified using v(s: Sequence<Integer>[0, 3]): Boolean pure { forall(x in s: if x != 0 then 1 div x >= 0 else true) }\n\
+         function quantified using v(s: Sequence<Integer>[0, 3], divisor: Integer): Integer pure { if forall(x in s: x != 0) then 1 div divisor else 0 }\n\
          function object_div using v(r: Reference<Dog>): Integer pure { 1 div deref(r).age }\n",
     );
     let descriptor = broad_scalar_test_descriptor();
@@ -1967,8 +1985,9 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
     let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let mut options = fsl_analyze::provider::ProviderOptions::default();
-    // Both queries can start, but two five-second queries cannot both finish.
-    options.provider_limits.deadline_ms = 8_000;
+    // Each query can finish within 24 seconds on its own. Both need at least
+    // 26 seconds when they share the request deadline.
+    options.provider_limits.deadline_ms = 24_000;
     let record = run_provider_for_items_with_descriptor_cancel_and_options(
         vec![item],
         fixture_solver(
@@ -1987,21 +2006,32 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
         options,
     )
     .remove(0);
-    assert!(matches!(
-        record.terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Inconclusive(
-            fsl_replay::InconclusiveCause::CrossCheckDisagreement {
-                tool,
-                primary: fsl_replay::CrossCheckVerdict::Proved,
-                cross_check: fsl_replay::CrossCheckVerdict::Inconclusive,
-            }
-        )) if tool == "z3"
-    ));
+    assert!(
+        matches!(
+            record
+                .terminal()
+                .and_then(|terminal| terminal.value().incomplete_cause()),
+            Some(fsl_replay::IncompleteCause::TimedOut)
+        ),
+        "{:?}",
+        record.terminal().map(|terminal| terminal.value())
+    );
     let paths = captured_paths(&captured);
     assert_eq!(paths.len(), 2);
     let queries = captured_bytes(&paths);
-    assert!(!queries[0].is_empty(), "the primary query started");
-    assert_eq!(queries[1], queries[0], "Z3 started the exact same query");
+    assert_eq!(
+        first_captured_query(&queries[1]),
+        first_captured_query(&queries[0])
+    );
+    let completed = b"--qsl3125-completed--\n";
+    assert!(
+        queries[0].ends_with(completed),
+        "the primary query completed"
+    );
+    assert!(
+        !queries[1].ends_with(completed),
+        "Z3 stopped during the query"
+    );
 }
 
 #[trace("FR-058-AC-5")]
@@ -2392,10 +2422,14 @@ fn fsl_owner_non_success_primary_is_not_rescued_by_z3() {
         fsl_replay::CertificationPolicy::AdmitAny,
     );
     let terminal = records[0].terminal().expect("the failed primary settles");
-    assert!(matches!(
-        terminal.value(),
-        fsl_replay::TerminalValue::ToolFailed(fsl_replay::ToolFailure::Crash)
-    ));
+    assert!(
+        matches!(
+            terminal.value(),
+            fsl_replay::TerminalValue::ToolFailed(fsl_replay::ToolFailure::Crash)
+        ),
+        "{:?}",
+        terminal.value()
+    );
     assert!(terminal.cross_check().is_none());
     let tool = records[0]
         .accounting
