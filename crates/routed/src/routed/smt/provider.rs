@@ -784,6 +784,7 @@ mod tests {
         use ScalarExecution::*;
         const PRIMARY_VERSION: &[u8] = b"cvc5 1.4.2\n";
         const ALTERNATE_VERSION: &[u8] = b"Z3 version 4.16.0\n";
+        const UNLISTED_VERSION: &[u8] = b"Z3 version 0.0.0\n";
         const STEP_STOP: &[u8] = b"(incomplete RESOURCEOUT)\nunknown\n";
         let step_stop = execution == PrimaryStepLimit;
         let primary_lost = matches!(execution, PrimaryLost | PrimaryLostWithAlternate);
@@ -944,8 +945,8 @@ mod tests {
             PrimaryLost | PrimaryStepLimit => {}
             AlternateProbeRefused => {
                 invocations.extend([
-                    (true, true, true, Some(b"Z3 version 0.0.0\n"), complete()),
-                    (true, true, true, Some(b"Z3 version 0.0.0\n"), complete()),
+                    (true, true, true, Some(UNLISTED_VERSION), complete()),
+                    (true, true, true, Some(UNLISTED_VERSION), complete()),
                 ]);
             }
             _ => {
