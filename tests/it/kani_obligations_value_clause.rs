@@ -190,7 +190,8 @@ fn ir1773_measures_full_width_decimal_multiplication() {
         r#"
 type Wide = Decimal[-170141183460469231731687303715884105728,170141183460469231731687303715884105727;0,0;exact];
 function Growth using v(left: Wide, right: Wide): Boolean pure {
-    (convert<Wide>(left * right) = 0.0) implies ((left = 0.0) or (right = 0.0))
+    let product: Wide = convert<Wide>(left * right) in
+    (product = 0.0) implies ((left = 0.0) or (right = 0.0))
 }
 "#,
     );

@@ -32,10 +32,10 @@ generation. There is no FSL Text-admission expression to supply such a node.
 By contrast, catalogued text comparison nodes are admitted and retain their
 FR-014 oracle and runtime agreement evidence.
 
-Contract Runtime's exact text API accepts `&TextPayload`, `&TextType` and
-`&mut Meter` for admission. `TextPayload` has private fields; its
-`from_utf8` constructor validates bytes before the runtime admission call,
-while `from_source_literal` represents a separately decoded source literal.
+The pinned Exact text API accepts `&TextPayload`, `&TextType`, `&Bounds`
+and `&StorageBudget` for admission. Caller decoding validates the bytes
+before `TextPayload::construct` copies the decoded text under the original
+limits and storage owner. Runtime provenance uses no source spelling.
 CG's present symbolic argument ABI has only `bool` and `i64`, so it cannot
 turn a checked node into a symbolic `TextPayload` proof. [ADR-001](./ADR-001-overlapping-generators-and-input-models.md)
 Q3 currently says every generator has one `CheckedPackageV2` input path. That
@@ -44,27 +44,24 @@ caller ingress, where no term node exists.
 
 ## Decision
 
-Scope ADR-001 Q3 to generators of checked-package expression and contract
-claims. The caller Text-admission oracle and its proof form a separate,
-explicitly caller-declared ingress route under FR-035. That route has no
-checked node id, `ir_confirmed` provenance or FSL term identity. It does not
-enter FR-015's per-obligation checked-package Kani claim model or FR-025's
-Boolean/`i64` subject ABI; its own finite symbolic input and identity are
-required by FR-035. [FR-017](../kani/functional/FR-017-kani-execution-evidence.md)
-is the production executor for all three harness kinds. It retains the typed
-caller-ingress identity with the backend outcome and playback and applies its
-existing report, cover and infrastructure classifications without treating
-the caller claim as `ir_confirmed`.
+Scope ADR-001 Q3 to the checked-package subjects of the shared proof
+request. Caller Text admission uses the caller-declared subject under
+FR-035. Its finite input and caller identity occupy that subject's typed
+positions. [FR-017](../kani/functional/FR-017-kani-execution-evidence.md)
+owns the common execution and result boundary. It retains the typed
+caller-ingress identity with the backend outcome and playback and applies
+the existing report, cover and infrastructure classifications.
 
-The generated admission oracle calls Contract Runtime `exact::admit_text` on
-a publicly constructed `TextPayload`. The proof harness selects zero to two
+The generated admission oracle calls `filament_exact::admit_text` on
+a publicly constructed `TextPayload` with the caller's resource owners.
+The proof harness selects zero to two
 scalars from `{e, U+0301, U+00E9, U+1F600}`, encodes them as at most eight
-UTF-8 bytes and calls `TextPayload::from_utf8` before the oracle. The class
+UTF-8 bytes, decodes them and calls `TextPayload::construct` before the oracle. The class
 contains 21 valid runtime-provenance payloads. Kani compares the generated
-call with a direct runtime call under the same `TextType` and equal fresh
-meters, covers a valid payload after the assertions, and must falsify a
-changed admission call. Native tests separately exercise malformed UTF-8 at
-the constructor boundary and injected meter denials. The proof is explicitly
+call with a direct runtime call under the same `TextType` and equivalent fresh
+resource owners, covers a valid payload after the assertions, and must falsify a
+changed admission call. Native tests separately exercise malformed UTF-8
+at decoding, live value limits and caller-owned storage denial. The proof is
 limited to that finite class and declared profile/bounds; source-literal
 provenance, arbitrary UTF-8 strings and text-to-number parsing remain outside
 this claim.
