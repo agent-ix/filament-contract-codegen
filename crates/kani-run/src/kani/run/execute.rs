@@ -25,6 +25,7 @@ use std::{
 
 use filament_contract_ir::kani::KaniCancellationSource;
 use filament_exact::Cancel;
+use filament_process_runner::proof::ProofBudget;
 use ix_trace_rs::implements;
 use serde::Serialize;
 
@@ -823,7 +824,7 @@ pub fn execute_kani_obligation_library(
 /// source byte for byte.
 fn require_in_crate(
     request: &KaniExecutionRequest<'_>,
-) -> Result<BoundCheckSites, KaniExecutionRefusal> {
+) -> Result<BoundCheckSites<'static>, KaniExecutionRefusal> {
     let harness = request.harness.view();
     if !request.harness.has_valid_provenance() {
         return Err(KaniExecutionRefusal::HarnessProvenanceMismatch {
@@ -877,6 +878,7 @@ fn require_in_crate(
         _ => None,
     };
     Ok(BoundCheckSites {
+        proof: None,
         totality: totality_line,
         postcondition,
         preservation_return: {
@@ -963,7 +965,8 @@ fn bind_artifact_line(library: &str, source: &str, artifact_line: u32) -> Option
 }
 
 #[derive(Default)]
-struct BoundCheckSites {
+struct BoundCheckSites<'a> {
+    proof: Option<&'a ProofBudget>,
     totality: Option<u32>,
     postcondition: Option<PostconditionChecks>,
     preservation_return: Option<PreservationReturnChecks>,
@@ -1067,6 +1070,24 @@ fn start(
     ),
     KaniExecutionRefusal,
 > {
+    start_with_budget(request, command, timeout, harnesses, None)
+}
+
+fn start_with_budget(
+    request: &KaniExecutionRequest<'_>,
+    command: Command,
+    timeout: Duration,
+    harnesses: NonZeroUsize,
+    proof: Option<&ProofBudget>,
+) -> Result<
+    (
+        BoundedLaunch,
+        crate::kani::identity::ProofCeilings,
+        KaniToolVersions,
+    ),
+    KaniExecutionRefusal,
+> {
+    let cancel = proof.map_or(request.cancel, ProofBudget::cancel);
     let identity = request.harness.view().ceilings;
     let applied = crate::kani::identity::ProofCeilings {
         memory_bytes: identity.memory_bytes.min(KANI_MEMORY_LIMIT),
@@ -1076,7 +1097,7 @@ fn start(
             .filter(|_| timeout != Duration::MAX)
             .unwrap_or(identity.wall_clock),
     };
-    if let Some(source) = request.cancel.cause() {
+    if let Some(source) = cancel.cause() {
         return Ok((
             cancelled_before_launch(source),
             applied,
@@ -1098,32 +1119,34 @@ fn start(
             .map_err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission)?;
     }
     if !deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        if let Err(error) = request
-            .installation
-            .require_memory_enforcement(request.cancel, deadline)
-        {
-            match error {
-                super::tool::MemoryEnforcementError::Host(detail) => {
-                    return Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail });
-                }
-                super::tool::MemoryEnforcementError::Interrupted {
-                    stop,
-                    cleanup_error,
-                } => {
-                    let mut launch = match stop {
-                        filament_process_runner::memory::PreflightStop::Cancelled(source) => {
-                            cancelled_before_launch(source)
-                        }
-                        filament_process_runner::memory::PreflightStop::TimedOut => {
-                            timed_out_before_launch()
-                        }
-                    };
-                    launch.memory.enforcement_error = cleanup_error;
-                    return Ok((launch, applied, not_probed_versions()));
+        if proof.is_none() {
+            if let Err(error) = request
+                .installation
+                .require_memory_enforcement(cancel, deadline)
+            {
+                match error {
+                    super::tool::MemoryEnforcementError::Host(detail) => {
+                        return Err(KaniExecutionRefusal::MemoryEnforcementUnavailable { detail });
+                    }
+                    super::tool::MemoryEnforcementError::Interrupted {
+                        stop,
+                        cleanup_error,
+                    } => {
+                        let mut launch = match stop {
+                            filament_process_runner::memory::PreflightStop::Cancelled(source) => {
+                                cancelled_before_launch(source)
+                            }
+                            filament_process_runner::memory::PreflightStop::TimedOut => {
+                                timed_out_before_launch()
+                            }
+                        };
+                        launch.memory.enforcement_error = cleanup_error;
+                        return Ok((launch, applied, not_probed_versions()));
+                    }
                 }
             }
         }
-        if let Some(source) = request.cancel.cause() {
+        if let Some(source) = cancel.cause() {
             return Ok((
                 cancelled_before_launch(source),
                 applied,
@@ -1133,15 +1156,21 @@ fn start(
         if deadline.is_some_and(|until| Instant::now() >= until) {
             return Ok((timed_out_before_launch(), applied, not_probed_versions()));
         }
-        let selection = select_version(
-            request.installation,
-            request.cancel,
-            deadline,
-            applied.memory_bytes,
-        );
+        let selection = if proof.is_some() {
+            super::versions::select_version_with_proof(
+                request.installation,
+                cancel,
+                deadline,
+                applied.memory_bytes,
+                super::versions::PROBE_BUDGET,
+                proof,
+            )
+        } else {
+            select_version(request.installation, cancel, deadline, applied.memory_bytes)
+        };
         return match launch_after_selection(selection, |selection| {
             launch_with_policy(
-                request, command, timeout, harnesses, deadline, applied, selection,
+                request, command, timeout, harnesses, deadline, applied, selection, proof,
             )
         })? {
             Ok(result) => Ok(result),
@@ -1168,6 +1197,7 @@ fn launch_with_policy(
     deadline: Option<Instant>,
     applied: crate::kani::identity::ProofCeilings,
     selection: filament_process_runner::version::VersionSelection,
+    proof: Option<&ProofBudget>,
 ) -> Result<
     (
         BoundedLaunch,
@@ -1176,21 +1206,24 @@ fn launch_with_policy(
     ),
     KaniExecutionRefusal,
 > {
-    let (launch, versions) = match admit_version_then(
+    let cancel = proof.map_or(request.cancel, ProofBudget::cancel);
+    let ((launch, memory_bytes), versions) = match admit_version_then_with_proof(
         selection,
         request.installation,
-        request.cancel,
+        cancel,
         deadline,
         applied.memory_bytes,
+        proof,
         |_versions| {
-            let launch = crate::kani::run::launch::run_bounded_launcher_with_memory_limit(
+            let (launch, memory_bytes) = super::launch_selected(
                 command,
                 timeout,
                 harnesses,
                 deadline,
-                request.cancel,
+                cancel,
                 request.installation.owners(),
-                Some(applied.memory_bytes),
+                applied.memory_bytes,
+                proof,
             )
             .map_err(|error| {
                 KaniExecutionRefusal::Tool(KaniToolError::Io {
@@ -1229,7 +1262,7 @@ fn launch_with_policy(
                 }
                 launch
             };
-            Ok(launch)
+            Ok((launch, memory_bytes))
         },
     )? {
         Ok((launch, versions)) => (launch, versions),
@@ -1245,10 +1278,18 @@ fn launch_with_policy(
             ))
         }
     };
-    Ok((launch, applied, versions))
+    Ok((
+        launch,
+        crate::kani::identity::ProofCeilings {
+            memory_bytes,
+            ..applied
+        },
+        versions,
+    ))
 }
 
 #[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
+#[cfg(test)]
 fn admit_version_then<T>(
     selection: filament_process_runner::version::VersionSelection,
     installation: &KaniInstallation,
@@ -1258,7 +1299,40 @@ fn admit_version_then<T>(
     launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
 ) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal>
 {
-    match confirm_version(selection, installation, cancel, deadline, memory_ceiling) {
+    admit_version_then_with_proof(
+        selection,
+        installation,
+        cancel,
+        deadline,
+        memory_ceiling,
+        None,
+        launch,
+    )
+}
+
+fn admit_version_then_with_proof<T>(
+    selection: filament_process_runner::version::VersionSelection,
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
+    proof: Option<&ProofBudget>,
+    launch: impl FnOnce(&KaniToolVersions) -> Result<T, KaniExecutionRefusal>,
+) -> Result<Result<(T, KaniToolVersions), super::versions::VersionProbeStop>, KaniExecutionRefusal>
+{
+    let versions = if proof.is_some() {
+        super::versions::confirm_version_with_proof(
+            selection,
+            installation,
+            cancel,
+            deadline,
+            memory_ceiling,
+            proof,
+        )
+    } else {
+        confirm_version(selection, installation, cancel, deadline, memory_ceiling)
+    };
+    match versions {
         Ok(versions) => launch(&versions).map(|launched| Ok((launched, versions))),
         Err(failure) => version_stop_or_refusal(failure).map(Err),
     }
@@ -1651,11 +1725,12 @@ fn run_phase_single(
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) = launch_command(request, phase, &report_path, library_only);
-    let (launch, applied, versions) = start(
+    let (launch, applied, versions) = start_with_budget(
         request,
         command,
         request.harness.view().ceilings.wall_clock,
         NonZeroUsize::MIN,
+        check_sites.proof,
     )?;
     let report = take_bounded_report(&launch, &report_path);
     let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
@@ -1703,7 +1778,9 @@ fn finish_single(
         .preservation_assertion()
         .map(|assertion| (harness.selection.as_str(), assertion));
     if let Some(bytes) = report.as_deref().filter(|_| {
-        check_sites.postcondition.is_some() || check_sites.preservation_return.is_some()
+        check_sites.proof.is_some()
+            || check_sites.postcondition.is_some()
+            || check_sites.preservation_return.is_some()
     }) {
         members_in_request_order(
             std::slice::from_ref(&harness.selection),
@@ -1835,6 +1912,13 @@ pub struct KaniGroupRun {
 pub fn execute_kani_obligations(
     requests: &[KaniExecutionRequest<'_>],
 ) -> Result<Vec<KaniGroupRun>, KaniExecutionRefusal> {
+    execute_kani_obligations_with_budget(requests, None)
+}
+
+fn execute_kani_obligations_with_budget(
+    requests: &[KaniExecutionRequest<'_>],
+    proof: Option<&ProofBudget>,
+) -> Result<Vec<KaniGroupRun>, KaniExecutionRefusal> {
     if requests
         .iter()
         .any(|request| matches!(request.harness, KaniExecutableHarness::Constrained(_)))
@@ -1843,7 +1927,7 @@ pub fn execute_kani_obligations(
     }
     let check_sites = requests
         .iter()
-        .map(require_in_crate)
+        .map(|request| require_in_crate(request).map(|sites| BoundCheckSites { proof, ..sites }))
         .collect::<Result<Vec<_>, _>>()?;
     let mut runs = Vec::new();
     let mut held: Vec<(usize, &KaniExecutionRequest<'_>, KaniExecutionEvidence)> = Vec::new();
@@ -2038,11 +2122,12 @@ fn run_group(
     let report_path = fresh_report_path(first.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) = batch_launch_command(first, &selections, phase, &report_path);
-    let (launch, applied, versions) = start(
+    let (launch, applied, versions) = start_with_budget(
         first,
         command,
         outer_bound(first.harness.view().ceilings.wall_clock, group.len()),
         count,
+        check_sites[group[0].0].proof,
     )?;
     let report = take_bounded_report(&launch, &report_path);
     let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
@@ -3784,6 +3869,7 @@ mod tests {
     }
 }
 
+pub mod linked;
 pub mod refinement;
 
 #[cfg(test)]

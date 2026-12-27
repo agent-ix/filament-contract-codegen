@@ -123,11 +123,14 @@ pub fn run_z3_cross_check(
     run_z3_cross_check_with_budget(
         encoded,
         selection,
-        &mut ItemBudget::new(SolverRunLimits {
-            process: limits,
-            deadline: None,
-            query: SmtRunLimits::default(),
-        }),
+        &mut ItemBudget::new(
+            SolverRunLimits {
+                process: limits,
+                deadline: None,
+                query: SmtRunLimits::default(),
+            },
+            cancel,
+        ),
         cancel,
     )
 }

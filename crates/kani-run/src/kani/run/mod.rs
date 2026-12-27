@@ -9,6 +9,48 @@ pub mod harness;
 // Kani-specific interfaces over the shared bounded process runner.
 pub use filament_process_runner::process;
 pub use filament_process_runner::{launch, memory, owners};
+
+/// Use the same bounded launcher while allowing a linked invocation to own the child permit.
+fn launch_selected(
+    command: std::process::Command,
+    wall_clock: std::time::Duration,
+    harnesses: std::num::NonZeroUsize,
+    deadline: Option<std::time::Instant>,
+    cancel: &filament_exact::Cancel,
+    owners: &owners::LaunchOwners,
+    memory: std::num::NonZeroU64,
+    proof: Option<&filament_process_runner::proof::ProofBudget>,
+) -> std::io::Result<(launch::BoundedLaunch, std::num::NonZeroU64)> {
+    if let Some(proof) = proof {
+        let child = proof
+            .child(Some(memory))
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::Interrupted))?;
+        let applied = child.memory_bytes();
+        let clock = deadline.map_or(wall_clock, |until| {
+            wall_clock.min(until.saturating_duration_since(std::time::Instant::now()))
+        });
+        child
+            .launch(
+                command,
+                clock,
+                harnesses,
+                launch::ProofLaunchOptions::default(),
+                owners,
+            )
+            .map(|run| (run, applied))
+    } else {
+        launch::run_bounded_launcher_with_memory_limit(
+            command,
+            wall_clock,
+            harnesses,
+            deadline,
+            cancel,
+            owners,
+            Some(memory),
+        )
+        .map(|run| (run, memory))
+    }
+}
 // The unique report path, stale removal and bounded read.
 pub mod report_file;
 // Private staging and paired Kani/native execution for routed scalar obligations.

@@ -218,11 +218,14 @@ pub fn run_and_settle_temporal_smt_proof(
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
-    let mut budget = ItemBudget::new(SolverRunLimits {
-        process: process_limits,
-        deadline: None,
-        query: SmtRunLimits::default(),
-    });
+    let mut budget = ItemBudget::new(
+        SolverRunLimits {
+            process: process_limits,
+            deadline: None,
+            query: SmtRunLimits::default(),
+        },
+        cancel,
+    );
     let TemporalQueryGroup {
         queries,
         cross_check,

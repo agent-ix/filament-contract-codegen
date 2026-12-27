@@ -253,12 +253,12 @@ pub(super) fn settle_temporal_item(
                       cross_check: Vec<CrossCheckRun>,
                       output: &mut OutputAdmission,
                       exec: &mut EvalContext<'_>| {
-        if let Some(cause) = solver.cancel.cause() {
+        if let Some(cause) = solver.budget.cancellation() {
             return Some(failure(TemporalSmtFailure::Encoding(
                 Stop::Cancelled { cause }.into(),
             )));
         }
-        budget.shared_stop(solver.cancel).map(|status| {
+        budget.shared_stop().map(|status| {
             match temporal_smt_outcome_evidence(
                 &bound,
                 Err(status),
@@ -293,7 +293,7 @@ pub(super) fn settle_temporal_item(
                 .iter()
                 .filter(|query| query.process().started)
                 .find_map(|query| query.checked_version().cloned());
-            let shared_stop = solver.budget.shared_stop(solver.cancel);
+            let shared_stop = solver.budget.shared_stop();
             let first_unproved = queries
                 .iter()
                 .find(|query| query.status() != SolverStatus::Unsat);
@@ -389,7 +389,7 @@ pub(super) fn settle_temporal_item(
             ));
         }
     };
-    if let Some(cause) = solver.cancel.cause() {
+    if let Some(cause) = solver.budget.cancellation() {
         let mut answer = failure(TemporalSmtFailure::Encoding(
             Stop::Cancelled { cause }.into(),
         ))?;
@@ -489,7 +489,7 @@ pub(super) fn settle_refinement_item(
         }) => {
             let cross_check = cross_check(solver.budget, solver.cross_check_tool)?;
             let stopped_attempt = (role, error.query_status());
-            let (role, status) = if let Some(status) = solver.budget.shared_stop(solver.cancel) {
+            let (role, status) = if let Some(status) = solver.budget.shared_stop() {
                 (role, status)
             } else if matches!(
                 stopped_attempt.1,
@@ -507,7 +507,7 @@ pub(super) fn settle_refinement_item(
                 stopped_attempt
             };
             let version = records_version(completed.records());
-            let mut answer = if let Some(cause) = solver.cancel.cause() {
+            let mut answer = if let Some(cause) = solver.budget.cancellation() {
                 failure(RefinementSmtFailure::Encoding(
                     Stop::Cancelled { cause }.into(),
                 ))?
@@ -532,7 +532,7 @@ pub(super) fn settle_refinement_item(
     };
     let z3 = cross_check(solver.budget, solver.cross_check_tool)?;
     let version = records_version(executed.records());
-    if let Some(cause) = solver.cancel.cause() {
+    if let Some(cause) = solver.budget.cancellation() {
         let mut answer = failure(RefinementSmtFailure::Encoding(
             Stop::Cancelled { cause }.into(),
         ))?;
@@ -543,7 +543,7 @@ pub(super) fn settle_refinement_item(
         Ok(records) => records,
         Err(_) => return failure(refinement_association_fault()),
     };
-    if let Some(status) = solver.budget.shared_stop(solver.cancel) {
+    if let Some(status) = solver.budget.shared_stop() {
         let mut answer = failure(RefinementSmtFailure::Solver {
             role: None,
             status,
@@ -592,11 +592,11 @@ pub(super) fn settle_refinement_item(
             Err(_) => return failure(refinement_association_fault()),
         }
     };
-    let mut answer = if let Some(cause) = solver.cancel.cause() {
+    let mut answer = if let Some(cause) = solver.budget.cancellation() {
         failure(RefinementSmtFailure::Encoding(
             Stop::Cancelled { cause }.into(),
         ))?
-    } else if let Some(status) = solver.budget.shared_stop(solver.cancel) {
+    } else if let Some(status) = solver.budget.shared_stop() {
         failure(RefinementSmtFailure::Solver {
             role: None,
             status,

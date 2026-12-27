@@ -231,11 +231,14 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             let query_limits = request
                 .smt_run_limits(index)
                 .expect("each selected provider item has an admitted SMT limit pair");
-            let mut budget = ItemBudget::new(SolverRunLimits {
-                process: self.process_limits,
-                deadline,
-                query: query_limits,
-            });
+            let mut budget = ItemBudget::new(
+                SolverRunLimits {
+                    process: self.process_limits,
+                    deadline,
+                    query: query_limits,
+                },
+                cancel,
+            );
             let group = SolverGroup {
                 primary: &self.primary,
                 z3: self.z3.as_ref(),
@@ -395,7 +398,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             else {
                 return Ok(answers);
             };
-            if let Some(stop) = budget.shared_stop(cancel) {
+            if let Some(stop) = budget.shared_stop() {
                 primary.status = stop;
             }
             if let Some(cause) = primary_tool_unavailable(
@@ -419,7 +422,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 &evidence,
                 &mut exec,
             );
-            let mut answer = match admit_scalar_handoff(settled, &budget, cancel) {
+            let mut answer = match admit_scalar_handoff(settled, &budget) {
                 Ok(Ok(answer)) => answer,
                 Ok(Err(_)) => return Ok(answers),
                 Err(cause) => {
@@ -450,12 +453,11 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
 fn admit_scalar_handoff<T>(
     settled: T,
     budget: &ItemBudget,
-    cancel: &Cancel,
 ) -> Result<T, ScalarQueryInconclusiveCause> {
-    if let Some(cause) = cancel.cause() {
+    if let Some(cause) = budget.cancellation() {
         return Err(ScalarQueryInconclusiveCause::Cancelled(cause));
     }
-    budget.shared_stop(cancel).map_or(Ok(settled), |status| {
+    budget.shared_stop().map_or(Ok(settled), |status| {
         Err(ScalarQueryInconclusiveCause::Solver(status))
     })
 }
@@ -656,11 +658,14 @@ pub fn run_scalar_query<'selection, 'request>(
         role,
         &executable,
         &arguments,
-        &mut ItemBudget::new(SolverRunLimits {
-            process: limits,
-            deadline: None,
-            query: SmtRunLimits::default(),
-        }),
+        &mut ItemBudget::new(
+            SolverRunLimits {
+                process: limits,
+                deadline: None,
+                query: SmtRunLimits::default(),
+            },
+            &cancel,
+        ),
         cancel,
     )
 }
@@ -761,18 +766,25 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(admit_scalar_handoff(proof(), &ItemBudget::new(limits), &cancel).is_ok());
+        assert!(admit_scalar_handoff(proof(), &ItemBudget::new(limits, &cancel)).is_ok());
         limits.deadline = Some(Instant::now());
-        let budget = ItemBudget::new(limits);
+        let budget = ItemBudget::new(limits, &cancel);
         assert!(matches!(
-            admit_scalar_handoff(proof(), &budget, &cancel),
-            Err(ScalarQueryInconclusiveCause::Solver(
-                SolverStatus::StoppedAtWallClockLimit
+            admit_scalar_handoff(proof(), &budget),
+            Err(ScalarQueryInconclusiveCause::Cancelled(
+                CancelCause::Deadline
             ))
         ));
         cancel.cancel(CancelCause::Requested);
         assert!(matches!(
-            admit_scalar_handoff(proof(), &budget, &cancel),
+            admit_scalar_handoff(proof(), &budget),
+            Err(ScalarQueryInconclusiveCause::Cancelled(
+                CancelCause::Deadline
+            ))
+        ));
+        let new_item = ItemBudget::new(limits, &cancel);
+        assert!(matches!(
+            admit_scalar_handoff(proof(), &new_item),
             Err(ScalarQueryInconclusiveCause::Cancelled(
                 CancelCause::Requested
             ))

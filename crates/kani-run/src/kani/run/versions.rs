@@ -13,21 +13,24 @@ use std::{
 };
 
 use filament_exact::Cancel;
-use filament_process_runner::version::{
-    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
-    VersionCheckError, VersionProbePoint, VersionSelection,
+use filament_process_runner::{
+    proof::ProofBudget,
+    version::{
+        confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
+        VersionCheckError, VersionProbePoint, VersionSelection,
+    },
 };
 use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::{
-    launch::{run_bounded_launcher_with_memory_limit, BoundedLaunch, LaunchOutcome},
+    launch::{BoundedLaunch, LaunchOutcome},
     memory::MemoryObservation,
     tool::KaniInstallation,
 };
 
 /// The wall-clock budget of the version probe.
-const PROBE_BUDGET: Duration = Duration::from_secs(60);
+pub(super) const PROBE_BUDGET: Duration = Duration::from_secs(60);
 
 /// Kani release installed and accepted by Codegen.
 pub const PINNED_KANI_VERSION: &str = env!("KANI_VERSION");
@@ -159,8 +162,33 @@ pub(super) fn select_version_with_budget(
     memory_ceiling: NonZeroU64,
     probe_budget: Duration,
 ) -> Result<VersionSelection, KaniVersionCheckFailure> {
+    select_version_with_proof(
+        installation,
+        cancel,
+        deadline,
+        memory_ceiling,
+        probe_budget,
+        None,
+    )
+}
+
+pub(super) fn select_version_with_proof(
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
+    probe_budget: Duration,
+    proof: Option<&ProofBudget>,
+) -> Result<VersionSelection, KaniVersionCheckFailure> {
     let supported = supported_versions();
-    let observed = probe_version(installation, cancel, deadline, memory_ceiling, probe_budget);
+    let observed = probe_version(
+        installation,
+        cancel,
+        deadline,
+        memory_ceiling,
+        probe_budget,
+        proof,
+    );
     select_supported_version(&supported, observed).map_err(|error| map_check_error(error, None))
 }
 
@@ -173,7 +201,32 @@ pub(super) fn confirm_version(
     deadline: Option<Instant>,
     memory_ceiling: NonZeroU64,
 ) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
-    let observed = probe_version(installation, cancel, deadline, memory_ceiling, PROBE_BUDGET);
+    confirm_version_with_proof(
+        selection,
+        installation,
+        cancel,
+        deadline,
+        memory_ceiling,
+        None,
+    )
+}
+
+pub(super) fn confirm_version_with_proof(
+    selection: VersionSelection,
+    installation: &KaniInstallation,
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+    memory_ceiling: NonZeroU64,
+    proof: Option<&ProofBudget>,
+) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
+    let observed = probe_version(
+        installation,
+        cancel,
+        deadline,
+        memory_ceiling,
+        PROBE_BUDGET,
+        proof,
+    );
     let selected = confirm_selected_version(selection, observed)
         .map_err(|error| map_check_error(error, Some(VersionProbePoint::Final)))?;
     Ok(KaniToolVersions::from_version_set(&selected))
@@ -186,6 +239,7 @@ fn probe_version(
     deadline: Option<Instant>,
     memory_ceiling: NonZeroU64,
     probe_budget: Duration,
+    proof: Option<&ProofBudget>,
 ) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     if let Some(source) = cancel.cause() {
         return Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
@@ -224,14 +278,15 @@ fn probe_version(
             .filter(|directory| !directory.as_os_str().is_empty())
             .map_or_else(std::env::temp_dir, Path::to_path_buf),
     );
-    let launch = run_bounded_launcher_with_memory_limit(
+    let (launch, _) = super::launch_selected(
         command,
         budget,
         NonZeroUsize::MIN,
         stop_deadline,
         cancel,
         installation.owners(),
-        Some(memory_ceiling),
+        memory_ceiling,
+        proof,
     )
     .map_err(|error| {
         KaniVersionProbeFailure::Unavailable(format!("probe launch failed: {error}"))

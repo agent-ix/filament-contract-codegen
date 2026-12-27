@@ -17,10 +17,13 @@ use filament_exact::Cancel;
 use filament_process_runner::process::{
     run_bounded_process_with_env_removed, ProcessLimits, ProcessOutcome, ProcessRequest,
 };
+use filament_process_runner::proof::ProofBudget;
 use filament_process_runner::version::{
     confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
     VersionCheckError,
 };
+use fsl_replay_base::proof_result::VerusProofTool;
+use fsl_replay_settle::{LinkedMemberLaunch, LinkedMemberReport};
 use ix_trace_rs::implements;
 #[cfg(test)]
 use ix_trace_rs::trace;
@@ -163,6 +166,83 @@ pub struct VerusRunResult {
 #[implements("FR-059-AC-9")]
 #[implements("FR-059-AC-10")]
 pub fn run_verus(request: VerusRunRequest<'_>) -> VerusRunResult {
+    run_verus_with_budget(request, None)
+}
+
+/// Classification and sealed evidence of the original selected Verus member.
+pub struct VerusLinkedRun {
+    pub run: VerusRunResult,
+    pub proof: Option<LinkedMemberReport>,
+    _capture: filament_exact::StorageLease,
+}
+
+/// Why Verus could not associate positive evidence with the original selected member.
+#[derive(Debug)]
+pub enum VerusLinkedRefusal {
+    /// The emitted source, selected function or captured arguments did not match the launch.
+    Attribution,
+    /// The original proof budget stopped before the evidence could be retained.
+    Stopped,
+}
+
+/// Classify the selected Verus run and seal its actual function, tool and arguments.
+#[implements("FSpec-FR-331-AC-91", "FSpec-FR-833-AC-27")]
+pub fn run_linked_verus(
+    request: VerusRunRequest<'_>,
+    member: LinkedMemberLaunch<'_>,
+    budget: &ProofBudget,
+) -> Result<VerusLinkedRun, VerusLinkedRefusal> {
+    let artifact = request.artifact;
+    if member.position() != 0
+        || !member.matches_artifact(&artifact.rust().path, &artifact.rust().contents)
+        || !member.matches_verus_function(artifact.function())
+        || !member.contracts().is_empty()
+    {
+        return Err(VerusLinkedRefusal::Attribution);
+    }
+    let capture = budget
+        .retain(request.limits.output_bytes.get() as u64)
+        .map_err(|_| VerusLinkedRefusal::Stopped)?;
+    let run = run_verus_with_budget(request, Some(budget));
+    let proof = if run.outcome == VerusRunOutcome::Proved {
+        budget.poll().map_err(|_| VerusLinkedRefusal::Stopped)?;
+        let record = run
+            .record
+            .as_ref()
+            .filter(|record| record.selected_function == artifact.function().join("::"))
+            .ok_or(VerusLinkedRefusal::Attribution)?;
+        let options = record
+            .arguments
+            .iter()
+            .map(|arg| arg.to_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or(VerusLinkedRefusal::Attribution)?;
+        Some(
+            member
+                .complete_verus(
+                    artifact.function().to_vec(),
+                    VerusProofTool {
+                        name: "verus".to_owned(),
+                        version: record.version.clone(),
+                        options,
+                    },
+                )
+                .map_err(|_| VerusLinkedRefusal::Attribution)?,
+        )
+    } else {
+        None
+    };
+    Ok(VerusLinkedRun {
+        run,
+        proof,
+        _capture: capture,
+    })
+}
+
+fn run_verus_with_budget(
+    request: VerusRunRequest<'_>,
+    budget: Option<&ProofBudget>,
+) -> VerusRunResult {
     let artifact = request.artifact;
     run_source_with(
         request.executable,
@@ -173,8 +253,8 @@ pub fn run_verus(request: VerusRunRequest<'_>) -> VerusRunResult {
             generated_source: &artifact.rust().contents,
         },
         request.limits,
-        request.cancel,
-        execute,
+        budget.map_or(request.cancel, |budget| budget.cancel().clone()),
+        |tool, args, limits, cancel| execute_with_budget(tool, args, limits, cancel, budget),
         Instant::now,
     )
 }
@@ -2629,11 +2709,22 @@ function bump using v(c: Config::ConfigVersion): Integer pure {{ deref(c).versio
     }
 }
 
+#[cfg(test)]
 fn execute(
     executable: &Path,
     arguments: Vec<OsString>,
     limits: RunLimits,
     cancel: Cancel,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
+    execute_with_budget(executable, arguments, limits, cancel, None)
+}
+
+fn execute_with_budget(
+    executable: &Path,
+    arguments: Vec<OsString>,
+    limits: RunLimits,
+    cancel: Cancel,
+    budget: Option<&ProofBudget>,
 ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
     let request = ProcessRequest {
         executable: executable.to_owned(),
@@ -2647,11 +2738,21 @@ fn execute(
         },
         cancel,
     };
-    let run =
-        run_bounded_process_with_env_removed(request, &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")])
-            .map_err(|error| VerusRunOutcome::Refused {
-                reason: format!("bounded process failed: {error}"),
-            })?;
+    let env_remove = &[std::ffi::OsStr::new("RUSTUP_TOOLCHAIN")];
+    let run = if let Some(budget) = budget {
+        let child =
+            budget
+                .child(Some(limits.memory_bytes))
+                .map_err(|stop| VerusRunOutcome::Refused {
+                    reason: format!("proof child was not admitted: {:?}", stop.cause),
+                })?;
+        child.run_process(request, env_remove)
+    } else {
+        run_bounded_process_with_env_removed(request, env_remove)
+    }
+    .map_err(|error| VerusRunOutcome::Refused {
+        reason: format!("bounded process failed: {error}"),
+    })?;
     match run.outcome {
         ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),

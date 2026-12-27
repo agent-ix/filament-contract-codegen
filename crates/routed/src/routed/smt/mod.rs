@@ -211,11 +211,14 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         selection,
         &mut solver,
         arguments,
-        &mut execution::ItemBudget::new(execution::SolverRunLimits {
-            process: limits,
-            deadline: None,
-            query: SmtRunLimits::default(),
-        }),
+        &mut execution::ItemBudget::new(
+            execution::SolverRunLimits {
+                process: limits,
+                deadline: None,
+                query: SmtRunLimits::default(),
+            },
+            &cancel,
+        ),
         cancel,
     )
 }
