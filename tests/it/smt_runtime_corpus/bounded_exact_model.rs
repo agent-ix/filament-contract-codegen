@@ -44,18 +44,44 @@ enum Family {
 enum Expected {
     Holds,
     Refutes,
+    OperationHolds,
     HelperRefusal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Member(Family, Expected);
 
-const MEMBERS: [Member; 4] = [
+const MEMBERS: [Member; 6] = [
     Member(Family::Rational, Expected::Holds),
     Member(Family::Rational, Expected::Refutes),
+    Member(Family::Rational, Expected::OperationHolds),
     Member(Family::Decimal, Expected::Holds),
     Member(Family::Decimal, Expected::Refutes),
+    Member(Family::Decimal, Expected::OperationHolds),
 ];
+
+const RATIONAL_OPERATIONS: &str = concat!(
+    "(let b: Rational[-24,24;1,16] = s.held - rational(1,2) in ",
+    "if s.held = rational(1,2) then b = rational(0,1) else b = rational(1,1)) ",
+    "and (let p: Rational[-10,9;1,16] = s.held * s.held in ",
+    "if s.held = rational(1,2) then p = rational(1,4) else p = rational(9,4)) ",
+    "and (let q: Rational[-13,12;1,13] = s.held / s.held in q = rational(1,1)) ",
+    "and (let n: Rational[-3,2;1,4] = -s.held in ",
+    "if s.held = rational(1,2) then n = rational(-1,2) else n = rational(-3,2)) ",
+    "and (s.flag implies 1 / 2 = rational(1,2)) ",
+    "and (s.flag or 1 / 1 = rational(1,1))",
+);
+
+const DECIMAL_OPERATIONS: &str = concat!(
+    "(s.held = decimal(50,2) or s.held = decimal(150,2)) ",
+    "and (if s.held = decimal(50,2) then ",
+    "(let d: Decimal[-30,30;0,2;exact] = decimal(5,1) in ",
+    "d - decimal(2,1) = decimal(3,1) and d * d = decimal(25,2) ",
+    "and d / decimal(2,0) = decimal(25,2) and -d = decimal(-5,1)) ",
+    "else (let d: Decimal[-30,30;0,2;exact] = decimal(4,1) in ",
+    "d - decimal(2,1) = decimal(2,1) and d * d = decimal(16,2) ",
+    "and d / decimal(2,0) = decimal(2,1) and -d = decimal(-4,1)))",
+);
 
 #[derive(Debug, Eq, PartialEq)]
 struct BoundedUnrolling;
@@ -105,10 +131,19 @@ fn source(member: Member) -> String {
         Member(Family::Rational, Expected::Refutes) => {
             "s.flag and (let d: Rational[-24,24;1,16] = s.held + s.held in d <= rational(2,1))"
         }
+        Member(Family::Rational, Expected::OperationHolds) => RATIONAL_OPERATIONS,
         Member(Family::Decimal, Expected::Holds) => "s.flag and s.held + s.held <= decimal(300,2)",
         Member(Family::Decimal, Expected::Refutes) => {
             "s.flag and s.held + s.held <= decimal(200,2)"
         }
+        Member(Family::Decimal, Expected::OperationHolds) => DECIMAL_OPERATIONS,
+    };
+    // The composite rows demand the atom at the initial state and after the
+    // flip. The following end letter is outside this always formula's cover.
+    let formula = if member.1 == Expected::OperationHolds {
+        format!("always[0,1] holds({body})")
+    } else {
+        format!("eventually[0,{HORIZON}] holds({body})")
     };
     format!(
         r#"language "ix:native" edition "1-draft";
@@ -119,7 +154,7 @@ function TrustedFlag using v(flag: Boolean): Boolean pure {{ flag or not flag }}
 pre MayFlip using v on M::Slot::flip {{ not self.flag }}
 post Flip using v on M::Slot::flip {{ self.flag }}
 temporal Bounded using t over (s: M::Slot) clock "model-steps" on origin {{
-    eventually[0,{HORIZON}] holds({body})
+    {formula}
 }}
 "#
     )
@@ -285,6 +320,19 @@ fn run_member(
     };
     let native = run(engines, &BackendId::new("en-1"));
     let smt = run(engines, solver);
+    if member.1 == Expected::OperationHolds {
+        let stats = native
+            .exploration
+            .expect("the native leg explores the checked model");
+        assert_eq!(
+            stats.generated_model_initial_states, 2,
+            "{member:?} must reach both original numeric rows"
+        );
+        assert!(
+            stats.depth >= 1,
+            "{member:?} must reach the live flip successor"
+        );
+    }
     for &(control, engines) in closed_registrations {
         let denied = run(engines, solver);
         assert!(
@@ -416,10 +464,10 @@ fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
     for (row, member) in rows.iter().zip(MEMBERS) {
         row.report();
         assert_eq!(row.observation.member, member);
-        let expected = if member.1 == Expected::Holds {
-            Disposition::Proved
-        } else {
-            Disposition::Refuted
+        let expected = match member.1 {
+            Expected::Holds | Expected::OperationHolds => Disposition::Proved,
+            Expected::Refutes => Disposition::Refuted,
+            Expected::HelperRefusal => unreachable!("helpers are outside the admitted corpus"),
         };
         assert_eq!(row.parity, Parity::Agreement(expected), "{member:?}");
         if expected == Disposition::Proved {
