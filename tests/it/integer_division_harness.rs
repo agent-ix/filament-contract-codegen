@@ -2124,7 +2124,30 @@ fn measure_generated_i128(shape: &Shape, name: &str) {
     );
 }
 
-#[trace("TC-071", "FR-056-AC-5")]
+fn assert_variable8_general_quotient_agreement(harness: &KaniScalarObligationHarness) {
+    let source = &harness.rust.contents;
+    let comparison = function_text(source, "fn outcome_agrees<E>");
+    assert!(
+        comparison.contains("let reference = rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::Quotient,")
+            && source.contains("assert!(agrees,")
+            && source.contains("kani::cover!(completed,"),
+        "the emitted proof checks the General Exact quotient and requires a completed case"
+    );
+    assert!(
+        comparison.contains("(Ok(rt::Outcome::Completed(value)), rt::Outcome::Completed(expected)) => value == expected,"),
+        "the completed branch compares the two Exact integers"
+    );
+    assert!(
+        comparison.lines().any(|line| {
+            line.contains("Refused(actual)")
+                && line.contains("Refused(expected @ (rt::Refusal::DivisionOutOfDomain")
+                && line.trim_end().ends_with("=> actual == expected,")
+        }),
+        "the domain refusal branch compares the original typed payloads"
+    );
+}
+
+#[trace("TC-071", "FR-056-AC-5", "FR-057-AC-6")]
 #[test]
 #[ignore = "requires the installed Kani backend"]
 fn generated_variable8_emitted_crate_compiles_and_verifies() {
@@ -2142,16 +2165,7 @@ fn generated_variable8_emitted_crate_compiles_and_verifies() {
     harness.identity.ceilings = crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
         std::time::Duration::from_secs(300),
     );
-    assert!(
-        harness.rust.contents.contains("assert!(agrees,")
-            && harness.rust.contents.contains("rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::Quotient")
-            && harness.rust.contents.contains("kani::cover!(completed,"),
-        "the emitted proof checks the General Exact oracle against its Exact reference and reaches completion"
-    );
-    assert!(
-        !harness.rust.contents.contains("actual == expected"),
-        "the emitted proof does not compare Option<i128> to bool"
-    );
+    assert_variable8_general_quotient_agreement(&harness);
     let evidence = run_under_real_kani(
         "ir1561-generated-variable8-compile",
         &harness,
@@ -2165,7 +2179,7 @@ fn generated_variable8_emitted_crate_compiles_and_verifies() {
     );
 }
 
-#[trace("TC-071", "FR-056-AC-5")]
+#[trace("TC-071", "FR-056-AC-5", "FR-057-AC-6")]
 #[test]
 fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
     let shapes = [
@@ -2250,6 +2264,9 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
         assert_eq!(manifest.path, "Cargo.toml", "{name}");
         assert!(manifest.contents.contains("[package]"), "{name} manifest");
         assert_exact_fallback(harness);
+        if name == "variable8" {
+            assert_variable8_general_quotient_agreement(harness);
+        }
     }
 }
 
