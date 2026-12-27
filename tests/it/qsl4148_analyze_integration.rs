@@ -1086,7 +1086,7 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         None,
     )
     .expect("the solver descriptor is valid")
-    .with_induction();
+    .with_obligation_forms([fsl_route::ObligationForm::Induction]);
     let mut negotiate = CodegenNegotiator {
         descriptor: codegen_descriptor(&descriptor),
         calls: AtomicUsize::new(0),
