@@ -50,7 +50,8 @@ of the comparison where the operation exposes it.
 At Codegen `47652cb2` the pinned Verification Contracts catalog
 `e0ce4ffc` contains 198 operation identities, including 44 with explicit
 law entries. The [machine agreement baseline](../../docs/qualification/ir1773-machine-agreement-baseline.md)
-records the 18 legacy selectors and their catalog identities. Its multiplication row admits i64 operands with an i64
+records the 18 legacy selectors and their catalog identities. Its
+multiplication row admits i64 operands with an i64
 product. The signed widening proof, ingress and continuation still need
 one matching receipt before a caller can use a wider interval. The
 guarded binary64 addition and multiplication experiments measured a

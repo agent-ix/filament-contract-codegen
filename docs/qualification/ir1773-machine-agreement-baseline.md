@@ -8,12 +8,17 @@ agreement and the production links belong to the validated shared
 `AgreementRow`.
 
 The renderer is `crates/core/src/core/machine.rs`.
-`proofs/agreement/build.rs` emits the installed selectors from the old
-proof table. `proofs/agreement/src/lib.rs` owns the assertions and
-covers. For the arithmetic rows, a completed result must equal the
+`proofs/agreement/build.rs` emits the selectors, assertions and covers
+from the old proof table and the helpers in `proofs/agreement/src/lib.rs`.
+The helpers fix the integer bound at 128 bits, the other Exact value
+bounds at 64 and workspace storage at 16 MiB. For the arithmetic rows,
+a completed result must equal the
 machine value inside the drawn result interval. Outside that interval
 the reference must return `IntegerOutOfDomain`. Each arm is covered.
-The Boolean result rows cover both truth values.
+The Boolean result rows cover both truth values. The installed driver
+uses the legacy 600-second limit and checks regular Kani output. That
+driver's receipts require fresh runs through the 300-second shared
+route for current qualification.
 
 | Checked catalog identity | Subject of the existing source fixture | Reference called by the fixture | Selector | Explicit mutant in this baseline |
 | --- | --- | --- | --- | --- |
