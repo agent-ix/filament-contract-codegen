@@ -39,7 +39,7 @@ settlement; a CG run record alone claims neither proof nor refutation.
   query kinds for that same depth, and a selected solver executable with an
   argument vector. The executable path and arguments are caller supplied;
   CG invokes it directly, without a shell or command-string interpretation.
-- Finite caller-selected per-query input-byte, wall-clock, captured-output byte, and optional memory-byte limits. `memory_bytes: None` means CG imposes no memory ceiling; when present, CG enforces the cap for each owned solver invocation. Each cvc5 and Z3 query receives the same configured limit values with independent per-invocation accounting. A memory-cap stop is retained as `StoppedAtMemoryLimit` non-proof evidence and settles to FSL `Inconclusive`. There is no default memory cap. CG does not choose the program's trust or proof status.
+- Finite caller-selected per-query input-byte, wall-clock and captured-output limits, the FSL-owned `smt.max_solver_steps` setting, and any smaller caller memory limit. cvc5 and Z3 receive the same configured wall-clock allowance within the original provider deadline. Only cvc5 receives the deterministic step limit. Each owned probe and query runs with an independently enforced memory ceiling of at most 16,000,000,000 bytes.
 
 ## Outputs
 
@@ -81,18 +81,30 @@ CG SHALL invoke one process per FSL query, write exactly that query's bytes
 on stdin and capture only that process's response under its per-query limits.
 When query bytes exceed the input limit, CG SHALL return `Stopped` with that
 limit before spawning a solver.
-When `memory_bytes` is present, CG SHALL enforce the caller-selected cap for
-each owned solver invocation and terminate that invocation's process group
-when the cap is reached. Each invocation SHALL have independent memory
-accounting, including when the same configured limit values are used for
-cvc5 and Z3. CG SHALL retain the stop as `StoppedAtMemoryLimit` evidence;
-FSL SHALL settle it to `Inconclusive`, never as a solver proof. When
-`memory_bytes` is absent, CG imposes no memory ceiling and no default cap
-applies.
-The selected executable, argument vector and limits are retained in the run
-record. A missing executable SHALL return `MissingTool` before claiming a
-solver response. When the process exceeds a time or capture limit, CG SHALL
-stop it and retain the reached limit. A nonzero exit, absent status,
+CG SHALL enforce the lesser of the product memory ceiling and a caller cap
+for each owned solver probe and query. The runner refuses before launch if
+the host cannot enforce the ceiling. It terminates the invocation's process
+group when the ceiling is reached. CG retains a memory stop as
+`StoppedAtMemoryLimit` evidence that FSL settles as `Inconclusive`.
+
+CG SHALL probe the configured executable through the shared proof-tool
+version check before the first query of its routed group. The selection and
+final probes must agree on a tested version. The executable and checked
+version bind the group's exact query attempts. Each run retains that version,
+its own arguments and its effective limits. A missing executable or
+unadmitted probe yields typed unavailable evidence. Failure after admission
+is retained as execution failure without restarting version admission.
+
+CG SHALL preserve caller cancellation and the original provider deadline
+across invocations. It stops each query at the smaller of the remaining
+provider deadline and the FSL query time allowance. It gives only cvc5 the
+positive step limit in solver resource units. A qualified cvc5 resource-out
+report retains the setting `smt.max_solver_steps` and its bound; a bare
+`unknown` has no named resource stop. Caller cancellation takes precedence
+over a backend wall-clock expiry, which takes precedence over a named
+per-query resource stop. CG hands these stops to the existing FR-182 and
+FR-315 settlement without fabricating a consumed or needed counter. CG stops
+queries at the capture limit and retains that limit. A nonzero exit, absent status,
 additional contradictory status or malformed status SHALL not become a
 proof-bearing response. CG SHALL keep the response bound to the invocation's
 product, item, instance, depth, kind and exact bytes; a swapped, stale or
@@ -104,8 +116,7 @@ as evidence eligible for FSL induction only when both required queries
 returned `Unsat` and neither has an unknown, stop or unexamined result. A
 base `Sat` is not a terminal violation without FSL product-path replay.
 FSL FR-127 and FR-182 own terminal settlement and QSL-908 owns certificate
-rows. This contract sets no default memory cap; ADR-007's Kani launcher
-memory-cap decision remains scoped to Kani.
+rows. ADR-007's Kani launcher decision remains scoped to Kani.
 
 ### Refinement SMT run records
 
@@ -216,11 +227,12 @@ validated handoff contains only the fields FR-314's adapter needs.
 | --- | --- | --- |
 | FR-045-AC-1 | For an admitted HP-2 safety clause and `k = 1`, CG requests FSL's base and step queries using FR-315's clause, ordered subjects, instance and Meter shape, submits each canonical byte sequence unchanged to the selected solver, and retains the product, item, instance, depth, kind and exact bytes in each query record. Matching `Unsat`/`Unsat` records are eligible for FSL-owned `Inductive { depth: 1 }`; FSL FR-182-AC-7, rather than CG, settles that outcome as `proved`, `decisive-witness`, `Uncertified`. | Test (TC-059) |
 | FR-045-AC-2 | A base `Sat` response remains only a candidate for FSL reconstruction and replay; base `Unsat` with step `Sat` is not induction; solver `Unknown`, FSL encoding refusal, input-byte, wall-clock or captured-output stop, memory-cap stop, inability to establish a configured hard memory cap, missing or malformed response, process failure and a response paired with another product, item, instance, depth, kind or query bytes remain distinct typed non-proof evidence. Input-byte, wall-clock and captured-output stops are handed to FR-182 V-7 as incomplete; `StoppedAtMemoryLimit` is retained and settles to FSL `Inconclusive`. Every branch retains its available identities and depth, and no CG branch claims terminal refutation or certification. | Test (TC-059) |
-| FR-045-AC-3 | CG invokes the selected solver executable directly, one process per FSL query, with exact query bytes on stdin and finite caller-selected per-query input-byte, wall-clock and captured-output limits plus an optional memory-byte limit. `memory_bytes: None` imposes no runner ceiling and there is no default cap; when set, CG enforces the value independently for each owned cvc5 or Z3 invocation and stops its process group at the cap. Each invocation receives the same configured limits with independent accounting. CG retains the executable, arguments, limits, completion, status, captured output and any emitted model/proof bytes in a CG-owned run record. An input-byte excess refuses before spawn, a missing executable gives `MissingTool`, and a reached non-memory limit gives `Stopped`; a memory-cap stop gives `StoppedAtMemoryLimit` non-proof evidence and FSL settles it to `Inconclusive`. If CG cannot establish the configured hard process-group memory cap, it records `MemoryEnforcementUnavailable` with `started = false`, no captured output or solver answer, and `ProcessFailed` status. This host refusal is distinct from an uncapped invocation, a missing executable, and a process stopped after reaching the cap. No stop becomes `Unsat` or proof evidence. Separate attempt and query identities prevent a stale or swapped response from satisfying the other query. ADR-007's no-runner-memory-cap decision applies to the Kani launcher only. | Test (TC-059) |
+| FR-045-AC-3 | CG invokes the selected solver executable directly, one process per FSL query, with exact query bytes on stdin and finite caller-selected input-byte, wall-clock and captured-output limits. The effective ceiling for each production probe and query is the smaller of 16,000,000,000 bytes and any caller cap. CG records `MemoryEnforcementUnavailable` with `started = false` if the host cannot enforce it. A reached memory ceiling stops the group and gives typed `StoppedAtMemoryLimit` evidence that FSL settles as `Inconclusive`. Input excess stops before spawn; cancellation, provider timeout and named per-query stops retain their precedence and provenance. The original provider deadline spans all invocations, and cvc5 alone receives `smt.max_solver_steps`. CG retains the executable, arguments, limits, completion, status, captured output and any emitted model/proof bytes. Separate attempt and query identities prevent stale or swapped evidence. | Test (TC-059) |
 | FR-045-AC-4 | For a refinement with seven step rows, CG retains one `Base` and exactly seven typed `Step { row }` records numbered 0 through 6 from the recompiled `steps` array in authored declaration order (FSpec FR-375-AC-22), even when run records arrive out of order. Permuting the authored source rows correspondingly permutes the recompiled step rows: each named row's `Step { row }` label and exact FR-315 query association follow its new position, and a record bound to the wrong row refuses handoff. Each record binds the refinement item, subjects, distinct invocation attempt, role and row, and exact FR-315 `Initial` or `Step { row }` query bytes sent on stdin; changing a query byte or exchanging the base and a step role refuses the handoff. With zero step rows, the complete shape has only `Base`. | Test (TC-059) |
 | FR-045-AC-5 | Given seven completed `Unsat` step records and one completed `Unsat` base record with present Alethe proofs, CG emits one deterministic handoff sequence in `Base`, `Step { row: 0 }` through `Step { row: 6 }` order for either input permutation. Every entry has separate length-delimited query and proof byte fields equal to the original FR-315 query and emitted Alethe proof, including a present empty proof. Repeating serialization of the same typed fields gives identical bytes; changing a proof byte changes only that entry's proof field. The FSL adapter can construct `RefinementSmtCertificate` without reinterpreting or rewriting either byte field. | Test (TC-059) |
 | FR-045-AC-6 | Starting from AC-5's collection, removing `Base`, removing row 3, duplicating `Base` or row 3, or adding row 7 yields a typed shape refusal and no certificate handoff. Replacing row 3 with a record from another item, subject or attempt, or swapping row 3's record with row 4's while retaining the old row labels, yields a typed association refusal and no handoff. | Test (TC-059) |
 | FR-045-AC-7 | Starting from AC-5's collection, making row 3's query or proof field absent yields a typed missing-field refusal and no handoff; making the proof present but empty preserves the empty bytes in the handoff. An FR-315 refusal, a `Sat` or `Unknown` answer, a missing or malformed response, a failed solver invocation or a reached limit remains typed non-proof evidence and produces no proof-bearing handoff. | Test (TC-059) |
+| FR-045-AC-8 | The shared proof-tool version check admits only matching selection and final probes of a tested cvc5 or Z3 version. Both probes are bounded by the same process launcher and memory policy as the query. CG retains the admitted version with the associated query run and retains typed failure or version disagreement when a probe refuses launch. A process failure after admission keeps its execution cause. A qualified cvc5 resource-out response retains the original step setting and bound without changing the query bytes or claiming a counter. Bare `unknown` remains solver unknown. | Test |
 
 ## Dependencies
 

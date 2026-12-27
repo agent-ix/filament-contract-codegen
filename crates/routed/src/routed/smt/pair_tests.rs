@@ -9,8 +9,8 @@ use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
 use super::{
-    classify_pair, run_solver_query, PairEvidence, QueryAssociation, QuerySelection,
-    SolverExecution, SolverStatus,
+    classify_pair, run_unchecked_solver_query_for_test as run_solver_query, PairEvidence,
+    QueryAssociation, QuerySelection, SolverExecution, SolverStatus,
 };
 use filament_process_runner::process::{ProcessLimits, ProcessOutcome};
 
