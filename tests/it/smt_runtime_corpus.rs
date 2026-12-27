@@ -142,14 +142,24 @@ enum Disposition {
     Refuted,
     Inconclusive,
     DecimalOutOfDomain,
+    InexactDecimal,
 }
 
 fn semantic_refusal(record: &TerminalRecord) -> Option<Disposition> {
     use fsl_foundation::diagnostic::CatalogCode;
 
-    (matches!(record.value().native_value(), TerminalValue::Failed)
-        && record.diagnostic() == Some(CatalogCode::new("decimal_out_of_domain", "outside-domain")))
-    .then_some(Disposition::DecimalOutOfDomain)
+    if !matches!(record.value().native_value(), TerminalValue::Failed) {
+        return None;
+    }
+    match record.diagnostic()? {
+        code if code == CatalogCode::new("decimal_out_of_domain", "outside-domain") => {
+            Some(Disposition::DecimalOutOfDomain)
+        }
+        code if code == CatalogCode::new("inexact_decimal", "nonzero-discarded-digit") => {
+            Some(Disposition::InexactDecimal)
+        }
+        _ => None,
+    }
 }
 
 fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {

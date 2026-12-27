@@ -47,13 +47,23 @@ enum Expected {
     Refutes,
     OperationHolds,
     DecimalCoefficientRefusal,
+    DecimalInexactRefusal,
     HelperRefusal,
+}
+
+impl Expected {
+    fn is_semantic_refusal(self) -> bool {
+        matches!(
+            self,
+            Self::DecimalCoefficientRefusal | Self::DecimalInexactRefusal
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Member(Family, Expected);
 
-const MEMBERS: [Member; 7] = [
+const MEMBERS: [Member; 8] = [
     Member(Family::Rational, Expected::Holds),
     Member(Family::Rational, Expected::Refutes),
     Member(Family::Rational, Expected::OperationHolds),
@@ -61,6 +71,7 @@ const MEMBERS: [Member; 7] = [
     Member(Family::Decimal, Expected::Refutes),
     Member(Family::Decimal, Expected::OperationHolds),
     Member(Family::Decimal, Expected::DecimalCoefficientRefusal),
+    Member(Family::Decimal, Expected::DecimalInexactRefusal),
 ];
 
 const RATIONAL_OPERATIONS: &str = concat!(
@@ -143,12 +154,14 @@ fn source(member: Member) -> String {
         Member(_, Expected::DecimalCoefficientRefusal) => {
             "if s.flag then s.held * decimal(702,2) <= decimal(999,2) else true"
         }
+        Member(_, Expected::DecimalInexactRefusal) => concat!(
+            "if s.flag then ",
+            "(let d: Decimal[0,20;0,2;exact] = decimal(1,0) in d / decimal(3,0) = d) ",
+            "else true",
+        ),
     };
     // These rows reach the flip successor before the always cover closes.
-    let formula = if matches!(
-        member.1,
-        Expected::OperationHolds | Expected::DecimalCoefficientRefusal
-    ) {
+    let formula = if member.1 == Expected::OperationHolds || member.1.is_semantic_refusal() {
         format!("always[0,1] holds({body})")
     } else {
         format!("eventually[0,{HORIZON}] holds({body})")
@@ -483,7 +496,7 @@ fn run_member(
     }
     let replay_matches = match member.1 {
         Expected::Refutes => native.replayed && smt.replayed,
-        Expected::DecimalCoefficientRefusal => {
+        expected if expected.is_semantic_refusal() => {
             !native.has_counterexamples
                 && !smt.has_counterexamples
                 && native.record.replay_result().is_none()
@@ -492,7 +505,7 @@ fn run_member(
         _ => true,
     };
     let authenticated = native.bound && smt.bound && smt.solver_ran && replay_matches;
-    let native = if member.1 == Expected::DecimalCoefficientRefusal {
+    let native = if member.1.is_semantic_refusal() {
         NativeObservation::SemanticRefusal(Box::new(native.record))
     } else {
         NativeObservation::Exhaustion {
@@ -602,6 +615,7 @@ fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
             Expected::Holds | Expected::OperationHolds => Disposition::Proved,
             Expected::Refutes => Disposition::Refuted,
             Expected::DecimalCoefficientRefusal => Disposition::DecimalOutOfDomain,
+            Expected::DecimalInexactRefusal => Disposition::InexactDecimal,
             Expected::HelperRefusal => unreachable!("helpers are outside the admitted corpus"),
         };
         assert_eq!(row.parity, Parity::Agreement(expected), "{member:?}");
