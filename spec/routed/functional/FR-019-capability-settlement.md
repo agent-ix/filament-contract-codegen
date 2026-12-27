@@ -31,6 +31,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-spec-language/ADR-018
     type: references
+  - target: ix://agent-ix/filament-spec-language/ADR-019
+    type: references
   - target: ix://agent-ix/filament-spec-language/ADR-020
     type: references
   - target: ix://agent-ix/filament-spec-language/ADR-021
@@ -41,7 +43,11 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-spec-language/ADR-025
     type: references
+  - target: ix://agent-ix/filament-spec-language/ADR-026
+    type: references
   - target: ix://agent-ix/filament-spec-language/ADR-027
+    type: references
+  - target: ix://agent-ix/filament-contract-codegen/ADR-008
     type: references
 ---
 # FR-019: Settle every capability claim at one negotiation point
@@ -550,8 +556,11 @@ requires its exhaustive arms to compile. FR-019-AC-14 is a property of the retur
 
 FSL applies FSpec FR-290 and FR-838 to select a candidate for the exact
 admitted implementation obligation. Automatic selection prefers Kani for a
-qualified exhaustive finite check within its admitted envelope and selects an
-eligible Verus candidate for a Verus-only universal or inductive obligation.
+qualified exhaustive finite check within its admitted envelope, including
+an inductive control for which both methods cover the same finite domain.
+FSL selects an eligible Verus candidate for a Verus-only universal or
+inductive obligation. A machine-range check cannot discharge the original
+universal obligation.
 Codegen SHALL consume the candidate set that FSL supplies and preserve the
 selected backend, checked occurrence, claim extent and request index. The
 `crate` and `toolchain` options do not select a candidate. FR-776 still governs
@@ -580,6 +589,22 @@ premises and supplies no substitute for an FR-331 proof bound. Negotiation
 preserves an existing typed binding or option refusal on its own item and
 produces no artifact or run evidence.
 
+### Planned bounded code refutation (IR-1462)
+
+For an admitted Kani code item requiring bounded temporal, fairness or
+state-graph search, preserve the checked subject, property class, observation
+profile, declared bounds and the supplied positive transition bound. The
+Kani arm SHALL use the existing typed disposition for an ineligible
+combination or missing required bound. An eligible item routes to
+[ADR-008](../../decisions/ADR-008-one-bounded-code-transition-product.md)'s
+one FR-839 product. FSL ADR-018, ADR-019, ADR-022 and ADR-026 govern
+temporal, fairness, graph and timing observations.
+
+A supported disposition admits generation. A completed search may return
+a replayed `Falsified` or `BoundReached`. Exact finite one-step
+operation-contract items keep their separate coverage and proof semantics.
+Universal model theorem and transfer results remain with their owning paths.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -601,6 +626,7 @@ produces no artifact or run evidence.
 | FR-019-AC-55 | Over the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }` under the routed lowering profile, a `V2ValueClause` item for the function's body root at its `claim` or `declaration` occurrence settles `supported` for bounded Kani; the same node as a `V2ScalarClaim` item keeps its scalar-form `invalid-request` refusal, and as a `V2ValueClause` at its `expression` occurrence, or at a `claim`/`declaration` ordinal the node does not carry, settles `invalid-request` `ValueClauseOccurrenceMismatch`. A node absent from the package settles `invalid-request` `UnknownNode`, a node that is not an `expression` node (a function declaration, for one) settles `ValueClauseNotExpression`, and a function whose body root is not Boolean settles `invalid-request` `ValueClauseNotBoolean`. | Test (TC-030) |
 | FR-019-AC-56 | The exact admitted FR-485 `VersionAdvances` `clause`/`postcondition` item explicitly selecting `backend: "verus"` with its linked descriptor settles `supported`, preserves its unbounded extent, occurrence and request index, and produces no artifact or run. For an unnamed item with a candidate set already supplied by FSL, Codegen retains that set when only `crate` or `toolchain` changes. The built-in lookup maps `verus` to `Verus`, while the descriptor conversion independently maps process-origin `verus` to `Process("verus")`. The category order is Kani, Verus, Process for either registration order. | Test |
 | FR-019-AC-57 | PLANNED (IR-1691, TC-271 NG-28 consumer). From FSL-selected singleton candidates, a qualified exhaustive finite implementation item keeps its Kani identity and bounded extent, and an eligible Verus-only inductive implementation item keeps its Verus identity and original extent. Each item settles `supported` through its ordinary backend arm with its original occurrence and request index. Codegen neither reranks candidates nor narrows the extent. FSL/Driver owns the zero dispatch refusal and the one dispatch per positive item through its combined route. | Test (TC-030) |
+| FR-019-AC-58 | PLANNED (IR-1462). Admitted TP-1 through TP-4, fairness and SG-1 through SG-3 Kani code searches carry their checked identities and extent to the same product. A missing required bound settles `requires-bound` and a disallowed property/profile pairing refuses before generation. A decisive replayed violation settles `Falsified`. An open prefix, loop or graph frontier without a decisive violation settles `BoundReached`. A replay disagreement, resource stop or cancellation retains its typed outcome. The exact finite one-step HP-1 proof control retains the FR-838-AC-11 result. | Test (TC-030) |
 | FR-019-AC-7 | An envelope whose `capability_vocabulary` is not exactly `filament.capability-kind/v1`, or is absent, is refused as `invalid_capability`/`unsupported-version` with none of its kinds read. | Test (TC-030) |
 | FR-019-AC-8 | An item with an absent extent classification settles `invalid-request` with `invalid_capability`/`absent-extent`, and an absent or unknown kind settles before the candidate table is consulted. | Test (TC-030) |
 | FR-019-AC-9 | A backend kind added without a negotiation arm does not compile: the dispatch is an exhaustive `match` over the closed kind with no catch-all arm. | Analysis |
