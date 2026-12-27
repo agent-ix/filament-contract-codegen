@@ -150,11 +150,12 @@ reclassifying them as solver failure. In particular, the adapter SHALL carry
 the original mutable request `OutputAdmission` through FSL
 [FR-1065](ix://agent-ix/filament-spec-language/FR-1065)'s fallible provider
 handoff without creating a fresh/default owner or resetting its counters. FSL
-pre-allocation model funding failures SHALL propagate unchanged to the
-`AnalyzeRefusal` boundary, preserving the `OutputAdmissionFailure` variant and
-exact `limit`, `consumed` and `requested` fields; the adapter SHALL NOT turn
-them into missing answers, `Unknown`, solver failure, unsupported or partial
-assignments. In particular `unknown` is inconclusive;
+projected-node refusals SHALL propagate unchanged to the `AnalyzeRefusal`
+boundary, preserving the `OutputAdmissionFailure` variant and exact `limit`,
+`consumed` and `requested` fields. FSL now admits model bytes from its builder
+storage owner before allocation. Its native storage stops remain distinct
+from projected-node refusals and must not become partial assignments.
+In particular `unknown` is inconclusive;
 wall-clock/input/output stops remain incomplete; memory stop remains
 inconclusive; missing tool is unavailable execution; mechanism failure is
 failure. None is unsat. The ordinary FSL negotiation path, with no registered
@@ -213,7 +214,7 @@ without proof credit.
 | FR-058-AC-2 | Out-of-fragment quantifier/recursive/rational/object/state items, bounded results, nonlinear products and division-dependent operands/guards keep typed unsupported with no process; invalid binding keeps invalid-request; unbounded Integer against bounded-only support keeps requires-bound. A false reachability guard yields unsat, a source guard above 2^100 remains in the exact query, and unsupported accounting does not shift another request's target. | Test |
 | FR-058-AC-3 | Captured stdin equals FSL's retained bytes exactly. A changed package, dependency, request index, occurrence, profile, law, guard, parameter selection, attempt or query fails handoff association; swapping two valid same-byte records cannot pass. No model/proof supplied outside the recorded successful invocation passes authentication. | Test |
 | FR-058-AC-4 | Real solver captures with parameter entries reordered and magnitudes above 2^100 reach FSL unchanged; missing/malformed/nonintegral/duplicate model controls retain FSL's typed decoder failures. A model that replays holds produces replay-parity inconclusive. Saved replay succeeds with solver launch forbidden and tools absent. | Test |
-| FR-058-AC-5 | Missing cvc5, unknown, no status, contradictory statuses, nonzero exit, input/time/capture/memory stop and cancellation preserve their typed outcomes and never prove/refute. Input excess launches nothing; cancellation/stop leaves no owned child running. Encoding/model/replay exhaustion retains its FSL owner. With an already-partially-consumed request OutputAdmission, and with one-below pre-allocation model funding, the adapter preserves the original FSL OutputAdmissionFailure variant and exact limit/consumed/requested fields through AnalyzeRefusal, without replenishing funding, allocating the refused model operation, emitting a partial assignment or substituting Unknown/solver failure. The whole call never resets its deadline between phases. | Test |
+| FR-058-AC-5 | Missing cvc5, unknown, no status, contradictory statuses, nonzero exit, input/time/capture/memory stop and cancellation preserve their typed outcomes and never prove/refute. Input excess launches nothing; cancellation/stop leaves no owned child running. Encoding/model/replay exhaustion retains its FSL owner. When a request already consumed its last projected node, the next query propagates FSL ProjectedNodes with the exact limit/consumed/requested fields through AnalyzeRefusal without replenishing funding or launching the solver. Model allocation belongs to the FSL builder storage owner. The whole call never resets its deadline between phases. | Test |
 | FR-058-AC-6 | Z3 sees byte-identical query and original scalar binding with a distinct attempt. Every FSpec FR-349 cross-check table row is exercised, including missing/probe-failed Z3 warning, completed unknown/disagreement, certificate rejection, replay mismatch and a primary failure with successful Z3. No Z3 verdict rescues failure or certifies a proof. | Test |
 | FR-058-AC-7 | Unsat without scalar core-checker acceptance remains uncertified and RequireCertified makes it inconclusive. A rejected certificate retains certificate-rejected despite Z3 agreement. Temporal depth/product certificate fabrication is refused; neither runner nor adapter constructs a terminal proof status independently. | Test |
 | FR-058-AC-8 | Inspection finds one shared bounded launcher, FSL-owned scalar encoding/decoding/replay, one linked adapter seam and no CG Process execution arm or new provider wire member. Scalar evidence and source-backed parity are reported separately from the still-required unbounded-quantifier and broader parity obligations. | Inspection |
@@ -221,6 +222,15 @@ without proof credit.
 | FR-058-AC-10 | Both grouped parts and any dedicated witness runs use distinct attempts and their exact typed FSL parts. A dedicated witness result or a malformed or incomplete process response cannot supply a proof part. Each selected scalar, authored induction, temporal, refinement or two-run item uses one input and capture allowance and one absolute deadline across primary and alternate probes, queries and continuations. Input admitted for an attempt and captured stdout and stderr consume the item's allowance even when the attempt fails. A remaining allowance that cannot fund the next invocation prevents its launch. The original cancellation applies throughout. | Test |
 | FR-058-AC-11 | The registered adapter uses the FR-045 runner for both probes and queries. The checked primary and alternate solver versions are associated with their own executions, and a failed probe starts no query for its solver. A started query that fails still supplies a terminal item through the existing provider handoff. Its process failure remains distinct from a probe refusal, a named step stop and a bare unknown. For each linked SMT form, accounting carries the one unambiguous checked Z3 identity from the item's started query records, including when the terminal reports disagreement, stop or primary failure. Unconfigured, probe-refused and unstarted Z3 runs supply no alternate tool identity. The result comparison remains independent. | Test |
 | FR-058-AC-12 | The `smt` linked engine and descriptor are constructed together. Checked value, temporal, refinement and two-run selections reach the corresponding FSL query and settlement APIs through that engine. Every advertised fragment has an actual configured-tool witness. A refused form launches neither solver, and a foreign query or attempt supplies no proof or counterexample evidence. | Test |
+
+## Retired test cases
+
+- `one_below_sat_model_funding_preserves_failure_after_solver_launch` depended
+  on the removed FSL `OutputAdmissionFailure::OutputBytes` variant. Model
+  bytes are reserved by the FSL execution context's storage owner, while
+  request `OutputAdmission` now owns projected nodes. The linked-provider
+  test `precharged_projection_limit_is_retained_before_solver_launch`
+  covers unchanged propagation of the current request-owned failure.
 
 ## Dependencies
 
