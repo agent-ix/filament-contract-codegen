@@ -144,6 +144,23 @@ pub enum IntegerDomain<'a> {
     Unbounded,
 }
 
+impl IntegerDomain<'_> {
+    /// Check the whole domain against a signed Rust integer of the resolved width.
+    pub fn fits_signed_rust(self, width: u32) -> bool {
+        let Self::Inline(range) = self else {
+            return false;
+        };
+        if range.lower > range.upper || !(1..=128).contains(&width) {
+            return false;
+        }
+        if width == 128 {
+            return true;
+        }
+        let limit = 1_i128 << (width - 1);
+        -limit <= range.lower && range.upper < limit
+    }
+}
+
 /// An inclusive signed machine interval.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Interval {

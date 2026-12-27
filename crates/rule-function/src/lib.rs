@@ -40,17 +40,19 @@ impl IntegerRange {
 
 /// Whether the entire original integer domain fits the resolved signed ABI.
 pub fn fits_signed_integer(range: IntegerRange, width: u32) -> bool {
-    let Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(range))) = range.shape() else {
+    let Shape::Scalar(Scalar::Integer(domain)) = range.shape() else {
         return false;
     };
-    if range.lower > range.upper || !(1..=128).contains(&width) {
-        return false;
-    }
-    if width == 128 {
-        return true;
-    }
-    let limit = 1_i128 << (width - 1);
-    -limit <= range.lower && range.upper < limit
+    domain.fits_signed_rust(width)
+}
+
+/// Check a concrete playback word against the same resolved signed ABI.
+pub fn fits_signed_word(value: i128, width: u32) -> bool {
+    IntegerDomain::Inline(Interval {
+        lower: value,
+        upper: value,
+    })
+    .fits_signed_rust(width)
 }
 
 /// Model range facts supplied by the checked-clause lowering path.

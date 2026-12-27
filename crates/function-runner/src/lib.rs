@@ -20,7 +20,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use filament_codegen_rule_function::{ResolvedFunction, ResolvedParameter};
+use filament_codegen_rule_function::{fits_signed_word, ResolvedFunction, ResolvedParameter};
 use filament_codegen_user_source::{
     create_confined_launcher, SnapshotError, UserProofBoundaryError, UserSourceSnapshot,
 };
@@ -606,15 +606,7 @@ impl ResultAbi {
             (value, None) => (value, self.success.as_str()),
             _ => return false,
         };
-        match (value, rust_type) {
-            (ConcreteValue::Boolean(_), "bool") | (ConcreteValue::Unit, "()") => true,
-            (ConcreteValue::Integer(text), ty) => signed_width(ty).is_some_and(|width| {
-                text.parse::<i128>().is_ok_and(|value| {
-                    fits_signed_width(value, width) && value.to_string() == *text
-                })
-            }),
-            _ => false,
-        }
+        matches_rust_scalar(value, rust_type)
     }
 }
 
@@ -1073,7 +1065,22 @@ fn named_match(values: &[NamedConcreteValue], expected: &[(String, String)]) -> 
         && values
             .iter()
             .zip(expected)
-            .all(|(value, (name, rust_type))| value.name == *name && value.rust_type == *rust_type)
+            .all(|(value, (name, rust_type))| {
+                value.name == *name
+                    && value.rust_type == *rust_type
+                    && matches_rust_scalar(&value.value, rust_type)
+            })
+}
+
+fn matches_rust_scalar(value: &ConcreteValue, rust_type: &str) -> bool {
+    match (value, rust_type) {
+        (ConcreteValue::Boolean(_), "bool") | (ConcreteValue::Unit, "()") => true,
+        (ConcreteValue::Integer(text), ty) => signed_width(ty).is_some_and(|width| {
+            text.parse::<i128>()
+                .is_ok_and(|value| fits_signed_word(value, width) && value.to_string() == *text)
+        }),
+        _ => false,
+    }
 }
 
 fn rust_literal(
@@ -1085,7 +1092,7 @@ fn rust_literal(
         ("bool", InputValue::Boolean(value)) => Ok(value.to_string()),
         (ty, InputValue::Integer(value)) if signed_width(ty).is_some() => {
             let width = signed_width(ty).unwrap_or(128);
-            if fits_signed_width(*value, width) {
+            if fits_signed_word(*value, width) {
                 Ok(format!("{value}{ty}"))
             } else {
                 Err(refusal(
@@ -1103,10 +1110,6 @@ fn rust_literal(
             "input kind does not match the linked Rust type",
         )),
     }
-}
-
-fn fits_signed_width(value: i128, width: u32) -> bool {
-    width == 128 || (-(1_i128 << (width - 1))..=(1_i128 << (width - 1)) - 1).contains(&value)
 }
 
 fn scalar_type(rust_type: &str) -> bool {
@@ -1476,6 +1479,21 @@ mod tests {
             .contains("not deliberate deception"));
         assert!(public.get("verdict").is_none());
         fs::remove_file(path).unwrap();
+    }
+
+    #[trace("FR-017-AC-76")]
+    #[test]
+    fn observation_views_require_the_resolved_scalar_carrier() {
+        let expected = expected("view");
+        let mut observed = observation("view", true);
+        assert!(matches_expected(&observed, &expected));
+
+        observed.post_state[0].value = ConcreteValue::Integer("9223372036854775808".to_owned());
+        assert!(!matches_expected(&observed, &expected));
+
+        observed.post_state[0].value = ConcreteValue::Integer("7".to_owned());
+        observed.arguments[0].value = ConcreteValue::Boolean(false);
+        assert!(!matches_expected(&observed, &expected));
     }
 
     #[trace("FR-017-AC-76")]
