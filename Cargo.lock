@@ -896,6 +896,8 @@ dependencies = [
  "filament-codegen-user-source",
  "filament-exact",
  "filament-process-runner",
+ "fsl-foundation",
+ "fsl-semantics",
  "ix-trace-rs",
  "serde",
  "serde_json",
