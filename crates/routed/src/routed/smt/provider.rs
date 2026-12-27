@@ -242,16 +242,11 @@ pub(super) fn settle_temporal_item(
     exec: &mut EvalContext<'_>,
 ) -> Result<ProviderAnswer, TemporalSmtAnswerRefusal> {
     let failure = |cause| request.temporal_smt_failure(index, cause);
-    let mut bound = match selection.bind(exec) {
-        Ok(Some(bound)) => bound,
-        Ok(None) => return failure(TemporalSmtFailure::NoSubject),
-        Err(error) => return failure(TemporalSmtFailure::Subject(error)),
+    let (bound, prepared) = match request.prepare_legacy_temporal_queries(index) {
+        Ok(attempt) => attempt,
+        Err(cause) => return failure(cause),
     };
     let basis = selection.proof_basis();
-    let prepared = match bound.prepare_legacy_temporal_queries(exec) {
-        Ok(prepared) => prepared,
-        Err(refusal) => return failure(TemporalSmtFailure::Encoding(refusal)),
-    };
     let check_stop = |budget: &ItemBudget,
                       cross_check: Vec<CrossCheckRun>,
                       output: &mut OutputAdmission,
