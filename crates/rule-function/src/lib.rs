@@ -174,6 +174,8 @@ pub enum ResolveCode {
     UnsupportedParameterAbi,
     /// The ABI cannot carry the operation's result.
     UnsupportedResultAbi,
+    /// The selected source call uses generic arguments not supported by this resolver.
+    UnsupportedGenericInstantiation,
     /// A bound field did not resolve to a supported signed integer field.
     InvalidField,
     /// The link does not belong to the requested clause or operation.
