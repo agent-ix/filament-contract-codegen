@@ -16,8 +16,9 @@ use fsl_analyze::analyze::{
 use fsl_eval::simulation::model::PopulationUniverse;
 use fsl_foundation::{BackendId, RequestIndex};
 use fsl_replay::{
-    CertificateCheckLimits, Certification, CounterexampleKind, ProofBasis, RunStats,
-    SmtEncodingLimits, TerminalRecord, TerminalValue,
+    CertificateCheckLimits, Certification, CertificationPolicy, CounterexampleKind,
+    IncompleteCause, InconclusiveCause, ModelCheckLimit, ProofBasis, RunStats, SmtEncodingLimits,
+    TerminalRecord, TerminalValue,
 };
 use fsl_route::{request::ExtentClassification, Candidate, CandidateOutcome, Registry};
 use fsl_semantics::model::observation::{document_reference, DocumentProvision};
@@ -199,8 +200,55 @@ struct Leg {
     exploration: Option<RunStats>,
     bound: bool,
     solver_ran: bool,
+    no_solver_accounting: bool,
     replayed: bool,
     has_counterexamples: bool,
+}
+
+fn check_linked_policy(
+    ordinary: &Leg,
+    run: impl Fn(CertificationPolicy, Option<SmtEncodingLimits>) -> Leg,
+) {
+    let basis = ProofBasis::BoundedComplete { depth: HORIZON };
+    assert!(ordinary.bound && ordinary.solver_ran);
+    assert_eq!(ordinary.record.value().proof_basis(), Some(&basis));
+    assert_eq!(
+        ordinary.record.value().certification(),
+        Some(Certification::Uncertified)
+    );
+
+    let required = run(CertificationPolicy::RequireCertified, None);
+    assert!(required.bound && required.solver_ran);
+    let TerminalValue::Inconclusive(InconclusiveCause::RetainedProofNotCertified(proof)) =
+        required.record.value().native_value()
+    else {
+        panic!(
+            "the caller's certification policy must withhold the proof: {:?}",
+            required.record
+        );
+    };
+    assert_eq!(proof.basis(), &basis);
+    assert_eq!(proof.certification(), Certification::Uncertified);
+
+    let capped = run(
+        CertificationPolicy::AdmitAny,
+        Some(SmtEncodingLimits {
+            max_script_bytes: 1,
+            ..SmtEncodingLimits::default()
+        }),
+    );
+    assert!(capped.bound);
+    assert!(capped.no_solver_accounting && !capped.has_counterexamples);
+    let Some(IncompleteCause::Stopped { stop }) = capped.record.value().incomplete_cause() else {
+        panic!(
+            "the exact script ceiling must return the original typed stop: {:?}",
+            capped.record
+        );
+    };
+    let expected = ModelCheckLimit::SmtEncodingMaxScriptBytes.stop_record(1, None);
+    assert_eq!(stop.cause, expected.cause);
+    assert_eq!(stop.setting, expected.setting);
+    assert_eq!(stop.bound, expected.bound);
 }
 
 fn run_member(
@@ -236,7 +284,7 @@ fn run_member(
         )
         .expect("the bounded claim has an admitted event clock");
     let index = RequestIndex::new(0);
-    let run = |engines: &Engines, backend: &BackendId| {
+    let run = |engines: &Engines, backend: &BackendId, certification, smt_encoding| {
         let mut registry = Registry::new();
         for registration in engines.registrations() {
             registry.register(registration.clone()).unwrap();
@@ -266,6 +314,7 @@ fn run_member(
         item.candidates = set.candidates().to_vec();
         item.form = Some(ItemForm::Temporal(TemporalItem {
             max_depth: Some(HORIZON as usize),
+            smt_encoding,
             ..Default::default()
         }));
         let (disposition, diagnostic) = temporal_negotiator(descriptor)
@@ -286,7 +335,7 @@ fn run_member(
                     disposition,
                     diagnostic,
                 }],
-                certification: Default::default(),
+                certification,
                 invocation: None,
             },
             engines,
@@ -299,13 +348,14 @@ fn run_member(
             panic!("one terminal record")
         };
         let detail = outcome.details.first();
-        let tool = detail
-            .and_then(|detail| detail.accounting.as_ref().ok())
-            .and_then(|accounting| accounting.tool())
-            .map(BackendTool::name);
+        let accounting = detail.and_then(|detail| detail.accounting.as_ref().ok());
+        let tool = accounting.and_then(|accounting| accounting.tool());
         Leg {
             bound: selected && record.request_index() == index && record.backend() == Some(backend),
-            solver_ran: tool == Some("cvc5"),
+            solver_ran: tool.map(BackendTool::name) == Some("cvc5"),
+            no_solver_accounting: accounting.is_some_and(|accounting| {
+                accounting.tool().is_none() && accounting.cross_check_tool().is_none()
+            }),
             has_counterexamples: !outcome.counterexamples.is_empty(),
             replayed: outcome.counterexamples.iter().any(|witness| {
                 if witness.request_index != index || &witness.backend != backend {
@@ -327,8 +377,16 @@ fn run_member(
             record,
         }
     };
-    let native = run(engines, &BackendId::new("en-1"));
-    let smt = run(engines, solver);
+    let ordinary = |engines: &Engines, backend: &BackendId| {
+        run(engines, backend, CertificationPolicy::AdmitAny, None)
+    };
+    let native = ordinary(engines, &BackendId::new("en-1"));
+    let smt = ordinary(engines, solver);
+    if member == Member(Family::Decimal, Expected::Holds) {
+        check_linked_policy(&smt, |certification, encoding| {
+            run(engines, solver, certification, encoding)
+        });
+    }
     if member.1 == Expected::OperationHolds {
         let stats = native
             .exploration
@@ -343,7 +401,7 @@ fn run_member(
         );
     }
     for &(control, engines) in closed_registrations {
-        let denied = run(engines, solver);
+        let denied = ordinary(engines, solver);
         assert!(
             denied.bound,
             "{control} selects the original {member:?} item"
@@ -452,6 +510,7 @@ fn generic_provider(cvc5: PathBuf) -> ScalarSmtProvider {
     "FSpec-FR-355-AC-3",
     "FSpec-FR-355-AC-4",
     "FSpec-FR-837-AC-2",
+    "FSpec-FR-837-AC-4",
     "FSpec-FR-837-AC-5"
 )]
 fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
