@@ -269,10 +269,29 @@ pub(super) fn execute_temporal_queries(
     cancel: &Cancel,
 ) -> Result<TemporalQueryGroup, TemporalSmtProofError> {
     let encoded = encode_proof_queries(request, basis, eval)?;
+    Ok(execute_encoded_temporal_queries(
+        &encoded,
+        executable,
+        arguments,
+        z3_selection,
+        budget,
+        cancel,
+    ))
+}
+
+#[implements("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-12")]
+pub(super) fn execute_encoded_temporal_queries(
+    encoded: &[(SmtQueryKind, Vec<u8>)],
+    executable: &Path,
+    arguments: &[OsString],
+    z3_selection: Option<&Z3SolverSelection>,
+    budget: &mut ItemBudget,
+    cancel: &Cancel,
+) -> TemporalQueryGroup {
     let mut queries = Vec::with_capacity(encoded.len());
     let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
     let mut failure = None;
-    for (kind, bytes) in &encoded {
+    for (kind, bytes) in encoded {
         match run_temporal_query(&mut solver, *kind, bytes, arguments, budget, cancel) {
             Ok(query) => queries.push(query),
             Err(error) => {
@@ -282,12 +301,12 @@ pub(super) fn execute_temporal_queries(
         }
     }
     let cross_check =
-        super::z3::run_z3_cross_check_with_budget(&encoded, z3_selection, budget, cancel);
-    Ok(TemporalQueryGroup {
+        super::z3::run_z3_cross_check_with_budget(encoded, z3_selection, budget, cancel);
+    TemporalQueryGroup {
         queries,
         cross_check,
         failure,
-    })
+    }
 }
 
 fn run_temporal_query(
