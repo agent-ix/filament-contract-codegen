@@ -41,6 +41,38 @@ settlement names a backend, and generation returns the backend kind's output.
 The linked Kani and planned linked Verus arms may produce artifacts. The
 process-provider arm produces none (FSL ADR-029 PV-4).
 
+### Accepted proof-spine preparation
+
+The accepted proof architecture supersedes any interpretation of this
+requirement as permitting a second preparation route for Kani, Verus, or a
+property family. Codegen's `rule-function` boundary performs one checked
+preparation from FSL's borrowed job and retained source snapshot. It resolves
+the Rust function once and derives the target, ordered reads, domains,
+representations, invocation and emitted template from those checked facts.
+Kani and Verus consume the same prepared member; they may render and execute
+their own target-specific artifacts, but may not independently resolve the
+function, rebuild input facts, negotiate again, or provide distinct semantic
+routes.
+
+The preparation selects `Exact` unless Codegen's private constructor can
+produce `Qualified(&AgreementRow)` from current evidence for the exact
+catalog operation and law, all positional input domains, intermediate and
+result ranges, representation, refusal semantics, production definition,
+emitted template, matching proof dependencies and controls. Missing or stale
+evidence yields public `Exact` or a named refusal. The row is owned by the
+Codegen core and qualification evidence; this requirement defines no parallel
+row, selector, or approval type. Cost remains a separate admission decision
+and cannot establish semantic agreement.
+
+The prepared facts are borrowed for the complete job and are not copied into
+a second request. The Driver's captured `UserSourceSnapshot` is the source
+authority for resolution, emission and later playback. A provider receives
+inputs, not predicted results or post-state. The real function is invoked at
+most once when the selected target requires it, and FSL evaluates the
+observed return and images against the original obligation. A missing
+declaration, stale source, unsupported projection or failed evidence check
+stops before proof credit and reports a named refusal.
+
 For the production FR-330 boundary,
 [FR-039](../../core/functional/FR-039-contract-package-consumption.md) makes
 the one admitted `ContractPackage` authoritative for this arm's item meaning,
@@ -759,6 +791,11 @@ disposition.
 | FR-022-AC-38 | ~~Retired by IR-304 slice (b): the interim `guard_lowering_not_implemented` settlement of slice (a) no longer exists. Its replacement outcomes are FR-022-AC-27 and FR-022-AC-33.~~ | Inspection |
 | FR-022-AC-39 | A routed generation may be persisted only through its owner serialization, within the declared byte, nesting, item, artifact-count, and output-byte limits. Reading requires both the original generation authority and the matching admitted package; it must match the owner's serialized record exactly and restore the retained authority from that owner. The record retains the supplied Kani subject path, unwind and ceilings so a different generation context cannot validate it. Missing or mismatched context, changed record data, unavailable original authority, and limit violations produce typed refusals. Reading from a source distinguishes cancellation and operational I/O errors from malformed or over-limit records and preserves the original source error. JSON fields, identities, or digests alone never recreate authority. | Test (TC-033) |
 | FR-022-AC-40 | Construct mixed routes through `RoutedGenerationItem::from_descriptor`. A linked `verus` item with matched context reaches `KindOutput::Verus` with its artifact, original index and backend. Separate process-origin `verus` reaches empty `KindOutput::Process`. Omitting a Verus row, supplying only binding membership or swapping the bound occurrence yields `MissingVerusContext`, `MissingVerusBindings` or `VerusContextMismatch`, respectively, only for that item. Request order and the Kani sibling's output remain stable under routed input permutations, with no negotiation rerun. | Test |
+| FR-022-AC-41 | Kani and Verus inputs for one admitted proof job come from the same privately constructed prepared member and retained `UserSourceSnapshot`. Changing the method definition, ordered argument binding, field binding, domain, representation, or source snapshot changes or refuses the prepared result; neither provider performs a second lookup or accepts caller-supplied predicted output. | Test and Inspection |
+| FR-022-AC-42 | Preparation returns `Exact` unless a private Codegen constructor validates a current `AgreementRow` for the exact catalog operation and law, positional domains, intermediate and result ranges, representation, refusal semantics, production definition, emitted template, matching proof dependencies and controls. Missing or stale evidence cannot produce `Qualified`; it selects `Exact` or a named refusal. Cost evidence alone never produces `Qualified`. | Test and Inspection |
+| FR-022-AC-43 | One job's member identity and ordered inventory are retained through both provider adapters and returned evidence. Before generation publishes an artifact and before either provider launches, FSL independently compares the original obligation's ordered restrictions, expected premises, member inventory and source sites with the emitted-read/site inventory Codegen reports from the checked prepared member. A missing, duplicated, narrowed, reordered or cross-bound member/site, or disagreement in any premise or restriction, refuses before publication and launch. The successful comparison binding is retained with the typed evidence and checked again at settlement. | Test |
+| FR-022-AC-44 | A proof job borrows the same admitted shared `ProofBudget` from Contract IR's runner and the Exact `Cancel` through preparation, emission, provider execution and evidence return. Child limits do not exceed caller or remaining parent allowance; no phase renews the deadline or replaces the first-stop authority. A stop preserves its first cause, terminates and accounts for the run, and cannot be overwritten by late success; the Kani and Verus adapters launch no fallback provider. | Test |
+| FR-022-AC-45 | An adversarial renderer control that drops an endpoint from an ordered domain, reverses argument positions, omits an expected member/site, changes a precondition into an assumption, or filters an error outcome is refused by FSL's pre-publication comparison. In every case no artifact is published, no Kani/Verus process launches, and no result can be settled; the exact renderer output and mismatch locus remain available for diagnosis. An unchanged renderer passes and retains the comparison binding through settlement. | Test |
 
 ## Dependencies
 

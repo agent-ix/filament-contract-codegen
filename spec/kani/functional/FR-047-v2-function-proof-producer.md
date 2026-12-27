@@ -46,6 +46,17 @@ concrete consumer and owner-path emitted Rust remain PLANNED under IR-595.
 The existing schedule contains no executable callable. FR-047-AC-1 requires
 that concrete producer to execute; an FR-021 schedule cannot stand in for it.
 
+The accepted proof architecture supersedes this requirement's proposed
+standalone V2 function producer and replay context. A function claim that is
+admitted by the proof spine is represented by the shared prepared member and
+target kind; it does not create a second request, `V2FunctionProofIdentity`,
+or function-only replay API. The original occurrence, declaring owner,
+ordered parameters, source snapshot and replay inputs remain mandatory
+evidence in the shared job. Until that job and its shared preparation exist,
+the PLANNED criteria below do not authorize a separate producer or award
+proof credit. Any retained identity must be the owner-issued identity already
+used by the shared request and evidence chain.
+
 ## Inputs
 
 - One [FR-039](../../core/functional/FR-039-contract-package-consumption.md)
@@ -152,6 +163,7 @@ that concrete producer to execute; an FR-021 schedule cannot stand in for it.
 | FR-047-AC-6 | A transcript one byte above the smaller caller/capture byte ceiling, or one decoded value above the smaller value-count ceiling, is refused before native replay. An in-bound transcript decodes values only against the emitted V2 identity's complete ordered domains; missing, extra and out-of-domain values do not become a reproduced failure. FR-016-AC-6's required public decode bounds are a prerequisite and must be used by the V2 entry; the existing bounded V1 decode does not prove V2 wiring. PLANNED (IR-1121). | Test |
 | FR-047-AC-7 | The producer uses one admitted checked package and owner-selected callable for generation and proving, and preserves FR-021's `Undefined`, `Refused`, `Incomplete` and checked-invariant distinctions. The FR-042 wrong-completed-result and genuine environment-construction guards remain their own separately planned producer tests; this criterion does not count an invented fault as coverage of either guard. PLANNED (IR-1121; FR-021/FR-042 prerequisites). | Test and Inspection |
 | FR-047-AC-8 | A `Verified` or `Falsified` verdict for a function claim is retained as proof evidence only together with a recorded pass of FR-021-AC-45's differential for that exact emitted harness (same emitted harness bytes). A missing, failed or not-run differential yields one typed producer refusal (this spec calls it the AC-8 refusal; the IR-1121 coder names it once, in code), distinct from the AC-3 selection refusals and from FR-021-AC-46's generation refusals, and no verdict is reported as evidence. Generation refusals of FR-021-AC-46 pass through unchanged with no harness and no runner invocation. PLANNED (IR-1121; IR-1244 is prerequisite). | Test |
+| FR-047-AC-9 | No implementation satisfies this requirement by adding the standalone producer, identity or replay route described above. Function claims use the shared prepared-member identity and evidence chain; the exact selected function and original source snapshot bind the emitted harness, typed evidence and any replay. Missing owner, occurrence, argument, domain, source or required differential yields a named refusal or stop, never proof credit. | Inspection and Test |
 
 ## Dependencies
 
