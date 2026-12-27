@@ -12,7 +12,7 @@ use fsl_route::BackendDescriptor as FslBackendDescriptor;
 use serde::{ser::SerializeSeq, ser::SerializeStruct, Serialize, Serializer};
 use std::num::NonZeroU64;
 
-pub use fsl_route::{Candidate, EvidenceKind, Mode, ProviderOrigin};
+pub use fsl_route::{Candidate, EvidenceKind, Mode, ObligationForm, ProviderOrigin};
 
 /// Serializes FSL's shared candidate using CG's established FR-331 wire shape.
 pub(super) fn serialize_candidate<S: Serializer>(
@@ -645,20 +645,6 @@ pub enum Reduction {
     PartialOrder,
     /// A state constraint.
     Constraint,
-}
-
-/// An obligation form of the SMT backend's declared set (FSpec FR-349).
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ObligationForm {
-    /// An FR-346 quantification obligation.
-    Quantification,
-    /// An FR-347 induction obligation.
-    Induction,
-    /// An FR-348 composition obligation.
-    Composition,
-    /// An FR-147 mathematical-integer obligation.
-    MathematicalInteger,
 }
 
 /// The evidence kind an item names when it is not one of the two.

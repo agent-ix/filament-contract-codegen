@@ -22,6 +22,8 @@ use std::sync::{
     Arc,
 };
 
+use super::smt_runtime_corpus::{BoundedDomain, Member, NativeObservation, Observation};
+
 fn negotiate_item(
     manifest: &[cg::NegotiationDescriptor],
     item: &cg::RequestItem,
@@ -140,7 +142,7 @@ fn package_with_bounded_value() -> CheckedPackage {
     CheckedPackage::link(graph)
 }
 
-fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
+fn solver_model_package(source: &str) -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
     let model_id = "qsl4148/model";
     let model_uri = format!("ix://{model_id}");
     let cell_uri = format!("{model_uri}/Cell");
@@ -171,15 +173,16 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
             "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
             "extent": "closed", "origin": provenance()}]
     }).to_string().into_bytes();
-    let (cancel, bounds, storage) = test_owners();
-    let model_input =
-        fsl_model_intake::package_input([model_document.as_slice()], &bounds, &storage)
-            .expect("the model package input admits");
-    let source = "language \"ix:native\" edition \"1-draft\";\n\
-        profile v = \"filament.value.complete/v1\";\n\
-        profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
-        model M = \"qsl4148/model\";\n\
-        temporal Safe using t over (x: M::Cell) clock \"model-steps\" on origin { always[0,0] holds(true) }\n";
+    checked_solver_model(source, &model_document)
+}
+
+fn checked_solver_model(
+    source: &str,
+    model_document: &[u8],
+) -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
+    let (_cancel, bounds, storage) = test_owners();
+    let model_input = fsl_model_intake::package_input([model_document], &bounds, &storage)
+        .expect("the model package input admits");
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("qsl-4148", "temporal-proof"),
@@ -216,8 +219,335 @@ fn temporal_package() -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
     (CheckedPackage::link(graph), model_input)
 }
 
-#[trace("FR-290-AC-21", "FR-045-AC-3", "FR-621-AC-29")]
+fn framed_slot_model() -> Vec<u8> {
+    let model_id = "ir33/slots";
+    let slot = "ix://ir33/slots/Slot";
+    let level = "ix://ir33/slots/Level";
+    let population = "ix://ir33/slots/slots";
+    let origin = json!({"source":{"sourceIdentity":"ix://ir33/slots/spec",
+        "path":"slots.fspec","startLine":1,"startColumn":1}});
+    let kind = |name| json!({"module":model_id,"name":name});
+    let constraints = [("min", "0"), ("max", "1")].map(|(keyword, value)| {
+        json!({"identity":format!("{level}/{keyword}"),"keyword":keyword,
+            "operands":{"value":value},"appliesTo":"ix://filament/native/Integer",
+            "diagnosticCode":format!("bound.{keyword}"),"origin":origin})
+    });
+    let field = |name, type_ref, presence| {
+        json!({"identity":format!("{slot}/{name}"),"name":name,"typeRef":type_ref,
+            "presence":presence,"nullable":false,"defaultKind":"none",
+            "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true},"origin":origin})
+    };
+    let constructs = [
+        (
+            "object_type",
+            fsl_semantics::model::intake::meaning::OBJECT_TYPE,
+        ),
+        (
+            "population",
+            fsl_semantics::model::intake::meaning::POPULATION,
+        ),
+        (
+            "value_type",
+            fsl_semantics::model::intake::meaning::VALUE_TYPE,
+        ),
+    ]
+    .map(|(name, meaning)| {
+        json!({"kind":kind(name),"moduleVersion":"1.0.0",
+            "construct":{"identity":"none","shape":"record","members":{},"meaning":meaning}})
+    });
+    json!({
+        "contractVersion":"2.0.0",
+        "canonicalization":{"algorithm":"rfc8785-v1"},
+        "source":{"identity":"ix://ir33/slots/spec","version":"1.0.0","dialect":"spec-bundle"},
+        "package":{"identity":model_id,"version":"1.0.0","mappingVersions":[],"profileVersions":[]},
+        "occurrences":[],"extensions":[],"constructs":constructs,
+        "types":[
+            {"identity":level,"displayName":"Level","kind":kind("value_type"),"scalar":"integer",
+                "roles":[],"origin":origin,"constraints":constraints,"extensions":[],"unknownPolicy":"reject"},
+            {"identity":slot,"displayName":"Slot","kind":kind("object_type"),"roles":[],
+                "origin":origin,"constraints":[],"extensions":[],"unknownPolicy":"reject",
+                "supertypes":[],"relationships":[],
+                "fields":[field("held",level,"optional"),
+                    field("flag","ix://filament/native/Boolean","required")],
+                "operations":[{"identity":format!("{slot}/flip"),"name":"flip",
+                    "params":[],"pre":[],"post":[],"origin":origin,
+                    "frame":{"modifies":[],"creates":[],"deletes":[],
+                        "modifies_receiver":[format!("{slot}/flag")]}}]}
+        ],
+        "populations":[{"identity":population,"displayName":"slots","kind":kind("population"),
+            "members":[slot],"extent":"closed","origin":origin}]
+    })
+    .to_string()
+    .into_bytes()
+}
+
 #[test]
+#[trace("FSpec-TC-270", "FSpec-FR-355-AC-1", "FSpec-FR-355-AC-2")]
+#[ignore = "requires qualified cvc5 and hard process-group memory enforcement"]
+fn temporal_induction_matches_native_exhaustion_of_the_framed_population() {
+    use fsl_replay::ProofBasis;
+    use fsl_semantics::model::observation::{document_reference, DocumentProvision};
+
+    let source = r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile t = "filament.temporal.infinite-trace/v1";
+model M = "ir33/slots";
+pre MayFlip using v on M::Slot::flip { present(self.held) }
+post Flip using v on M::Slot::flip { self.flag = not pre(self.flag) }
+temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
+    always holds(not present(s.held) implies not s.flag)
+}
+"#;
+    // A slot without a value cannot flip. Keeping its flag false detects an
+    // operation that writes another member's flag outside the receiver frame.
+    let bytes = json!({
+        "format":"filament.state.snapshot/v1",
+        "identity":{"authority":"test","identity":"ir33-slots-start"},
+        "observation":"current","model":{"identity":"ir33/slots"},
+        "anchor":{"kind":"initialization","name":"start"},
+        "populations":[{"population":"ix://ir33/slots/slots","complete":true,"objects":[
+            {"key":"a","type":"ix://ir33/slots/Slot","fields":{
+                "held":{"absent":{}},"flag":{"boolean":false}}},
+            {"key":"b","type":"ix://ir33/slots/Slot","fields":{
+                "held":{"present":{"integer":"0"}},"flag":{"boolean":false}}}
+        ]}]
+    })
+    .to_string()
+    .into_bytes();
+    let initial = document_reference(&bytes).expect("snapshot has a document reference");
+    let snapshots = DocumentProvision::from([(initial.clone(), bytes)]);
+    let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = std::env::var_os("FILAMENT_Z3_BIN").map(Into::into);
+    let (descriptor, smt) = cg::smt::linked_smt_engine(cvc5.into(), z3).unwrap();
+    let mut engines = Engines::fsl().unwrap();
+    engines.with(smt).unwrap();
+    let observation =
+        run_framed_population(source, vec![initial], &snapshots, &descriptor, &engines);
+    assert!(observation.authenticated);
+    let NativeObservation::Exhaustion { value: native, .. } = &observation.native else {
+        panic!("the native route exhausts the framed population");
+    };
+    let AnalysisSettlement::Terminal(smt) = &observation.smt else {
+        panic!("the SMT route settles the original claim");
+    };
+    assert_eq!(native.proof_basis(), Some(&ProofBasis::Exhaustive));
+    assert_eq!(
+        smt.value().proof_basis(),
+        Some(&ProofBasis::Inductive { depth: 1 }),
+        "{smt:?}"
+    );
+}
+
+fn run_framed_population(
+    source: &str,
+    initial: Vec<fsl_semantics::model::observation::DocumentRef>,
+    snapshots: &fsl_semantics::model::observation::DocumentProvision,
+    descriptor: &BackendDescriptor,
+    engines: &Engines,
+) -> Observation {
+    use filament_checked::model::capability::Capability;
+    use filament_semantic_value::provenance::OccurrenceKey;
+    use fsl_analyze::analyze::document::Negotiate;
+    use fsl_analyze::analyze::{
+        analyze, AnalyzeLimits, AnalyzeRequest, BackendTool, ClaimItem, DeadlineSupply, ItemForm,
+        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+    };
+    use fsl_eval::simulation::model::PopulationUniverse;
+    use fsl_route::{request::ExtentClassification, ObligationForm};
+
+    let (package, models) = checked_solver_model(source, &framed_slot_model());
+    let [clause] = package.checked().temporal_clauses() else {
+        panic!("expected exactly one checked temporal clause");
+    };
+    let claim = OccurrenceKey::new(clause.identity().clone(), clause.claim().clone());
+    let universe = PopulationUniverse {
+        population: filament_checked::key::DeclarationKey {
+            package: "ir33/slots".into(),
+            node: "ix://ir33/slots/slots".into(),
+        },
+        keys: ["a".into(), "b".into()].into(),
+    };
+    let mut registry = Registry::new();
+    for registration in engines.registrations() {
+        registry.register(registration.clone()).unwrap();
+    }
+    let (cancel, bounds, storage) = test_owners();
+    let eval = eval_context(&bounds);
+    let index = RequestIndex::new(0);
+    let run = |backend: &BackendId| {
+        let registered = registry.descriptor(backend).expect("backend is registered");
+        let candidates = registry.candidates(Capability::TemporalSatisfaction, Some(backend));
+        let fsl_route::CandidateOutcome::Candidates(set) = &candidates else {
+            panic!("expected candidates for {backend:?}");
+        };
+        let mut item = ClaimItem::new(
+            &package,
+            index,
+            claim.clone(),
+            Capability::TemporalSatisfaction,
+            // Induction selects an unbounded trace. The object keys, field domains
+            // and initial states of the transition system below are finite.
+            ExtentClassification::Unbounded {
+                finite_bound_available: false,
+            },
+            eval.bounds(),
+            eval.builder(),
+        )
+        .unwrap();
+        item.backend = Some(backend.clone());
+        item.candidates = set.candidates().to_vec();
+        item.form = Some(ItemForm::Temporal(TemporalItem::default()));
+        let mut negotiator = CodegenNegotiator {
+            descriptor: codegen_descriptor(registered),
+            calls: AtomicUsize::new(0),
+        };
+        let (disposition, diagnostic) = negotiator
+            .negotiate(&item, &candidates, &bounds, &storage, &cancel)
+            .unwrap();
+        let selected = disposition.target().map(Candidate::id) == Some(backend);
+        let outcome = analyze(
+            &package,
+            &AnalyzeRequest {
+                binding: SubjectBinding {
+                    packages: &models,
+                    snapshots,
+                    initial: initial.clone(),
+                    universes: vec![universe.clone()],
+                    universe_selectors: Vec::new(),
+                },
+                provision: SourceProvision::single(
+                    package.checker_record().source(),
+                    source.as_bytes(),
+                ),
+                items: vec![NegotiatedItem {
+                    item,
+                    disposition,
+                    diagnostic,
+                }],
+                certification: Default::default(),
+                invocation: None,
+            },
+            engines,
+            &AnalyzeLimits::published(DeadlineSupply::Unbounded),
+            &cancel,
+        )
+        .expect("both routes admit the same finite model")
+        .into_value();
+        let Ok([record]) = <[_; 1]>::try_from(outcome.records) else {
+            panic!("expected one result from {backend:?}");
+        };
+        let correct_binding =
+            selected && record.request_index() == index && record.backend() == Some(backend);
+        let detail = outcome.details.first();
+        let exploration = detail.and_then(|detail| detail.exploration);
+        let tool = detail
+            .and_then(|detail| detail.accounting.as_ref().ok())
+            .and_then(|accounting| accounting.tool())
+            .map(BackendTool::name);
+        (record, correct_binding, tool == Some("cvc5"), exploration)
+    };
+    let (native, native_bound, _, exploration) = run(&BackendId::new("en-1"));
+    let (smt, smt_bound, cvc5_ran, _) = run(descriptor.id());
+    Observation {
+        member: Member::FrameInduction,
+        claim,
+        form: ObligationForm::Induction,
+        domain: BoundedDomain::FramedPopulation {
+            initials: initial,
+            keys: universe.keys,
+        },
+        smt: AnalysisSettlement::Terminal(Box::new(smt)),
+        native: NativeObservation::Exhaustion {
+            value: native.into_parts().1,
+            exploration,
+        },
+        authenticated: native_bound && smt_bound && cvc5_ran,
+    }
+}
+
+pub(super) fn observe_framed_induction(
+    descriptor: &BackendDescriptor,
+    engines: &Engines,
+) -> Observation {
+    use fsl_semantics::model::observation::{document_reference, DocumentProvision};
+
+    let source = r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile t = "filament.temporal.infinite-trace/v1";
+model M = "ir33/slots";
+pre MayFlip using v on M::Slot::flip { present(self.held) }
+post Flip using v on M::Slot::flip { self.flag = not pre(self.flag) }
+temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
+    always holds((present(s.held) implies value(s.held) = 0) and (not present(s.held) implies not s.flag))
+}
+"#;
+    // These are all slot values satisfying the property. A permitted flip
+    // only changes the receiver's flag and keeps it in this set.
+    let states = [(None, false), (Some("0"), false), (Some("0"), true)];
+    let object = |key: &str, (held, flag): (Option<&str>, bool)| {
+        let held = match held {
+            Some(value) => json!({"present":{"integer":value}}),
+            None => json!({"absent":{}}),
+        };
+        json!({"key":key,"type":"ix://ir33/slots/Slot","fields":{
+            "held":held,"flag":{"boolean":flag}
+        }})
+    };
+    let mut initial = Vec::new();
+    let mut snapshots = DocumentProvision::new();
+    for (a, left) in states.into_iter().enumerate() {
+        for (b, right) in states.into_iter().enumerate() {
+            let snapshot = json!({
+                "format":"filament.state.snapshot/v1",
+                "identity":{"authority":"test","identity":format!("ir33-slots-start-{a}-{b}")},
+                "observation":"current","model":{"identity":"ir33/slots"},
+                "anchor":{"kind":"initialization","name":"start"},
+                "populations":[{"population":"ix://ir33/slots/slots","complete":true,
+                    "objects":[object("a", left),object("b", right)]}]
+            })
+            .to_string()
+            .into_bytes();
+            let reference = document_reference(&snapshot).expect("snapshot has a reference");
+            initial.push(reference.clone());
+            snapshots.insert(reference, snapshot);
+        }
+    }
+    assert_eq!(snapshots.len(), 9);
+    run_framed_population(source, initial, &snapshots, descriptor, engines)
+}
+
+fn single_cell_initial() -> (
+    fsl_semantics::model::observation::DocumentProvision,
+    fsl_semantics::model::observation::DocumentRef,
+    fsl_eval::simulation::model::PopulationUniverse,
+) {
+    let snapshot = json!({
+        "format": "filament.state.snapshot/v1",
+        "identity": {"authority": "test", "identity": "initial"},
+        "observation": "current", "model": {"identity": "qsl4148/model"},
+        "anchor": {"kind": "initialization", "name": "start"},
+        "populations": [{"population": "ix://qsl4148/model/cells", "complete": true,
+            "objects": [{"key": "cell-1", "type": "ix://qsl4148/model/Cell", "fields": {}}]}]
+    })
+    .to_string()
+    .into_bytes();
+    let initial = fsl_semantics::model::observation::document_reference(&snapshot)
+        .expect("the initialization snapshot identifies itself");
+    let snapshots =
+        fsl_semantics::model::observation::DocumentProvision::from([(initial.clone(), snapshot)]);
+    let universe = fsl_eval::simulation::model::PopulationUniverse {
+        population: filament_checked::key::DeclarationKey {
+            package: "qsl4148/model".to_owned(),
+            node: "ix://qsl4148/model/cells".to_owned(),
+        },
+        keys: vec!["cell-1".to_owned()],
+    };
+    (snapshots, initial, universe)
+}
+
+#[trace("FR-290-AC-21", "FR-045-AC-3", "FR-058-AC-11", "FR-621-AC-29")]
+#[test]
+#[ignore = "requires qualified cvc5 and Z3 and hard process-group memory enforcement"]
 fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use std::{ffi::OsString, num::NonZeroUsize, path::Path, time::Duration};
 
@@ -229,7 +559,12 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use fsl_foundation::RequestIndex;
     use fsl_replay::{CertificateCheckLimits, CheckItem, SmtProofBasis};
 
-    let (package, model_documents) = temporal_package();
+    let source = "language \"ix:native\" edition \"1-draft\";\n\
+        profile v = \"filament.value.complete/v1\";\n\
+        profile t = \"filament.temporal.event-position.false-extension/v1\";\n\
+        model M = \"qsl4148/model\";\n\
+        temporal Safe using t over (x: M::Cell) clock \"model-steps\" on origin { always[0,0] holds(true) }\n";
+    let (package, model_documents) = solver_model_package(source);
     let clause_node = &package.checked().temporal_clauses()[0];
     let occurrence =
         OccurrenceKey::new(clause_node.identity().clone(), clause_node.claim().clone());
@@ -239,38 +574,14 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
             &package,
         )
         .expect("the source temporal clock selection resolves");
-    let initial_ref = fsl_semantics::model::observation::DocumentRef {
-        authority: "test".to_owned(),
-        identity: "initial".to_owned(),
-    };
-    let initial_snapshot = json!({
-        "format": "filament.state.snapshot/v1",
-        "identity": {"authority": "test", "identity": "initial"},
-        "observation": "current", "model": {"identity": "qsl4148/model"},
-        "anchor": {"kind": "initialization", "name": "start"},
-        "populations": [{"population": "ix://qsl4148/model/cells", "complete": true,
-            "objects": [{"key": "cell-1", "type": "ix://qsl4148/model/Cell", "fields": {}}]}]
-    })
-    .to_string()
-    .into_bytes();
-    let snapshots = fsl_semantics::model::observation::DocumentProvision::from([(
-        fsl_semantics::model::observation::document_reference(&initial_snapshot)
-            .expect("the initialization snapshot identifies itself"),
-        initial_snapshot,
-    )]);
+    let (snapshots, initial_ref, universe) = single_cell_initial();
     let subject = fsl_eval::model_subject::ModelSubject {
         simulation: fsl_eval::simulation::model::ModelSimulationRequest {
             input: fsl_eval::simulation::model::ModelCheckInput::source(&package),
             packages: &model_documents,
             snapshots: &snapshots,
             initial: vec![initial_ref],
-            universes: vec![fsl_eval::simulation::model::PopulationUniverse {
-                population: filament_checked::key::DeclarationKey {
-                    package: "qsl4148/model".to_owned(),
-                    node: "ix://qsl4148/model/cells".to_owned(),
-                },
-                keys: vec!["cell-1".to_owned()],
-            }],
+            universes: vec![universe],
             limits: fsl_eval::simulation::model::SubjectRunLimits {
                 normalization: fsl_semantics::model::accounting::ModelNormalizationLimits::default(
                 ),
@@ -311,18 +622,22 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         BoundSmtProofRequest::new(&routed_item, BackendId::new("qsl4148-smt"), request, &eval)
             .expect("the source subject fits the evaluation owner")
             .expect("the Codegen solver run binds to the exact FSL claim");
+    let executable = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = cg::smt::z3::Z3SolverSelection {
+        executable: std::env::var_os("FILAMENT_Z3_BIN")
+            .expect("set FILAMENT_Z3_BIN")
+            .into(),
+        arguments: ["-in".into(), "-smt2".into()].into(),
+    };
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
-        Path::new("/bin/sh"),
-        &[
-            OsString::from("-c"),
-            OsString::from("cat >/dev/null; printf 'unsat\\n'"),
-        ],
-        None,
+        Path::new(&executable),
+        &[OsString::from("--lang=smt2")],
+        Some(&z3),
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("positive input limit"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: Duration::from_secs(60),
             output_bytes: NonZeroUsize::new(1 << 20).expect("positive output limit"),
             memory_bytes: None,
         },
@@ -349,6 +664,223 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         .queries
         .iter()
         .all(|query| query.process().started));
+    assert!(settlement
+        .queries
+        .iter()
+        .all(|query| query.checked_version().is_some()));
+    assert!(settlement.cross_check.queries.iter().any(|query| {
+        query.process.as_ref().is_some_and(|run| run.started) && query.checked_version.is_some()
+    }));
+}
+
+#[test]
+#[ignore = "requires qualified cvc5 and Z3 and hard process-group memory enforcement"]
+#[trace("FR-058-AC-11", "FR-058-AC-12", "FSpec-FR-331-AC-104")]
+fn linked_hyper_smt_checks_the_selected_product() {
+    use filament_checked::model::capability::Capability;
+    use fsl_analyze::analyze::{
+        analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, ItemForm,
+        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+    };
+    use fsl_route::request::ExtentClassification;
+    use fsl_route::routing::RouteDisposition;
+
+    let source = "language \"ix:native\" edition \"1-draft\";\n\
+        profile v = \"filament.value.complete/v1\";\n\
+        profile h = \"filament.temporal.infinite-trace/v1\";\n\
+        model M = \"qsl4148/model\";\n\
+        hyper Joint using h over behaviours () forall trace a of M forall trace b of M { always holds(true) }\n";
+    let (package, model_documents) = solver_model_package(source);
+    let claim = package.checked().hyper_clauses()[0]
+        .occurrence()
+        .unwrap()
+        .clone();
+    let (snapshots, initial, universe) = single_cell_initial();
+    let (cancel, bounds, _) = test_owners();
+    let exec = eval_context(&bounds);
+    let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = std::env::var_os("FILAMENT_Z3_BIN").expect("set FILAMENT_Z3_BIN");
+    let (descriptor, engine) = cg::smt::linked_smt_engine(cvc5.into(), Some(z3.into())).unwrap();
+    let mut engines = Engines::fsl().unwrap();
+    engines.with(engine).unwrap();
+    let candidate = Candidate::new(descriptor.id().clone());
+    let index = RequestIndex::new(3);
+    let mut item = ClaimItem::new(
+        &package,
+        index,
+        claim,
+        Capability::TemporalSatisfaction,
+        ExtentClassification::Unbounded {
+            finite_bound_available: false,
+        },
+        exec.bounds(),
+        exec.builder(),
+    )
+    .unwrap();
+    item.backend = Some(descriptor.id().clone());
+    item.candidates = vec![candidate.clone()];
+    item.form = Some(ItemForm::Temporal(TemporalItem::default()));
+    let result = analyze(
+        &package,
+        &AnalyzeRequest {
+            binding: SubjectBinding {
+                universe_selectors: Vec::new(),
+                packages: &model_documents,
+                snapshots: &snapshots,
+                initial: vec![initial],
+                universes: vec![universe],
+            },
+            provision: SourceProvision::single(
+                package.checker_record().source(),
+                source.as_bytes(),
+            ),
+            items: vec![NegotiatedItem {
+                item,
+                disposition: RouteDisposition::Supported(candidate),
+                diagnostic: None,
+            }],
+            certification: Default::default(),
+            invocation: None,
+        },
+        &engines,
+        &AnalyzeLimits::published(DeadlineSupply::Unbounded),
+        &cancel,
+    )
+    .unwrap()
+    .into_value();
+    assert_eq!(result.records[0].request_index(), index);
+    assert!(
+        matches!(
+            result.records[0].value(),
+            fsl_replay::TerminalValue::Proved { .. }
+        ),
+        "{:?}",
+        result.records[0].value()
+    );
+    let tool = result.details[0]
+        .accounting
+        .as_ref()
+        .unwrap()
+        .cross_check_tool()
+        .unwrap();
+    assert_eq!((tool.name(), tool.version()), ("z3", "4.16.0"));
+}
+
+#[test]
+#[ignore = "requires installed cvc5 and Z3 with host process-group memory enforcement"]
+#[trace(
+    "FR-058-AC-11",
+    "FR-058-AC-12",
+    "FSpec-FR-331-AC-104",
+    "FSpec-FR-346-AC-3",
+    "FR-621-AC-34"
+)]
+fn linked_smt_integer_set_universals_prove_and_replay_refutation() {
+    use fsl_command::command::{self, AnalyzeReadLimits, CommandLimits, RunLimits};
+
+    let directory = super::scratch_crate::TemporaryDirectory::new("codegen-set-universal");
+    std::fs::write(
+        directory.path.join("program.fsl"),
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+function Holding using v(s: Set<Integer>): Boolean pure { forall(x in s: x + 1 > x) }
+function Violated using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0) }
+"#,
+    )
+    .unwrap();
+    let path = directory.path.join("analyze.json");
+    std::fs::write(
+        &path,
+        json!({"format":"native-analyze/1", "request": {
+            "program": {"source": {"file":"program.fsl", "authority":"qsl", "identity":"set-universal", "document":"SetUniversal", "formal_revision":1}},
+            "items": [
+                {"claim":"Holding", "kind":"value-validity", "backend":"smt"},
+                {"claim":"Violated", "kind":"value-validity", "backend":"smt"}
+            ]
+        }}).to_string(),
+    ).unwrap();
+    let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = std::env::var_os("FILAMENT_Z3_BIN").expect("set FILAMENT_Z3_BIN");
+    let (descriptor, engine) = cg::smt::linked_smt_engine(cvc5.into(), Some(z3.into())).unwrap();
+    let mut negotiate = CodegenNegotiator {
+        descriptor: codegen_descriptor(&descriptor),
+        calls: AtomicUsize::new(0),
+    };
+    let limits = AnalyzeReadLimits {
+        bytes: 16_777_216,
+        items: 4,
+        replay_cases: 1_000,
+    };
+    let (fresh, bytes) = command::with_analyze_execution(
+        &path,
+        RunLimits::default(),
+        &CommandLimits::analyze(),
+        &mut negotiate,
+        vec![engine],
+        &Default::default(),
+        &Cancel::new(),
+        |execution| {
+            let (reader, compute) = execution.into_parts();
+            let (fresh, facts) = compute.execute_with_facts().unwrap();
+            assert_eq!(facts.origins, [Some(ProviderOrigin::Linked); 2]);
+            assert!(matches!(
+                facts.records[0].value(),
+                fsl_replay::TerminalValue::Proved {
+                    certification: fsl_replay::Certification::Uncertified,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                facts.records[1].value(),
+                fsl_replay::TerminalValue::Refuted
+            ));
+            let document = fresh.value.as_value();
+            for item in document["items"].as_array().unwrap() {
+                assert_eq!(
+                    item["accounting"]["tool"],
+                    json!({"name":"cvc5","version":"1.4.2"})
+                );
+                assert_eq!(
+                    item["accounting"]["cross_check_tool"],
+                    json!({"name":"z3","version":"4.16.0"})
+                );
+            }
+            let elements = document["items"][1]["counterexample"]["values"][0]["value"]["elements"]
+                .as_array()
+                .expect("the refutation carries a replayed singleton set");
+            let [element] = elements.as_slice() else {
+                panic!("expected a singleton: {document}")
+            };
+            let number = element["value"].as_str().expect("an exact integer");
+            assert!(
+                number == "0" || number.starts_with('-'),
+                "the model must violate the selected predicate: {document}"
+            );
+            let bytes = reader.encode(&fresh, limits).unwrap();
+            (fresh, bytes)
+        },
+    )
+    .unwrap();
+
+    let (_, unavailable) = cg::smt::linked_smt_engine(directory.path.join("absent"), None).unwrap();
+    let replay = command::with_analyze_execution(
+        &path,
+        RunLimits::default(),
+        &CommandLimits::analyze(),
+        &mut negotiate,
+        vec![unavailable],
+        &Default::default(),
+        &Cancel::new(),
+        |execution| {
+            let (reader, compute) = execution.into_parts();
+            let persisted = reader
+                .read(&bytes, limits)
+                .expect("native replay validates the persisted singleton");
+            compute.finish(&reader, persisted).unwrap()
+        },
+    )
+    .unwrap();
+    assert_eq!(replay.value.as_value(), fresh.value.as_value());
 }
 
 fn descriptor() -> BackendDescriptor {
@@ -703,7 +1235,10 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
             filament_checked::model::capability::Capability::ValueValidity => {
                 cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity)
             }
-            _ => panic!("the fixture requests value validity only"),
+            filament_checked::model::capability::Capability::TemporalSatisfaction => {
+                cg::RequestedKind::Known(cg::CapabilityKind::TemporalSatisfaction)
+            }
+            _ => panic!("the fixture requests value or temporal validity only"),
         };
         let extent = match item.extent {
             fsl_route::request::ExtentClassification::Bounded => cg::Mode::Bounded,
@@ -756,12 +1291,14 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
 #[trace(
     "FR-058-AC-9",
     "FR-058-AC-10",
+    "FR-058-AC-11",
+    "FSpec-FR-331-AC-104",
     "FSpec-FR-347-AC-3",
     "FSpec-FR-347-AC-5",
     "FSpec-FR-347-AC-6"
 )]
 #[test]
-#[ignore = "requires installed cvc5 with Alethe support and host process-group memory enforcement"]
+#[ignore = "requires installed cvc5 with Alethe support, Z3 and host process-group memory enforcement"]
 fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
     use cg::smt::scalar::{ScalarSmtProvider, ScalarSmtSolverSelection};
     use fsl_analyze::analyze::{AnalyzeRefusal, BackendTool};
@@ -793,8 +1330,14 @@ fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
         }
     }
 
-    let executable = std::env::var_os("FILAMENT_CVC5")
-        .expect("FILAMENT_CVC5 must name the installed cvc5 executable");
+    let executable = std::env::var_os("FILAMENT_CVC5_BIN")
+        .expect("FILAMENT_CVC5_BIN must name the installed cvc5 executable");
+    let z3 = cg::smt::z3::Z3SolverSelection {
+        executable: std::env::var_os("FILAMENT_Z3_BIN")
+            .expect("set FILAMENT_Z3_BIN")
+            .into(),
+        arguments: ["-in".into(), "-smt2".into()].into(),
+    };
     let directory = super::scratch_crate::TemporaryDirectory::new("codegen-authored-induction");
     let write_json = |name: &str, value: serde_json::Value| {
         let path = directory.path.join(name);
@@ -851,20 +1394,19 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         None,
     )
     .expect("the solver descriptor is valid")
-    .with_induction();
+    .with_obligation_forms([fsl_route::ObligationForm::Induction]);
     let mut negotiate = CodegenNegotiator {
         descriptor: codegen_descriptor(&descriptor),
         calls: AtomicUsize::new(0),
     };
     let cancel = Cancel::new();
     let solver = |executable, input_bytes| {
-        let (bounds, _) = bounds_storage(&cancel);
         ScalarSmtProvider::new(
             ScalarSmtSolverSelection {
                 executable,
                 arguments: Vec::new(),
             },
-            None,
+            Some(z3.clone()),
             cg::smt::ProcessLimits {
                 input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
                 output_bytes: NonZeroUsize::new(1 << 20).unwrap(),
@@ -872,11 +1414,6 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
                 memory_bytes: NonZeroU64::new(16_000_000_000),
             },
             fsl_eval::smt::SmtEncodingLimits::default(),
-            Arc::new(bounds),
-            Arc::new(StorageBudget::new(
-                StorageClass::Workspace,
-                16 * 1024 * 1024,
-            )),
         )
     };
     let provider = |inner: Box<dyn ExternalProvider>| {
@@ -920,6 +1457,11 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         assert_eq!(items[0]["record"]["backend"], SMT_BACKEND, "{document}");
         assert_eq!(items[0]["record"]["result"], "proved", "{document}");
         assert_eq!(
+            items[0]["accounting"]["cross_check_tool"],
+            json!({"name":"z3","version":"4.16.0"}),
+            "{document}"
+        );
+        assert_eq!(
             items[0]["record"]["certification"], "certified",
             "{document}"
         );
@@ -930,6 +1472,10 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         );
         assert_eq!(items[1]["claim_name"], "Nonlinear", "{document}");
         assert_eq!(items[1]["record"]["result"], "unsupported", "{document}");
+        assert!(
+            items[1]["accounting"].get("cross_check_tool").is_none(),
+            "{document}"
+        );
         assert_eq!(
             items[1]["record"]["diagnostic"]["detail"]["form"], "induction-expression",
             "{document}"

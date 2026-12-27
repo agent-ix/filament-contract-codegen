@@ -2,7 +2,7 @@
 
 //! Production FR-315 preparation and direct execution of one selected refinement.
 
-use std::{collections::TryReserveError, ffi::OsString, num::NonZeroU64, path::Path};
+use std::{alloc::Layout, ffi::OsString, num::NonZeroU64, path::Path};
 
 use crate::replay::{
     encode_refinement_query, RefinementQueryKind, RefinementQueryRequest, SmtEncodingRefusal,
@@ -10,13 +10,15 @@ use crate::replay::{
 use filament_exact::NodeKey;
 use filament_exact::{Cancel, CancelCause};
 use fsl_eval::context::EvalContext;
+use fsl_replay_base::limits::SmtRunLimits;
 
 use super::{
+    execution::{CheckedSolver, ItemBudget, SolverRunLimits, SolverTool},
     refinement::{
-        refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole,
-        RefinementRun,
+        refinement_handoff, validate_records, RefinementExpected, RefinementHandoffError,
+        RefinementRole, RefinementRun,
     },
-    run_solver_query, QuerySelection, SolverRunError,
+    run_solver_query_until, QuerySelection, SolverExecution, SolverRunError,
 };
 use filament_process_runner::process::ProcessLimits;
 
@@ -65,8 +67,6 @@ pub enum RefinementPreparationError {
     },
     /// The caller cancelled between encoding operations.
     Cancelled(CancelCause),
-    /// Native reservation failed, without a partial prepared collection.
-    Allocation(TryReserveError),
     /// A row or total record count is not representable.
     CountOverflow,
 }
@@ -87,6 +87,16 @@ pub fn prepare_refinement<'request, 'input>(
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<PreparedRefinement<'request, 'input>, RefinementPreparationError> {
+    prepare_refinement_with(request, cancel, |kind| {
+        encode_refinement_query(request, kind, eval)
+    })
+}
+
+pub(super) fn prepare_refinement_with<'request, 'input>(
+    request: &'request RefinementQueryRequest<'input>,
+    cancel: &Cancel,
+    mut encode: impl FnMut(RefinementQueryKind) -> Result<Vec<u8>, SmtEncodingRefusal>,
+) -> Result<PreparedRefinement<'request, 'input>, RefinementPreparationError> {
     check_cancel(cancel)?;
     let step_count =
         request
@@ -100,9 +110,12 @@ pub fn prepare_refinement<'request, 'input>(
         .ok_or(RefinementPreparationError::CountOverflow)?;
     u64::try_from(step_count).map_err(|_| RefinementPreparationError::CountOverflow)?;
     let mut queries = Vec::new();
-    queries
-        .try_reserve_exact(count)
-        .map_err(RefinementPreparationError::Allocation)?;
+    reserve_records(&mut queries, count).map_err(|refusal| {
+        RefinementPreparationError::Encoding {
+            role: None,
+            refusal,
+        }
+    })?;
     for role in std::iter::once(RefinementRole::Base)
         .chain((0..step_count).map(|row| RefinementRole::Step { row }))
     {
@@ -113,11 +126,9 @@ pub fn prepare_refinement<'request, 'input>(
                 row: u64::try_from(row).map_err(|_| RefinementPreparationError::CountOverflow)?,
             },
         };
-        let query = encode_refinement_query(request, kind, eval).map_err(|refusal| {
-            RefinementPreparationError::Encoding {
-                role: Some(role),
-                refusal,
-            }
+        let query = encode(kind).map_err(|refusal| RefinementPreparationError::Encoding {
+            role: Some(role),
+            refusal,
         })?;
         queries.push((role, query));
     }
@@ -136,6 +147,15 @@ fn check_cancel(cancel: &Cancel) -> Result<(), RefinementPreparationError> {
     }
 }
 
+fn reserve_records<T>(records: &mut Vec<T>, count: usize) -> Result<(), SmtEncodingRefusal> {
+    let requested = Layout::array::<T>(count)
+        .map_err(|_| SmtEncodingRefusal::fault("refinement-query-record-layout"))?
+        .size();
+    records
+        .try_reserve_exact(count)
+        .map_err(|_| SmtEncodingRefusal::Allocation { requested })
+}
+
 /// Typed records still tied to the request that supplied their complete query set.
 #[derive(Debug)]
 pub struct RefinementExecution<'request, 'input> {
@@ -147,8 +167,8 @@ pub struct RefinementExecution<'request, 'input> {
 /// Why execution could not produce the complete run collection.
 #[derive(Debug)]
 pub enum RefinementExecutionError<'request, 'input> {
-    /// Native reservation failed before any solver process.
-    Allocation(TryReserveError),
+    /// Record layout or native allocation refused before any solver process.
+    Preparation(SmtEncodingRefusal),
     /// A process mechanism failed; earlier genuine records remain available.
     Process {
         /// Query whose execution mechanism failed.
@@ -161,7 +181,11 @@ pub enum RefinementExecutionError<'request, 'input> {
 }
 
 impl<'request, 'input> PreparedRefinement<'request, 'input> {
-    /// Execute each prepared query unchanged, directly, under its own limits.
+    pub(super) fn queries(&self) -> &[(RefinementRole, Vec<u8>)] {
+        &self.queries
+    }
+
+    /// Execute each prepared query unchanged, directly, under the shared limits.
     ///
     /// Non-proof statuses remain typed records; no FSL outcome is constructed.
     pub fn execute(
@@ -172,35 +196,52 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
         cancel: &Cancel,
     ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
     {
+        let mut budget = ItemBudget::new(SolverRunLimits {
+            process: limits,
+            deadline: None,
+            query: SmtRunLimits::default(),
+        });
+        let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
+        self.execute_with(|selection| {
+            run_solver_query_until(
+                selection,
+                &mut solver,
+                arguments.to_vec(),
+                &mut budget,
+                cancel.clone(),
+            )
+        })
+    }
+
+    pub(super) fn execute_with(
+        self,
+        mut run_query: impl FnMut(
+            QuerySelection<(), NodeKey, (), RefinementRole>,
+        ) -> Result<
+            SolverExecution<(), NodeKey, (), RefinementRole>,
+            SolverRunError,
+        >,
+    ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
+    {
         let mut output = RefinementExecution {
             step_count: self.step_count,
             expected: Vec::new(),
             records: Vec::new(),
         };
-        output
-            .expected
-            .try_reserve_exact(self.queries.len())
-            .map_err(RefinementExecutionError::Allocation)?;
-        output
-            .records
-            .try_reserve_exact(self.queries.len())
-            .map_err(RefinementExecutionError::Allocation)?;
+        reserve_records(&mut output.expected, self.queries.len())
+            .map_err(RefinementExecutionError::Preparation)?;
+        reserve_records(&mut output.records, self.queries.len())
+            .map_err(RefinementExecutionError::Preparation)?;
         for (role, query_bytes) in self.queries {
             let expected_query = query_bytes.clone();
-            let execution = run_solver_query(
-                QuerySelection {
-                    product: (),
-                    item: self.subjects.request.refinement_key().clone(),
-                    instance: (),
-                    depth: NonZeroU64::MIN,
-                    kind: role,
-                    query_bytes,
-                },
-                executable.to_owned(),
-                arguments.to_vec(),
-                limits,
-                cancel.clone(),
-            );
+            let execution = run_query(QuerySelection {
+                product: (),
+                item: self.subjects.request.refinement_key().clone(),
+                instance: (),
+                depth: NonZeroU64::MIN,
+                kind: role,
+                query_bytes,
+            });
             let execution = match execution {
                 Ok(execution) => execution,
                 Err(error) => {
@@ -238,6 +279,16 @@ impl<'request, 'input> RefinementExecution<'request, 'input> {
     #[must_use]
     pub fn records(&self) -> &[RefinementRun<NodeKey, RefinementSubjects<'request, 'input>>] {
         &self.records
+    }
+
+    /// Check every role and invocation association independently of proof availability.
+    pub(super) fn associated_records(
+        &self,
+    ) -> Result<
+        Vec<&RefinementRun<NodeKey, RefinementSubjects<'request, 'input>>>,
+        RefinementHandoffError,
+    > {
+        validate_records(self.step_count, &self.expected, &self.records)
     }
 
     /// Validate the complete evidence and serialize only a proof-bearing collection.
