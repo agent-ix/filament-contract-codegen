@@ -324,15 +324,11 @@ const VALUE_LIMITS: filament_exact::ValueLimits =
     filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS;
 
 fn scalar_provider_descriptor() -> BackendDescriptor {
-    scalar_provider_descriptor_for_mode(fsl_route::Mode::Unbounded)
-}
-
-fn scalar_provider_descriptor_for_mode(mode: fsl_route::Mode) -> BackendDescriptor {
     descriptor_from_manifest(
         Candidate::new(BackendId::new(SCALAR_BACKEND)),
         ProviderOrigin::Linked,
         fsl_route::ProviderParty::FirstParty,
-        [(Some("value-validity"), Some(mode.to_wire()))],
+        [(Some("value-validity"), Some("unbounded"))],
         ManifestMembers {
             domains: Some(&["integer"]),
             fairness_kinds: None,
@@ -575,7 +571,6 @@ fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
         checked_division_source("qsl-3125-bounded-only", "if b != 0 then a div b else 0");
     let bounded = [scalar_codegen_descriptor(cg::Mode::Bounded)];
     let mut request = scalar_request(&package, &occurrence);
-    let descriptor = scalar_provider_descriptor_for_mode(fsl_route::Mode::Bounded);
     for finite_bound_available in [false, true] {
         let extent = request.extent.as_mut().expect("the request is unbounded");
         assert!(extent.bounds.is_empty());
@@ -592,25 +587,16 @@ fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
             (_, other) => panic!("unexpected bounded negotiation: {other:?}"),
         };
         let target = selected_target(&package, "quotient", &occurrence);
-        let item = fsl_analyze::analyze::value_item(
-            RequestIndex::new(0),
-            &package,
-            &occurrence,
-            Ok(ValueRequest {
-                target: NativeValueTarget::new(target),
-                max_cases: None,
-                reported: None,
-            }),
-            VALUE_LIMITS,
-        )
-        .disposed(disposition, None);
+        // FSL requires unbounded value support to register the execution
+        // engine. Its work item still carries the bounded negotiation's refusal.
+        let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target)
+            .disposed(disposition, None);
         let captured = Arc::new(Mutex::new(Vec::new()));
-        let records = run_provider_for_items_with_descriptor(
+        let records = run_provider_for_items(
             vec![item],
             fixture_solver("bounded-candidate", b"unsat\n", &captured),
             None,
             fsl_replay::CertificationPolicy::AdmitAny,
-            descriptor.clone(),
         );
         let AnalysisSettlement::Disposed(disposed) = &records[0].settlement else {
             panic!("the bounded candidate must settle before solver execution");
