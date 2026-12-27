@@ -24,6 +24,48 @@ fn json_file(file: &Path) -> Value {
 }
 
 #[test]
+#[trace("FSpec-FR-839-AC-3")]
+fn w01_brake_controls_keep_bounded_and_contract_dispositions_distinct() {
+    let request = json_file(&bundle().join("brake.json"));
+    let items = request["request"]["items"].as_array().unwrap();
+    let [safe, decode] = items.as_slice() else {
+        panic!("the brake request needs one temporal item and one operation contract");
+    };
+    assert_eq!(safe["claim"], "Safe");
+    assert_eq!(safe["kind"], "temporal-satisfaction");
+    assert_eq!(safe["backend"], "kani");
+    assert_eq!(safe["options"]["steps"], "3");
+    assert_eq!(decode["claim"], "DecodeMatches");
+    assert_eq!(decode["kind"], "operation-contract");
+
+    let manifest = json_file(&bundle().join("manifest.json"));
+    let controls = manifest["controls"].as_array().unwrap();
+    let control = |id: &str| {
+        controls
+            .iter()
+            .find(|control| control["id"] == id)
+            .unwrap_or_else(|| panic!("missing authored control {id}"))
+    };
+    let healthy = control("brake/healthy");
+    assert_eq!(healthy["expected_item"], safe["claim"]);
+    assert_eq!(healthy["expected"], "inconclusive");
+    assert_eq!(healthy["expected_product"], "bound-reached");
+    assert_eq!(healthy["depth"], 3);
+    for id in ["brake/threshold", "brake/validity"] {
+        let mutant = control(id);
+        assert_eq!(mutant["expected_item"], safe["claim"]);
+        assert_eq!(mutant["expected"], "refuted");
+        assert_eq!(mutant["expected_product"], "falsified");
+    }
+    for id in ["brake/decoder", "brake/stale"] {
+        let mutant = control(id);
+        assert_eq!(mutant["expected_item"], decode["claim"]);
+        assert_eq!(mutant["expected"], "refuted");
+        assert!(mutant.get("expected_product").is_none());
+    }
+}
+
+#[test]
 #[trace("FSpec-FR-840-AC-5")]
 fn w01_matrix_covers_the_published_inventory() {
     let manifest = json_file(&bundle().join("manifest.json"));

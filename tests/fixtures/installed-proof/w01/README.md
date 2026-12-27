@@ -16,10 +16,13 @@ this bundle. The runner builds each strict checked package from its source
 through the installed CLI. Both routes use the same expected cases. No
 checked package or installed-tool outcome is committed as an input oracle.
 
-To form the package request, copy the corresponding `native-prove/1`
-request, replace its `request.program` with `request.package.directory`,
-and retain the model declarations, ordered items, tool choices, options and
-clock. The path is relative to the copied request. The witness rows in
+To form the package request, first compile the original program and models
+with `native-compile/1` and emit a checked handoff directory. Copy the
+corresponding `native-prove/1` request in the same directory, replace its
+`request.program` with `request.package.directory`, and retain its model
+selections and ordered items with their tool choices and options. Use any
+clock configuration at compilation, since the package carries its clock
+bindings. The witness rows in
 `manifest.json` are representative discriminating inputs for their named
 controls. An installed solver can choose a different witness if the same
 failure is independently observed on replay.
@@ -38,13 +41,18 @@ labels that walk R14.
 
 The brake walk selects `Safe` as an event-position temporal property over the
 derived `model-steps` clock. The property covers positions 0 through 3 and
-the Kani search is limited to three transitions. The expected healthy
-disposition is `BoundReached`.
+the Kani search is limited to three transitions. FR-331 maps a healthy
+`BoundReached` to `inconclusive` with cause `bound-reached` and depth 3.
+The threshold and validity mutations expect a replayed `Falsified` product
+disposition and the corresponding `refuted` result.
 `DecodeMatches` is a separate operation postcondition for decoder and stale
 input controls.
 
-These inputs use the binding syntax and event-position monitor described
-in ADR-005. The released 0.4.2 parser already accepts both model units and
-refuses the rule units at the proposed binding syntax. The host-oracle tests
-exercise ordinary Rust only. Installed proof execution and source/package
-result parity depend on the W01 provider and checked admission changes.
+These inputs use the binding syntax described in ADR-005. Release 0.4.2
+stops when checking the collection fields in the model units and refuses
+the proposed binding syntax in the rule units. It can compile the isolated
+brake temporal property. Its source proof request refuses Kani registration,
+and the checked handoff proof request refuses the temporal package form.
+The host-oracle tests exercise the Rust bodies. Installed proof execution
+and source/package result parity depend on checked admission and the
+linked proof provider.

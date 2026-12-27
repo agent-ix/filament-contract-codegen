@@ -201,17 +201,17 @@
     {
       "id": "brake/healthy",
       "input": "brake.json",
-      "expected": "bound-reached",
+      "expected": "inconclusive",
       "expected_item": "Safe",
-      "example": {
-        "steps": 3
-      }
+      "expected_product": "bound-reached",
+      "depth": 3
     },
     {
       "id": "brake/threshold",
       "input": "brake.json",
       "expected": "refuted",
       "expected_item": "Safe",
+      "expected_product": "falsified",
       "example": {
         "packet": [
           18,
@@ -283,6 +283,7 @@
       "input": "brake.json",
       "expected": "refuted",
       "expected_item": "Safe",
+      "expected_product": "falsified",
       "example": {
         "packet": [
           17,
