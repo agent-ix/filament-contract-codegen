@@ -551,7 +551,7 @@ fn generic_provider(cvc5: PathBuf) -> ScalarSmtProvider {
 }
 
 #[test]
-#[ignore = "requires qualified registered exact bounded model support, cvc5 and hard process-group memory enforcement"]
+#[ignore = "requires cvc5 and hard process-group memory enforcement"]
 #[trace(
     "FSpec-TC-270",
     "FSpec-FR-355-AC-1",
@@ -564,30 +564,22 @@ fn generic_provider(cvc5: PathBuf) -> ScalarSmtProvider {
 )]
 fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
     let cvc5 = PathBuf::from(std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN"));
-    let (descriptor, normal) = cg::smt::linked_smt_engine(cvc5.clone(), None).unwrap();
-    let (_, qualified) = cg::smt::linked_smt_engine(cvc5.clone(), None).unwrap();
-    let qualified = qualified.qualify_linked_exact_model_for_test();
+    let (descriptor, linked) = cg::smt::linked_smt_engine(cvc5.clone(), None).unwrap();
     let generic = Engine::external(
         descriptor.clone(),
         BackendTool::new("filament-contract-codegen", env!("CARGO_PKG_VERSION")).unwrap(),
         Box::new(generic_provider(cvc5)),
     )
-    .unwrap()
-    .qualify_linked_exact_model_for_test();
-    assert_eq!(normal.manifest_wire(), qualified.manifest_wire());
-    assert_eq!(normal.manifest_wire(), generic.manifest_wire());
+    .unwrap();
+    assert_eq!(linked.manifest_wire(), generic.manifest_wire());
     let install = |engine| {
         let mut engines = Engines::fsl().unwrap();
         engines.with(engine).unwrap();
         engines
     };
-    let engines = install(qualified);
-    let normal = install(normal);
+    let engines = install(linked);
     let generic = install(generic);
-    let closed = [
-        ("ordinary linked registration", &normal),
-        ("generic registration", &generic),
-    ];
+    let closed = [("generic registration", &generic)];
     let mut policy = None;
     let observations = MEMBERS
         .iter()
