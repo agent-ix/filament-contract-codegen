@@ -280,21 +280,31 @@ fn scalar_provider_item_with_descriptor<'a>(
         .iter()
         .find_map(|(canonical, _)| (canonical == claim).then_some(canonical))
         .expect("the provider item claim is a canonical package occurrence");
-    let backend = BackendId::new(SCALAR_BACKEND);
+    scalar_provider_item_for_claim(index, package, canonical_claim, target, descriptor)
+}
+
+fn scalar_provider_item_for_claim<'a>(
+    index: RequestIndex,
+    package: &'a CheckedPackage,
+    canonical_claim: &'a filament_semantic_value::provenance::OccurrenceKey,
+    target: ValueTarget<'a>,
+    descriptor: &BackendDescriptor,
+) -> fsl_analyze::analyze::AnalyzeItem<'a> {
+    let backend = descriptor.id();
     let (bounds, storage) = scalar_provider_owners(&Cancel::new());
     let routed = fsl_analyze::provider::routed_item(
         package,
         [descriptor],
         index,
         canonical_claim,
-        Some(&backend),
+        Some(backend),
         &bounds,
         &storage,
     )
     .expect("the fixture routes within bounds");
     fsl_analyze::provider::provider_item(
         index,
-        &backend,
+        backend,
         fsl_analyze::provider::ProviderItemInput {
             package,
             packages: empty_model_packages(),
@@ -1343,6 +1353,297 @@ fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
         mutated.terminal().map(|terminal| terminal.value()),
         Some(fsl_replay::TerminalValue::Refuted)
     ));
+}
+
+#[trace("FR-058-AC-1")]
+#[ignore = "live-solver-test qualification requires FILAMENT_CVC5_BIN"]
+#[test]
+fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
+    use filament_exact::{Integer, NativeIntegerInterval, Value, ValueType};
+    use fsl_replay::value_check::{ParameterDomain, ValueCheckVerdict};
+    use fsl_replay::{Certification, CertificationPolicy, TerminalValue};
+
+    let (descriptor, engine) = cg::smt::linked_smt_engine(real_cvc5_selection().executable, None)
+        .expect("register the production linked SMT engine");
+    let mut engines = Engines::default();
+    engines.with(engine).expect("register SMT once");
+
+    for (package_name, guard, expect_refutation) in [
+        ("ir-33-bounded-div-holds", "b > 0", false),
+        ("ir-33-bounded-div-violates", "b <= 0", true),
+    ] {
+        // The checked parameter gives the finite domain. The Integer local
+        // leaves the division result in the provider's supported fragment.
+        let package = checked_source(
+            package_name,
+            &format!(
+                "function quotient using v(b: Int[0,3]): Integer pure {{
+                     let a: Integer = 10 in if {guard} then a div b else 0
+                 }}"
+            ),
+        );
+        let mut claims = package
+            .checker_record()
+            .requirements()
+            .iter()
+            .filter(|(_, record)| {
+                record.owner() == Some("quotient")
+                    && record.result_bound().value_type() == &ValueType::Integer
+            });
+        let (claim, _) = claims.next().expect("the checked division requirement");
+        assert!(
+            claims.next().is_none(),
+            "one mathematical Integer result claim"
+        );
+        let target = selected_target(&package, "quotient", claim);
+        let [parameter] = target.parameters() else {
+            panic!("the checked quotient has one parameter");
+        };
+        let ParameterDomain::Integers(Some(interval)) = parameter.domain() else {
+            panic!("the checked divisor has a nonempty finite Integer domain");
+        };
+        let domain = NativeIntegerInterval::try_from(interval).expect("small fixture endpoints");
+        assert_eq!((domain.lower(), domain.upper()), (0, 3));
+
+        let cancel = Cancel::new();
+        let (bounds, _) = scalar_provider_owners(&cancel);
+        let mut exec = evaluation_context(&bounds);
+        fsl_replay::encode_scalar_smt_query(
+            &target,
+            &fsl_replay::SmtEncodingLimits::default(),
+            &mut analyze_output_admission(),
+            &exec,
+        )
+        .unwrap_or_else(|refusal| panic!("{package_name}: {refusal:?}"));
+        let mut holds = 0;
+        let mut unreached = 0;
+        let mut violations = Vec::new();
+        for divisor in domain.lower()..=domain.upper() {
+            let assignment = [Value::Integer(Integer::from(divisor))];
+            match target
+                .evaluate(&assignment, &mut exec)
+                .expect("native checked evaluation")
+            {
+                ValueCheckVerdict::Holds => holds += 1,
+                ValueCheckVerdict::NotDecisive => unreached += 1,
+                ValueCheckVerdict::Violated(violation) => violations.push((assignment, violation)),
+                other => panic!("{package_name}, divisor {divisor}: {other:?}"),
+            }
+        }
+
+        let parameter = parameter.node();
+        let index = RequestIndex::new(0);
+        let item =
+            scalar_provider_item_with_descriptor(index, &package, claim, target, &descriptor);
+        let records = analyze_scalar_items(
+            &engines,
+            vec![item],
+            &cancel,
+            CertificationPolicy::AdmitAny,
+            &mut analyze_output_admission(),
+        )
+        .expect("the registered SMT engine checks the same selected occurrence");
+        let [record] = records.as_slice() else {
+            panic!("one routed SMT result");
+        };
+        let terminal = record
+            .terminal()
+            .expect("the selected item reaches terminal settlement");
+        assert_eq!(terminal.backend(), Some(descriptor.id()));
+        assert_eq!(record.request_index, index);
+        assert_eq!(record.claim.as_ref(), Some(claim));
+        let accounting = record
+            .accounting
+            .as_ref()
+            .as_ref()
+            .expect("provider accounting");
+        assert_eq!(
+            accounting.tool().map(BackendTool::name),
+            Some("cvc5"),
+            "{package_name}: {record:?}"
+        );
+        if expect_refutation {
+            assert_eq!((holds, unreached), (0, 3));
+            let [(assignment, violation)] = violations.as_slice() else {
+                panic!("the native domain has exactly one violating assignment");
+            };
+            assert!(matches!(assignment, [Value::Integer(divisor)] if divisor == &Integer::zero()));
+            assert!(matches!(terminal.value(), TerminalValue::Refuted));
+            let replay = record
+                .value_check
+                .as_ref()
+                .expect("FSL reproduced the solver model");
+            assert_eq!(replay.claim, *claim);
+            assert_eq!(replay.parameters, vec![parameter]);
+            assert!(matches!(
+                replay.reproduced.assignment(),
+                [Value::Integer(divisor)] if divisor == &Integer::zero()
+            ));
+            assert_eq!(replay.reproduced.violation(), violation);
+        } else {
+            assert_eq!((holds, unreached, violations.len()), (3, 1, 0));
+            assert!(matches!(
+                terminal.value(),
+                TerminalValue::Proved {
+                    certification: Certification::Uncertified,
+                    ..
+                }
+            ));
+            assert!(record.value_check.is_none());
+        }
+    }
+}
+
+#[trace("FSpec-TC-270", "FSpec-FR-355-AC-1")]
+#[ignore = "live-solver-test qualification requires FILAMENT_CVC5_BIN"]
+#[test]
+fn real_cvc5_finite_set_universal_matches_native_power_set() {
+    use filament_exact::{
+        form_collection, Integer, NativeIntegerInterval, Outcome, Value, ValueType,
+    };
+    use fsl_replay::value_check::ValueCheckVerdict;
+    use fsl_replay::CertificationPolicy;
+    use fsl_route::ObligationForm;
+
+    let (descriptor, engine) = cg::smt::linked_smt_engine(real_cvc5_selection().executable, None)
+        .expect("register the production linked SMT engine");
+    assert!(descriptor
+        .obligation_forms()
+        .contains(&ObligationForm::Quantification));
+    let mut engines = Engines::default();
+    engines.with(engine).expect("register SMT once");
+
+    for (name, predicate, expected_violations) in [
+        ("ir-33-finite-forall-holds", "x >= -1", 0),
+        ("ir-33-finite-forall-refutes", "x >= 0", 4),
+    ] {
+        let package = checked_source(
+            name,
+            &format!(
+                "function all_items using v(s: Set<Int[-1, 1]>): Boolean pure {{
+                     forall(x in s: {predicate})
+                 }}"
+            ),
+        );
+        let cancel = Cancel::new();
+        let (bounds, storage) = scalar_provider_owners(&cancel);
+        let graph = package.checker_record();
+        let function = graph.checked().functions().callable("all_items").unwrap();
+        let body = graph
+            .semantic_graph()
+            .node(function.identity().clone())
+            .and_then(|node| node.function_body())
+            .expect("the original checked function body");
+        let (node, origin, _) = graph
+            .occurrences(&bounds, &storage)
+            .expect("admit checked occurrences")
+            .find(|(node, origin, _)| {
+                *node == body && matches!(origin.role().as_str(), "claim" | "declaration")
+            })
+            .expect("the original checked clause occurrence");
+        let claim = filament_semantic_value::provenance::OccurrenceKey::new(node, origin);
+        let target = selected_target(&package, "all_items", &claim);
+        assert_eq!(
+            target.solver_obligation_form(),
+            Some(ObligationForm::Quantification)
+        );
+        let [parameter] = target.parameters() else {
+            panic!("the checked universal has one set parameter");
+        };
+        let set = parameter
+            .integer_set()
+            .expect("the original checked integer set");
+        assert!(
+            set.bound().is_none(),
+            "all subsets of the element range are admitted"
+        );
+        let ValueType::Int(interval) = set.element() else {
+            panic!("the checked set has finite integer elements");
+        };
+        let interval = NativeIntegerInterval::try_from(interval).expect("small fixture elements");
+        assert_eq!((interval.lower(), interval.upper()), (-1, 1));
+        let elements: Vec<_> = (interval.lower()..=interval.upper()).collect();
+        let domain_size = 1 << elements.len();
+
+        let mut exec = evaluation_context(&bounds);
+        let mut violations = 0;
+        for subset in 0..domain_size {
+            let members = elements
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| subset & (1 << index) != 0)
+                .map(|(_, value)| Value::Integer(Integer::from(*value)))
+                .collect();
+            let Outcome::Completed(value) =
+                form_collection(set, members, exec.bounds(), exec.builder())
+            else {
+                panic!("{name}: every enumerated subset is in the checked domain");
+            };
+            match target
+                .evaluate(&[value], &mut exec)
+                .expect("native checked evaluation")
+            {
+                ValueCheckVerdict::Holds => {}
+                ValueCheckVerdict::Violated(_) => violations += 1,
+                other => panic!("{name}, subset {subset}: {other:?}"),
+            }
+        }
+
+        let item = scalar_provider_item_for_claim(
+            RequestIndex::new(0),
+            &package,
+            &claim,
+            target,
+            &descriptor,
+        );
+        let records = analyze_scalar_items(
+            &engines,
+            vec![item],
+            &cancel,
+            CertificationPolicy::AdmitAny,
+            &mut analyze_output_admission(),
+        )
+        .expect("the registered SMT engine checks the same selected universal");
+        let [record] = records.as_slice() else {
+            panic!("{name}: expected one routed SMT result");
+        };
+        let terminal = record.terminal().expect("the universal settles");
+        let accounting = record
+            .accounting
+            .as_ref()
+            .as_ref()
+            .expect("provider accounting");
+        eprintln!(
+            "{name}: native violations {violations}/{domain_size}; SMT {:?}",
+            terminal.value()
+        );
+        assert_eq!(record.claim.as_ref(), Some(&claim));
+        assert_eq!(terminal.backend(), Some(descriptor.id()));
+        assert_eq!(accounting.tool().map(BackendTool::name), Some("cvc5"));
+        assert_eq!((domain_size, violations), (8, expected_violations));
+        if violations == 0 {
+            assert!(matches!(
+                terminal.value(),
+                fsl_replay::TerminalValue::Proved { .. }
+            ));
+        } else {
+            assert!(matches!(
+                terminal.value(),
+                fsl_replay::TerminalValue::Refuted
+            ));
+            let replay = record
+                .value_check
+                .as_ref()
+                .expect("FSL replayed the solver model");
+            let [Value::Collection(singleton)] = replay.reproduced.assignment() else {
+                panic!("{name}: expected a typed singleton set");
+            };
+            assert!(matches!(
+                singleton.elements(),
+                [Value::Integer(value)] if value == &Integer::from(-1_i64)
+            ));
+        }
+    }
 }
 
 #[trace("FR-058-AC-2")]
