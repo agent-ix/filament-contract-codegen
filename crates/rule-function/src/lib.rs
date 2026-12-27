@@ -608,7 +608,7 @@ fn binding_value_views<'a>(
 }
 
 fn keys_are_subset<K: PartialEq>(
-    subset: impl Iterator<Item = K>,
+    mut subset: impl Iterator<Item = K>,
     superset: impl Iterator<Item = K>,
 ) -> bool {
     let superset: Vec<K> = superset.collect();
