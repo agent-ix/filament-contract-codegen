@@ -120,10 +120,10 @@ pub enum Scalar<'a> {
     },
     /// The IEEE width and rounding, retaining the IEEE comparison laws.
     Float(FloatType),
-    /// A quantity whose unit is fixed and whose carrier has a finite encoding.
+    /// A quantity with a fixed unit and an independently admitted carrier, when present.
     Quantity {
         unit: &'a UnitId,
-        carrier: Box<Scalar<'a>>,
+        carrier: Option<Box<Scalar<'a>>>,
         declared: &'a ValueType,
     },
     /// A finite set of opaque identities, selected by rank.
@@ -471,20 +471,16 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             ValueType::Decimal(domain) => Shape::Scalar(self.decimal(domain)?),
             ValueType::Float(domain) => Shape::Scalar(Scalar::Float(*domain)),
             ValueType::Quantity(unit) => {
-                let carrier = self
-                    .declarations
-                    .quantity_carrier(self.path.as_slice())
-                    .ok_or_else(|| self.unbounded())?;
+                let carrier = self.declarations.quantity_carrier(self.path.as_slice());
                 Shape::Scalar(self.quantity(unit, carrier, value_type)?)
             }
-            ValueType::CarriedQuantity(quantity) => {
-                Shape::Scalar(self.quantity(quantity.unit(), quantity.carrier(), value_type)?)
-            }
+            ValueType::CarriedQuantity(quantity) => Shape::Scalar(self.quantity(
+                quantity.unit(),
+                Some(quantity.carrier()),
+                value_type,
+            )?),
             ValueType::BoundedQuantity(quantity) => {
-                let carrier = self
-                    .declarations
-                    .quantity_carrier(self.path.as_slice())
-                    .ok_or_else(|| self.unbounded())?;
+                let carrier = self.declarations.quantity_carrier(self.path.as_slice());
                 Shape::Scalar(self.quantity(quantity.unit(), carrier, value_type)?)
             }
             ValueType::Uuid => Shape::Scalar(Scalar::Uuid),
@@ -673,18 +669,23 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
     fn quantity(
         &mut self,
         unit: &'a UnitId,
-        carrier: &'a QuantityCarrier,
+        carrier: Option<&'a QuantityCarrier>,
         declared: &'a ValueType,
     ) -> Result<Scalar<'a>, Refusal<'a>> {
         let carrier = match carrier {
-            QuantityCarrier::Decimal(domain) => self.decimal(domain)?,
-            QuantityCarrier::Integer { domain, .. } => Scalar::Integer(self.interval(domain)?),
-            QuantityCarrier::Rational(domain) => self.rational(domain)?,
+            Some(QuantityCarrier::Decimal(domain)) => Some(self.decimal(domain)?),
+            Some(QuantityCarrier::Integer { domain, .. }) => {
+                Some(Scalar::Integer(self.interval(domain)?))
+            }
+            Some(QuantityCarrier::Rational(domain)) => Some(self.rational(domain)?),
+            None => None,
         };
-        self.charge(std::mem::size_of::<Scalar<'a>>())?;
+        if carrier.is_some() {
+            self.charge(std::mem::size_of::<Scalar<'a>>())?;
+        }
         Ok(Scalar::Quantity {
             unit,
-            carrier: Box::new(carrier),
+            carrier: carrier.map(Box::new),
             declared,
         })
     }
@@ -848,6 +849,7 @@ impl<'a> AdmittedShape<'a> {
     ) -> Result<(), Refusal<'a>> {
         self.visit(bounds, storage, &mut |path, shape| match shape {
             Shape::Scalar(Scalar::Integer(IntegerDomain::Unbounded))
+            | Shape::Scalar(Scalar::Quantity { carrier: None, .. })
             | Shape::Seq {
                 len: Extent::Unbounded,
                 ..

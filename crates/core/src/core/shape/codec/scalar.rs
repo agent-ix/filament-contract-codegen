@@ -56,7 +56,9 @@ impl<'s> Codec<'s, '_> {
                 Value::Quantity(quantity),
             ) if quantity.unit() == *unit => {
                 self.check_quantity_declared(declared, value)?;
-                self.check_magnitude(carrier, quantity.magnitude())?;
+                if let Some(carrier) = carrier {
+                    self.check_magnitude(carrier, quantity.magnitude())?;
+                }
                 self.encode_integer(quantity.magnitude().numerator())?;
                 self.encode_integer(quantity.magnitude().denominator())
             }
@@ -155,7 +157,9 @@ impl<'s> Codec<'s, '_> {
                 let n = self.decode_integer()?;
                 let d = self.decode_integer()?;
                 let magnitude = self.rational(&n, &d)?;
-                self.check_magnitude(carrier, &magnitude)?;
+                if let Some(carrier) = carrier {
+                    self.check_magnitude(carrier, &magnitude)?;
+                }
                 let value = Value::Quantity(Quantity::new(magnitude, (*unit).clone()));
                 self.check_quantity_declared(declared, &value)?;
                 Ok(value)

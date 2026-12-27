@@ -381,6 +381,234 @@ fn deep_shape_json_preserves_the_exact_reader_boundary() {
 
 #[test]
 #[trace("FR-022-AC-46")]
+fn reference_and_clock_transport_keep_complete_admitted_identities() {
+    use filament_exact::{
+        ClockPlaceReference, EffectiveId, ObjectId, ObjectReference, OriginalDeclarationKey,
+        PopulationId, UniverseId,
+    };
+
+    struct Identities<'a> {
+        population: &'a PopulationId,
+        references: &'a [ObjectReference],
+        clocks: &'a [Value],
+    }
+
+    impl<'a> Declarations<'a> for Identities<'a> {
+        fn composite(&self, _: &NodeKey) -> Option<Composite<'a>> {
+            None
+        }
+
+        fn reference(
+            &self,
+            _: &[Part<'_>],
+            _: &EffectiveId,
+        ) -> Option<(&'a PopulationId, u64, &'a [ObjectReference])> {
+            Some((self.population, 2, self.references))
+        }
+
+        fn identities(&self, _: &[Part<'_>]) -> Option<&'a [Value]> {
+            Some(self.clocks)
+        }
+    }
+
+    let (bounds, storage) = resources();
+    let universe =
+        |name| UniverseId::construct(node(name, &bounds, &storage), &bounds, &storage).unwrap();
+    let declared = |name: &str| {
+        OriginalDeclarationKey::construct("types".to_owned(), name.to_owned(), &bounds, &storage)
+            .unwrap()
+    };
+    let base = EffectiveId::construct(None, declared("Base"), &bounds, &storage).unwrap();
+    let child = EffectiveId::construct(None, declared("Child"), &bounds, &storage).unwrap();
+    let object = ObjectId::construct("absent".to_owned(), &bounds, &storage).unwrap();
+    let reference = |universe, object_type| {
+        ObjectReference::construct(universe, object_type, object.clone(), &bounds, &storage)
+            .unwrap()
+    };
+    let references = [reference(universe("Root"), child.clone())];
+    let population =
+        PopulationId::construct(node("Population", &bounds, &storage), &bounds, &storage).unwrap();
+
+    // Canonical clock-place spelling from the checked clock-place vocabulary.
+    let components = [
+        r#"["source","a","i","ix://i/calls"]"#,
+        r#""c/d""#,
+        r#"["source","a","i","ix://i/C"]"#,
+        r#"[["field",["source","a","i","ix://i/C"],"ix://i/C/x",["clock"]]]"#,
+        "[]",
+    ];
+    let place = format!(
+        "place/v2/{}",
+        components
+            .map(|component| {
+                component
+                    .bytes()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            })
+            .join("/")
+    );
+    let clock = |universe| {
+        Value::ClockReference(
+            ClockPlaceReference::new(universe, &place, &bounds, &storage).unwrap(),
+        )
+    };
+    let clocks = [clock(universe("Root"))];
+    let authority = Identities {
+        population: &population,
+        references: &references,
+        clocks: &clocks,
+    };
+
+    let reference_type = ValueType::Reference(base.clone());
+    let shape = AdmittedShape::derive(&reference_type, &authority, &bounds, &storage).unwrap();
+    let value = Value::Reference(reference(universe("Root"), child.clone()));
+    let encoded = shape.encode(&value, &bounds, &storage).unwrap();
+    let Value::Reference(decoded) = shape.decode(encoded.values(), &bounds, &storage).unwrap()
+    else {
+        panic!("reference expected")
+    };
+    assert_eq!(decoded.object_type(), &child);
+    assert_eq!(decoded.object().as_str(), "absent");
+    assert!(shape
+        .encode(
+            &Value::Reference(reference(universe("Root"), base)),
+            &bounds,
+            &storage
+        )
+        .is_err());
+    assert!(shape
+        .encode(
+            &Value::Reference(reference(universe("Other"), child)),
+            &bounds,
+            &storage
+        )
+        .is_err());
+
+    let clock_type = ValueType::ClockReference;
+    let shape = AdmittedShape::derive(&clock_type, &authority, &bounds, &storage).unwrap();
+    let encoded = shape.encode(&clocks[0], &bounds, &storage).unwrap();
+    let Value::ClockReference(decoded) = shape.decode(encoded.values(), &bounds, &storage).unwrap()
+    else {
+        panic!("clock reference expected")
+    };
+    assert_eq!(decoded.universe(), &universe("Root"));
+    assert_eq!(decoded.text(), place);
+    assert!(shape
+        .encode(&clock(universe("Other")), &bounds, &storage)
+        .is_err());
+}
+
+#[test]
+#[trace("FR-022-AC-46")]
+fn float_key_identity_and_ieee_comparison_keep_distinct_laws() {
+    let (bounds, storage) = resources();
+    let float = FloatType::exact(IeeeWidth::Binary32);
+    let present = || Value::Float(IeeeValue::binary32(0));
+    let absent = || Value::Float(IeeeValue::binary32(0x8000_0000));
+    let float_type = ValueType::Float(float);
+    let scalar = AdmittedShape::derive_intrinsic(&float_type, &bounds, &storage).unwrap();
+    assert!(scalar
+        .equal(&present(), &absent(), &bounds, &storage)
+        .unwrap());
+    assert!(!scalar
+        .ieee_relation(
+            filament_exact::IeeeComparison::BitIdentical,
+            &present(),
+            &absent(),
+            &bounds,
+            &storage
+        )
+        .unwrap());
+
+    let map = MapType::new(
+        ValueType::Float(float),
+        ValueType::Boolean,
+        Some(CardinalityBound::at_most(1)),
+    )
+    .unwrap();
+    let value = filament_exact::from_admitted_map(
+        map.checked_copy(&bounds, &storage).unwrap(),
+        vec![(present(), Value::Boolean(true))],
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let map_type = ValueType::map(map, &bounds, &storage).unwrap();
+    let shape = AdmittedShape::derive_intrinsic(&map_type, &bounds, &storage).unwrap();
+    assert!(shape
+        .contains(&present(), &value, &bounds, &storage)
+        .unwrap());
+    assert!(!shape
+        .contains(&absent(), &value, &bounds, &storage)
+        .unwrap());
+}
+
+#[test]
+#[trace("FR-022-AC-46")]
+fn quantity_shape_keeps_exact_unit_carrier_and_magnitude_limits() {
+    use filament_exact::{
+        BoundedQuantityType, CarriedQuantityType, Quantity, QuantityCarrier, UnitId,
+    };
+
+    let (bounds, storage) = resources();
+    let unit = UnitId::Declared(node("unit", &bounds, &storage));
+    let quantity = |n: i64, d: i64| {
+        Quantity::new(
+            Rational::from_parts(&Integer::from(n), &Integer::from(d), &bounds, &storage).unwrap(),
+            unit.clone(),
+        )
+    };
+    let quarter = Value::Quantity(quantity(1, 4));
+    let plain = ValueType::Quantity(unit.clone());
+    round_trip(&plain, &quarter, &bounds, &storage);
+    let plain = AdmittedShape::derive_intrinsic(&plain, &bounds, &storage).unwrap();
+    assert!(matches!(
+        plain.admit_finite(&bounds, &storage),
+        Err(Refusal::RequiresBound { .. })
+    ));
+
+    let bounded = ValueType::BoundedQuantity(
+        BoundedQuantityType::construct(
+            unit.clone(),
+            Some(quantity(0, 1)),
+            Some(quantity(1, 2)),
+            &bounds,
+            &storage,
+        )
+        .unwrap(),
+    );
+    round_trip(&bounded, &quarter, &bounds, &storage);
+    let bounded = AdmittedShape::derive_intrinsic(&bounded, &bounds, &storage).unwrap();
+    assert!(bounded
+        .encode(&Value::Quantity(quantity(3, 4)), &bounds, &storage)
+        .is_err());
+
+    let decimal = DecimalType::from_bounds(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        2,
+        RoundingMode::Exact,
+        &bounds,
+        &storage,
+    )
+    .unwrap()
+    .unwrap();
+    let carried = ValueType::CarriedQuantity(CarriedQuantityType::new(
+        unit.clone(),
+        QuantityCarrier::Decimal(decimal),
+    ));
+    round_trip(&carried, &quarter, &bounds, &storage);
+    let carried = AdmittedShape::derive_intrinsic(&carried, &bounds, &storage).unwrap();
+    carried.admit_finite(&bounds, &storage).unwrap();
+    assert!(carried
+        .encode(&Value::Quantity(quantity(1, 3)), &bounds, &storage)
+        .is_err());
+}
+
+#[test]
+#[trace("FR-022-AC-46")]
 fn shared_shape_retains_concrete_declaration_and_presence_through_collections() {
     use filament_exact::{FieldValue, MemberId, MemberOwner, UnionMember, UnionValue};
 
