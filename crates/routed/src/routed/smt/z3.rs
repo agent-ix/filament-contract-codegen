@@ -456,6 +456,7 @@ mod tests {
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: if started {
                 ProcessOutcome::TimedOut
             } else {
@@ -795,6 +796,7 @@ mod tests {
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::MissingTool,
         };
         let (status, termination_signal) = status_for_process(&process);
@@ -838,6 +840,7 @@ mod tests {
             stdout: None,
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::MemoryEnforcementUnavailable {
                 detail: "no hard process-group memory scope".into(),
             },

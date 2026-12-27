@@ -25,7 +25,7 @@ fn launch_selected(
         let child = proof
             .child(Some(memory))
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::Interrupted))?;
-        let applied = child.memory_bytes();
+        let requested = child.memory_bytes();
         let clock = deadline.map_or(wall_clock, |until| {
             wall_clock.min(until.saturating_duration_since(std::time::Instant::now()))
         });
@@ -37,7 +37,13 @@ fn launch_selected(
                 launch::ProofLaunchOptions::default(),
                 owners,
             )
-            .map(|run| (run, applied))
+            .map(|run| {
+                let applied = run
+                    .memory
+                    .proof_ceiling
+                    .map_or(requested, memory::ProofMemoryCeiling::effective_bytes);
+                (run, applied)
+            })
     } else {
         launch::run_bounded_launcher_with_memory_limit(
             command,

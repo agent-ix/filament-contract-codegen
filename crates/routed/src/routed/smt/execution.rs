@@ -710,6 +710,7 @@ mod tests {
             stdout: Some(output.to_vec()),
             stderr: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
             outcome: ProcessOutcome::Completed {
                 success: true,
                 exit_code: Some(0),

@@ -394,6 +394,7 @@ mod deadline_tests {
             source: Some("process_group_rss".into()),
             peak_resident_bytes: Some(64_000_000),
             enforcement_error: None,
+            proof_ceiling: None,
         };
         let result = classify_version_probe(
             BoundedLaunch {

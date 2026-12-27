@@ -1002,6 +1002,7 @@ mod tests {
                     stdout: stdout.map(<[u8]>::to_vec),
                     stderr: None,
                     memory_enforcement_error: None,
+                    proof_memory_ceiling: None,
                     outcome,
                 })
             }),
