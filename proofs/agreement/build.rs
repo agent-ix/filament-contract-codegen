@@ -1,30 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Generate obligations from the same rows and expressions as user proofs.
-#[path = "../../crates/kani-gen/src/kani/generate/machine.rs"]
-mod machine;
-#[path = "../../crates/kani-gen/src/kani/generate/proof_table.rs"]
-mod table;
-use table::{Domain, PROOFS};
+use filament_codegen_core::core::{agreement::{self as table, Domain, PROOFS}, machine};
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../crates/kani-gen/src/kani/generate/machine.rs");
-    println!("cargo:rerun-if-changed=../../crates/kani-gen/src/kani/generate/proof_table.rs");
     let mut source = String::new();
-    for &(op, domain, name) in PROOFS {
-        let expr = machine::expression(op, "a", "b").expect("table must name a real operation");
+    for row in PROOFS {
+        let (op, domain, name) = (row.operation(), row.domain(), row.selector());
+        let expr = row.render("a", "b").expect("table must name a real operation");
         let body = obligation(op, domain, &expr);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
-    for &(op, name) in table::CONTROLS {
-        let (_, domain, _) = PROOFS.iter().find(|row| row.0 == op).unwrap();
-        let expr = machine::expression(op, "a", "b").unwrap();
+    for row in PROOFS {
+        let (op, domain, name) = (row.operation(), row.domain(), row.control());
+        let expr = row.render("a", "b").unwrap();
         let wrong = match domain {
-            Domain::Add => format!("({expr} ^ 1)"),
-            Domain::I128Unary | Domain::Narrow => format!("({expr} ^ 1_i128)"),
+            Domain::Add | Domain::Sub | Domain::Negate | Domain::I64Product
+            | Domain::I128Unary | Domain::Narrow => format!("({expr} ^ 1_i128)"),
             Domain::Bool | Domain::I128 => format!("!{expr}"),
-            _ => panic!("no deliberate mutant for {op} in {domain:?}"),
         };
-        let body = obligation(op, *domain, &wrong);
+        let body = obligation(op, domain, &wrong);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
 

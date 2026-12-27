@@ -4,6 +4,9 @@
 //! generation diagnostic vocabulary, source-map records, the identity newtypes of a generated
 //! harness, the shared naming helpers and the version profile live here.
 
+/// Admission of machine operations shared by the Rust proof generators.
+pub mod agreement;
+
 // The generated file and the validated bundle every generator builds.
 // Implements: FR-005
 pub mod artifact;
@@ -37,6 +40,9 @@ pub mod source_map;
 // The driver's typed per-occurrence requirement-record input.
 // Implements: FR-022
 pub mod requirement;
+
+/// The checked finite value representation for proof lowering and playback.
+pub mod shape;
 
 // Target-owned scratch allocation shared by subsystem unit tests.
 #[cfg(any(test, feature = "test-support"))]

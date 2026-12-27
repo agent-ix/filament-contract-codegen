@@ -1,10 +1,11 @@
 # Machine operation agreement
 
 The generator admits a machine expression only when its entire operand range
-fits a row in `crates/kani-gen/src/kani/generate/proof_table.rs`. Each row
-names an operation, its domain and a Kani harness. The workspace supplies the
-same Exact dependency to the generator and this crate. The build script uses
-the generator’s own `machine.rs` to render each expression.
+fits a qualified row in `crates/core/src/core/agreement/proof_table.rs`. Each
+row names the checked operation, its domain, the public Exact obligation and
+the positive and negative harnesses. The workspace pins the same Exact source
+for the generator and this crate. The qualification build uses the production
+renderer in `crates/core/src/core/machine.rs`.
 
 **Maintainer rule.** Run the installed suite during review of every change to
 `machine.rs`, admission in `agreement.rs`, the proof table, this crate or the
@@ -23,13 +24,14 @@ must fail only the agreement assertion. To inspect an individual proof, run
 cargo kani -p codegen-agreement --harness add --exact --solver cadical --unwind 8
 ```
 
-Addition, subtraction and negation cover representable signed 128-bit results.
-Multiplication takes signed 64-bit operands with a representable signed 64-bit
-product and widens the result. Arithmetic proofs draw arbitrary ordered result
-bounds and check completion and domain refusal. Comparisons cover all signed
-128-bit pairs. Boolean proofs cover all truth assignments. A missing row or an
-operand range outside the proved domain requires an Exact evaluator or a typed
-refusal. User proofs never run this suite.
+The machine harnesses for addition, subtraction and negation cover
+representable signed 128-bit results. The public Exact bridges qualify signed
+64-bit operands for those operations and integer comparisons. Arithmetic
+harnesses draw arbitrary ordered result bounds and check completion and
+domain refusal. Boolean harnesses cover all truth assignments. Multiplication,
+conversion and narrowing remain pending while their public Exact obligations
+are open. A missing qualification or an operand range outside its domain
+requires an Exact evaluator or a typed refusal.
 
 `composite_eq_step` is operation-level evidence only. It proves the
 shape-independent Boolean composition operator
