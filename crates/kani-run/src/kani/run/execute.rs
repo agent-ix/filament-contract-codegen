@@ -1153,6 +1153,20 @@ fn start_with_budget(
                             filament_process_runner::memory::PreflightStop::TimedOut => {
                                 timed_out_before_launch()
                             }
+                            filament_process_runner::memory::PreflightStop::ProofStopped => {
+                                let error = std::io::Error::new(
+                                    std::io::ErrorKind::Interrupted,
+                                    cleanup_error.as_deref().map_or_else(
+                                        || "memory preflight interrupted by the proof stop".to_owned(),
+                                        |cleanup| format!("memory preflight interrupted by the proof stop: {cleanup}"),
+                                    ),
+                                );
+                                return Err(KaniExecutionRefusal::Tool(KaniToolError::Io {
+                                    tool: KaniTool::Launcher,
+                                    path: request.installation.launcher.clone(),
+                                    error,
+                                }));
+                            }
                         };
                         launch.memory.enforcement_error = cleanup_error;
                         return Ok((launch, applied, not_probed_versions()));
@@ -3953,6 +3967,30 @@ mod tests {
             );
             assert!(!stand_in.directory.join("version-calls").exists());
         }
+    }
+
+    #[trace("FSpec-FR-833-AC-28")]
+    #[test]
+    fn nonclock_memory_preflight_stop_retains_interruption_and_cleanup() {
+        let mut stand_in = StandIn::verifying("memory-preflight-proof-stop");
+        let harness = member("memory_preflight", "check", 3);
+        stand_in.containing(&[&harness]);
+        stand_in.installation = stand_in
+            .installation
+            .clone()
+            .with_memory_preflight_interruption_for_test(
+                filament_process_runner::memory::PreflightStop::ProofStopped,
+                "transient scope cleanup could not be confirmed",
+            );
+        let refused = execute_kani_obligation(&stand_in.request(&harness, T));
+        assert!(matches!(
+            refused,
+            Err(KaniExecutionRefusal::Tool(KaniToolError::Io { error, .. }))
+                if error.kind() == std::io::ErrorKind::Interrupted
+                    && error.to_string().contains("transient scope cleanup could not be confirmed")
+        ));
+        assert!(stand_in.calls().is_empty());
+        assert!(!stand_in.directory.join("version-calls").exists());
     }
 
     /// A launch stopped over a stream or over one that was not read is the refusal that names the
