@@ -43,6 +43,22 @@ the FR-015 generator returns for the same items.
 
 ## Test Procedure
 
+For planned FR-022-AC-46, obtain both the code item and its model sibling
+from a genuine FR-180 producer. Use a finite fixture with at least one
+invariant-satisfying, precondition-admitted state outside the reachable
+state graph, an endpoint in each lane's argument domain, and more than one
+admitted outcome. Check that a valid relation covers every ordered pair and
+that the harness makes one call per lane with no shared state. Mutate the
+relation to fail on a pair including that unreachable state. Replay the
+typed pre-state, arguments, result and post-state for each lane via one E9
+tuple check. Separately swap the executions, alter the artifact identity or
+omit an outcome and verify the existing typed refusal or lost coverage.
+Use an empty joint premise and a distinct undefined-premise case. Expect
+`KaniVacuousProof` only for the empty joint premise. Stop the shared proof
+budget before completion and assert that the original resource stop wins.
+In each case compare the code and model identities and keep their results
+independent.
+
 For FR-022-AC-30, pass a canonical plain reader-admitted V1 package containing
 one view-independent integer operation and view-dependent division and
 quantity-conversion operations to `generate_routed`. The integer-only request
