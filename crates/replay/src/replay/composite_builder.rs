@@ -939,6 +939,15 @@ impl OriginalReplayContext {
         &self,
         wire: ReplayRequestWire,
     ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
+        self.recompile_and_check_context(wire, false)
+    }
+
+    #[implements("FR-032-AC-26")]
+    pub(super) fn recompile_and_check_context(
+        &self,
+        wire: ReplayRequestWire,
+        admit_division: bool,
+    ) -> Result<EmittedUnit<AdmittedContext>, CompositeBuildError> {
         if wire.value_limits != *self.inputs.bounds.limits() {
             return Err(CompositeBuildError::ContextMismatch);
         }
@@ -953,22 +962,29 @@ impl OriginalReplayContext {
                 "storage.builder_bytes",
             ),
         );
-        let compiled = compile_admitted(
-            CompileRequest::new(
-                CompileUnit {
-                    source: self.inputs.source.source_identity(),
-                    package_name: self.original.name().to_owned(),
-                    path: &self.inputs.source.identity,
-                    bytes: &self.inputs.source.bytes,
-                },
-                &fsl_model_intake::ModelPackageInput::new(),
-                &self.dependencies,
-                stage_limits,
-                self.inputs.replay_limits,
-            ),
-            &exec,
-        )
-        .map_err(recompile_failure)?;
+        let division = if admit_division {
+            self.raw_package
+                .admit_integer_division(|| self.inputs.bounds.poll())
+                .map_err(CompositeBuildError::Stopped)?
+                .map_err(|_| CompositeBuildError::ContextMismatch)?
+        } else {
+            None
+        };
+        let packages = fsl_model_intake::ModelPackageInput::new();
+        let mut input = CompileRequest::new(
+            CompileUnit {
+                source: self.inputs.source.source_identity(),
+                package_name: self.original.name().to_owned(),
+                path: &self.inputs.source.identity,
+                bytes: &self.inputs.source.bytes,
+            },
+            &packages,
+            &self.dependencies,
+            stage_limits,
+            self.inputs.replay_limits,
+        );
+        input.integer_division = division.as_ref();
+        let compiled = compile_admitted(input, &exec).map_err(recompile_failure)?;
         if compiled.package().bytes() != self.raw_package.bytes() {
             return Err(CompositeBuildError::ContextMismatch);
         }

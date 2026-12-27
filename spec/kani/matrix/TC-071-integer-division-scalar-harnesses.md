@@ -151,6 +151,15 @@ needs IR-1541.
 
     Tool versions are not required (QSL-406, EA-49).
 
+12. **General result endpoints (AC-13).** Render the bounded General oracle
+    with `i128::MIN` and `i128::MAX` as endpoints. Check that the emitted
+    code supplies exact typed values to `IntegerInterval::construct` with
+    the existing bounds and storage owners.
+    Repeat with an endpoint above `i128::MAX` and check the canonical parsing
+    path. Run `general_division_preserves_extreme_inline_endpoints_and_the_exact_constructor`
+    and `general_division_keeps_the_parser_for_wide_endpoints` in
+    `crates/oracle/src/oracle/scalar/render.rs`.
+
 ## Expected Results
 
 - Every shape measured tractable verifies against an expected side that shares
@@ -159,6 +168,8 @@ needs IR-1541.
 - A zero divisor gives `Undefined(DivisionByZero)`. `MIN / -1` gives either a
   typed refusal or a `BoundNotI64` lowering refusal, consistent with the oracle
   and the runtime.
+- Representable General result endpoints reach the Exact constructor as typed
+  integers. Wider endpoints use canonical parsing.
 - Shapes that are unmeasured, did not finish, were refused or were not run
   receive no proof credit.
 
@@ -169,8 +180,8 @@ IR-1541). Steps 1 to 7 (generation, assertion structure, expected-side
 inspection, host controls and differential, zero-divisor and `MIN / -1`
 dispositions, native refusal), step 9 (non-`Verified` controls) have run in
 `tests/it/integer_division_harness.rs`. Step 10 has the two sibling controls listed
-above. Step 11 (run record) ran for the generation-time identity only,
-so FR-057-AC-12 is PARTIAL. The
+above. Step 11 (run record) ran for the generation-time identity only, so
+FR-057-AC-12 is PARTIAL. Step 12 is covered by the two Oracle renderer controls. The
 measurement record behind FR-057-AC-9 omits the shapes FR-057's Status lists, so
 AC-9 is PARTIAL. Step 7's measurement and step 8's mutant
 runs ran on the general route and ended `TimedOut` (see the measurement record

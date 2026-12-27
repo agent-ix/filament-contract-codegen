@@ -62,7 +62,7 @@ pub enum OracleStop {
     OperandWidth,
 ";
 
-const INTEGER_HELPER: &str = "
+const CONSTANT_BOUNDS: &str = "
 /// Bounds for this oracle's own generated constants. The caller's value limits bound operands
 /// and results, not the descriptors the oracle declares.
 fn constant_bounds() -> rt::Bounds {
@@ -80,7 +80,9 @@ fn constant_bounds() -> rt::Bounds {
         rt::Cancel::new(),
     )
 }
+";
 
+const INTEGER_HELPER: &str = "
 fn integer(spelling: &str, storage: &rt::StorageBudget) -> Result<rt::Integer, rt::Stop> {
     rt::Integer::parse_canonical(spelling, &constant_bounds(), storage)
 }
@@ -111,6 +113,7 @@ fn expect_width(value: rt::IeeeValue, width: rt::IeeeWidth) -> Result<rt::IeeeVa
 pub(super) struct SourceBuilder {
     functions: String,
     needs_integer: bool,
+    needs_constant_bounds: bool,
     needs_width: bool,
     needs_native_admission: bool,
 }
@@ -237,6 +240,9 @@ impl SourceBuilder {
         if self.functions.contains("bounded!(") {
             source.push_str(BOUNDED_HELPER);
         }
+        if self.needs_integer || self.needs_constant_bounds {
+            source.push_str(CONSTANT_BOUNDS);
+        }
         if self.needs_integer {
             source.push_str(INTEGER_HELPER);
         }
@@ -247,13 +253,24 @@ impl SourceBuilder {
         source
     }
 
+    #[implements("FR-057-AC-13")]
     fn integer_domain(&mut self, domain: &IntegerDomain) -> Result<String, OracleGenerationError> {
         match domain {
             IntegerDomain::Mathematical => Ok("rt::IntegerDomain::Mathematical".to_owned()),
-            IntegerDomain::Bounded(interval) => Ok(format!(
-                "rt::IntegerDomain::Bounded({})",
-                self.interval(interval)
-            )),
+            IntegerDomain::Bounded(interval) => {
+                let interval = match filament_exact::NativeIntegerInterval::try_from(interval) {
+                    Ok(native) => {
+                        self.needs_constant_bounds = true;
+                        let lower = crate::core::rust_literal::i128_literal(native.lower());
+                        let upper = crate::core::rust_literal::i128_literal(native.upper());
+                        format!(
+                            "bounded!(rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), &constant_bounds(), storage))"
+                        )
+                    }
+                    Err(_) => self.interval(interval),
+                };
+                Ok(format!("rt::IntegerDomain::Bounded({interval})"))
+            }
         }
     }
 
@@ -695,7 +712,8 @@ impl OracleOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::OracleOutput;
+    use super::{IntegerDomain, IntegerInterval, OracleOutput, SourceBuilder};
+    use filament_exact::{Bounds, Cancel, Integer, StorageBudget, StorageClass, ValueLimits};
     use ix_trace_rs::trace;
 
     #[trace("FR-014-AC-2")]
@@ -705,6 +723,66 @@ mod tests {
             OracleOutput::QuantityWithUnit.render(),
             "rt::Outcome<(rt::Quantity, quantity_owner::IdentifiedUnit)>"
         );
+    }
+
+    #[trace("FR-057-AC-13")]
+    #[test]
+    fn general_division_preserves_extreme_inline_endpoints_and_the_exact_constructor() {
+        let mut source = SourceBuilder::default();
+        let (bounds, storage) = constant_owners();
+        let interval = IntegerInterval::construct(
+            Integer::from(i128::MIN),
+            Integer::from(i128::MAX),
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        let rendered = source
+            .integer_domain(&IntegerDomain::Bounded(interval))
+            .unwrap();
+        assert!(rendered.contains(
+            "rt::IntegerInterval::construct(rt::Integer::from(i128::MIN), rt::Integer::from(170141183460469231731687303715884105727_i128), &constant_bounds(), storage)"
+        ));
+        let helpers = source.finish();
+        assert!(helpers.contains("fn constant_bounds()"));
+        assert!(!helpers.contains("parse_canonical"));
+    }
+
+    #[trace("FR-057-AC-13")]
+    #[test]
+    fn general_division_keeps_the_parser_for_wide_endpoints() {
+        let mut source = SourceBuilder::default();
+        let (bounds, storage) = constant_owners();
+        let wide = "170141183460469231731687303715884105728";
+        let high = Integer::parse_canonical(wide, &bounds, &storage).unwrap();
+        let interval =
+            IntegerInterval::construct(Integer::from(-128_i128), high, &bounds, &storage).unwrap();
+        let rendered = source
+            .integer_domain(&IntegerDomain::Bounded(interval))
+            .unwrap();
+        assert!(rendered.contains(&format!(
+            "rt::IntegerInterval::construct(bounded!(integer(\"-128\", storage)), bounded!(integer(\"{wide}\", storage)), &constant_bounds(), storage)"
+        )));
+        assert!(source.finish().contains("parse_canonical"));
+    }
+
+    fn constant_owners() -> (Bounds, StorageBudget) {
+        (
+            Bounds::new(
+                ValueLimits {
+                    integer_bits: 256,
+                    decimal_digits: 64,
+                    scale_expansion: 0,
+                    text_input_bytes: 64,
+                    text_scalars: 0,
+                    normalized_scalars: 0,
+                    unit_edges: 0,
+                    value_occurrences: 2,
+                },
+                Cancel::new(),
+            ),
+            StorageBudget::new(StorageClass::Workspace, 1 << 20),
+        )
     }
 }
 

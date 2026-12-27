@@ -18,7 +18,7 @@ use filament_exact::{
 use fsl_replay::{
     Code, Domain, InconclusiveCause, NodeKey, OperandIdentity, OperatorClaim, OperatorParityReport,
     OperatorParityResult, Origin, ParityArgument, ParityPreimage, ReplayLimits, ReplayRefusal,
-    ReplayRequestWire, Role, ScalarIdentityMismatch, ScalarOperand, ScalarOperation, TerminalValue,
+    ReplayRequestWire, Role, ScalarIdentityMismatch, ScalarOperation, TerminalValue,
 };
 use ix_trace_rs::trace;
 
@@ -105,25 +105,17 @@ fn copy_range(
         .expect("copied interval is ordered")
 }
 
-fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
-    match operation {
-        ScalarOperation::Add { left, right }
-        | ScalarOperation::Subtract { left, right }
-        | ScalarOperation::Multiply { left, right } => vec![left, right],
-        ScalarOperation::Negate { operand } => vec![operand],
-    }
-}
-
 /// The obligation identity FSL's public mint gives `claim`, so a mutated claim stays
 /// self-consistent with the identity it travels under.
 fn remint(wire: &mut ReplayRequestWire, claim: &OperatorClaim) {
     let (bounds, storage) = test_owners();
+    let (first, second) = claim.operation.operands();
     let preimage = ParityPreimage {
         node: claim.node.clone(),
         occurrence: claim.occurrence.clone(),
         obligation_kind: claim.obligation_kind.clone(),
-        arguments: operands(&claim.operation)
-            .into_iter()
+        arguments: std::iter::once(first)
+            .chain(second)
             .map(|operand| ParityArgument {
                 identity: operand.identity.clone(),
                 domain: Domain::Range(copy_range(&operand.range, &bounds, &storage)),
