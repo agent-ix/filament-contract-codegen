@@ -11,7 +11,10 @@ use fsl_plan::aot::{Projection, ProjectionError};
 use fsl_plan::{CallKind, Edge, Function, Instr, Machine, SlotId, Terminator};
 use ix_trace_rs::implements;
 
-pub use archive::{assemble_crate, ArchiveRegion, CrateArchive, CrateInputs, DependencyIdentity};
+pub use archive::{
+    assemble_crate, generate_value_function, ArchiveRegion, CrateArchive, CrateInputs,
+    DependencyIdentity,
+};
 
 /// A contiguous span of generated Rust associated with a checked location.
 pub struct RustRegion {

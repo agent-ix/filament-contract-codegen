@@ -1,18 +1,29 @@
 //! Production rendering over real checked value functions.
 
+use std::fs;
+use std::ops::Range;
+use std::path::PathBuf;
+
 use filament_contract_codegen::aot::{
-    assemble_crate, render_rust, ArchiveRegion, CrateInputs, RenderError,
+    assemble_crate, generate_value_function, render_rust, ArchiveRegion, CrateInputs, RenderError,
 };
-use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass};
+use filament_exact::{Bounds, Cancel, Origin, Role, StorageBudget, StorageClass};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_eval::execution::{PrepareLimits, PrepareSteps};
 use fsl_eval::value::S6aRewardEvaluator;
 use fsl_foundation::identity_text::WireLimits;
-use fsl_package::{emit, CheckedPackage, EmitLimits, EmitRequest};
-use fsl_plan::aot::{ContentDigest, Projection, ProjectionError};
+use fsl_package::contract_model::{NativeJoinLocus, NativeJoinLocusSource};
+use fsl_package::input_preparation::InputPreparation;
+use fsl_package::{
+    admit_checked_package_with_catalog, emit, AnalysisView, BarePackage, BareSupply,
+    CheckedPackage, EmitLimits, EmitRequest, ReadEqualityRows, ReadIdentityRows, V2ReadLimits,
+};
+use fsl_plan::aot::{ContentDigest, Projection, ProjectionError, ReaderInput};
 use fsl_plan::{coverage, lower, Root};
 use fsl_semantics::check::PackageDeclarations;
+use fsl_semantics::library::bundle::DefinitionCatalog;
+use fsl_semantics::model::intake::ModelPackageInput;
 use ix_trace_rs::trace;
 
 const SOURCE: &str = concat!(
@@ -145,57 +156,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
         plan_bytes: 1 << 20,
     };
     let archive = assemble_crate(&projection, &inputs, &wire, &mut meter).expect("crate archive");
-    let mut members = Vec::new();
-    let mut offset = 0;
-    loop {
-        let header = &archive.bytes[offset..offset + 512];
-        if header.iter().all(|&byte| byte == 0) {
-            assert_eq!(&archive.bytes[offset..], &[0; 1024]);
-            break;
-        }
-        let end = header[..100]
-            .iter()
-            .position(|&byte| byte == 0)
-            .expect("short member name");
-        let path = std::str::from_utf8(&header[..end]).expect("portable path");
-        assert_eq!(&header[100..108], b"0000644\0");
-        assert_eq!(&header[136..148], b"00000000000\0");
-        assert_eq!(&header[257..265], b"ustar\x0000");
-        let number =
-            |text: &[u8]| usize::from_str_radix(std::str::from_utf8(text).unwrap(), 8).unwrap();
-        let size = number(&header[124..135]);
-        let checksum = header
-            .iter()
-            .enumerate()
-            .map(|(at, &byte)| {
-                if (148..156).contains(&at) {
-                    usize::from(b' ')
-                } else {
-                    usize::from(byte)
-                }
-            })
-            .sum::<usize>();
-        assert_eq!(number(&header[148..154]), checksum);
-        let start = offset + 512;
-        let end = start + size;
-        offset = end.div_ceil(512) * 512;
-        assert!(archive.bytes[end..offset].iter().all(|&byte| byte == 0));
-        members.push((path, start..end));
-    }
-    assert_eq!(
-        members.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-        [
-            "Cargo.lock",
-            "Cargo.toml",
-            "aot.json",
-            "equality.json",
-            "identities.json",
-            "package.qpkg",
-            "plan.json",
-            "src/body.rs",
-            "src/main.rs",
-        ]
-    );
+    let members = crate_members(&archive.bytes);
     assert_eq!(&archive.bytes[members[5].1.clone()], inputs.package_bytes);
     assert_eq!(&archive.bytes[members[7].1.clone()], rust.source.as_bytes());
     assert!(
@@ -228,4 +189,187 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
             ..
         }))
     ));
+}
+
+fn crate_members(bytes: &[u8]) -> Vec<(&str, Range<usize>)> {
+    let mut members = Vec::new();
+    let mut offset = 0;
+    loop {
+        let header = &bytes[offset..offset + 512];
+        if header.iter().all(|&byte| byte == 0) {
+            assert_eq!(&bytes[offset..], &[0; 1024]);
+            break;
+        }
+        let end = header[..100]
+            .iter()
+            .position(|&byte| byte == 0)
+            .expect("short member name");
+        let path = std::str::from_utf8(&header[..end]).expect("portable path");
+        assert_eq!(&header[100..108], b"0000644\0");
+        assert_eq!(&header[136..148], b"00000000000\0");
+        assert_eq!(&header[257..265], b"ustar\x0000");
+        let number =
+            |text: &[u8]| usize::from_str_radix(std::str::from_utf8(text).unwrap(), 8).unwrap();
+        let size = number(&header[124..135]);
+        let checksum = header
+            .iter()
+            .enumerate()
+            .map(|(at, &byte)| {
+                if (148..156).contains(&at) {
+                    usize::from(b' ')
+                } else {
+                    usize::from(byte)
+                }
+            })
+            .sum::<usize>();
+        assert_eq!(number(&header[148..154]), checksum);
+        let start = offset + 512;
+        let end = start + size;
+        offset = end.div_ceil(512) * 512;
+        assert!(bytes[end..offset].iter().all(|&byte| byte == 0));
+        members.push((path, start..end));
+    }
+    assert_eq!(
+        members.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        [
+            "Cargo.lock",
+            "Cargo.toml",
+            "aot.json",
+            "equality.json",
+            "identities.json",
+            "package.qpkg",
+            "plan.json",
+            "src/body.rs",
+            "src/main.rs",
+        ]
+    );
+    members
+}
+
+#[test]
+#[ignore = "requires the independently built FSL qualification launcher and a fresh output path"]
+#[trace("FR-1059-AC-7", "FR-1059-AC-9")]
+fn materializes_renderer_archive_for_the_independent_child_check() {
+    let fixture =
+        PathBuf::from(std::env::var_os("CG_AOT_FSL_FIXTURE").expect("FSL qualification fixture"));
+    let output = PathBuf::from(std::env::var_os("CG_AOT_SMOKE_CRATE").expect("fresh output path"));
+    let read = |path: &str| fs::read(fixture.join(path)).expect("independent FSL fixture member");
+    let main = read("src/main.rs");
+    assert!(std::str::from_utf8(&main)
+        .unwrap()
+        .contains("body::compiled_body"));
+    let package_bytes = read("package.qpkg");
+    let identity_bytes = read("identities.json");
+    let equality_bytes = read("equality.json");
+
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        cancel.clone(),
+    );
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 25);
+    let wire = WireLimits::new(&bounds, &storage);
+    let evidence =
+        fsl_package::checked_package_evidence(&ModelPackageInput::new(), &Default::default())
+            .expect("independent fixture package evidence");
+    let admitted = admit_checked_package_with_catalog(
+        &package_bytes,
+        &evidence,
+        &DefinitionCatalog::default(),
+        V2ReadLimits::fixture(),
+        &bounds,
+        &storage,
+    )
+    .expect("E5 admission without source");
+    let identities = ReadIdentityRows::read(&identity_bytes, &admitted, &bounds, &storage)
+        .expect("the E5 package joins the original identity witness");
+    let equality = ReadEqualityRows::read(&equality_bytes, &admitted, &bounds, &storage)
+        .expect("the E5 package joins the original equality witness");
+    let bare = BarePackage::new(&admitted)
+        .with_canonical_bytes(&package_bytes)
+        .with_supply(
+            BareSupply {
+                identities: &identities,
+                equality: Some(&equality),
+            },
+            &bounds,
+            &storage,
+        )
+        .expect("reader owns the admitted E5 package");
+    let world = bare
+        .world_with_source_objects(&bounds, &storage)
+        .expect("admitted checked world");
+    let function = bare
+        .value_function("same")
+        .expect("the FSL fixture selects equality");
+    let node = bare
+        .node_key(&function.node, &bounds, &storage)
+        .expect("portable function identity")
+        .expect("function has a structural identity");
+    let role = Role::construct(
+        function.declaration.role.as_wire().to_owned(),
+        &bounds,
+        &storage,
+    )
+    .expect("checked declaration role");
+    let origin = Origin::construct(role, function.declaration.ordinal, &bounds, &storage)
+        .expect("checked declaration origin");
+    let occurrence = OccurrenceKey::new(node, origin);
+    let request = ReaderInput {
+        package: &bare,
+        world: &world,
+        function: &function,
+        declaration: &occurrence,
+    };
+    let mut preparation = InputPreparation::new(
+        &bounds,
+        &storage,
+        NativeJoinLocus {
+            source: NativeJoinLocusSource::Package,
+            form: "aot-codegen-qualification",
+        },
+    );
+    let prepare_limits = PrepareLimits::default();
+    let mut meter = PrepareSteps::new(&prepare_limits, &cancel);
+    let archive = generate_value_function(
+        &request,
+        &mut preparation,
+        &CrateInputs {
+            cargo_manifest: &read("Cargo.toml"),
+            cargo_lock: &read("Cargo.lock"),
+            child_main: &main,
+            package: admitted.name(),
+            package_bytes: &package_bytes,
+            occurrences: &[&occurrence],
+            identity_witness: &identity_bytes,
+            equality_witness: Some(&equality_bytes),
+            executor_interface: "filament.aot-call/v1",
+            dependencies: &[],
+            plan_bytes: 1 << 20,
+        },
+        &wire,
+        &mut meter,
+    )
+    .expect("render Rust from the package-only checked input");
+
+    fs::create_dir(&output).expect("new Codegen standalone verification directory");
+    fs::create_dir(output.join("src")).expect("generated Rust source directory");
+    fs::write(output.join("crate.tar"), &archive.bytes).expect("exact generated crate archive");
+    for (member, payload) in crate_members(&archive.bytes) {
+        if member == "plan.json" {
+            assert_eq!(
+                &archive.bytes[payload.clone()],
+                read("plan.json").as_slice()
+            );
+        }
+        fs::write(output.join(member), &archive.bytes[payload])
+            .expect("extract validated fixed member");
+    }
+    for name in ["request.bin", "expected.json", "rust-toolchain.toml"] {
+        fs::write(output.join(name), read(name)).expect("external verification input");
+    }
+    let body = fs::read_to_string(output.join("src/body.rs")).expect("rendered Rust body");
+    syn::parse_file(&body).expect("valid Rust from the production body renderer");
+    assert!(body.contains("pub fn compiled_body("));
+    assert_ne!(body.as_bytes(), read("src/body.rs"));
 }

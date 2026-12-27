@@ -7,7 +7,10 @@ use filament_semantic_value::provenance::OccurrenceKey;
 use fsl_eval::execution::PrepareSteps;
 use fsl_foundation::identity_text::WireLimits;
 use fsl_foundation::runtime_value_path_wire::OccurrenceWire;
-use fsl_plan::aot::{ContentDigest, Projection, ProjectionError};
+use fsl_package::input_preparation::InputPreparation;
+use fsl_plan::aot::{
+    lower_reader_function, ContentDigest, Projection, ProjectionError, ReaderInput,
+};
 use ix_trace_rs::implements;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -92,6 +95,24 @@ struct Descriptor<'a> {
     dependencies: &'a [DependencyIdentity<'a>],
     package_digest: String,
     plan_digest: String,
+}
+
+/// Generate a crate from one checked value function with package-only reader authority.
+///
+/// # Errors
+///
+/// Refuses a checked construct or unavailable authority at preparation and
+/// requires the output metadata to bind to the same package and selection.
+#[implements("FR-1059-AC-1", "FR-1059-AC-9")]
+pub fn generate_value_function(
+    input: &ReaderInput<'_, '_>,
+    preparation: &mut InputPreparation<'_>,
+    inputs: &CrateInputs<'_>,
+    limits: &WireLimits<'_>,
+    meter: &mut PrepareSteps<'_>,
+) -> Result<CrateArchive, RenderError> {
+    let plan = lower_reader_function(input, preparation, limits, meter)?;
+    assemble_crate(&plan, inputs, limits, meter)
 }
 
 /// Render and package a standalone AOT crate with its pinned runtime inputs.
