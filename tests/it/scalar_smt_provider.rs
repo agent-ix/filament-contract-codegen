@@ -290,25 +290,44 @@ fn scalar_provider_item_for_claim<'a>(
     target: ValueTarget<'a>,
     descriptor: &BackendDescriptor,
 ) -> fsl_analyze::analyze::AnalyzeItem<'a> {
-    let backend = descriptor.id();
+    let routed = scalar_routed_item(index, package, canonical_claim, descriptor);
+    scalar_provider_item_from_route(index, package, canonical_claim, target, descriptor, routed)
+}
+
+fn scalar_routed_item(
+    index: RequestIndex,
+    package: &CheckedPackage,
+    claim: &filament_semantic_value::provenance::OccurrenceKey,
+    descriptor: &BackendDescriptor,
+) -> Option<fsl_route::request::RequirementItem> {
     let (bounds, storage) = scalar_provider_owners(&Cancel::new());
-    let routed = fsl_analyze::provider::routed_item(
+    fsl_analyze::provider::routed_item(
         package,
         [descriptor],
         index,
-        canonical_claim,
-        Some(backend),
+        claim,
+        Some(descriptor.id()),
         &bounds,
         &storage,
     )
-    .expect("the fixture routes within bounds");
+    .expect("the fixture routes within bounds")
+}
+
+fn scalar_provider_item_from_route<'a>(
+    index: RequestIndex,
+    package: &'a CheckedPackage,
+    claim: &'a filament_semantic_value::provenance::OccurrenceKey,
+    target: ValueTarget<'a>,
+    descriptor: &BackendDescriptor,
+    routed: Option<fsl_route::request::RequirementItem>,
+) -> fsl_analyze::analyze::AnalyzeItem<'a> {
     fsl_analyze::provider::provider_item(
         index,
-        backend,
+        descriptor.id(),
         fsl_analyze::provider::ProviderItemInput {
             package,
             packages: empty_model_packages(),
-            claim: canonical_claim,
+            claim,
             routed,
             emit: fsl_package::EmitLimits::new(u64::MAX),
             read: fsl_package::V2ReadLimits::bounded(0),
@@ -316,11 +335,53 @@ fn scalar_provider_item_for_claim<'a>(
             value: VALUE_LIMITS,
         },
     )
-    .at_claim(
-        package,
-        fsl_route::request::ItemKind::Formula,
-        canonical_claim,
-    )
+    .at_claim(package, fsl_route::request::ItemKind::Formula, claim)
+}
+
+fn negotiated_bounded_smt_item<'a>(
+    index: RequestIndex,
+    package: &'a CheckedPackage,
+    claim: &'a filament_semantic_value::provenance::OccurrenceKey,
+    target: ValueTarget<'a>,
+    descriptor: &BackendDescriptor,
+) -> fsl_analyze::analyze::AnalyzeItem<'a> {
+    let routed =
+        scalar_routed_item(index, package, claim, descriptor).expect("a checked value requirement");
+    assert_eq!(
+        routed.kind(),
+        filament_checked::model::capability::Capability::ValueValidity
+    );
+    assert_eq!(
+        routed.extent(),
+        fsl_route::request::ExtentClassification::Bounded
+    );
+    assert!(routed.unbounded().is_empty());
+    assert!(routed.proof_bounds().is_empty());
+    let fsl_route::CandidateOutcome::Candidates(candidates) = routed.candidates() else {
+        panic!("the checked item recognizes the linked SMT backend");
+    };
+    let request = cg::RequestItem {
+        kind: cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity),
+        extent: Some(cg::ExtentClassification {
+            extent: cg::Mode::Bounded,
+            finite_bound_available: false,
+            domains: Vec::new(),
+            bounds: Vec::new(),
+        }),
+        named_backend: Some(descriptor.id().as_str().to_owned()),
+        candidates: cg::Candidates::Set(candidates.candidates().to_vec()),
+        kani_input: None,
+        requirements: cg::ItemRequirements::default(),
+    };
+    let disposition = negotiate_item(&[descriptor.clone().into()], &request)
+        .expect("public Codegen negotiation returns a disposition");
+    let cg::SettlementDisposition::Supported { backend } = disposition else {
+        panic!("the registered engine must support the checked bounded item: {disposition:?}");
+    };
+    assert_eq!(backend, descriptor.id().as_str());
+    let disposition = RouteDisposition::Supported(Candidate::new(BackendId::new(backend)));
+    scalar_provider_item_from_route(index, package, claim, target, descriptor, Some(routed))
+        .disposed(disposition, None)
 }
 
 fn analyze_output_admission() -> OutputAdmission {
@@ -1355,7 +1416,7 @@ fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
     ));
 }
 
-#[trace("FR-058-AC-1")]
+#[trace("FR-058-AC-1", "FR-058-AC-12")]
 #[ignore = "live-solver-test qualification requires FILAMENT_CVC5_BIN"]
 #[test]
 fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
@@ -1372,13 +1433,13 @@ fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
         ("ir-33-bounded-div-holds", "b > 0", false),
         ("ir-33-bounded-div-violates", "b <= 0", true),
     ] {
-        // The checked parameter gives the finite domain. The Integer local
+        // The checked parameters give the finite domain. The Integer local
         // leaves the division result in the provider's supported fragment.
         let package = checked_source(
             package_name,
             &format!(
-                "function quotient using v(b: Int[0,3]): Integer pure {{
-                     let a: Integer = 10 in if {guard} then a div b else 0
+                "function quotient using v(enabled: Boolean, b: Int[0,3]): Integer pure {{
+                     let a: Integer = 10 in if enabled and ({guard}) then a div b else 0
                  }}"
             ),
         );
@@ -1396,9 +1457,10 @@ fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
             "one mathematical Integer result claim"
         );
         let target = selected_target(&package, "quotient", claim);
-        let [parameter] = target.parameters() else {
-            panic!("the checked quotient has one parameter");
+        let [flag, parameter] = target.parameters() else {
+            panic!("the checked quotient has two parameters");
         };
+        assert!(matches!(flag.domain(), ParameterDomain::Boolean));
         let ParameterDomain::Integers(Some(interval)) = parameter.domain() else {
             panic!("the checked divisor has a nonempty finite Integer domain");
         };
@@ -1418,23 +1480,31 @@ fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
         let mut holds = 0;
         let mut unreached = 0;
         let mut violations = Vec::new();
-        for divisor in domain.lower()..=domain.upper() {
-            let assignment = [Value::Integer(Integer::from(divisor))];
-            match target
-                .evaluate(&assignment, &mut exec)
-                .expect("native checked evaluation")
-            {
-                ValueCheckVerdict::Holds => holds += 1,
-                ValueCheckVerdict::NotDecisive => unreached += 1,
-                ValueCheckVerdict::Violated(violation) => violations.push((assignment, violation)),
-                other => panic!("{package_name}, divisor {divisor}: {other:?}"),
+        for enabled in [false, true] {
+            for divisor in domain.lower()..=domain.upper() {
+                let assignment = [
+                    Value::Boolean(enabled),
+                    Value::Integer(Integer::from(divisor)),
+                ];
+                match target
+                    .evaluate(&assignment, &mut exec)
+                    .expect("native checked evaluation")
+                {
+                    ValueCheckVerdict::Holds => holds += 1,
+                    ValueCheckVerdict::NotDecisive => unreached += 1,
+                    ValueCheckVerdict::Violated(violation) => {
+                        violations.push((assignment, violation));
+                    }
+                    other => {
+                        panic!("{package_name}, enabled {enabled}, divisor {divisor}: {other:?}")
+                    }
+                }
             }
         }
 
-        let parameter = parameter.node();
+        let parameters = vec![flag.node(), parameter.node()];
         let index = RequestIndex::new(0);
-        let item =
-            scalar_provider_item_with_descriptor(index, &package, claim, target, &descriptor);
+        let item = negotiated_bounded_smt_item(index, &package, claim, target, &descriptor);
         let records = analyze_scalar_items(
             &engines,
             vec![item],
@@ -1463,25 +1533,28 @@ fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
             "{package_name}: {record:?}"
         );
         if expect_refutation {
-            assert_eq!((holds, unreached), (0, 3));
+            assert_eq!((holds, unreached), (0, 7));
             let [(assignment, violation)] = violations.as_slice() else {
                 panic!("the native domain has exactly one violating assignment");
             };
-            assert!(matches!(assignment, [Value::Integer(divisor)] if divisor == &Integer::zero()));
+            assert!(matches!(
+                assignment,
+                [Value::Boolean(true), Value::Integer(divisor)] if divisor == &Integer::zero()
+            ));
             assert!(matches!(terminal.value(), TerminalValue::Refuted));
             let replay = record
                 .value_check
                 .as_ref()
                 .expect("FSL reproduced the solver model");
             assert_eq!(replay.claim, *claim);
-            assert_eq!(replay.parameters, vec![parameter]);
+            assert_eq!(replay.parameters, parameters);
             assert!(matches!(
                 replay.reproduced.assignment(),
-                [Value::Integer(divisor)] if divisor == &Integer::zero()
+                [Value::Boolean(true), Value::Integer(divisor)] if divisor == &Integer::zero()
             ));
             assert_eq!(replay.reproduced.violation(), violation);
         } else {
-            assert_eq!((holds, unreached, violations.len()), (3, 1, 0));
+            assert_eq!((holds, unreached, violations.len()), (3, 5, 0));
             assert!(matches!(
                 terminal.value(),
                 TerminalValue::Proved {
@@ -1494,7 +1567,7 @@ fn real_cvc5_bounded_division_matches_native_exhaustive_results() {
     }
 }
 
-#[trace("FSpec-TC-270", "FSpec-FR-355-AC-1")]
+#[trace("FR-058-AC-12", "FSpec-TC-270", "FSpec-FR-355-AC-1")]
 #[ignore = "live-solver-test qualification requires FILAMENT_CVC5_BIN"]
 #[test]
 fn real_cvc5_finite_set_universal_matches_native_power_set() {
@@ -1520,7 +1593,7 @@ fn real_cvc5_finite_set_universal_matches_native_power_set() {
         let package = checked_source(
             name,
             &format!(
-                "function all_items using v(s: Set<Int[-1, 1]>): Boolean pure {{
+                "function all_items using v(s: Set<Int[-1, 1]>[0, 3]): Boolean pure {{
                      forall(x in s: {predicate})
                  }}"
             ),
@@ -1553,10 +1626,7 @@ fn real_cvc5_finite_set_universal_matches_native_power_set() {
         let set = parameter
             .integer_set()
             .expect("the original checked integer set");
-        assert!(
-            set.bound().is_none(),
-            "all subsets of the element range are admitted"
-        );
+        assert!(set.bound().is_some(), "the authored set has a size bound");
         let ValueType::Int(interval) = set.element() else {
             panic!("the checked set has finite integer elements");
         };
@@ -1589,7 +1659,7 @@ fn real_cvc5_finite_set_universal_matches_native_power_set() {
             }
         }
 
-        let item = scalar_provider_item_for_claim(
+        let item = negotiated_bounded_smt_item(
             RequestIndex::new(0),
             &package,
             &claim,
