@@ -195,8 +195,10 @@ fn snapshots(
     (initial, snapshots)
 }
 
+#[derive(Debug)]
 struct Leg {
     record: TerminalRecord,
+    route: String,
     exploration: Option<RunStats>,
     bound: bool,
     solver_ran: bool,
@@ -205,20 +207,32 @@ struct Leg {
     has_counterexamples: bool,
 }
 
-fn check_linked_policy(
-    ordinary: &Leg,
-    run: impl Fn(CertificationPolicy, Option<SmtEncodingLimits>) -> Leg,
-) {
+struct PolicyObservations {
+    ordinary_authenticated: bool,
+    ordinary_route: String,
+    required: Leg,
+    capped: Leg,
+}
+
+fn check_linked_policy(ordinary: &TerminalRecord, observations: PolicyObservations) {
+    let PolicyObservations {
+        ordinary_authenticated,
+        ordinary_route,
+        required,
+        capped,
+    } = observations;
     let basis = ProofBasis::BoundedComplete { depth: HORIZON };
-    assert!(ordinary.bound && ordinary.solver_ran);
-    assert_eq!(ordinary.record.value().proof_basis(), Some(&basis));
+    assert!(
+        ordinary_authenticated,
+        "ordinary Decimal hold did not settle via authenticated cvc5: {ordinary:?}; {ordinary_route}"
+    );
+    assert_eq!(ordinary.value().proof_basis(), Some(&basis));
     assert_eq!(
-        ordinary.record.value().certification(),
+        ordinary.value().certification(),
         Some(Certification::Uncertified)
     );
 
-    let required = run(CertificationPolicy::RequireCertified, None);
-    assert!(required.bound && required.solver_ran);
+    assert!(required.bound && required.solver_ran, "{required:?}");
     let TerminalValue::Inconclusive(InconclusiveCause::RetainedProofNotCertified(proof)) =
         required.record.value().native_value()
     else {
@@ -230,15 +244,11 @@ fn check_linked_policy(
     assert_eq!(proof.basis(), &basis);
     assert_eq!(proof.certification(), Certification::Uncertified);
 
-    let capped = run(
-        CertificationPolicy::AdmitAny,
-        Some(SmtEncodingLimits {
-            max_script_bytes: 1,
-            ..SmtEncodingLimits::default()
-        }),
+    assert!(capped.bound, "{capped:?}");
+    assert!(
+        capped.no_solver_accounting && !capped.has_counterexamples,
+        "{capped:?}"
     );
-    assert!(capped.bound);
-    assert!(capped.no_solver_accounting && !capped.has_counterexamples);
     let Some(IncompleteCause::Stopped { stop }) = capped.record.value().incomplete_cause() else {
         panic!(
             "the exact script ceiling must return the original typed stop: {:?}",
@@ -256,6 +266,7 @@ fn run_member(
     engines: &Engines,
     solver: &BackendId,
     closed_registrations: &[(&str, &Engines)],
+    policy: &mut Option<PolicyObservations>,
 ) -> Observation<AnalysisSettlement, Member, BoundedUnrolling> {
     let source = source(member);
     let (package, models) = checked_solver_model(&source, &model_document(member.0));
@@ -320,6 +331,7 @@ fn run_member(
         let (disposition, diagnostic) = temporal_negotiator(descriptor)
             .negotiate(&item, &candidates, exec.bounds(), exec.builder(), &cancel)
             .unwrap();
+        let selection = format!("{disposition:?}, diagnostic={diagnostic:?}");
         let selected = disposition.target().map(Candidate::id) == Some(backend);
         let outcome = analyze(
             &package,
@@ -351,6 +363,10 @@ fn run_member(
         let accounting = detail.and_then(|detail| detail.accounting.as_ref().ok());
         let tool = accounting.and_then(|accounting| accounting.tool());
         Leg {
+            route: format!(
+                "requested backend={backend:?}, item={index:?}; {selection}; accounting={:?}",
+                detail.map(|detail| &detail.accounting)
+            ),
             bound: selected && record.request_index() == index && record.backend() == Some(backend),
             solver_ran: tool.map(BackendTool::name) == Some("cvc5"),
             no_solver_accounting: accounting.is_some_and(|accounting| {
@@ -382,9 +398,24 @@ fn run_member(
     };
     let native = ordinary(engines, &BackendId::new("en-1"));
     let smt = ordinary(engines, solver);
+    eprintln!(
+        "{member:?} native {:?}; {}. Linked {:?}; {}",
+        native.record, native.route, smt.record, smt.route
+    );
     if member == Member(Family::Decimal, Expected::Holds) {
-        check_linked_policy(&smt, |certification, encoding| {
-            run(engines, solver, certification, encoding)
+        *policy = Some(PolicyObservations {
+            ordinary_authenticated: smt.bound && smt.solver_ran,
+            ordinary_route: smt.route.clone(),
+            required: run(engines, solver, CertificationPolicy::RequireCertified, None),
+            capped: run(
+                engines,
+                solver,
+                CertificationPolicy::AdmitAny,
+                Some(SmtEncodingLimits {
+                    max_script_bytes: 1,
+                    ..SmtEncodingLimits::default()
+                }),
+            ),
         });
     }
     if member.1 == Expected::OperationHolds {
@@ -539,14 +570,28 @@ fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
         ("ordinary linked registration", &normal),
         ("generic registration", &generic),
     ];
+    let mut policy = None;
     let observations = MEMBERS
         .iter()
-        .map(|&member| run_member(member, &engines, descriptor.id(), &closed))
+        .map(|&member| run_member(member, &engines, descriptor.id(), &closed, &mut policy))
         .collect();
     let rows = account_cases(&MEMBERS, observations, |_| BoundedUnrolling)
         .expect("each bounded member is retained once");
-    for (row, member) in rows.iter().zip(MEMBERS) {
+    for row in &rows {
         row.report();
+    }
+    let ordinary = rows
+        .iter()
+        .find(|row| row.observation.member == Member(Family::Decimal, Expected::Holds))
+        .expect("the ordinary Decimal hold is an ordered member");
+    let AnalysisSettlement::Terminal(ordinary) = &ordinary.observation.smt else {
+        panic!("the ordinary Decimal hold has a terminal record");
+    };
+    check_linked_policy(
+        ordinary,
+        policy.expect("the Decimal hold exercised both policies"),
+    );
+    for (row, member) in rows.iter().zip(MEMBERS) {
         assert_eq!(row.observation.member, member);
         let expected = match member.1 {
             Expected::Holds | Expected::OperationHolds => Disposition::Proved,
@@ -576,6 +621,7 @@ fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
             &engines,
             descriptor.id(),
             &[],
+            &mut None,
         );
         assert!(
             !unavailable.authenticated,
