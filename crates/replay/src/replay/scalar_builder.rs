@@ -3,7 +3,10 @@
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedScalarOperandChild,
 };
-use filament_exact::{Bounds, Integer, IntegerInterval, StorageBudget, ValueLimits};
+use filament_exact::{
+    Bounds, DivisionProfile, Integer, IntegerInterval, Outcome, Refusal, SemanticStop, Stop,
+    StorageBudget, Undefined, ValueLimits,
+};
 use fsl_replay::{
     Domain, NativeOutcome, OperatorClaim, OperatorIdentity, OperatorParityReport, ParityArgument,
     ParityPreimage, ReplayRequestWire, ScalarOperand, ScalarOperation,
@@ -12,7 +15,7 @@ use fsl_replay_base::{bounds::ReplayLimits, result::ReplaySource, target::Reques
 use ix_trace_rs::implements;
 
 use super::{
-    composite_builder::{origin, wire_node, CompositeBuildError, OriginalReplayContext},
+    composite_builder::{CompositeBuildError, OriginalReplayContext, origin, wire_node},
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
     witness::DecodeFailure,
@@ -259,6 +262,55 @@ impl OriginalScalarContext {
                     &self.context.inputs.storage,
                 )?,
             },
+            (
+                op @ ("filament.op.integer.div"
+                | "filament.op.integer.rem"
+                | "filament.op.integer.mod"),
+                [left, right],
+            ) => {
+                let division = identity
+                    .division_scalar
+                    .as_ref()
+                    .ok_or(ScalarBuildError::BodyMismatch)?;
+                if i128::from(division.result_minimum) != body.result_range.lower
+                    || i128::from(division.result_maximum) != body.result_range.upper
+                {
+                    return Err(ScalarBuildError::BodyMismatch);
+                }
+                let left = copy_scalar_operand(
+                    left,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?;
+                let right = copy_scalar_operand(
+                    right,
+                    &self.context.inputs.bounds,
+                    &self.context.inputs.storage,
+                )?;
+                match (op, division.profile.as_deref()) {
+                    ("filament.op.integer.mod", None) => ScalarOperation::Modulo { left, right },
+                    ("filament.op.integer.div" | "filament.op.integer.rem", Some(law)) => {
+                        let profile = DivisionProfile::ALL
+                            .into_iter()
+                            .find(|profile| profile.definition_identity() == law)
+                            .ok_or(ScalarBuildError::BodyMismatch)?;
+                        if op == "filament.op.integer.div" {
+                            ScalarOperation::Divide {
+                                left,
+                                right,
+                                profile,
+                            }
+                        } else {
+                            ScalarOperation::Remainder {
+                                left,
+                                right,
+                                profile,
+                            }
+                        }
+                    }
+                    _ => return Err(ScalarBuildError::BodyMismatch),
+                }
+            }
             _ => return Err(ScalarBuildError::Operation),
         };
         let preimage = ParityPreimage {
@@ -300,7 +352,7 @@ impl OriginalScalarContext {
                 .map_err(ScalarBuildError::Stopped)
         };
         self.context
-            .check_recompiled_context(build_wire()?)
+            .recompile_and_check_context(build_wire()?, operation.is_division_family())
             .map_err(context_error)?;
         let wire = build_wire()?;
         let staged_entries = crate::kani::run::scalar::scalar_staged_entries(harness, artifacts)
@@ -404,6 +456,32 @@ impl ScalarReplayPlan {
     /// Original value limits, supplied by the renderer and checked against the request owner.
     pub const fn value_limits(&self) -> ValueLimits {
         self.value_limits
+    }
+
+    /// Retain the typed division-family observation for FSL's existing
+    /// operator parity comparison. FSL authenticates any refusal's member and
+    /// interval against the operator and domain it actually recompiled.
+    #[implements("FR-057-AC-8", "FR-032-AC-26")]
+    pub fn project_division_observation(&self, observed: Outcome<Integer>) -> NativeOutcome {
+        if !self.operation.is_division_family() {
+            return NativeOutcome::ExecutionFault;
+        }
+        match observed {
+            Outcome::Completed(value) => NativeOutcome::Completed(value),
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
+                Undefined::DivisionByZero,
+            ))) => NativeOutcome::Undefined,
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
+                Refusal::DivisionOutOfDomain { domain, member },
+            ))) => NativeOutcome::DivisionOutOfDomain { domain, member },
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
+                Refusal::ModuloOutOfDomain { domain },
+            ))) => NativeOutcome::ModuloOutOfDomain { domain },
+            Outcome::Stopped(
+                Stop::ValueLimit { .. } | Stop::Cancelled { .. } | Stop::Physical(_),
+            ) => NativeOutcome::Incomplete,
+            _ => NativeOutcome::ExecutionFault,
+        }
     }
     /// Check the driver's execution assertion against every original retained tie.
     /// The caller's honest execution assertion is an explicit trust boundary. This method

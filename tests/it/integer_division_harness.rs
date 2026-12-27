@@ -517,9 +517,9 @@ fn mapping_mutants(
 ) -> Vec<(&'static str, String, &'static str)> {
     let mapping = function_text(&harness.rust.contents, "fn outcome_agrees<E>");
     let equal = if harness.identity.native_integer_selection.is_some() {
-        "value.to_integer() == expected"
+        "&value.to_integer() == expected"
     } else {
-        "*value == expected"
+        "value == expected"
     };
     vec![
         ("m_value_any", mutate(mapping, equal, "true"), "wrong-value"),
@@ -534,7 +534,7 @@ fn mapping_mutants(
         ),
         (
             "m_refusal_any",
-            mutate(mapping, "*actual == expected", "true"),
+            mutate(mapping, "actual == expected", "true"),
             "other-member",
         ),
         (
@@ -2138,9 +2138,15 @@ fn generated_variable8_emitted_crate_compiles_and_verifies() {
     };
     let generation = shape.generation();
     let (harness, manifest) = harness_of(&generation).expect("generated harness and manifest");
+    let mut harness = harness.clone();
+    harness.identity.ceilings = crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+        std::time::Duration::from_secs(300),
+    );
     assert!(
-        harness.rust.contents.contains("assert!(expected"),
-        "the emitted proof asserts its bool-valued profile relation"
+        harness.rust.contents.contains("assert!(agrees,")
+            && harness.rust.contents.contains("rt::divide(rt::DivisionProfile::Truncating, rt::DivisionMember::Quotient")
+            && harness.rust.contents.contains("kani::cover!(completed,"),
+        "the emitted proof checks the General Exact oracle against its Exact reference and reaches completion"
     );
     assert!(
         !harness.rust.contents.contains("actual == expected"),
@@ -2148,7 +2154,7 @@ fn generated_variable8_emitted_crate_compiles_and_verifies() {
     );
     let evidence = run_under_real_kani(
         "ir1561-generated-variable8-compile",
-        harness,
+        &harness,
         &manifest,
         None,
     );
@@ -2351,10 +2357,17 @@ fn native_constant_divisor_8_bit_div_truncating_verifies() {
 #[test]
 #[ignore = "kani lane: run serially through make kani-gate"]
 fn native_constant_divisor_8_bit_div_floor_verifies() {
-    native_constant_divisor_8_bit(
-        DivisionProfile::Floor,
-        "div",
+    expect_native_verified_with_wall_clock(
+        &Shape {
+            profile: DivisionProfile::Floor,
+            operation: "div",
+            left: (-128, 127),
+            right: (8, 8),
+            narrow: None,
+            unwind: 3,
+        },
         "ir854-native-const8-div-Floor",
+        std::time::Duration::from_secs(300),
     );
 }
 

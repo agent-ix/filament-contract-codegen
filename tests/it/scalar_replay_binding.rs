@@ -1,6 +1,7 @@
 //! Driver-owned native scalar controls: no Kani proof or backend falsification credit.
 use super::scalar_playback::{
-    replay_fixture, replay_fixture_guarded, replay_fixture_with_extra, transcript, ReplayFixture,
+    replay_fixture, replay_fixture_guarded, replay_fixture_with_division_law,
+    replay_fixture_with_extra, transcript, ReplayFixture,
 };
 use filament_contract_codegen::{
     CompletedScalarReplay, LockedSource, OriginalScalarContext, ReplayInputs, ScalarBuildError,
@@ -224,6 +225,74 @@ pub(super) fn observe(
         package: fixture.checked.clone(),
         outcome,
     }
+}
+
+#[trace("TC-047", "TC-071", "FR-032-AC-26", "FR-057-AC-8")]
+#[test]
+fn division_replay_carries_the_observed_member_and_both_endpoints() {
+    use filament_exact::{
+        DivisionMember, IntegerInterval, Outcome, Refusal, SemanticStop, Stop, StorageBox,
+    };
+
+    let fixture = replay_fixture_with_division_law(
+        "filament.op.integer.div",
+        "x: Int[-8, 7], y: Int[2, 2]",
+        "Int[-4, 3]",
+        "x div y",
+        "",
+        None,
+        Some(fsl_replay::DefinitionRole::IntegerDivisionFloor),
+    );
+    let plan = plan(&fixture, &[-7, 2]);
+    let division = fixture.harness.identity.division_scalar.as_ref().unwrap();
+    let lower = division.result_minimum;
+    let upper = division.result_maximum;
+    let refusal = |member, lower, upper| {
+        let bounds = Bounds::new(plan.value_limits(), Cancel::new());
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let interval = IntegerInterval::construct(
+            Integer::from(lower),
+            Integer::from(upper),
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
+            Refusal::DivisionOutOfDomain {
+                domain: StorageBox::admitted(interval, &bounds, &storage).unwrap(),
+                member,
+            },
+        )))
+    };
+    for (member, lower, upper) in [
+        (DivisionMember::Quotient, lower, upper),
+        (DivisionMember::Remainder, lower, upper),
+        (DivisionMember::Quotient, lower - 1, upper),
+        (DivisionMember::Quotient, lower, upper + 1),
+    ] {
+        let projected = plan.project_division_observation(refusal(member, lower, upper));
+        assert!(matches!(
+            projected,
+            NativeOutcome::DivisionOutOfDomain { domain, member: actual }
+                if actual == member && domain.lower() == &Integer::from(lower)
+                    && domain.upper() == &Integer::from(upper)
+        ));
+    }
+    let observed = observe(&fixture, &plan, false);
+    assert_eq!(observed.outcome, NativeOutcome::Completed(Integer::from(-4_i64)));
+    let (wire, claim, limits, sent) = plan.complete(observed).unwrap().request();
+    let report = fsl_replay::replay_operator_parity(
+        wire,
+        &crate::empty_model_packages(),
+        claim,
+        limits,
+        &Cancel::new(),
+    );
+    assert!(matches!(report.result(), OperatorParityResult::Agrees { .. }));
+    assert!(matches!(
+        CompletedScalarReplay::settlement(sent, Some(report)).unwrap(),
+        fsl_replay::TerminalValue::Inconclusive(_)
+    ));
 }
 
 #[trace(
