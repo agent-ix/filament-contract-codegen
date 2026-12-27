@@ -974,7 +974,7 @@ mod tests {
         }
         let expected_calls = invocations.len();
         let mut invocations = invocations.into_iter();
-        let mut outcome = super::super::execution::with_test_launcher(
+        let outcome = super::super::execution::with_test_launcher(
             Box::new(move |request, _| {
                 observed.set(observed.get() + 1);
                 let (alternate, probe, started, stdout, outcome) =
@@ -1042,10 +1042,11 @@ mod tests {
                 crate::replay::TerminalValue::Inconclusive(_)
             ));
         }
-        let document = outcome.document().unwrap();
-        let accounting = document.items()[0].accounting().unwrap().unwrap();
+        let accounting = outcome.details[0].accounting.as_ref().unwrap();
         if alternate_started {
-            let tool = accounting.cross_check_tool().expect("a started alternate");
+            let tool = accounting
+                .cross_check_tool()
+                .unwrap_or_else(|| panic!("{execution:?} started an alternate: {accounting:?}"));
             assert_eq!(
                 (tool.name(), tool.version()),
                 ("z3", "4.16.0"),

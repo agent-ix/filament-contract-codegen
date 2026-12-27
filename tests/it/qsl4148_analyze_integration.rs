@@ -415,7 +415,7 @@ fn linked_hyper_smt_checks_the_selected_product() {
     item.backend = Some(descriptor.id().clone());
     item.candidates = vec![candidate.clone()];
     item.form = Some(ItemForm::Temporal(TemporalItem::default()));
-    let mut result = analyze(
+    let result = analyze(
         &package,
         &AnalyzeRequest {
             binding: SubjectBinding {
@@ -452,10 +452,9 @@ fn linked_hyper_smt_checks_the_selected_product() {
         "{:?}",
         result.records[0].value()
     );
-    let document = result.document().unwrap();
-    let tool = document.items()[0]
-        .accounting()
-        .unwrap()
+    let tool = result.details[0]
+        .accounting
+        .as_ref()
         .unwrap()
         .cross_check_tool()
         .unwrap();
