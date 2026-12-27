@@ -9,7 +9,9 @@ use filament_contract_model::{
     CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExactTypeProjection,
 };
 use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
-use fsl_package::{BarePackage, OperationBinding, ProofJob, ProofMember, ProofSelectionRefusal};
+use fsl_package::{
+    BarePackage, ContractProof, OperationBinding, ProofJob, ProofMember, ProofSelectionRefusal,
+};
 use ix_trace_rs::implements;
 
 use super::{
@@ -22,6 +24,8 @@ use super::{
 pub enum Invocation<'a> {
     /// Evaluate the original checked Value or Definedness rule using inputs.
     InputsOnly,
+    /// Check the exact generated contract used by the original caller.
+    Contract(&'a ContractProof<'a>),
     /// Call the resolved implementation from the sealed library snapshot.
     Call {
         /// Original snapshot used by generation, the verifier, and native replay.
@@ -55,6 +59,8 @@ pub enum ReadSiteOrigin<'a> {
     Parameter(&'a CheckedAbstractionParameter),
     /// The original checked success-result view.
     Result(&'a CheckedAbstractionFrame),
+    /// The original checked result type of a selected callee.
+    ContractResult(&'a CheckedNodeId),
 }
 
 /// A site and its Exact type projected through the same admitted package.
@@ -102,12 +108,7 @@ impl<'a> PreparedMember<'a> {
             .ok_or_else(|| source::error(ResolveCode::WrongSelection, "checked proof member"))?;
         let invocation = match member {
             ProofMember::Inputs => Invocation::InputsOnly,
-            ProofMember::Contract(contract) => {
-                return Err(source::error(
-                    ResolveCode::UnsupportedContractObligation,
-                    contract.proof_harness(),
-                ));
-            }
+            ProofMember::Contract(contract) => Invocation::Contract(contract),
             ProofMember::Call(call) => {
                 let source = source.ok_or_else(|| {
                     source::error(
@@ -234,10 +235,12 @@ fn read_sites<'a>(
 ) -> Result<(Vec<ReadSite<'a>>, StorageLease), ResolveError> {
     let inputs = match invocation {
         Invocation::InputsOnly => job.input_parameters().map_err(selection_error)?,
+        Invocation::Contract(contract) => contract.parameters(),
         Invocation::Call { .. } => &[],
     };
     let count = match invocation {
         Invocation::InputsOnly => inputs.len(),
+        Invocation::Contract(_) => inputs.len() + 1,
         Invocation::Call { binding, .. } => {
             binding.receiver().fields.len()
                 + binding.frame().parameters.len()
@@ -277,7 +280,7 @@ fn read_sites<'a>(
         Ok(())
     };
     match invocation {
-        Invocation::InputsOnly => {
+        Invocation::InputsOnly | Invocation::Contract(_) => {
             for input in inputs {
                 let CheckedTerm::Reference { target } = input else {
                     return Err(source::error(
@@ -290,6 +293,15 @@ fn read_sites<'a>(
                     target,
                     None,
                     "checked input parameter",
+                )?;
+            }
+            if let Invocation::Contract(contract) = invocation {
+                let result = contract.result_type();
+                push(
+                    ReadSiteOrigin::ContractResult(result),
+                    result,
+                    None,
+                    "checked callee result",
                 )?;
             }
         }

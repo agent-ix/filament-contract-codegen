@@ -225,6 +225,15 @@ fn run_verus_with_budget(
     let mut registered = match (member.as_ref(), budget) {
         (Some(_), Some(budget)) => match RegisteredProofTool::verus(&request.executable, budget) {
             Ok(tool) => Some(tool),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (
+                    VerusRunResult {
+                        record: None,
+                        outcome: VerusRunOutcome::MissingTool,
+                    },
+                    None,
+                );
+            }
             Err(error) => {
                 return (
                     refused(format!(

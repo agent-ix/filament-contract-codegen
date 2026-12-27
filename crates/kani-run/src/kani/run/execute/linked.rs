@@ -248,12 +248,12 @@ fn bind_member<'a>(
     {
         return None;
     }
-    contract_targets(source, &library.bytes, &harness.selection, &member.launch)?;
     let super::KaniExecutableHarness::V2Clause(clause) = request.harness else {
         return None;
     };
-    if !clause.has_valid_provenance() || !member.launch.contracts().is_empty() {
-        // A contract substitution also needs generator-owned call-site goals.
+    if !request.harness.has_valid_provenance()
+        || !member.launch.matches_obligation(&clause.obligation)
+    {
         return None;
     }
     let binding = |line| bind_artifact_line(&library.bytes, source, line);
@@ -286,152 +286,80 @@ fn bind_member<'a>(
         ),
         super::ObligationKind::Invariant => {
             let (goal, cover) = if let Some(operation) = &clause.identity.preservation_operation {
+                let label = operation.assertion.strip_prefix(&format!(
+                    "{} for operation ",
+                    crate::kani::identity::V2_INVARIANT_ASSERTION_MESSAGE,
+                ))?;
                 (
                     operation.assertion.as_str(),
-                    "admitted pre-state is reachable for operation ",
+                    format!("admitted pre-state is reachable for operation {label}"),
                 )
             } else {
                 (
                     crate::kani::identity::V2_INVARIANT_ASSERTION_MESSAGE,
-                    "the V2 invariant's admitted state domain is reachable",
+                    "the V2 invariant's admitted state domain is reachable".to_owned(),
                 )
             };
             (
                 binding(single_property_line(source, "assert!(", goal)?)?,
-                binding(single_property_line(source, "kani::cover!(", cover)?)?,
+                binding(single_property_line(source, "kani::cover!(", &cover)?)?,
             )
         }
         super::ObligationKind::Frame => return None,
     };
-    Some(vec![
+    let mut sites = vec![
         (goal, LinkedPropertyRole::Goal),
         (cover, LinkedPropertyRole::Cover),
-    ])
+    ];
+    use fsl_package::ContractSiteProperty;
+    for contract in member.launch.stub_contracts() {
+        for &site in contract.call_sites() {
+            for (property, role, prefix) in [
+                (
+                    ContractSiteProperty::CallerDomain,
+                    LinkedPropertyRole::CallerDomain(site),
+                    "assert!(",
+                ),
+                (
+                    ContractSiteProperty::CalleePreconditions,
+                    LinkedPropertyRole::CalleePreconditions(site),
+                    "assert!(",
+                ),
+                (
+                    ContractSiteProperty::Reachability,
+                    LinkedPropertyRole::CallReachability(site),
+                    "kani::cover!(",
+                ),
+            ] {
+                let label = contract.property_label(site, property)?;
+                let line = binding(single_property_line(source, prefix, &label)?)?;
+                sites.push((line, role));
+            }
+        }
+    }
+    let mut lines: Vec<_> = sites.iter().map(|(line, _)| *line).collect();
+    lines.sort_unstable();
+    if lines.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    Some(sites)
 }
 
 fn single_property_line(source: &str, macro_prefix: &str, label: &str) -> Option<u32> {
-    let mut selected = source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.trim_start().starts_with(macro_prefix) && line.contains(label));
+    let mut selected = source.lines().enumerate().filter(|(_, line)| {
+        let line = line.trim();
+        line.starts_with(macro_prefix)
+            && (label.is_empty()
+                || line
+                    .strip_suffix("\");")
+                    .and_then(|line| line.rsplit_once(", \""))
+                    .is_some_and(|(_, actual)| actual == label))
+    });
     let (index, _) = selected.next()?;
     if selected.next().is_some() {
         return None;
     }
     u32::try_from(index).ok()?.checked_add(1)
-}
-
-fn contract_targets(
-    source: &str,
-    library: &str,
-    selector: &str,
-    member: &LinkedMemberLaunch<'_>,
-) -> Option<()> {
-    let parsed = syn::parse_file(source).ok()?;
-    let mut path = selector.split("::").peekable();
-    let mut items = parsed.items.as_slice();
-    let harness = loop {
-        let name = path.next()?;
-        if path.peek().is_none() {
-            break items.iter().find_map(|item| match item {
-                syn::Item::Fn(function) if function.sig.ident == name => Some(function),
-                _ => None,
-            })?;
-        }
-        items = items.iter().find_map(|item| match item {
-            syn::Item::Mod(module) if module.ident == name => {
-                module.content.as_ref().map(|(_, items)| items.as_slice())
-            }
-            _ => None,
-        })?;
-    };
-    let mut stubs = member.stub_contracts();
-    let mut contract = member.contract();
-    for attribute in &harness.attrs {
-        let mut path = attribute.path().segments.iter();
-        if !path.next().is_some_and(|segment| segment.ident == "kani") {
-            continue;
-        }
-        let Some(kind) = path.next().filter(|_| path.next().is_none()) else {
-            continue;
-        };
-        let expected = if kind.ident == "stub_verified" {
-            stubs.next()?
-        } else if kind.ident == "proof_for_contract" {
-            contract.take()?
-        } else {
-            continue;
-        };
-        let target = attribute.parse_args::<syn::Path>().ok()?;
-        let callee = crate::core::ir::clause::function_helper_name(
-            &expected.qualified_name().join("::"),
-            expected.declaration().ordinal,
-        );
-        let contract_source = std::str::from_utf8(expected.contract().bytes).ok()?;
-        let defined = syn::parse_file(contract_source).ok()?;
-        function_definition(&defined.items, &callee)?;
-        let library = syn::parse_file(library).ok()?;
-        let resolved = function_definition(&library.items, &callee)?;
-        if !matches_resolved_target(&target, selector, &resolved) {
-            return None;
-        }
-    }
-    (contract.is_none() && stubs.next().is_none()).then_some(())
-}
-
-fn function_definition(items: &[syn::Item], name: &str) -> Option<Vec<String>> {
-    let mut pending = vec![(Vec::<String>::new(), items)];
-    let mut selected = None;
-    while let Some((path, items)) = pending.pop() {
-        for item in items {
-            match item {
-                syn::Item::Mod(module) => {
-                    if let Some((_, items)) = &module.content {
-                        let mut nested = path.clone();
-                        nested.push(module.ident.to_string());
-                        pending.push((nested, items));
-                    }
-                }
-                syn::Item::Fn(function) if function.sig.ident == name => {
-                    let mut declaration = path.clone();
-                    declaration.push(function.sig.ident.to_string());
-                    if selected.replace(declaration).is_some() {
-                        return None;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    selected
-}
-
-fn matches_resolved_target(path: &syn::Path, selector: &str, resolved: &[String]) -> bool {
-    if path.leading_colon.is_some()
-        || path
-            .segments
-            .iter()
-            .any(|segment| !segment.arguments.is_empty())
-    {
-        return false;
-    }
-    let selected: Vec<_> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect();
-    if selected.first().is_some_and(|part| part == "crate") {
-        return selected[1..] == *resolved;
-    }
-    let mut module: Vec<_> = selector.split("::").collect();
-    module.pop();
-    let selected = selected
-        .strip_prefix(&["self".to_owned()])
-        .unwrap_or(&selected);
-    module
-        .into_iter()
-        .chain(selected.iter().map(String::as_str))
-        .eq(resolved.iter().map(String::as_str))
 }
 
 #[cfg(test)]
@@ -441,26 +369,7 @@ mod tests {
 
     #[test]
     #[trace("FSpec-FR-196-AC-12")]
-    fn checked_contract_targets_require_the_original_definition_and_goal_site() {
-        let helper = crate::core::ir::clause::function_helper_name("Finance::eligible", 7);
-        let source = format!("mod generated {{ fn {helper}() {{}} }}");
-        let library = syn::parse_file(&source).unwrap();
-        let resolved = function_definition(&library.items, &helper).unwrap();
-        let path = |name: &str| syn::parse_str::<syn::Path>(name).unwrap();
-        assert!(matches_resolved_target(
-            &path(&helper),
-            "generated::candidate",
-            &resolved
-        ));
-        assert!(!matches_resolved_target(
-            &path(&format!("crate::foreign::{helper}")),
-            "generated::candidate",
-            &resolved
-        ));
-        let duplicate =
-            syn::parse_file(&format!("{source} mod foreign {{ fn {helper}() {{}} }}")).unwrap();
-        assert!(function_definition(&duplicate.items, &helper).is_none());
-
+    fn checked_contract_goals_require_one_exact_report_site() {
         let rust =
             "assert!(true, \"unrelated successful check\");\nassert!(goal, \"checked goal\");";
         assert_eq!(
