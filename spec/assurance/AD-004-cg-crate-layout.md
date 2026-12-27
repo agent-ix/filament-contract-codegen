@@ -38,6 +38,14 @@ the design that IR-348 implements. It describes this repository only. Seams to I
 AD-001's. The replay seam (AD-002) and the evidence chain (AD-003) are the seam descriptions of
 IR-324; both are merged, and this AD references them.
 
+The accepted linked Rust proof spine supersedes any conflicting Kani-only
+layout assignment in this historical crate-layout description. The layout
+does not authorize separate Kani and Verus preparation, family-owned request
+types, repeated live-source reads, or Codegen-owned replay/terminal
+settlement. The controlling owner and qualification boundaries are in AD-001's
+accepted proof-spine amendment and FR-022. The layout's existing modules may
+be reused behind the shared prepared-member boundary.
+
 ## System Boundary
 
 In scope: every file under `src/`, the import edges between them, the public entry points that
