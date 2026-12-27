@@ -2287,6 +2287,17 @@ impl Twin {
         Self::with_field_native_type("audit", "ix://filament/native/Boolean")
     }
 
+    /// A current invariant over the original Boolean audit field.
+    pub fn with_boolean_audit_invariant(condition: &str) -> Self {
+        let mut twin = Self::without_audit_range();
+        let mut source = String::from_utf8(twin.unit).expect("native unit");
+        source.push_str(&format!(
+            "invariant AuditCondition using v on Bank::Account at current {{ {condition} }}\n"
+        ));
+        twin.unit = source.into_bytes();
+        twin
+    }
+
     /// A selected model whose `balance` field is an unbounded integer.
     pub fn without_balance_range() -> Self {
         Self::with_field_native_type("balance", "ix://filament/native/Integer")

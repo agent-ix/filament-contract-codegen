@@ -58,12 +58,20 @@ fn exact_debit_profile() -> Twin {
 }
 
 fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
+    harness_with_ceilings(twin, clause, CEILINGS)
+}
+
+fn harness_with_ceilings(
+    twin: &Twin,
+    clause: &str,
+    ceilings: ProofCeilings,
+) -> KaniV2ClauseObligationHarness {
     let (package, node) = twin.emitted_package(clause);
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&node));
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
-            ceilings: CEILINGS,
+            ceilings,
             items: &[ObligationItem::V2Clause {
                 package: &package,
                 clause: &node,
@@ -704,6 +712,68 @@ fn ir1766_measures_the_linked_machine_withdrawal_pair() {
     );
     assert_ceiling(&healthy);
     assert_ceiling(&mutant);
+}
+
+#[test]
+#[ignore = "installed tractability measurement; set IR1773_EVIDENCE_DIR to a fresh directory"]
+#[trace("FR-056-AC-10", "TC-070")]
+fn ir1773_measures_relational_and_compound_boolean_clauses() {
+    use std::time::Duration;
+
+    let root = PathBuf::from(std::env::var_os("IR1773_EVIDENCE_DIR").expect("evidence directory"));
+    fs::create_dir(&root).expect("start a fresh evidence directory");
+    let ceilings = ProofCeilings {
+        memory_bytes: CEILINGS.memory_bytes,
+        wall_clock: Duration::from_secs(300),
+    };
+    let subject = subject_module("true");
+    let cases = [
+        ("relational-healthy", healthy(), "NonNegative", true),
+        (
+            "relational-mutant",
+            profile((0, 100), PRECONDITION, "self.balance >= 1"),
+            "NonNegative",
+            false,
+        ),
+        (
+            "boolean-healthy",
+            Twin::with_boolean_audit_invariant(
+                "(self.audit implies self.audit) and (self.audit or not self.audit)",
+            ),
+            "AuditCondition",
+            true,
+        ),
+        (
+            "boolean-mutant",
+            Twin::with_boolean_audit_invariant(
+                "(self.audit implies self.audit) and (self.audit and not self.audit)",
+            ),
+            "AuditCondition",
+            false,
+        ),
+    ];
+    for (label, twin, clause, valid) in cases {
+        let deadline = Instant::now() + ceilings.wall_clock;
+        let harness = harness_with_ceilings(&twin, clause, ceilings);
+        let evidence = run_linked_subject(label, &harness, &subject, Some((&root, deadline)));
+        assert_ceiling(&evidence);
+        if valid {
+            assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{label}");
+            assert!(named_cover_satisfied(&evidence, &harness, INVARIANT_COVER));
+        } else {
+            let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
+                panic!(
+                    "{label}: expected a falsified clause, got {:?}",
+                    evidence.outcome
+                );
+            };
+            assert!(counterexample.contains(harness.identity.harness_symbol.as_str()));
+            assert!(
+                evidence.proof_phase.is_some(),
+                "{label}: missing witness phase"
+            );
+        }
+    }
 }
 
 /// The one `kani::cover!` of the harness, which Kani attributes to the line of `message` in the
