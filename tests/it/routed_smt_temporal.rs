@@ -683,9 +683,12 @@ fn temporal_memory_enforcement_unavailable_stays_visible_in_the_process_record()
     else {
         panic!("unavailable memory enforcement cannot produce proof evidence");
     };
-    assert_eq!(status, SolverStatus::ProcessFailed);
+    assert_eq!(status, SolverStatus::MemoryEnforcementUnavailable);
     assert_eq!(queries.len(), 1);
-    assert_eq!(queries[0].status(), SolverStatus::ProcessFailed);
+    assert_eq!(
+        queries[0].status(),
+        SolverStatus::MemoryEnforcementUnavailable
+    );
     assert!(matches!(
         queries[0].process().outcome,
         ProcessOutcome::MemoryEnforcementUnavailable { ref detail }

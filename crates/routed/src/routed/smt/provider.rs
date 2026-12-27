@@ -170,13 +170,12 @@ pub(super) fn primary_tool_unavailable(
         return None;
     };
     Some(match error.as_ref() {
-        VersionCheckError::Unsupported { observed, .. } => match observed.as_slice() {
-            [version] => observed_release(version)
-                .map_or(SmtToolUnavailable::ProbeFailed, |observed_version| {
-                    SmtToolUnavailable::VersionUnlisted { observed_version }
-                }),
-            _ => SmtToolUnavailable::ProbeFailed,
-        },
+        VersionCheckError::Unsupported { observed, .. } => observed
+            .last()
+            .and_then(observed_release)
+            .map_or(SmtToolUnavailable::ProbeFailed, |observed_version| {
+                SmtToolUnavailable::VersionUnlisted { observed_version }
+            }),
         VersionCheckError::Disagree {
             selected,
             final_observation,
