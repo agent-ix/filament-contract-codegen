@@ -47,6 +47,7 @@ enum Expected {
     MissingCover,
     PropertyFailure,
     Mutant,
+    CoverOnlySecond,
     TwoFailures,
 }
 
@@ -99,7 +100,10 @@ impl Case {
         if self.stub {
             args.extend(["-Z".to_owned(), "stubbing".to_owned()]);
         }
-        if matches!(self.expected, Expected::Mutant | Expected::TwoFailures) {
+        if matches!(
+            self.expected,
+            Expected::Mutant | Expected::CoverOnlySecond | Expected::TwoFailures
+        ) {
             args.extend([
                 "-Z".to_owned(),
                 "concrete-playback".to_owned(),
@@ -212,6 +216,12 @@ const CASES: &[Case] = &[
     Case::single(
         "two-failures",
         &["x1::assertion_mutant", "x1::second_failure"],
+        "5",
+        Expected::CoverOnlySecond,
+    ),
+    Case::single(
+        "two-distinct-failures",
+        &["x1::assertion_mutant", "x1::distinct_second_failure"],
         "5",
         Expected::TwoFailures,
     ),
@@ -402,6 +412,10 @@ fn authored_descriptions(harness: &str) -> (&'static str, Option<&'static str>) 
             r#""x1 second assertion failed""#,
             Some("x1 second assertion reached"),
         ),
+        "x1::distinct_second_failure" => (
+            r#""x1 distinct second assertion failed""#,
+            Some("x1 distinct second cover"),
+        ),
         _ => unreachable!("all X1 members are authored in the standalone subject"),
     }
 }
@@ -545,20 +559,70 @@ fn inspect_report(
             "native_confirmed_failure",
             assertion_replay(console()?, case.harnesses[0])?,
         ),
-        Expected::TwoFailures if property_failed => {
+        Expected::CoverOnlySecond | Expected::TwoFailures if property_failed => {
             let console = console()?;
             let first = sole_assertion(console, case.harnesses[0])?;
-            let second = sole_assertion(console, case.harnesses[1])?;
-            let replay = replay_mutant(&first)?;
-            let second_bytes = second.entries.as_slice();
-            if !second.check_clause.contains("x1 second assertion failed")
-                || second_bytes.len() != 1
-                || second_bytes[0].1 != [7]
-                || parse_assertion_playback(console, SOURCE_NAME, "all", 128 * 1024, 8).is_ok()
-            {
-                return Err("failed to distinguish the two assertion witnesses".to_owned());
+            let first = replay_mutant(&first)?;
+            if parse_assertion_playback(console, SOURCE_NAME, "all", 128 * 1024, 8).is_ok() {
+                return Err("unselected batch returned an assertion witness".to_owned());
             }
-            ("two_distinct_failures", replay)
+            let second = sole_assertion(console, case.harnesses[1]);
+            if matches!(case.expected, Expected::CoverOnlySecond) {
+                let blocks = playback_blocks(console);
+                let mut selected = blocks
+                    .iter()
+                    .filter(|block| block.harness == case.harnesses[1]);
+                let cover = selected
+                    .next()
+                    .filter(|block| {
+                        !block.counterexample
+                            && block.test.lines().any(|line| {
+                                line == r#"/// Check for `cover`: "x1 second assertion reached""#
+                            })
+                    })
+                    .ok_or_else(|| "missing selected second cover block".to_owned())?;
+                if selected.next().is_some()
+                    || !cover.test.lines().any(|line| line.trim() == "vec![7],")
+                    || second.err().as_deref() != Some("assertion playback absent")
+                {
+                    return Err("expected only the second cover draw at byte seven".to_owned());
+                }
+                (
+                    "refused_cover_only_second_witness",
+                    json!({"first":first,"second":{
+                        "cover_byte":7,"assertion_replay":"absent","native_reproduced":false,
+                    }}),
+                )
+            } else {
+                let second = second?;
+                let [(comment, bytes)] = second.entries.as_slice() else {
+                    return Err("expected exactly one u8 draw for the second assertion".to_owned());
+                };
+                let [value] = bytes.as_slice() else {
+                    return Err("second assertion draw is not one byte".to_owned());
+                };
+                if !second
+                    .check_clause
+                    .contains("x1 distinct second assertion failed")
+                    || *value != 7
+                    || comment.integer != Some(i64::from(*value))
+                    || !subject::distinct_second_admitted(*value)
+                    || subject::distinct_second_holds(*value)
+                    || !subject::distinct_second_admitted(6)
+                    || !subject::distinct_second_holds(6)
+                {
+                    return Err(
+                        "native second assertion did not distinguish the cover and failure draws"
+                            .to_owned(),
+                    );
+                }
+                (
+                    "two_distinct_failures",
+                    json!({"first":first,"second":{
+                        "value":value,"native_reproduced":true,
+                    }}),
+                )
+            }
         }
         _ => {
             return Err(format!(
@@ -573,6 +637,25 @@ fn inspect_report(
     Ok(
         json!({"observed":observed,"report_sha256":digest(report),"members":checks,"replay":replay,"reported_solver":solver}),
     )
+}
+
+#[test]
+fn ir1781_x1_refuses_the_retained_cover_only_second_witness() {
+    let case = CASES
+        .iter()
+        .copied()
+        .find(|case| case.name == "two-failures")
+        .unwrap();
+    let evidence = inspect_report(
+        case,
+        include_bytes!("../../docs/qualification/ir1781-evidence/cover-only-batch.report.json"),
+        include_bytes!("../../docs/qualification/ir1781-evidence/cover-only-batch.stdout.txt"),
+        Some(1),
+    )
+    .unwrap();
+    assert_eq!(evidence["observed"], "refused_cover_only_second_witness");
+    assert_eq!(evidence["replay"]["first"]["native_reproduced"], true);
+    assert_eq!(evidence["replay"]["second"]["native_reproduced"], false);
 }
 
 #[test]

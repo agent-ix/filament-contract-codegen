@@ -21,8 +21,9 @@ IX_BUILD_QUEUE=off ix-build run --ticket IR-1781 --class point --memory 16000000
 ```
 
 The test checks the Kani 0.68.0 and CBMC 6.11.0 version report. It selects exact harness names,
-CaDiCaL, an explicit unwind, and launch-local exported JSON, with playback printing on the two
-assertion controls. Each trial takes place in a fresh scratch directory. Cold and warm denote the
+CaDiCaL, an explicit unwind, and launch-local exported JSON, with playback printing on the
+selected assertion mutant and both batch controls. Each trial takes place in a fresh scratch
+directory. Cold and warm denote the
 first and repeated control sets under the same installed tools; neither the OS nor the installed
 tool caches are reset.
 
@@ -58,13 +59,14 @@ duration along with launcher and postprocessing wall times.
 | Panic | The panic reappears as a property failure with the declared assertion identity. |
 | Healthy / mutated threshold | Healthy covers the edge input and verifies. The mutant yields Boolean, signed 8-bit, unsigned 16-bit draws in that order; the native body agrees with the original domain and reproduces the failed assertion. |
 | Truncated / duplicated playback | Removing the final fence or appending a second console copy must not produce a valid selected assertion. |
-| Two failures | The report identifies both original harnesses, with their distinct assertion blocks. An unselected transcript does not identify a sole counterexample. |
+| Two failures | The report identifies both failed assertions. The same-draw control refuses the second cover witness. The replacement control requires independent native confirmation of both selected assertion blocks. |
 
 ## Retained evidence
 
 The local output includes the input source hash, launcher hash, tool versions, unchanged report
 and console bytes, per-trial timing and peak observations, and the native witness disposition.
-Publish report fixtures with only scratch and toolchain checkout paths replaced. Retain both
+Publish fixtures with scratch and toolchain checkout paths replaced and trailing spaces removed
+from the printed harness headings. Retain both
 original and published hashes so a redacted fixture is not confused with the exact observed bytes.
 
 The first integrated attempt, `r45583`, retained all 32 dispositions. Four playback launches
@@ -75,3 +77,40 @@ The subsequent Titan request `r45599` and Terra request `4723` were both cancell
 launch. The qualification test now keeps the verifier in the test host's enclosing cgroup so
 the memory limit covers their combined usage. The installed Kani driver and CBMC hashes agree
 across both hosts. The launcher hashes differ and are recorded separately above.
+
+### Luna r2056
+
+The run at `624d08a8` used Kani launcher
+`e531fdf2fdfb764bb8d7a4c52e32029b409cce220417cd80a6a14e10ddf6bec0` and handwritten source
+`7836ff4e3abf90d474632cf59d6d040a8c4df4342dbb5236a8eede859b11f7b7`. Its confirmed cgroup
+limit was 16,000,000,000 bytes with swap disabled. The enclosing lifetime peak was
+9,923,559,424 bytes. Thirty of 32 rows met their original expectations. Both remaining rows
+reported failures on the two exact authored assertions, but the second harness printed only a
+cover witness at byte `7`. The selected first witness replayed natively as
+`true, -3_i8, 258_u16`. The second witness earns a refusal because the report establishes
+the failed check while the printed block supplies only reachability.
+
+| r2056 case | First wall ms / peak B | Repeat wall ms / peak B |
+|---|---:|---:|
+| Selected assertion mutant | 737 / 7,309,492,224 | 705 / 7,311,011,840 |
+| Same-draw batch | 1,001 / 7,310,573,568 | 956 / 7,311,613,952 |
+
+The preserved same-draw control expects the measured refusal. A new replacement batch
+selects the same first harness and a separate second harness whose cover is satisfied at byte
+`6` and whose assertion fails at byte `7`. Qualification of two distinct assertion witnesses
+is pending a live run. The acceptance case requires the strict reader to select both witnesses
+by name and the handwritten native predicates to reproduce both assertions. If the pin still
+cannot provide both witnesses, ADR-005 §10 calls for split independent harness reports under
+one budget, preserving all checks.
+
+The representative cold report and stdout files below preserve the tool output with the
+scratch and toolchain path prefixes replaced and trailing heading spaces removed from stdout.
+The original hashes bind the bytes retained by
+r2056. The published hashes bind the linked copies.
+
+| File | Original SHA-256 | Published SHA-256 |
+|---|---|---|
+| [Selected mutant report](ir1781-evidence/assertion-mutant.report.json) | `75e3f620e81e07ab699447cda386ba6535fd744f61ef930acaae5a8c0ff084f3` | `339fad687c775444f2d108323e9d96093606cddfcd919a169ea615ddf29bcc80` |
+| [Selected mutant stdout](ir1781-evidence/assertion-mutant.stdout.txt) | `88b815193d59560a926ac3f660fe6cbef0650381f2aa3144eb6f89146bc46686` | `22ae86f0c88e120151f2255e0d81370f75286b36f199e12abf3c8865448ddb74` |
+| [Same-draw batch report](ir1781-evidence/cover-only-batch.report.json) | `123dd47cb8852b4f073ddaf3b77efbdfc16de5bd26e3b6652a7795c1517d9843` | `ec266f903791a724f9ff22e39ec5a7665094c4d06a3b101f5277105e38676014` |
+| [Same-draw batch stdout](ir1781-evidence/cover-only-batch.stdout.txt) | `e9f300f742d4ce5560d79a638c1d1b25db0d12a1c90a396f341a0c408153a548` | `a73aab76e163774d51af98ae84be22103fe11f46cf7435945f6a818c666c51ce` |

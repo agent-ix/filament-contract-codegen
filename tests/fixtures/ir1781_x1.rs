@@ -157,4 +157,23 @@ mod x1 {
         kani::cover!(true, "x1 second assertion reached");
         assert!(value < 7, "x1 second assertion failed");
     }
+
+    #[kani::proof]
+    fn distinct_second_failure() {
+        let value: u8 = kani::any();
+        kani::assume(super::distinct_second_admitted(value));
+        kani::cover!(value == 6, "x1 distinct second cover");
+        assert!(
+            super::distinct_second_holds(value),
+            "x1 distinct second assertion failed"
+        );
+    }
+}
+
+pub(crate) fn distinct_second_admitted(value: u8) -> bool {
+    matches!(value, 6 | 7)
+}
+
+pub(crate) fn distinct_second_holds(value: u8) -> bool {
+    value < 7
 }
