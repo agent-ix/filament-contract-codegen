@@ -61,3 +61,29 @@ the full receipt for each case.
 Point `IR1773_EVIDENCE_DIR` at those receipts for the separate ignored
 `ir1773_replays_retained_clause_witnesses` control. This control performs
 native replay without launching Kani.
+
+## IR-1526 fresh installed controls
+
+Titan `r45559` ran all four cases on Codegen
+`34b28ef4f05c818b537af842388d5b9a6ea77210` using Kani 0.68.0, CBMC
+6.11.0, CaDiCaL and unwind 8. Each proof had a 300-second deadline and a
+16,000,000,000-byte ceiling. Both healthy cases satisfied the named
+reachability cover. The receipts retained the compiled source and final
+lockfile digests, and all four emitted harness digests matched the table
+above. The peak below is the highest sampled process-group RSS across
+the recorded phases of that case.
+
+| Case | Kani verdict | Proof wall | Sampled peak |
+| --- | --- | ---: | ---: |
+| Relational healthy | Verified | 4.855 s | 166,404,096 B |
+| Relational mutant | Falsified, concrete playback captured | 7.070 s | 164,601,856 B |
+| Boolean healthy | Verified | 4.448 s | 177,704,960 B |
+| Boolean mutant | Falsified, concrete playback captured | 7.924 s | 173,297,664 B |
+
+Titan `r45568` matched the regenerated mutant harnesses to the fresh
+receipts and replayed the relational violation at `balance = 0`. The
+Boolean witness stopped with `kani_witness_width_mismatch` at
+`current_audit`. It contains the one-byte Boolean `false`, while the
+invariant replay adapter binds state fields as `i64`. The Boolean mutant
+has a measured Kani falsification and awaits native settlement. Shared
+production admission still requires the IR-1778 identity join.

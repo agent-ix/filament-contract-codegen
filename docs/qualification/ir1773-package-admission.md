@@ -71,3 +71,15 @@ separate admission defect. The admission tests retain the original
 source and package bytes in `IR1773_ADMISSION_EVIDENCE_DIR` when
 admission refuses. The ordered-set test also retains the original domain
 document.
+
+Titan `r45533` confirmed the `let` refusal on Codegen
+`34b28ef4f05c818b537af842388d5b9a6ea77210`. FSL source compilation and
+strict package admission passed. Checked generation refused the `product`
+binding with `V2ClauseControlNotSupported(LetValueNotNativeScalar)`.
+The fixture emitted no harness and launched no Kani process, so it yielded
+no proof verdict or resource measurement.
+
+The IR-1526 row for `filament.op.decimal.mul` on the full signed i128
+coefficient interval at scale zero and exact placement remains unqualified.
+That row is blocked by production representation and lowering in IR-1451.
+[IR-1526 row disposition](https://linear.app/agent-ix/issue/IR-1526#comment-5e1ca458)
