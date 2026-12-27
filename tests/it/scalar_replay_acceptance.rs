@@ -18,7 +18,7 @@ use filament_exact::{
 use fsl_replay::{
     Code, Domain, InconclusiveCause, NodeKey, OperandIdentity, OperatorClaim, OperatorParityReport,
     OperatorParityResult, Origin, ParityArgument, ParityPreimage, ReplayLimits, ReplayRefusal,
-    ReplayRequestWire, Role, ScalarIdentityMismatch, ScalarOperation, TerminalValue,
+    ReplayRequestWire, Role, ScalarIdentityMismatch, ScalarOperand, ScalarOperation, TerminalValue,
 };
 use ix_trace_rs::trace;
 
