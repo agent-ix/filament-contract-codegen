@@ -239,11 +239,7 @@ fn run_solver_query_until<Product, Item, Instance, Kind>(
         cancel,
     )?;
     let Some(process) = run.process else {
-        return Err(SolverRunError::Query {
-            status: run.status,
-            version: run.version,
-            cause: run.process_error.map(Box::new),
-        });
+        return Err(run.unrecorded_query_error());
     };
     Ok(SolverExecution {
         query: QueryRun {

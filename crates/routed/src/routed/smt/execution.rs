@@ -172,6 +172,19 @@ impl CheckedSolverRun {
         run.process_error = Some(error);
         run
     }
+
+    pub(super) fn unrecorded_query_error(self) -> SolverRunError {
+        match self.process_error {
+            Some(error @ SolverRunError::Version(_)) if error.query_status() == self.status => {
+                error
+            }
+            cause => SolverRunError::Query {
+                status: self.status,
+                version: self.version,
+                cause: cause.map(Box::new),
+            },
+        }
+    }
 }
 
 /// The executable and authenticated version for one routed group of queries.

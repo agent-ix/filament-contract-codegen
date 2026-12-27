@@ -301,11 +301,7 @@ fn run_temporal_query(
     let attempt = next_attempt()?;
     let run = solver.run_query(arguments.to_vec(), bytes, limits, cancel.clone())?;
     let Some(process) = run.process else {
-        return Err(SolverRunError::Query {
-            status: run.status,
-            version: run.version,
-            cause: run.process_error.map(Box::new),
-        });
+        return Err(run.unrecorded_query_error());
     };
     let mut query =
         TemporalProofQuery::with_status(kind, attempt, bytes.to_vec(), process, run.status);
