@@ -3,31 +3,32 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, OpenOptions},
+    io::Write,
     num::{NonZeroU64, NonZeroUsize},
     ops::RangeInclusive,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use filament_codegen_verus_gen::VerusArtifact;
 use filament_exact::Cancel;
 use filament_process_runner::process::{
-    run_bounded_process_with_env_removed, ProcessLimits, ProcessOutcome, ProcessRequest,
+    ProcessLimits, ProcessOutcome, ProcessRequest, run_bounded_process_with_env_removed,
 };
 use filament_process_runner::proof::ProofBudget;
 use filament_process_runner::version::{
-    confirm_selected_version, select_supported_version, ToolVersion, ToolVersionSet,
-    VersionCheckError,
+    ToolVersion, ToolVersionSet, VersionCheckError, confirm_selected_version,
+    select_supported_version,
 };
 use fsl_replay_settle::{
-    tool_launch::{
-        recognized_verus_success as recognized_success, run_verus_member,
-        versions::parse_verus_versions, RegisteredProofTool,
-    },
     LinkedMemberLaunch, LinkedMemberReport,
+    tool_launch::{
+        RegisteredProofTool, recognized_verus_success as recognized_success, run_verus_member,
+        versions::parse_verus_versions,
+    },
 };
 use ix_trace_rs::implements;
 #[cfg(test)]
@@ -36,6 +37,8 @@ use proc_macro2::{TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
+mod source;
+use source::read_bounded_source;
 /// Verus release accepted by this runner.
 pub const SUPPORTED_VERUS_VERSION: &str = fsl_replay_settle::tool_launch::VERUS_VERSION;
 /// Rust toolchain selected by this Verus release.
@@ -65,6 +68,7 @@ struct ArtifactSource<'a> {
     source_sha256: &'a [u8; 32],
     function: &'a [String],
     generated_source: &'a str,
+    budget: Option<&'a ProofBudget>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,6 +213,7 @@ pub fn run_linked_verus(
         .retain(request.limits.output_bytes.get() as u64)
         .map_err(|_| VerusLinkedRefusal::Stopped)?;
     let (run, proof) = run_verus_with_budget(request, Some(budget), Some(member));
+    budget.poll().map_err(|_| VerusLinkedRefusal::Stopped)?;
     Ok(VerusLinkedRun {
         run,
         proof,
@@ -253,6 +258,7 @@ fn run_verus_with_budget(
             source_sha256: artifact.source_sha256(),
             function: artifact.function(),
             generated_source: &artifact.rust().contents,
+            budget,
         },
         request.limits,
         budget.map_or(request.cancel, |budget| budget.cancel().clone()),
@@ -298,24 +304,25 @@ fn run_source_with(
         return refused("generator artifact has an invalid Rust target");
     };
     let target = function.join("::");
-    let source = match read_bounded_source(artifact.source_path) {
+    let source = match read_bounded_source(artifact.source_path, artifact.budget) {
         Ok(source) => source,
         Err(reason) => {
             return refused(format!(
                 "artifact original library source is stale: {reason}"
-            ))
+            ));
         }
     };
-    let source_sha256: [u8; 32] = Sha256::digest(&source).into();
+    let source_sha256: [u8; 32] = Sha256::digest(&source.bytes).into();
     if &source_sha256 != artifact.source_sha256 {
         return refused("stale artifact: original library source digest changed");
     }
-    let Ok(source) = std::str::from_utf8(&source) else {
+    let Ok(source_text) = std::str::from_utf8(&source.bytes) else {
         return refused("artifact original library source is not UTF-8");
     };
-    if let Err(reason) = validate_user_source(source) {
+    if let Err(reason) = validate_user_source(source_text) {
         return refused(reason);
     }
+    drop(source);
     let staged = match stage_artifact(artifact.generated_source.as_bytes()) {
         Ok(staged) => staged,
         Err(error) => return refused(format!("could not stage generated artifact: {error}")),
@@ -390,17 +397,18 @@ fn run_source_with(
             },
         };
     };
-    let source_after_probe = match read_bounded_source(artifact.source_path) {
+    let source_after_probe = match read_bounded_source(artifact.source_path, artifact.budget) {
         Ok(source) => source,
         Err(reason) => {
             return refused(format!(
                 "artifact source changed or became unreadable during the version probe: {reason}"
-            ))
+            ));
         }
     };
-    if <[u8; 32]>::from(Sha256::digest(&source_after_probe)) != *artifact.source_sha256 {
+    if <[u8; 32]>::from(Sha256::digest(&source_after_probe.bytes)) != *artifact.source_sha256 {
         return refused("artifact source changed during the version probe");
     }
+    drop(source_after_probe);
 
     let mut arguments = vec![
         lib.clone().into_os_string(),
@@ -452,20 +460,23 @@ fn run_source_with(
                     expected: supported,
                     observed: vec![selected, final_observation],
                 },
-            }
+            };
         }
     }
-    let source_after_final_probe = match read_bounded_source(artifact.source_path) {
+    let source_after_final_probe = match read_bounded_source(artifact.source_path, artifact.budget)
+    {
         Ok(source) => source,
         Err(reason) => {
             return refused(format!(
                 "artifact source changed or became unreadable during final version probe: {reason}"
-            ))
+            ));
         }
     };
-    if <[u8; 32]>::from(Sha256::digest(&source_after_final_probe)) != *artifact.source_sha256 {
+    if <[u8; 32]>::from(Sha256::digest(&source_after_final_probe.bytes)) != *artifact.source_sha256
+    {
         return refused("artifact source changed during final version probe");
     }
+    drop(source_after_final_probe);
     let record = VerusRunRecord {
         version,
         rust_toolchain,
@@ -531,54 +542,6 @@ fn stage_artifact(contents: &[u8]) -> std::io::Result<tempfile::TempDir> {
     permissions.set_readonly(true);
     fs::set_permissions(path, permissions)?;
     Ok(directory)
-}
-
-fn read_bounded_source(path: &Path) -> Result<Vec<u8>, &'static str> {
-    if !path.is_absolute() {
-        return Err("source path is not absolute");
-    }
-    let path_metadata =
-        fs::symlink_metadata(path).map_err(|_| "source metadata could not be read")?;
-    if !path_metadata.file_type().is_file() {
-        return Err("source is not a regular file");
-    }
-    if path_metadata.len() > MAX_GENERATED_SOURCE_BYTES as u64 {
-        return Err("source exceeds the generator byte limit");
-    }
-    let file = open_regular_source(path).map_err(|_| "source file could not be opened")?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| "source metadata could not be read")?;
-    if !metadata.is_file() {
-        return Err("source is not a regular file");
-    }
-    if metadata.len() > MAX_GENERATED_SOURCE_BYTES as u64 {
-        return Err("source exceeds the generator byte limit");
-    }
-    let capacity = usize::try_from(metadata.len()).unwrap_or(MAX_GENERATED_SOURCE_BYTES);
-    let mut bytes = Vec::with_capacity(capacity);
-    file.take((MAX_GENERATED_SOURCE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "source bytes could not be read")?;
-    if bytes.len() > MAX_GENERATED_SOURCE_BYTES {
-        return Err("source exceeds the generator byte limit");
-    }
-    Ok(bytes)
-}
-
-#[cfg(unix)]
-fn open_regular_source(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_regular_source(path: &Path) -> std::io::Result<File> {
-    File::open(path)
 }
 
 fn validate_user_source(source: &str) -> Result<(), String> {
@@ -1322,6 +1285,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: &generated,
@@ -1365,6 +1329,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -1422,6 +1387,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1460,10 +1426,10 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
-                generated_source:
-                    "mod root { struct Version; impl Version { fn attempt_update() {} } }",
+                generated_source: "mod root { struct Version; impl Version { fn attempt_update() {} } }",
             },
             limits(Duration::from_secs(10)),
             Cancel::new(),
@@ -1511,6 +1477,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1535,6 +1502,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1587,6 +1555,7 @@ abstraction A using v {
                 executable(),
                 ArtifactSource {
                     source_path: &path,
+                    budget: None,
                     source_sha256: &digest,
                     function: &function,
                     generated_source: source,
@@ -1615,6 +1584,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1644,6 +1614,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn f() {}",
@@ -1950,6 +1921,7 @@ abstraction A using v {
             executable.into(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -1985,6 +1957,7 @@ abstraction A using v {
             executable.into(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -2016,6 +1989,7 @@ abstraction A using v {
             executable.into(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: generated,
@@ -2100,6 +2074,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2155,6 +2130,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2217,6 +2193,7 @@ abstraction A using v {
                 executable(),
                 ArtifactSource {
                     source_path: &path,
+                    budget: None,
                     source_sha256: &digest,
                     function: &function,
                     generated_source: "fn identity() {}",
@@ -2361,6 +2338,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",
@@ -2392,6 +2370,7 @@ abstraction A using v {
             executable(),
             ArtifactSource {
                 source_path: &path,
+                budget: None,
                 source_sha256: &digest,
                 function: &function,
                 generated_source: "fn identity() {}",

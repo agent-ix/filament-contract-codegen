@@ -11,14 +11,14 @@ use std::{
 
 use filament_process_runner::proof::ProofBudget;
 use fsl_replay_settle::{
-    tool_launch::{run_kani_members, KaniCapturedReport, KaniLaunchSelection, RegisteredProofTool},
     LinkedMemberLaunch, LinkedMemberReport,
+    tool_launch::{KaniCapturedReport, KaniLaunchSelection, RegisteredProofTool, run_kani_members},
 };
 use ix_trace_rs::implements;
 
 use super::{
-    execute_kani_obligations_with_budget, plan_groups, BoundedLaunch, KaniExecutionRefusal,
-    KaniExecutionRequest, KaniGroupRun, KaniInstallation, KaniReportRefusal, KaniRunOutcome, Phase,
+    BoundedLaunch, KaniExecutionRefusal, KaniExecutionRequest, KaniGroupRun, KaniInstallation,
+    KaniReportRefusal, KaniRunOutcome, Phase, execute_kani_obligations_with_budget, plan_groups,
 };
 
 /// One original member in the same order as the backend requests.
@@ -85,8 +85,9 @@ pub fn execute_linked_kani_obligations(
         inputs,
         proofs: Vec::new(),
     };
-    let groups = execute_kani_obligations_with_budget(requests, Some(budget), Some(&mut linked))
-        .map_err(KaniLinkedRefusal::Execution)?;
+    let executed = execute_kani_obligations_with_budget(requests, Some(budget), Some(&mut linked));
+    budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
+    let groups = executed.map_err(KaniLinkedRefusal::Execution)?;
     let mut run = KaniLinkedRun {
         groups,
         proofs: Vec::new(),
@@ -97,6 +98,7 @@ pub fn execute_linked_kani_obligations(
     }
     let mut classified = vec![false; required];
     for group in &run.groups {
+        budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
         let Ok(evidence) = &group.evidence else {
             return Ok(run);
         };
@@ -119,6 +121,7 @@ pub fn execute_linked_kani_obligations(
             .sort_unstable_by_key(|(position, _)| *position);
         run.proofs = linked.proofs.into_iter().map(|(_, proof)| proof).collect();
     }
+    budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
     Ok(run)
 }
 
