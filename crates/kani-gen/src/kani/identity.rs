@@ -677,6 +677,24 @@ enum ClauseProvenance {
 }
 
 impl KaniV2ClauseObligationHarness {
+    /// Issue the exact retained statement for an original verified-stub call site.
+    pub fn linked_call_property<'a>(
+        &'a self,
+        contract: &fsl_package::ContractProof<'a>,
+        role: fsl_package::LinkedPropertyRole<'a>,
+    ) -> Option<fsl_package::EmittedKaniProperty<'a>> {
+        let (site, kind) = role.contract_site()?;
+        let message = contract.property_label(site, kind)?;
+        let prefix = if role.is_cover() {
+            "kani::cover!("
+        } else {
+            "assert!("
+        };
+        let statement =
+            unique_property_statement(&self.generated_rust.contents, prefix, Some(&message))?;
+        Some(fsl_package::EmittedKaniProperty { role, statement })
+    }
+
     /// Issue the goal and the admitted-population cover retained in the generated Rust.
     pub fn linked_member_properties(&self) -> Option<[fsl_package::EmittedKaniProperty<'_>; 2]> {
         use fsl_package::{EmittedKaniProperty, LinkedPropertyRole};

@@ -237,6 +237,7 @@ fn bind_member(
         return None;
     };
     let [goal, cover] = clause.linked_member_properties()?;
+    use fsl_package::LinkedPropertyRole;
     (position == member.launch.position()
         && member
             .launch
@@ -246,6 +247,21 @@ fn bind_member(
         && request.harness.has_valid_provenance()
         && member
             .launch
-            .matches_kani_member_statements(goal.statement, cover.statement))
+            .matches_kani_member_statements(goal.statement, cover.statement)
+        && member.launch.stub_contracts().all(|contract| {
+            contract.call_sites().iter().all(|&site| {
+                [
+                    LinkedPropertyRole::CallerDomain(site),
+                    LinkedPropertyRole::CalleePreconditions(site),
+                    LinkedPropertyRole::CallReachability(site),
+                ]
+                .into_iter()
+                .all(|role| {
+                    clause
+                        .linked_call_property(contract, role)
+                        .is_some_and(|property| member.launch.matches_kani_property(property))
+                })
+            })
+        }))
     .then_some(())
 }
