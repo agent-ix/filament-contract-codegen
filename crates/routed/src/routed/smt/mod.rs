@@ -626,6 +626,25 @@ mod proof_tests {
 
     use super::{captured_alethe_proof, parse_solver_status, SolverStatus};
 
+    #[trace("TC-059", "FR-045-AC-7")]
+    #[test]
+    fn exact_model_unsat_preserves_absent_empty_and_supplied_proof() {
+        let parse = fsl_analyze::provider::capture_exact_temporal_proof;
+        assert_eq!(parse(b"unsat\n; no proof\nsuccess\n"), Ok(None));
+        assert_eq!(parse(b"unsat\n()\n"), Ok(Some(b"".as_slice())));
+        assert_eq!(
+            parse(b"unsat\n; proof\n((assume a0 true))\nsuccess\n"),
+            Ok(Some(b"(assume a0 true)".as_slice()))
+        );
+        for bad in [
+            b"unsat\n((assume a0 true)".as_slice(),
+            b"unsat\n()()",
+            b"unsat\n(error \"failed\")",
+        ] {
+            assert_eq!(parse(bad), Err(SolverStatus::MalformedResponse));
+        }
+    }
+
     #[trace("TC-059")]
     #[test]
     fn completed_unsat_stdout_unwraps_one_proof_list_without_changing_commands() {

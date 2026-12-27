@@ -16,9 +16,11 @@ use filament_exact::{Cancel, Stop};
 use filament_process_runner::version::{ToolVersionSet, VersionCheckError};
 use fsl_analyze::{
     analyze::{BackendTool, Engine},
-    model_check::smt::{temporal_smt_outcome_evidence, TemporalSmtEvidenceError},
+    model_check::smt::temporal_smt_outcome_evidence,
     provider::{
-        ProviderAnswer, ProviderRegistrationRefusal, ProviderRequest, RefinementSmtFailure,
+        capture_exact_temporal_proof, ExactTemporalModelAttempt, ExactTemporalSolverObservation,
+        ExactTemporalSolverResult, PreparedLinkedTemporalQueries, ProviderAnswer,
+        ProviderRegistrationRefusal, ProviderRequest, RefinementSmtFailure,
         RefinementSmtInvocationEvidence, RefinementSmtQuery, RefinementSmtSelection,
         SmtToolUnavailable, TemporalSmtAnswerRefusal, TemporalSmtFailure, TemporalSmtSelection,
     },
@@ -41,7 +43,8 @@ use super::{
     run_solver_query_until,
     scalar::{ScalarSmtProvider, ScalarSmtSolverSelection},
     temporal::{
-        execute_temporal_queries, map_proof_outcome, TemporalQueryGroup, TemporalSmtProofError,
+        execute_encoded_temporal_queries, execute_encoded_temporal_queries_with_attempt,
+        map_proof_outcome, TemporalQueryGroup,
     },
     z3::{run_z3_cross_check_with_budget, Z3SolverSelection},
     ProcessLimits, ProcessOutcome, ProcessRun, SolverRunError, SolverStatus,
@@ -110,7 +113,7 @@ pub fn linked_smt_engine(
         },
         encoding,
     );
-    let engine = Engine::external(descriptor.clone(), adapter, Box::new(provider))?;
+    let engine = Engine::trusted_linked_smt(descriptor.clone(), adapter, Box::new(provider))?;
     Ok((descriptor, engine))
 }
 
@@ -244,10 +247,12 @@ pub(super) fn settle_temporal_item(
     exec: &mut EvalContext<'_>,
 ) -> Result<ProviderAnswer, TemporalSmtAnswerRefusal> {
     let failure = |cause| request.temporal_smt_failure(index, cause);
-    let bound = match selection.bind(exec) {
-        Ok(Some(bound)) => bound,
-        Ok(None) => return failure(TemporalSmtFailure::NoSubject),
-        Err(error) => return failure(TemporalSmtFailure::Subject(error)),
+    let (bound, prepared) = match request.prepare_linked_temporal_queries(index) {
+        Ok(PreparedLinkedTemporalQueries::Legacy(bound, prepared)) => (bound, prepared),
+        Ok(PreparedLinkedTemporalQueries::Exact(attempt)) => {
+            return settle_exact_temporal_item(request, *attempt, solver, output);
+        }
+        Err(cause) => return failure(cause),
     };
     let basis = selection.proof_basis();
     let check_stop = |budget: &ItemBudget,
@@ -274,121 +279,101 @@ pub(super) fn settle_temporal_item(
         })
     };
     let arguments = solver.proof_arguments();
-    let (outcome, cross_check, version) = match execute_temporal_queries(
-        bound.certificate_request(),
-        basis,
+    let TemporalQueryGroup {
+        queries,
+        cross_check: z3,
+        failure: process_failure,
+    } = execute_encoded_temporal_queries(
+        prepared.queries(),
         &solver.primary.executable,
         &arguments,
         solver.z3,
         solver.budget,
-        exec,
         solver.cancel,
-    ) {
-        Ok(TemporalQueryGroup {
-            queries,
-            cross_check: z3,
-            failure: process_failure,
-        }) => {
-            *solver.cross_check_tool = z3.checked_tool()?;
-            let version = queries
-                .iter()
-                .filter(|query| query.process().started)
-                .find_map(|query| query.checked_version().cloned());
-            let shared_stop = solver.budget.shared_stop(solver.cancel);
-            let first_unproved = queries
-                .iter()
-                .find(|query| query.status() != SolverStatus::Unsat);
-            let group_error = process_failure.as_ref().map(|(_, error)| error);
-            if shared_stop.is_none() {
-                let unavailable = if let Some(query) = first_unproved {
-                    primary_tool_unavailable(
-                        query.status(),
-                        Some(query.process()),
-                        query.checked_version(),
-                        None,
+    );
+    let (outcome, cross_check, version) = {
+        *solver.cross_check_tool = z3.checked_tool()?;
+        let version = queries
+            .iter()
+            .filter(|query| query.process().started)
+            .find_map(|query| query.checked_version().cloned());
+        let shared_stop = solver.budget.shared_stop(solver.cancel);
+        let first_unproved = queries
+            .iter()
+            .find(|query| query.status() != SolverStatus::Unsat);
+        let group_error = process_failure.as_ref().map(|(_, error)| error);
+        if shared_stop.is_none() {
+            let unavailable = if let Some(query) = first_unproved {
+                primary_tool_unavailable(
+                    query.status(),
+                    Some(query.process()),
+                    query.checked_version(),
+                    None,
+                )
+            } else {
+                group_error.and_then(|error| {
+                    primary_tool_unavailable(error.query_status(), None, None, Some(error))
+                })
+            };
+            if let Some(cause) = unavailable {
+                return tool_availability_answer(request, index, cause, z3.run, version.as_ref());
+            }
+            if let Some(query) = first_unproved.filter(|query| {
+                query.status() == SolverStatus::Sat
+                    && matches!(
+                        query.kind(),
+                        SmtQueryKind::Unrolling { .. } | SmtQueryKind::InductionBase { .. }
                     )
-                } else {
-                    group_error.and_then(|error| {
-                        primary_tool_unavailable(error.query_status(), None, None, Some(error))
-                    })
-                };
-                if let Some(cause) = unavailable {
-                    return tool_availability_answer(
-                        request,
-                        index,
-                        cause,
-                        z3.run,
-                        version.as_ref(),
-                    );
-                }
-                if let Some(query) = first_unproved.filter(|query| {
-                    query.status() == SolverStatus::Sat
-                        && matches!(
-                            query.kind(),
-                            SmtQueryKind::Unrolling { .. } | SmtQueryKind::InductionBase { .. }
-                        )
-                }) {
-                    if let Some(model) = query.process().stdout.as_deref() {
-                        match bound.initial_model_counterexample(model, exec) {
-                            Ok(Some(candidate)) => {
-                                if let Some(answer) =
-                                    check_stop(solver.budget, vec![z3.run.clone()], output, exec)
-                                {
-                                    let mut answer = answer?;
-                                    retain_primary_tool(&mut answer, version.as_ref())?;
-                                    return Ok(answer);
-                                }
-                                let mut answer = request.temporal_smt_counterexample(
-                                    index,
-                                    &bound,
-                                    query.kind(),
-                                    candidate,
-                                    z3.run,
-                                )?;
+            }) {
+                if let Some(model) = query.process().stdout.as_deref() {
+                    match bound.initial_model_counterexample(model, exec) {
+                        Ok(Some(candidate)) => {
+                            if let Some(answer) =
+                                check_stop(solver.budget, vec![z3.run.clone()], output, exec)
+                            {
+                                let mut answer = answer?;
                                 retain_primary_tool(&mut answer, version.as_ref())?;
                                 return Ok(answer);
                             }
-                            Ok(None) => {}
-                            Err(error) => {
-                                let mut answer = failure(error)?;
-                                retain_primary_tool(&mut answer, version.as_ref())?;
-                                return Ok(answer);
-                            }
+                            let mut answer = request.temporal_smt_counterexample(
+                                index,
+                                &bound,
+                                query.kind(),
+                                candidate,
+                                z3.run,
+                            )?;
+                            retain_primary_tool(&mut answer, version.as_ref())?;
+                            return Ok(answer);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let mut answer = failure(error)?;
+                            retain_primary_tool(&mut answer, version.as_ref())?;
+                            return Ok(answer);
                         }
                     }
                 }
-                if let [base, step] = queries.as_slice() {
-                    if matches!(base.kind(), SmtQueryKind::InductionBase { .. })
-                        && matches!(step.kind(), SmtQueryKind::InductionStep { .. })
-                        && base.status() == SolverStatus::Unsat
-                        && step.status() == SolverStatus::Sat
-                    {
-                        let mut answer =
-                            request.temporal_smt_induction_not_closed(index, &bound, z3.run)?;
-                        retain_primary_tool(&mut answer, version.as_ref())?;
-                        return Ok(answer);
-                    }
+            }
+            if let [base, step] = queries.as_slice() {
+                if matches!(base.kind(), SmtQueryKind::InductionBase { .. })
+                    && matches!(step.kind(), SmtQueryKind::InductionStep { .. })
+                    && base.status() == SolverStatus::Unsat
+                    && step.status() == SolverStatus::Sat
+                {
+                    let mut answer =
+                        request.temporal_smt_induction_not_closed(index, &bound, z3.run)?;
+                    retain_primary_tool(&mut answer, version.as_ref())?;
+                    return Ok(answer);
                 }
             }
-            let outcome = map_proof_outcome(basis, &queries).ok_or_else(|| {
-                first_unproved
-                    .map(|query| query.status())
-                    .or_else(|| group_error.map(SolverRunError::query_status))
-                    .unwrap_or(SolverStatus::MalformedResponse)
-            });
-            (shared_stop.map_or(outcome, Err), vec![z3.run], version)
         }
-        Err(TemporalSmtProofError::Solver { error, .. }) => {
-            (Err(error.query_status()), Vec::new(), None)
-        }
-        Err(TemporalSmtProofError::Encoding { refusal, .. }) => {
-            return failure(TemporalSmtFailure::Encoding(refusal));
-        }
-        Err(TemporalSmtProofError::Settlement(error)) => {
-            return failure(TemporalSmtFailure::Evidence(
-                TemporalSmtEvidenceError::Settlement(error),
-            ));
-        }
+        let outcome = map_proof_outcome(basis, &queries).ok_or_else(|| {
+            first_unproved
+                .map(|query| query.status())
+                .or_else(|| group_error.map(SolverRunError::query_status))
+                .unwrap_or(SolverStatus::MalformedResponse)
+        });
+        (shared_stop.map_or(outcome, Err), vec![z3.run], version)
     };
     if let Some(cause) = solver.cancel.cause() {
         let mut answer = failure(TemporalSmtFailure::Encoding(
@@ -417,6 +402,128 @@ pub(super) fn settle_temporal_item(
         None => request.temporal_smt_answer(index, evidence)?,
     };
     retain_primary_tool(&mut answer, version.as_ref())?;
+    Ok(answer)
+}
+
+#[implements("FR-058-AC-11", "FR-058-AC-12")]
+fn settle_exact_temporal_item(
+    request: &ProviderRequest<'_>,
+    attempt: ExactTemporalModelAttempt<'_>,
+    solver: SolverGroup<'_>,
+    output: &mut OutputAdmission,
+) -> Result<ProviderAnswer, TemporalSmtAnswerRefusal> {
+    let index = attempt.request_index();
+    let failure = |cause| request.temporal_smt_failure(index, cause);
+    let (Ok(invocation), Ok(alternate_id)) = (
+        super::next_attempt(),
+        solver.z3.map(|_| super::next_attempt()).transpose(),
+    ) else {
+        return failure(TemporalSmtFailure::Encoding(SmtEncodingRefusal::fault(
+            "solver attempt identities exhausted",
+        )));
+    };
+    let attempt = attempt.bind_solver_attempts(invocation, alternate_id);
+    let encoded = [(attempt.role(), attempt.query().to_vec())];
+    let TemporalQueryGroup {
+        queries,
+        cross_check: z3,
+        failure: process_failure,
+    } = execute_encoded_temporal_queries_with_attempt(
+        &encoded,
+        &solver.primary.executable,
+        &solver.primary.arguments,
+        solver.z3,
+        solver.budget,
+        solver.cancel,
+        (Some(invocation), alternate_id),
+    );
+    *solver.cross_check_tool = z3.checked_tool()?;
+    let primary = queries.first();
+    let version = primary.and_then(|query| query.checked_version());
+    let process_error = process_failure.as_ref().map(|(_, error)| error);
+    let mut completion = primary
+        .map(|query| query.status())
+        .or_else(|| process_error.map(SolverRunError::query_status))
+        .unwrap_or(SolverStatus::MalformedResponse);
+    let mut proof = None;
+    if let Some(cause) = solver.cancel.cause() {
+        let mut answer = request.temporal_smt_failure(
+            index,
+            TemporalSmtFailure::Encoding(Stop::Cancelled { cause }.into()),
+        )?;
+        retain_primary_tool(&mut answer, version)?;
+        return Ok(answer);
+    }
+    if let Some(status) = solver.budget.shared_stop(solver.cancel) {
+        completion = status;
+    } else {
+        if let Some(cause) = primary_tool_unavailable(
+            completion,
+            primary.map(|query| query.process()),
+            version,
+            process_error,
+        ) {
+            return tool_availability_answer(request, index, cause, z3.run, version);
+        }
+        if completion == SolverStatus::Unsat {
+            match primary
+                .and_then(|query| query.process().stdout.as_deref())
+                .ok_or(SolverStatus::MalformedResponse)
+                .and_then(capture_exact_temporal_proof)
+            {
+                Ok(captured) => proof = captured,
+                Err(status) => completion = status,
+            }
+        }
+    }
+    let primary_tool = primary_backend_tool(version);
+    let primary = primary.map(|query| ExactTemporalSolverObservation {
+        role: query.kind(),
+        query: query.query_bytes(),
+        attempt: query.attempt(),
+        tool: primary_tool.as_ref(),
+        status: query.status(),
+        started: query.process().started,
+        version_refused: false,
+        stdout: query.process().stdout.as_deref(),
+    });
+    let alternate = z3
+        .queries
+        .first()
+        .map(|query| ExactTemporalSolverObservation {
+            role: query.kind,
+            query: &query.query_bytes,
+            attempt: query.attempt,
+            tool: solver.cross_check_tool.as_ref(),
+            status: query.status,
+            started: query
+                .process
+                .as_ref()
+                .is_some_and(|process| process.started),
+            version_refused: matches!(query.process_error, Some(SolverRunError::Version(_))),
+            stdout: query
+                .process
+                .as_ref()
+                .and_then(|process| process.stdout.as_deref()),
+        });
+    let mut answer = attempt.settle_with_late_stop(
+        request,
+        ExactTemporalSolverResult {
+            completion,
+            primary,
+            alternate,
+            cross_check: z3.run,
+            proof,
+        },
+        output,
+        || solver.budget.shared_stop(solver.cancel),
+    )?;
+    if let Some(cause) = solver.cancel.cause() {
+        answer = failure(TemporalSmtFailure::Encoding(
+            Stop::Cancelled { cause }.into(),
+        ))?;
+    }
+    retain_primary_tool(&mut answer, version)?;
     Ok(answer)
 }
 

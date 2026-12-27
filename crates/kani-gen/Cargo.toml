@@ -13,15 +13,15 @@ workspace = true
 test-support = []
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "203442d83d81cc6cc064b38d1b4f9afc2606d487" }
-fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "203442d83d81cc6cc064b38d1b4f9afc2606d487" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "a50d4dc196b2469a8d6fed579debe9a13291a437" }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "a50d4dc196b2469a8d6fed579debe9a13291a437" }
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-exact.workspace = true
-filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "3fa43996a7ff58abd5fe9ff7c1e58924b9c7ca66" }
-filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "3fa43996a7ff58abd5fe9ff7c1e58924b9c7ca66" }
+filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cfb946c3e551d4753a7ece85a4ed9703fb2092c2" }
+filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cfb946c3e551d4753a7ece85a4ed9703fb2092c2" }
 fsl-model-intake.workspace = true
-fsl-package = { version = "0.4.1", git = "https://github.com/agent-ix/filament-spec-language", rev = "203442d83d81cc6cc064b38d1b4f9afc2606d487" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "203442d83d81cc6cc064b38d1b4f9afc2606d487" }
+fsl-package = { version = "0.4.1", git = "https://github.com/agent-ix/filament-spec-language", rev = "a50d4dc196b2469a8d6fed579debe9a13291a437" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "a50d4dc196b2469a8d6fed579debe9a13291a437" }
 fsl-semantics.workspace = true
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 quote = "1.0"

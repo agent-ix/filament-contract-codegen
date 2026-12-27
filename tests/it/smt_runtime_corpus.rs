@@ -25,11 +25,13 @@ use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
 use fsl_replay::{
     value_check::{ReproducedViolation, UndefinedAt, ValueCheckVerdict, ValueTarget, Violation},
-    Certification, InconclusiveCause, ProofBasis, TerminalValue,
+    Certification, InconclusiveCause, ProofBasis, TerminalRecord, TerminalValue,
 };
 use fsl_route::{BackendDescriptor, ObligationForm};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
+
+mod bounded_exact_model;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Member {
@@ -90,6 +92,11 @@ pub(super) enum BoundedDomain {
         initials: Vec<DocumentRef>,
         keys: Vec<String>,
     },
+    TemporalUnrolling {
+        initials: Vec<DocumentRef>,
+        keys: Vec<String>,
+        depth: u64,
+    },
 }
 
 impl BoundedDomain {
@@ -103,7 +110,7 @@ impl BoundedDomain {
             Self::IntegerPowerSet { lower, upper } => {
                 1_usize.checked_shl(u32::try_from(upper.checked_sub(*lower)?.checked_add(1)?).ok()?)
             }
-            Self::FramedPopulation { .. } => None,
+            Self::FramedPopulation { .. } | Self::TemporalUnrolling { .. } => None,
         }
     }
 }
@@ -115,13 +122,14 @@ pub(super) enum NativeObservation {
         value: TerminalValue,
         exploration: Option<fsl_replay::RunStats>,
     },
+    SemanticRefusal(Box<TerminalRecord>),
 }
 
 #[derive(Debug)]
-pub(super) struct Observation<Smt = AnalysisSettlement> {
-    pub(super) member: Member,
+pub(super) struct Observation<Smt = AnalysisSettlement, Case = Member, Form = ObligationForm> {
+    pub(super) member: Case,
     pub(super) claim: OccurrenceKey,
-    pub(super) form: ObligationForm,
+    pub(super) form: Form,
     pub(super) domain: BoundedDomain,
     pub(super) smt: Smt,
     pub(super) native: NativeObservation,
@@ -133,6 +141,25 @@ enum Disposition {
     Proved,
     Refuted,
     Inconclusive,
+    DecimalOutOfDomain,
+    InexactDecimal,
+}
+
+fn semantic_refusal(record: &TerminalRecord) -> Option<Disposition> {
+    use fsl_foundation::diagnostic::CatalogCode;
+
+    if !matches!(record.value().native_value(), TerminalValue::Failed) {
+        return None;
+    }
+    match record.diagnostic()? {
+        code if code == CatalogCode::new("decimal_out_of_domain", "outside-domain") => {
+            Some(Disposition::DecimalOutOfDomain)
+        }
+        code if code == CatalogCode::new("inexact_decimal", "nonzero-discarded-digit") => {
+            Some(Disposition::InexactDecimal)
+        }
+        _ => None,
+    }
 }
 
 fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {
@@ -142,6 +169,7 @@ fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {
     let value = record.value();
     match value.native_value() {
         TerminalValue::Refuted => Some(Disposition::Refuted),
+        TerminalValue::Failed => semantic_refusal(record),
         TerminalValue::Inconclusive(
             InconclusiveCause::CertificateRejected { .. }
             | InconclusiveCause::ReplayParity(_)
@@ -157,6 +185,7 @@ fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {
 
 fn native_disposition(native: &NativeObservation, domain: &BoundedDomain) -> Option<Disposition> {
     match native {
+        NativeObservation::SemanticRefusal(record) => semantic_refusal(record),
         NativeObservation::Assignments(cases) => {
             if cases.is_empty() || domain.assignment_count() != Some(cases.len()) {
                 return None;
@@ -181,8 +210,14 @@ fn native_disposition(native: &NativeObservation, domain: &BoundedDomain) -> Opt
             }
         }
         NativeObservation::Exhaustion { value, .. } => {
-            let BoundedDomain::FramedPopulation { initials, keys } = domain else {
-                return None;
+            let (initials, keys, required_depth) = match domain {
+                BoundedDomain::FramedPopulation { initials, keys } => (initials, keys, None),
+                BoundedDomain::TemporalUnrolling {
+                    initials,
+                    keys,
+                    depth,
+                } => (initials, keys, Some(*depth)),
+                _ => return None,
             };
             if initials.is_empty() || keys.is_empty() {
                 return None;
@@ -191,6 +226,12 @@ fn native_disposition(native: &NativeObservation, domain: &BoundedDomain) -> Opt
                 TerminalValue::Refuted => Some(Disposition::Refuted),
                 _ if value.inconclusive_cause().is_some() => Some(Disposition::Inconclusive),
                 _ if value.proof_basis() == Some(&ProofBasis::Exhaustive) => {
+                    Some(Disposition::Proved)
+                }
+                _ if matches!((required_depth, value.proof_basis()),
+                    (Some(required), Some(ProofBasis::BoundedComplete { depth })) if *depth >= required
+                ) =>
+                {
                     Some(Disposition::Proved)
                 }
                 _ => None,
@@ -213,39 +254,43 @@ fn compare(smt: &AnalysisSettlement, native: &NativeObservation, domain: &Bounde
 }
 
 #[derive(Debug)]
-struct Row<Smt> {
-    observation: Observation<Smt>,
+struct Row<Smt, Case = Member, Form = ObligationForm> {
+    observation: Observation<Smt, Case, Form>,
     parity: Parity,
 }
 
-impl<Smt: Borrow<AnalysisSettlement>> Row<Smt> {
+impl<Smt: Borrow<AnalysisSettlement>, Case: std::fmt::Debug, Form: std::fmt::Debug>
+    Row<Smt, Case, Form>
+{
     fn report(&self) {
         let item = &self.observation;
         let smt = match item.smt.borrow() {
-            AnalysisSettlement::Terminal(record) => format!("{:?}", record.value()),
+            AnalysisSettlement::Terminal(record) => {
+                format!("{:?}, diagnostic={:?}", record.value(), record.diagnostic())
+            }
             AnalysisSettlement::Disposed(value) => format!("{value:?}"),
         };
+        let native = match &item.native {
+            NativeObservation::SemanticRefusal(record) => {
+                format!("{:?}, diagnostic={:?}", record.value(), record.diagnostic())
+            }
+            observation => format!("{observation:?}"),
+        };
         eprintln!(
-            "{:?} {:?} domain={:?} claim={:?}: {:?}; SMT={smt}; native={:?}; authenticated={}",
-            item.member,
-            item.form,
-            item.domain,
-            item.claim,
-            self.parity,
-            item.native,
-            item.authenticated
+            "{:?} {:?} domain={:?} claim={:?}: {:?}; SMT={smt}; native={native}; authenticated={}",
+            item.member, item.form, item.domain, item.claim, self.parity, item.authenticated
         );
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum CorpusRefusal {
+enum CorpusRefusal<Case = Member> {
     Empty,
     Uncovered(ObligationForm),
-    Duplicate(Member),
-    Missing(Member),
-    Unexpected(Member),
-    WrongForm(Member),
+    Duplicate(Case),
+    Missing(Case),
+    Unexpected(Case),
+    WrongForm(Case),
 }
 
 fn check_manifest(
@@ -272,13 +317,21 @@ fn account<Smt: Borrow<AnalysisSettlement>>(
     members: &[Member],
     observations: Vec<Observation<Smt>>,
 ) -> Result<Vec<Row<Smt>>, CorpusRefusal> {
+    account_cases(members, observations, Member::form)
+}
+
+fn account_cases<Smt: Borrow<AnalysisSettlement>, Case: Copy + Ord, Form: Eq>(
+    members: &[Case],
+    observations: Vec<Observation<Smt, Case, Form>>,
+    expected_form: impl Fn(Case) -> Form,
+) -> Result<Vec<Row<Smt, Case, Form>>, CorpusRefusal<Case>> {
     let mut by_member = BTreeMap::new();
     for observation in observations {
         let member = observation.member;
         if !members.contains(&member) {
             return Err(CorpusRefusal::Unexpected(member));
         }
-        if observation.form != member.form() {
+        if observation.form != expected_form(member) {
             return Err(CorpusRefusal::WrongForm(member));
         }
         if by_member.insert(member, observation).is_some() {

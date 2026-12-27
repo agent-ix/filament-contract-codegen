@@ -1861,12 +1861,11 @@ impl Reader<'_, '_> {
                     arguments,
                     result_type,
                     ..
-                } = deref
+                } = &deref
                 else {
                     return None;
                 };
-                if operation.identity()? != "filament.op.model.deref" || result_type != *declaration
-                {
+                if operation.identity()? != "filament.op.model.deref" || result_type != declaration {
                     return None;
                 }
                 let [subject] = arguments.as_slice() else {
@@ -1915,12 +1914,12 @@ impl Reader<'_, '_> {
                         arguments,
                         result_type,
                         ..
-                    } = deref
+                    } = &deref
                     else {
                         return None;
                     };
                     if operation.identity()? != "filament.op.model.deref"
-                        || result_type != *declaration
+                        || result_type != declaration
                     {
                         return None;
                     }
