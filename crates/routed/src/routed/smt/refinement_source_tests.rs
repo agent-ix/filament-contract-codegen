@@ -594,21 +594,25 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
         let checked = request
             .check_smt_proof(&certificate, &limits, eval)
             .expect("FSL native proof reader completes on real emitted Alethe");
-        match checked {
-            crate::replay::SmtProofCheck::Verified => {}
+        assert!(matches!(
+            checked,
             crate::replay::SmtProofCheck::Unverifiable {
                 part: crate::replay::QueryPart::Step { row: Some(0) },
                 step: 13,
-            } => {
-                // The pinned checker now validates the preceding symm commands.
-                // The installed solver prints one Alethe command per nonempty line.
-                let proof = std::str::from_utf8(&certificate.steps[0].proof).unwrap();
-                let unsupported = proof.lines().filter(|line| !line.trim().is_empty()).nth(13);
-                assert!(unsupported.is_some_and(|line| line.contains(" :rule and_intro ")));
             }
-            other => panic!(
-                "expected a checked refinement proof or the observed and_intro refusal: {other:?}"
-            ),
+        ), "cvc5 1.4.2 refinement must remain uncertified at Step[0] command 13: {checked:?}");
+        for (row, part) in certificate.steps.iter().enumerate() {
+            // This solver output uses one command per nonempty line with no anchors.
+            let proof = std::str::from_utf8(&part.proof).unwrap();
+            let commands: Vec<_> = proof.lines().filter(|line| !line.trim().is_empty()).collect();
+            assert!(commands[13].contains(" :rule and_intro "), "step row {row}");
+            let holes: Vec<_> = commands.iter().enumerate()
+                .filter(|(_, command)| command.contains(" :rule hole "))
+                .map(|(index, command)| {
+                    assert!(command.contains(":args (\"untranslated rewrite\")"), "{command}");
+                    index
+                }).collect();
+            assert_eq!(holes, [15, 16, 17, 18, 19, 20], "step row {row}");
         }
     });
 }
