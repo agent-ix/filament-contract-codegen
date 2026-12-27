@@ -105,8 +105,10 @@ fn source(member: Member) -> String {
         Member(Family::Rational, Expected::Refutes) => {
             "s.flag and (let d: Rational[-24,24;1,16] = s.held + s.held in d <= rational(2,1))"
         }
-        Member(Family::Decimal, Expected::Holds) => "s.flag and s.held <= decimal(150,2)",
-        Member(Family::Decimal, Expected::Refutes) => "s.flag and s.held <= decimal(100,2)",
+        Member(Family::Decimal, Expected::Holds) => "s.flag and s.held + s.held <= decimal(300,2)",
+        Member(Family::Decimal, Expected::Refutes) => {
+            "s.flag and s.held + s.held <= decimal(200,2)"
+        }
     };
     format!(
         r#"language "ix:native" edition "1-draft";
