@@ -398,10 +398,6 @@ fn run_member(
     };
     let native = ordinary(engines, &BackendId::new("en-1"));
     let smt = ordinary(engines, solver);
-    eprintln!(
-        "{member:?} native {:?}; {}. Linked {:?}; {}",
-        native.record, native.route, smt.record, smt.route
-    );
     if member == Member(Family::Decimal, Expected::Holds) {
         *policy = Some(PolicyObservations {
             ordinary_authenticated: smt.bound && smt.solver_ran,
@@ -453,27 +449,36 @@ fn run_member(
     if member.1 == Expected::HelperRefusal {
         assert!(
             native.bound && smt.bound,
-            "both backends select the original helper item"
+            "both backends must select the original helper item: {native:?}; {smt:?}"
         );
         assert!(
             matches!(smt.record.value(), TerminalValue::Unsupported(_)),
-            "{member:?}: {:?}",
-            smt.record
+            "{member:?}: {smt:?}"
         );
         let detail = smt
             .record
             .disposition_detail()
             .or_else(|| smt.record.diagnostic_detail())
-            .expect("the rejected helper has a typed disposition");
+            .unwrap_or_else(|| {
+                panic!("the rejected helper must have a typed disposition: {smt:?}")
+            });
+        assert_eq!(
+            detail.get("form").and_then(Value::as_str),
+            Some("out-of-fragment"),
+            "{detail:?}"
+        );
         assert_eq!(
             detail
-                .get("operation")
-                .or_else(|| detail.get("form"))
+                .get("locus")
+                .and_then(|locus| locus.get("operation"))
                 .and_then(Value::as_str),
             Some("call"),
             "{detail:?}"
         );
-        assert!(!smt.solver_ran);
+        assert!(
+            !smt.solver_ran,
+            "the helper must refuse before cvc5: {smt:?}"
+        );
         assert!(native.record.value().proof_basis().is_some());
     }
     let replay_matches = match member.1 {

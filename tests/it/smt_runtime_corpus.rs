@@ -260,15 +260,15 @@ impl<Smt: Borrow<AnalysisSettlement>, Case: std::fmt::Debug, Form: std::fmt::Deb
             }
             AnalysisSettlement::Disposed(value) => format!("{value:?}"),
         };
+        let native = match &item.native {
+            NativeObservation::SemanticRefusal(record) => {
+                format!("{:?}, diagnostic={:?}", record.value(), record.diagnostic())
+            }
+            observation => format!("{observation:?}"),
+        };
         eprintln!(
-            "{:?} {:?} domain={:?} claim={:?}: {:?}; SMT={smt}; native={:?}; authenticated={}",
-            item.member,
-            item.form,
-            item.domain,
-            item.claim,
-            self.parity,
-            item.native,
-            item.authenticated
+            "{:?} {:?} domain={:?} claim={:?}: {:?}; SMT={smt}; native={native}; authenticated={}",
+            item.member, item.form, item.domain, item.claim, self.parity, item.authenticated
         );
     }
 }
