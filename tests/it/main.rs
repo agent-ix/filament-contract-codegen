@@ -478,6 +478,7 @@ mod scalar_settlement;
 mod scalar_smt_provider;
 pub(crate) mod scratch_crate;
 mod skeleton_spine;
+mod smt_runtime_corpus;
 mod state_clause_derived_witness;
 mod state_clause_invariant_replay;
 mod state_frame_obligation_identity;

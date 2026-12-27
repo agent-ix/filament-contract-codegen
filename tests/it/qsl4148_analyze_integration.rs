@@ -22,6 +22,8 @@ use std::sync::{
     Arc,
 };
 
+use super::smt_runtime_corpus::{BoundedDomain, Member, NativeObservation, Observation};
+
 fn negotiate_item(
     manifest: &[cg::NegotiationDescriptor],
     item: &cg::RequestItem,
@@ -283,16 +285,7 @@ fn framed_slot_model() -> Vec<u8> {
 #[trace("FSpec-TC-270", "FSpec-FR-355-AC-1", "FSpec-FR-355-AC-2")]
 #[ignore = "requires qualified cvc5 and hard process-group memory enforcement"]
 fn temporal_induction_matches_native_exhaustion_of_the_framed_population() {
-    use filament_checked::model::capability::Capability;
-    use filament_semantic_value::provenance::OccurrenceKey;
-    use fsl_analyze::analyze::document::Negotiate;
-    use fsl_analyze::analyze::{
-        analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, ItemForm,
-        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
-    };
-    use fsl_eval::simulation::model::PopulationUniverse;
     use fsl_replay::ProofBasis;
-    use fsl_route::request::ExtentClassification;
     use fsl_semantics::model::observation::{document_reference, DocumentProvision};
 
     let source = r#"language "ix:native" edition "1-draft";
@@ -305,18 +298,6 @@ temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
     always holds(not present(s.held) implies not s.flag)
 }
 "#;
-    let (package, models) = checked_solver_model(source, &framed_slot_model());
-    let [clause] = package.checked().temporal_clauses() else {
-        panic!("expected exactly one checked temporal clause");
-    };
-    let claim = OccurrenceKey::new(clause.identity().clone(), clause.claim().clone());
-    let universe = PopulationUniverse {
-        population: filament_checked::key::DeclarationKey {
-            package: "ir33/slots".into(),
-            node: "ix://ir33/slots/slots".into(),
-        },
-        keys: ["a".into(), "b".into()].into(),
-    };
     // A slot without a value cannot flip. Keeping its flag false detects an
     // operation that writes another member's flag outside the receiver frame.
     let bytes = json!({
@@ -340,6 +321,52 @@ temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
     let (descriptor, smt) = cg::smt::linked_smt_engine(cvc5.into(), z3).unwrap();
     let mut engines = Engines::fsl().unwrap();
     engines.with(smt).unwrap();
+    let observation =
+        run_framed_population(source, vec![initial], &snapshots, &descriptor, &engines);
+    assert!(observation.authenticated);
+    let NativeObservation::Exhaustion { value: native, .. } = &observation.native else {
+        panic!("the native route exhausts the framed population");
+    };
+    let AnalysisSettlement::Terminal(smt) = &observation.smt else {
+        panic!("the SMT route settles the original claim");
+    };
+    assert_eq!(native.proof_basis(), Some(&ProofBasis::Exhaustive));
+    assert_eq!(
+        smt.value().proof_basis(),
+        Some(&ProofBasis::Inductive { depth: 1 }),
+        "{smt:?}"
+    );
+}
+
+fn run_framed_population(
+    source: &str,
+    initial: Vec<fsl_semantics::model::observation::DocumentRef>,
+    snapshots: &fsl_semantics::model::observation::DocumentProvision,
+    descriptor: &BackendDescriptor,
+    engines: &Engines,
+) -> Observation {
+    use filament_checked::model::capability::Capability;
+    use filament_semantic_value::provenance::OccurrenceKey;
+    use fsl_analyze::analyze::document::Negotiate;
+    use fsl_analyze::analyze::{
+        analyze, AnalyzeLimits, AnalyzeRequest, BackendTool, ClaimItem, DeadlineSupply, ItemForm,
+        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+    };
+    use fsl_eval::simulation::model::PopulationUniverse;
+    use fsl_route::{request::ExtentClassification, ObligationForm};
+
+    let (package, models) = checked_solver_model(source, &framed_slot_model());
+    let [clause] = package.checked().temporal_clauses() else {
+        panic!("expected exactly one checked temporal clause");
+    };
+    let claim = OccurrenceKey::new(clause.identity().clone(), clause.claim().clone());
+    let universe = PopulationUniverse {
+        population: filament_checked::key::DeclarationKey {
+            package: "ir33/slots".into(),
+            node: "ix://ir33/slots/slots".into(),
+        },
+        keys: ["a".into(), "b".into()].into(),
+    };
     let mut registry = Registry::new();
     for registration in engines.registrations() {
         registry.register(registration.clone()).unwrap();
@@ -347,14 +374,9 @@ temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
     let (cancel, bounds, storage) = test_owners();
     let eval = eval_context(&bounds);
     let index = RequestIndex::new(0);
-    for (backend, basis) in [
-        (BackendId::new("en-1"), ProofBasis::Exhaustive),
-        (descriptor.id().clone(), ProofBasis::Inductive { depth: 1 }),
-    ] {
-        let registered = registry
-            .descriptor(&backend)
-            .expect("backend is registered");
-        let candidates = registry.candidates(Capability::TemporalSatisfaction, Some(&backend));
+    let run = |backend: &BackendId| {
+        let registered = registry.descriptor(backend).expect("backend is registered");
+        let candidates = registry.candidates(Capability::TemporalSatisfaction, Some(backend));
         let fsl_route::CandidateOutcome::Candidates(set) = &candidates else {
             panic!("expected candidates for {backend:?}");
         };
@@ -363,6 +385,8 @@ temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
             index,
             claim.clone(),
             Capability::TemporalSatisfaction,
+            // Induction selects an unbounded trace. The object keys, field domains
+            // and initial states of the transition system below are finite.
             ExtentClassification::Unbounded {
                 finite_bound_available: false,
             },
@@ -380,14 +404,14 @@ temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
         let (disposition, diagnostic) = negotiator
             .negotiate(&item, &candidates, &bounds, &storage, &cancel)
             .unwrap();
-        assert_eq!(disposition.target().map(Candidate::id), Some(&backend));
+        let selected = disposition.target().map(Candidate::id) == Some(backend);
         let outcome = analyze(
             &package,
             &AnalyzeRequest {
                 binding: SubjectBinding {
                     packages: &models,
-                    snapshots: &snapshots,
-                    initial: vec![initial.clone()],
+                    snapshots,
+                    initial: initial.clone(),
                     universes: vec![universe.clone()],
                     universe_selectors: Vec::new(),
                 },
@@ -403,19 +427,93 @@ temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
                 certification: Default::default(),
                 invocation: None,
             },
-            &engines,
+            engines,
             &AnalyzeLimits::published(DeadlineSupply::Unbounded),
             &cancel,
         )
         .expect("both routes admit the same finite model")
         .into_value();
-        let [record] = outcome.records.as_slice() else {
+        let Ok([record]) = <[_; 1]>::try_from(outcome.records) else {
             panic!("expected one result from {backend:?}");
         };
-        assert_eq!(record.request_index(), index);
-        assert_eq!(record.backend(), Some(&backend));
-        assert_eq!(record.value().proof_basis(), Some(&basis), "{record:?}");
+        let correct_binding =
+            selected && record.request_index() == index && record.backend() == Some(backend);
+        let detail = outcome.details.first();
+        let exploration = detail.and_then(|detail| detail.exploration);
+        let tool = detail
+            .and_then(|detail| detail.accounting.as_ref().ok())
+            .and_then(|accounting| accounting.tool())
+            .map(BackendTool::name);
+        (record, correct_binding, tool == Some("cvc5"), exploration)
+    };
+    let (native, native_bound, _, exploration) = run(&BackendId::new("en-1"));
+    let (smt, smt_bound, cvc5_ran, _) = run(descriptor.id());
+    Observation {
+        member: Member::FrameInduction,
+        claim,
+        form: ObligationForm::Induction,
+        domain: BoundedDomain::FramedPopulation {
+            initials: initial,
+            keys: universe.keys,
+        },
+        smt: AnalysisSettlement::Terminal(Box::new(smt)),
+        native: NativeObservation::Exhaustion {
+            value: native.into_parts().1,
+            exploration,
+        },
+        authenticated: native_bound && smt_bound && cvc5_ran,
     }
+}
+
+pub(super) fn observe_framed_induction(
+    descriptor: &BackendDescriptor,
+    engines: &Engines,
+) -> Observation {
+    use fsl_semantics::model::observation::{document_reference, DocumentProvision};
+
+    let source = r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile t = "filament.temporal.infinite-trace/v1";
+model M = "ir33/slots";
+pre MayFlip using v on M::Slot::flip { present(self.held) }
+post Flip using v on M::Slot::flip { self.flag = not pre(self.flag) }
+temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
+    always holds((present(s.held) implies value(s.held) = 0) and (not present(s.held) implies not s.flag))
+}
+"#;
+    // These are all slot values satisfying the property. A permitted flip
+    // only changes the receiver's flag and keeps it in this set.
+    let states = [(None, false), (Some("0"), false), (Some("0"), true)];
+    let object = |key: &str, (held, flag): (Option<&str>, bool)| {
+        let held = match held {
+            Some(value) => json!({"present":{"integer":value}}),
+            None => json!({"absent":{}}),
+        };
+        json!({"key":key,"type":"ix://ir33/slots/Slot","fields":{
+            "held":held,"flag":{"boolean":flag}
+        }})
+    };
+    let mut initial = Vec::new();
+    let mut snapshots = DocumentProvision::new();
+    for (a, left) in states.into_iter().enumerate() {
+        for (b, right) in states.into_iter().enumerate() {
+            let snapshot = json!({
+                "format":"filament.state.snapshot/v1",
+                "identity":{"authority":"test","identity":format!("ir33-slots-start-{a}-{b}")},
+                "observation":"current","model":{"identity":"ir33/slots"},
+                "anchor":{"kind":"initialization","name":"start"},
+                "populations":[{"population":"ix://ir33/slots/slots","complete":true,
+                    "objects":[object("a", left),object("b", right)]}]
+            })
+            .to_string()
+            .into_bytes();
+            let reference = document_reference(&snapshot).expect("snapshot has a reference");
+            initial.push(reference.clone());
+            snapshots.insert(reference, snapshot);
+        }
+    }
+    assert_eq!(snapshots.len(), 9);
+    run_framed_population(source, initial, &snapshots, descriptor, engines)
 }
 
 fn single_cell_initial() -> (
