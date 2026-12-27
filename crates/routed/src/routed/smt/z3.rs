@@ -242,9 +242,7 @@ fn run_encoded_queries<Kind>(
 
 fn absent_result<Kind>(queries: Vec<Z3QueryResult<Kind>>) -> Z3CrossCheckResult<Kind> {
     Z3CrossCheckResult {
-        run: CrossCheckRun::Absent {
-            tool: "z3".to_owned(),
-        },
+        run: cross_check_run(None),
         queries,
     }
 }
@@ -254,12 +252,26 @@ fn ran_result<Kind>(
     verdict: CrossCheckVerdict,
 ) -> Z3CrossCheckResult<Kind> {
     Z3CrossCheckResult {
-        run: CrossCheckRun::Ran(CrossCheck {
-            tool: "z3".to_owned(),
-            verdict,
-        }),
+        run: cross_check_run(Some(verdict)),
         queries,
     }
+}
+
+fn cross_check_run(verdict: Option<CrossCheckVerdict>) -> CrossCheckRun {
+    let tool = "z3".to_owned();
+    match verdict {
+        Some(verdict) => CrossCheckRun::Ran(CrossCheck { tool, verdict }),
+        None => CrossCheckRun::Absent { tool },
+    }
+}
+
+pub(super) fn single_cross_check(status: Option<SolverStatus>) -> CrossCheckRun {
+    cross_check_run(match status {
+        None | Some(SolverStatus::MissingTool) => None,
+        Some(SolverStatus::Sat) => Some(CrossCheckVerdict::Refuted),
+        Some(SolverStatus::Unsat) => Some(CrossCheckVerdict::Proved),
+        Some(_) => Some(CrossCheckVerdict::Inconclusive),
+    })
 }
 
 #[cfg(test)]
@@ -669,7 +681,7 @@ mod tests {
             },
         };
         let (status, termination_signal) = status_for_process(&process);
-        assert_eq!(status, SolverStatus::ProcessFailed);
+        assert_eq!(status, SolverStatus::MemoryEnforcementUnavailable);
         let mut process = Some(process);
         let result = run_encoded_queries(encoded(), |_| {
             Some(Z3Invocation {
@@ -682,7 +694,10 @@ mod tests {
         });
 
         assert_eq!(result.queries.len(), 2);
-        assert_eq!(result.queries[0].status, SolverStatus::ProcessFailed);
+        assert_eq!(
+            result.queries[0].status,
+            SolverStatus::MemoryEnforcementUnavailable
+        );
         assert!(matches!(
             result.queries[0].process.as_ref().map(|run| &run.outcome),
             Some(ProcessOutcome::MemoryEnforcementUnavailable { detail })

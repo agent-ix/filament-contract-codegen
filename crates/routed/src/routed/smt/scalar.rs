@@ -8,20 +8,26 @@ use std::{
     ffi::OsString,
     fmt,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use filament_exact::Cancel;
 use filament_process_runner::version::ToolVersionSet;
-use fsl_analyze::provider::InductionSelectionRefusal;
+use fsl_analyze::provider::{InductionSelectionRefusal, ProviderTarget, TemporalSmtAnswerRefusal};
 use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::RequestIndex;
-use fsl_replay_base::{limits::SmtRunLimits, result::terminal_data::ModelCheckLimit};
+use fsl_replay_base::limits::SmtRunLimits;
+use fsl_replay_base::outcome::accounting::AccountingError;
 use ix_trace_rs::implements;
 
 use super::execution::{run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool};
+use super::provider::{
+    primary_tool_unavailable, retain_primary_tool, settle_hyper_item, settle_refinement_item,
+    settle_temporal_item, SolverGroup,
+};
+use super::z3::{single_cross_check, Z3SolverSelection};
 use super::{
     captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, ProcessLimits, ProcessRun,
     SolverRunError, SolverStatus,
@@ -148,11 +154,11 @@ pub struct ScalarSmtSolverSelection {
     pub arguments: Vec<OsString>,
 }
 
-/// Linked FSL provider that runs authentic scalar queries through the shared bounded runner.
+/// Linked FSL provider using the shared bounded runner for checked SMT selections.
 #[derive(Debug)]
 pub struct ScalarSmtProvider {
     primary: ScalarSmtSolverSelection,
-    z3: Option<ScalarSmtSolverSelection>,
+    z3: Option<Z3SolverSelection>,
     process_limits: ProcessLimits,
     encoding_limits: crate::replay::SmtEncodingLimits,
 }
@@ -161,7 +167,7 @@ impl ScalarSmtProvider {
     /// Configure cvc5, optional Z3, scalar encoding limits and per-process ceilings.
     pub fn new(
         primary: ScalarSmtSolverSelection,
-        z3: Option<ScalarSmtSolverSelection>,
+        z3: Option<Z3SolverSelection>,
         process_limits: ProcessLimits,
         encoding_limits: crate::replay::SmtEncodingLimits,
     ) -> Self {
@@ -198,12 +204,55 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
             let index = item.index();
+            let query_limits = request
+                .smt_run_limits(index)
+                .expect("each selected provider item has an admitted SMT limit pair");
+            let limits = SolverRunLimits {
+                process: self.process_limits,
+                deadline,
+                query: query_limits,
+            };
+            let group = SolverGroup {
+                primary: &self.primary,
+                z3: self.z3.as_ref(),
+                limits,
+                cancel,
+            };
+            let native_answer = match request.targets().get(index.get()) {
+                Some(ProviderTarget::Temporal(selection)) => Some(settle_temporal_item(
+                    request,
+                    index,
+                    selection,
+                    group,
+                    output_admission,
+                    &mut exec,
+                )),
+                Some(ProviderTarget::Refinement(selection)) => Some(settle_refinement_item(
+                    request, index, selection, group, &mut exec,
+                )),
+                Some(ProviderTarget::Hyper(selection)) => Some(settle_hyper_item(
+                    request, index, selection, group, &mut exec,
+                )),
+                _ => None,
+            };
+            if let Some(answer) = native_answer {
+                match answer {
+                    Ok(answer) => answers.push(answer),
+                    Err(TemporalSmtAnswerRefusal::Accounting(
+                        AccountingError::OutputAdmission(failure),
+                    )) => return Err(failure),
+                    Err(_) => return Ok(answers),
+                }
+                continue;
+            }
             match request.induction_selection(index) {
                 Ok(selection) => {
                     match super::induction::settle(
+                        request,
                         &selection,
                         &self.primary,
-                        super::induction::ItemBudget::new(self.process_limits, deadline),
+                        self.z3.as_ref(),
+                        super::induction::ItemBudget::new(limits),
                         &self.encoding_limits,
                         caller.bounds().cancel(),
                         output_admission,
@@ -266,11 +315,12 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
 
             let provider_selection = *selection.provider_selection();
             let query = selection.fsl_query().clone();
-            let primary = match run_scalar_query_with_limits(
+            let mut primary = match run_scalar_query_with_limits(
                 selection.clone(),
                 fsl_analyze::provider::ScalarSmtInvocationRole::Primary,
-                &self.primary,
-                self.limits_for(deadline),
+                &self.primary.executable,
+                &self.primary.arguments,
+                limits,
                 cancel.clone(),
             ) {
                 Ok(execution) => execution,
@@ -298,15 +348,31 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 run_scalar_query_with_limits(
                     selection,
                     fsl_analyze::provider::ScalarSmtInvocationRole::Z3,
-                    solver,
-                    self.limits_for(deadline),
+                    &solver.executable,
+                    &solver.arguments,
+                    limits,
                     cancel.clone(),
                 )
                 .ok()
                 .filter(|run| run.checked_version().is_some())
             });
+            if let Some(stop) = limits.shared_stop(cancel) {
+                primary.status = stop;
+            }
+            if let Some(cause) = primary_tool_unavailable(
+                primary.status(),
+                primary.process(),
+                primary.checked_version(),
+                primary.process_error(),
+            ) {
+                let comparison = single_cross_check(z3.as_ref().map(ScalarSmtExecution::status));
+                if let Ok(answer) = request.smt_tool_unavailable(index, cause, Some(comparison)) {
+                    answers.push(answer);
+                    continue;
+                }
+            }
             let evidence = ScalarSmtExecutionPair::new(primary, z3);
-            let answer = match fsl_analyze::provider::settle_scalar_smt_provider_answer(
+            let mut answer = match fsl_analyze::provider::settle_scalar_smt_provider_answer(
                 &provider_selection,
                 &query,
                 &evidence,
@@ -315,20 +381,17 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 Ok(answer) => answer,
                 Err(_) => return Ok(answers),
             };
+            if evidence
+                .primary
+                .process()
+                .is_some_and(|process| process.started)
+                && retain_primary_tool(&mut answer, evidence.primary.checked_version()).is_err()
+            {
+                return Ok(answers);
+            }
             answers.push(answer);
         }
         Ok(answers)
-    }
-}
-
-impl ScalarSmtProvider {
-    #[implements("FR-058-AC-5")]
-    fn limits_for(&self, deadline: Option<Instant>) -> SolverRunLimits {
-        SolverRunLimits {
-            process: self.process_limits,
-            deadline,
-            query: SmtRunLimits::default(),
-        }
     }
 }
 
@@ -399,7 +462,6 @@ pub struct ScalarSmtExecution<'selection, 'request> {
     proof_range: Option<Range<usize>>,
     process_error: Option<SolverRunError>,
     version: Option<ToolVersionSet>,
-    query_stop: Option<(ModelCheckLimit, u64)>,
 }
 
 impl<'selection, 'request> ScalarSmtExecution<'selection, 'request> {
@@ -431,12 +493,6 @@ impl<'selection, 'request> ScalarSmtExecution<'selection, 'request> {
     #[must_use]
     pub fn checked_version(&self) -> Option<&ToolVersionSet> {
         self.version.as_ref()
-    }
-
-    /// The named FSL query limit and configured bound established by this run.
-    #[must_use]
-    pub fn query_stop(&self) -> Option<(ModelCheckLimit, u64)> {
-        self.query_stop
     }
 
     /// Return this invocation's raw stdout when it is a complete solver response.
@@ -533,10 +589,8 @@ pub fn run_scalar_query<'selection, 'request>(
     run_scalar_query_with_limits(
         selection,
         role,
-        &ScalarSmtSolverSelection {
-            executable,
-            arguments,
-        },
+        &executable,
+        &arguments,
         SolverRunLimits {
             process: limits,
             deadline: None,
@@ -550,7 +604,8 @@ pub fn run_scalar_query<'selection, 'request>(
 fn run_scalar_query_with_limits<'selection, 'request>(
     selection: ScalarInvocationSelection<'selection, 'request>,
     role: fsl_analyze::provider::ScalarSmtInvocationRole,
-    solver: &ScalarSmtSolverSelection,
+    executable: &Path,
+    arguments: &[OsString],
     limits: SolverRunLimits,
     cancel: Cancel,
 ) -> Result<ScalarSmtExecution<'selection, 'request>, ScalarSmtRunError> {
@@ -567,7 +622,6 @@ fn run_scalar_query_with_limits<'selection, 'request>(
         status,
         process,
         version,
-        query_stop,
         process_error,
         ..
     } = run_checked_query(
@@ -575,8 +629,8 @@ fn run_scalar_query_with_limits<'selection, 'request>(
             ScalarSmtInvocationRole::Primary => SolverTool::Cvc5,
             ScalarSmtInvocationRole::Z3 => SolverTool::Z3,
         },
-        solver.executable.clone(),
-        solver.arguments.clone(),
+        executable.to_path_buf(),
+        arguments.to_vec(),
         invocation.query_bytes(),
         limits,
         cancel.clone(),
@@ -598,7 +652,6 @@ fn run_scalar_query_with_limits<'selection, 'request>(
         proof_range,
         process_error,
         version,
-        query_stop,
     })
 }
 

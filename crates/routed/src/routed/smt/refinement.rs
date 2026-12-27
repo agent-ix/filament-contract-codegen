@@ -7,7 +7,6 @@ use std::{collections::BTreeSet, num::NonZeroU64};
 use super::{captured_alethe_proof, cvc5_proof_dump_selected, SolverExecution, SolverStatus};
 use filament_process_runner::process::{ProcessOutcome, ProcessRun};
 use filament_process_runner::version::ToolVersionSet;
-use fsl_replay_base::result::terminal_data::ModelCheckLimit;
 
 /// A query's position in the recompiled refinement's declaration-order steps array.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,7 +55,6 @@ pub struct RefinementRun<Item, Subjects> {
     /// The selected executable, limits, completion and captured streams.
     process: ProcessRun,
     version: Option<ToolVersionSet>,
-    query_stop: Option<(ModelCheckLimit, u64)>,
 }
 
 impl<Item, Subjects> RefinementRun<Item, Subjects> {
@@ -72,7 +70,6 @@ impl<Item, Subjects> RefinementRun<Item, Subjects> {
             query,
             process,
             version,
-            query_stop,
         } = execution;
         let super::QueryRun {
             association,
@@ -108,7 +105,6 @@ impl<Item, Subjects> RefinementRun<Item, Subjects> {
             status,
             process,
             version,
-            query_stop,
         }
     }
 
@@ -122,12 +118,6 @@ impl<Item, Subjects> RefinementRun<Item, Subjects> {
     #[must_use]
     pub fn checked_version(&self) -> Option<&ToolVersionSet> {
         self.version.as_ref()
-    }
-
-    /// Return a named request limit established by this invocation.
-    #[must_use]
-    pub fn query_stop(&self) -> Option<(ModelCheckLimit, u64)> {
-        self.query_stop
     }
 
     /// Return the selected concrete and abstract subjects.

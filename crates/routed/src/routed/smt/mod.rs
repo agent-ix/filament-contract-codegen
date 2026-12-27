@@ -16,14 +16,16 @@ use ix_trace_rs::implements;
 
 use filament_process_runner::process::{ProcessError, ProcessOutcome, ProcessRequest, ProcessRun};
 use filament_process_runner::version::{ToolVersionSet, VersionCheckError};
-use fsl_replay_base::{limits::SmtRunLimits, result::terminal_data::ModelCheckLimit};
+use fsl_replay_base::limits::SmtRunLimits;
 
 pub use crate::replay::SolverStatus;
 pub use execution::SolverProbeError;
 pub use filament_process_runner::process::ProcessLimits;
+pub use provider::linked_smt_engine;
 
 mod execution;
 mod induction;
+mod provider;
 pub mod scalar;
 pub mod temporal;
 pub mod z3;
@@ -85,7 +87,6 @@ pub struct SolverExecution<Product, Item, Instance, Kind> {
     /// The exact owned child invocation record.
     process: ProcessRun,
     version: Option<ToolVersionSet>,
-    query_stop: Option<(ModelCheckLimit, u64)>,
 }
 
 impl<Product, Item, Instance, Kind> SolverExecution<Product, Item, Instance, Kind> {
@@ -105,12 +106,6 @@ impl<Product, Item, Instance, Kind> SolverExecution<Product, Item, Instance, Kin
     #[must_use]
     pub fn checked_version(&self) -> Option<&ToolVersionSet> {
         self.version.as_ref()
-    }
-
-    /// Return a named request limit established by this invocation.
-    #[must_use]
-    pub fn query_stop(&self) -> Option<(ModelCheckLimit, u64)> {
-        self.query_stop
     }
 }
 
@@ -168,17 +163,16 @@ impl SolverRunError {
                 VersionCheckError::Probe {
                     source: SolverProbeError::OutputLimit,
                     ..
-                } => SolverStatus::StoppedAtOutputLimit,
+                } => SolverStatus::MissingTool,
                 VersionCheckError::Probe {
                     source: SolverProbeError::Response(run),
                     ..
                 } => match run.outcome {
                     ProcessOutcome::Cancelled { .. }
                     | ProcessOutcome::TimedOut
-                    | ProcessOutcome::OutputOverLimit { .. }
-                    | ProcessOutcome::MemoryLimitExceeded
-                    | ProcessOutcome::MemoryEnforcementUnavailable { .. }
-                    | ProcessOutcome::MemoryObservationFailed { .. } => solver_process_status(run),
+                    | ProcessOutcome::MemoryEnforcementUnavailable { .. } => {
+                        solver_process_status(run)
+                    }
                     _ => SolverStatus::MissingTool,
                 },
                 _ => SolverStatus::MissingTool,
@@ -258,7 +252,6 @@ fn run_solver_query_until<Product, Item, Instance, Kind>(
         },
         process,
         version: run.version,
-        query_stop: run.query_stop,
     })
 }
 
@@ -309,7 +302,6 @@ fn run_solver_query_with<Product, Item, Instance, Kind>(
         },
         process,
         version: None,
-        query_stop: None,
     })
 }
 
@@ -355,7 +347,9 @@ fn solver_process_status(process: &ProcessRun) -> SolverStatus {
         ProcessOutcome::TimedOut => SolverStatus::StoppedAtWallClockLimit,
         ProcessOutcome::OutputOverLimit { .. } => SolverStatus::StoppedAtOutputLimit,
         ProcessOutcome::MemoryLimitExceeded => SolverStatus::StoppedAtMemoryLimit,
-        ProcessOutcome::MemoryEnforcementUnavailable { .. } => SolverStatus::ProcessFailed,
+        ProcessOutcome::MemoryEnforcementUnavailable { .. } => {
+            SolverStatus::MemoryEnforcementUnavailable
+        }
         ProcessOutcome::MemoryObservationFailed { .. } => SolverStatus::ProcessFailed,
         ProcessOutcome::Cancelled { .. } => SolverStatus::Cancelled,
         ProcessOutcome::Completed { success: true, .. }
@@ -752,7 +746,10 @@ mod tests {
         )
         .expect("host refusal remains a query execution record");
 
-        assert_eq!(execution.query().status, SolverStatus::ProcessFailed);
+        assert_eq!(
+            execution.query().status,
+            SolverStatus::MemoryEnforcementUnavailable
+        );
         assert_eq!(
             execution.query().association.selection.query_bytes,
             query_bytes

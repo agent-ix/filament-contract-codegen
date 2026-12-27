@@ -2,9 +2,7 @@
 
 //! Production FR-315 preparation and direct execution of one selected refinement.
 
-use std::{
-    collections::TryReserveError, ffi::OsString, num::NonZeroU64, path::Path, time::Instant,
-};
+use std::{alloc::Layout, ffi::OsString, num::NonZeroU64, path::Path, time::Instant};
 
 use crate::replay::{
     encode_refinement_query, RefinementQueryKind, RefinementQueryRequest, SmtEncodingRefusal,
@@ -69,8 +67,6 @@ pub enum RefinementPreparationError {
     },
     /// The caller cancelled between encoding operations.
     Cancelled(CancelCause),
-    /// Native reservation failed, without a partial prepared collection.
-    Allocation(TryReserveError),
     /// A row or total record count is not representable.
     CountOverflow,
 }
@@ -104,9 +100,12 @@ pub fn prepare_refinement<'request, 'input>(
         .ok_or(RefinementPreparationError::CountOverflow)?;
     u64::try_from(step_count).map_err(|_| RefinementPreparationError::CountOverflow)?;
     let mut queries = Vec::new();
-    queries
-        .try_reserve_exact(count)
-        .map_err(RefinementPreparationError::Allocation)?;
+    reserve_records(&mut queries, count).map_err(|refusal| {
+        RefinementPreparationError::Encoding {
+            role: None,
+            refusal,
+        }
+    })?;
     for role in std::iter::once(RefinementRole::Base)
         .chain((0..step_count).map(|row| RefinementRole::Step { row }))
     {
@@ -140,6 +139,15 @@ fn check_cancel(cancel: &Cancel) -> Result<(), RefinementPreparationError> {
     }
 }
 
+fn reserve_records<T>(records: &mut Vec<T>, count: usize) -> Result<(), SmtEncodingRefusal> {
+    let requested = Layout::array::<T>(count)
+        .map_err(|_| SmtEncodingRefusal::fault("refinement-query-record-layout"))?
+        .size();
+    records
+        .try_reserve_exact(count)
+        .map_err(|_| SmtEncodingRefusal::Allocation { requested })
+}
+
 /// Typed records still tied to the request that supplied their complete query set.
 #[derive(Debug)]
 pub struct RefinementExecution<'request, 'input> {
@@ -151,8 +159,8 @@ pub struct RefinementExecution<'request, 'input> {
 /// Why execution could not produce the complete run collection.
 #[derive(Debug)]
 pub enum RefinementExecutionError<'request, 'input> {
-    /// Native reservation failed before any solver process.
-    Allocation(TryReserveError),
+    /// Record layout or native allocation refused before any solver process.
+    Preparation(SmtEncodingRefusal),
     /// A process mechanism failed; earlier genuine records remain available.
     Process {
         /// Query whose execution mechanism failed.
@@ -165,6 +173,10 @@ pub enum RefinementExecutionError<'request, 'input> {
 }
 
 impl<'request, 'input> PreparedRefinement<'request, 'input> {
+    pub(super) fn queries(&self) -> &[(RefinementRole, Vec<u8>)] {
+        &self.queries
+    }
+
     /// Execute each prepared query unchanged, directly, under its own limits.
     ///
     /// Non-proof statuses remain typed records; no FSL outcome is constructed.
@@ -208,14 +220,10 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
             expected: Vec::new(),
             records: Vec::new(),
         };
-        output
-            .expected
-            .try_reserve_exact(self.queries.len())
-            .map_err(RefinementExecutionError::Allocation)?;
-        output
-            .records
-            .try_reserve_exact(self.queries.len())
-            .map_err(RefinementExecutionError::Allocation)?;
+        reserve_records(&mut output.expected, self.queries.len())
+            .map_err(RefinementExecutionError::Preparation)?;
+        reserve_records(&mut output.records, self.queries.len())
+            .map_err(RefinementExecutionError::Preparation)?;
         for (role, query_bytes) in self.queries {
             let expected_query = query_bytes.clone();
             let execution = run_query(QuerySelection {

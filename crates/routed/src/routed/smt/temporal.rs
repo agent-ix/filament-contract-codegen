@@ -15,7 +15,6 @@ use fsl_replay_base::{
     certificate::closure::vocabulary::CertificateRequest,
     limits::{CertificateCheckLimits, SmtRunLimits},
     proof_result::TerminalValue,
-    result::terminal_data::ModelCheckLimit,
 };
 use fsl_replay_certificate_check::certificate::smt::{
     ProofFormat, RefutedQuery, SmtProofBasis, SmtProofCertificate, SmtProofOutcome,
@@ -43,7 +42,6 @@ pub struct TemporalProofQuery {
     status: SolverStatus,
     process: ProcessRun,
     checked_version: Option<ToolVersionSet>,
-    query_stop: Option<(ModelCheckLimit, u64)>,
 }
 
 impl TemporalProofQuery {
@@ -87,12 +85,6 @@ impl TemporalProofQuery {
     #[must_use]
     pub fn checked_version(&self) -> Option<&ToolVersionSet> {
         self.checked_version.as_ref()
-    }
-
-    /// The named per-query setting and bound established by this invocation.
-    #[must_use]
-    pub fn query_stop(&self) -> Option<(ModelCheckLimit, u64)> {
-        self.query_stop
     }
 }
 
@@ -231,7 +223,11 @@ pub fn run_and_settle_temporal_smt_proof(
         deadline: Instant::now().checked_add(process_limits.wall_clock),
         query: SmtRunLimits::default(),
     };
-    let (queries, cross_check) = execute_temporal_queries(
+    let TemporalQueryGroup {
+        queries,
+        cross_check,
+        failure,
+    } = execute_temporal_queries(
         request,
         basis,
         executable,
@@ -241,6 +237,9 @@ pub fn run_and_settle_temporal_smt_proof(
         eval,
         cancel,
     )?;
+    if let Some((kind, error)) = failure {
+        return Err(TemporalSmtProofError::Solver { kind, error });
+    }
     settle_temporal_queries(
         request,
         basis,
@@ -250,6 +249,12 @@ pub fn run_and_settle_temporal_smt_proof(
         output_owner,
         eval,
     )
+}
+
+pub(super) struct TemporalQueryGroup {
+    pub(super) queries: Vec<TemporalProofQuery>,
+    pub(super) cross_check: Z3CrossCheckResult,
+    pub(super) failure: Option<(SmtQueryKind, SolverRunError)>,
 }
 
 #[implements("FR-045-AC-3", "FR-045-AC-8", "FR-058-AC-12")]
@@ -262,32 +267,50 @@ pub(super) fn execute_temporal_queries(
     limits: SolverRunLimits,
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
-) -> Result<(Vec<TemporalProofQuery>, Z3CrossCheckResult), TemporalSmtProofError> {
+) -> Result<TemporalQueryGroup, TemporalSmtProofError> {
     let encoded = encode_proof_queries(request, basis, eval)?;
     let mut queries = Vec::with_capacity(encoded.len());
     let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
+    let mut failure = None;
     for (kind, bytes) in &encoded {
-        let failure = |error| TemporalSmtProofError::Solver { kind: *kind, error };
-        let attempt = next_attempt().map_err(failure)?;
-        let run = solver
-            .run_query(arguments.to_vec(), bytes, limits, cancel.clone())
-            .map_err(failure)?;
-        let Some(process) = run.process else {
-            return Err(failure(SolverRunError::Query {
-                status: run.status,
-                version: run.version,
-                cause: run.process_error.map(Box::new),
-            }));
-        };
-        let mut query =
-            TemporalProofQuery::with_status(*kind, attempt, bytes.clone(), process, run.status);
-        query.checked_version = run.version;
-        query.query_stop = run.query_stop;
-        queries.push(query);
+        match run_temporal_query(&mut solver, *kind, bytes, arguments, limits, cancel) {
+            Ok(query) => queries.push(query),
+            Err(error) => {
+                failure = Some((*kind, error));
+                break;
+            }
+        }
     }
     let cross_check =
         super::z3::run_z3_cross_check_with_limits(&encoded, z3_selection, limits, cancel);
-    Ok((queries, cross_check))
+    Ok(TemporalQueryGroup {
+        queries,
+        cross_check,
+        failure,
+    })
+}
+
+fn run_temporal_query(
+    solver: &mut CheckedSolver<'_>,
+    kind: SmtQueryKind,
+    bytes: &[u8],
+    arguments: &[OsString],
+    limits: SolverRunLimits,
+    cancel: &Cancel,
+) -> Result<TemporalProofQuery, SolverRunError> {
+    let attempt = next_attempt()?;
+    let run = solver.run_query(arguments.to_vec(), bytes, limits, cancel.clone())?;
+    let Some(process) = run.process else {
+        return Err(SolverRunError::Query {
+            status: run.status,
+            version: run.version,
+            cause: run.process_error.map(Box::new),
+        });
+    };
+    let mut query =
+        TemporalProofQuery::with_status(kind, attempt, bytes.to_vec(), process, run.status);
+    query.checked_version = run.version;
+    Ok(query)
 }
 
 #[cfg(test)]
@@ -448,7 +471,6 @@ impl TemporalProofQuery {
             status,
             process,
             checked_version: None,
-            query_stop: None,
         }
     }
 }

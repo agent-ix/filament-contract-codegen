@@ -1,15 +1,16 @@
 //! Bounded cvc5 invocations for FSL's authored induction selections.
 
 use std::ffi::OsString;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::Instant;
 
 use filament_exact::{Cancel, Stop};
 use filament_process_runner::process::{ProcessOutcome, ProcessRun};
+use filament_process_runner::version::ToolVersionSet;
 use fsl_analyze::provider::{
     InductionEncodingRefusal, InductionEvidenceRefusal, InductionInvocation,
     InductionInvocationEvidence, InductionQueries, InductionQueryPart, InductionSelection,
-    ProviderAnswer,
+    ProviderAnswer, ProviderRequest, SmtToolUnavailable,
 };
 use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
@@ -19,7 +20,9 @@ use ix_trace_rs::implements;
 use super::execution::{
     captured_bytes, CheckedSolver, CheckedSolverRun, SolverRunLimits, SolverTool,
 };
+use super::provider::{primary_tool_unavailable, retain_primary_tool};
 use super::scalar::ScalarSmtSolverSelection;
+use super::z3::{run_z3_cross_check_with_limits, Z3QueryResult, Z3SolverSelection};
 use super::{captured_alethe_proof, next_attempt, ProcessLimits, SolverStatus};
 
 /// One shared allowance for a selected item's grouped and witness invocations.
@@ -28,12 +31,14 @@ pub(super) struct ItemBudget {
     deadline: Instant,
     input: usize,
     output: usize,
+    query_limits: SmtRunLimits,
 }
 
 impl ItemBudget {
-    pub(super) fn new(initial: ProcessLimits, request_deadline: Option<Instant>) -> Self {
+    pub(super) fn new(limits: SolverRunLimits) -> Self {
+        let initial = limits.process;
         let started = Instant::now();
-        let deadline = match (started.checked_add(initial.wall_clock), request_deadline) {
+        let deadline = match (started.checked_add(initial.wall_clock), limits.deadline) {
             (Some(item), Some(request)) => item.min(request),
             (Some(item), None) => item,
             (None, Some(request)) => request,
@@ -44,6 +49,7 @@ impl ItemBudget {
             deadline,
             input: initial.input_bytes.get(),
             output: initial.output_bytes.get(),
+            query_limits: limits.query,
         }
     }
 
@@ -151,8 +157,10 @@ fn run<'s, 'r>(
 /// Settle a selected induction using FSL's exact queries and evidence owners.
 #[implements("FR-058-AC-9", "FR-058-AC-10")]
 pub(super) fn settle(
+    request: &ProviderRequest<'_>,
     selection: &InductionSelection<'_, '_>,
     solver: &ScalarSmtSolverSelection,
+    z3: Option<&Z3SolverSelection>,
     mut budget: ItemBudget,
     encoding_limits: &crate::replay::SmtEncodingLimits,
     cancel: &Cancel,
@@ -170,6 +178,91 @@ pub(super) fn settle(
         }
         Err(refusal) => return Ok(selection.unsupported_answer(&refusal).ok()),
     };
+    let mut primary = PrimaryEvidence::default();
+    let Some(mut answer) = settle_primary(
+        selection,
+        solver,
+        &queries,
+        &mut budget,
+        cancel,
+        output_admission,
+        exec,
+        &mut primary,
+    )?
+    else {
+        return Ok(None);
+    };
+    if let Err(error) = retain_primary_tool(&mut answer, primary.version.as_ref()) {
+        return settle_evidence(selection, Err(error.into()), exec);
+    }
+    let comparison = match attach_comparison(
+        selection,
+        &mut answer,
+        &queries,
+        z3,
+        &budget,
+        cancel,
+        &primary.attempts,
+    ) {
+        Ok(comparison) => comparison,
+        Err(error) => return settle_evidence(selection, Err(error), exec),
+    };
+    if let Err(stop) = budget.check_time(cancel) {
+        let mut answer = solver_answer(selection, stop, cancel);
+        if let Some(answer) = &mut answer {
+            if let Err(error) = retain_primary_tool(answer, primary.version.as_ref()) {
+                return settle_evidence(selection, Err(error.into()), exec);
+            }
+        }
+        return Ok(answer);
+    }
+    if let Some(cause) = primary.unavailable {
+        if let Ok(mut refusal) =
+            request.smt_tool_unavailable(selection.request_index(), cause, Some(comparison))
+        {
+            if let Err(error) = retain_primary_tool(&mut refusal, primary.version.as_ref()) {
+                return settle_evidence(selection, Err(error.into()), exec);
+            }
+            return Ok(Some(refusal));
+        }
+    }
+    Ok(Some(answer))
+}
+
+#[derive(Default)]
+struct PrimaryEvidence {
+    attempts: Vec<NonZeroU64>,
+    version: Option<ToolVersionSet>,
+    unavailable: Option<SmtToolUnavailable>,
+}
+
+impl PrimaryEvidence {
+    fn record(&mut self, run: &Execution<'_, '_>) {
+        self.attempts.push(run.invocation.attempt());
+        if self.unavailable.is_none() {
+            self.unavailable = primary_tool_unavailable(
+                run.status(),
+                run.child.process.as_ref(),
+                run.child.version.as_ref(),
+                run.child.process_error.as_ref(),
+            );
+        }
+        if self.version.is_none() && run.child.process.as_ref().is_some_and(|run| run.started) {
+            self.version.clone_from(&run.child.version);
+        }
+    }
+}
+
+fn settle_primary(
+    selection: &InductionSelection<'_, '_>,
+    solver: &ScalarSmtSolverSelection,
+    queries: &InductionQueries,
+    budget: &mut ItemBudget,
+    cancel: &Cancel,
+    output_admission: &mut OutputAdmission,
+    exec: &mut EvalContext<'_>,
+    primary: &mut PrimaryEvidence,
+) -> Result<Option<ProviderAnswer>, OutputAdmissionFailure> {
     let mut proofs = [None, None];
     let mut solver = CheckedSolver::new(SolverTool::Cvc5, &solver.executable);
     for (slot, (part, witness_part)) in proofs.iter_mut().zip([
@@ -177,7 +270,9 @@ pub(super) fn settle(
         (InductionQueryPart::Step, InductionQueryPart::StepWitness),
     ]) {
         let result = match run_pair(part, witness_part, Execution::status, |part| {
-            invoke(selection, &queries, part, &mut solver, &mut budget, cancel)
+            let execution = invoke(selection, queries, part, &mut solver, budget, cancel)?;
+            primary.record(&execution);
+            Ok(execution)
         }) {
             Ok(result) => result,
             Err(refusal) => return refusal.answer(selection, exec),
@@ -188,7 +283,7 @@ pub(super) fn settle(
                 if let Err(status) = budget.check_time(cancel) {
                     return Ok(solver_answer(selection, status, cancel));
                 }
-                let result = selection.witness_answer(&queries, &witness, exec);
+                let result = selection.witness_answer(queries, &witness, exec);
                 if result.is_ok() {
                     if let Err(status) = budget.check_time(cancel) {
                         return Ok(solver_answer(selection, status, cancel));
@@ -205,7 +300,7 @@ pub(super) fn settle(
     }
     match proofs {
         [Some(base), Some(step)] => {
-            let result = selection.certified_answer(&queries, &base, &step, output_admission, exec);
+            let result = selection.certified_answer(queries, &base, &step, output_admission, exec);
             if result.is_ok() {
                 if let Err(status) = budget.check_time(cancel) {
                     return Ok(solver_answer(selection, status, cancel));
@@ -214,6 +309,79 @@ pub(super) fn settle(
             settle_evidence(selection, result, exec)
         }
         _ => Ok(selection.inconclusive_answer().ok()),
+    }
+}
+
+fn attach_comparison(
+    selection: &InductionSelection<'_, '_>,
+    answer: &mut ProviderAnswer,
+    queries: &InductionQueries,
+    z3: Option<&Z3SolverSelection>,
+    budget: &ItemBudget,
+    cancel: &Cancel,
+    primary_attempts: &[NonZeroU64],
+) -> Result<crate::replay::CrossCheckRun, InductionEvidenceRefusal> {
+    let encoded = [InductionQueryPart::Base, InductionQueryPart::Step]
+        .map(|part| (part, queries.bytes(part).to_vec()));
+    let comparison = run_z3_cross_check_with_limits(
+        &encoded,
+        z3,
+        SolverRunLimits {
+            process: budget.initial,
+            deadline: Some(budget.deadline),
+            query: budget.query_limits,
+        },
+        cancel,
+    );
+    let secondary = comparison
+        .queries
+        .iter()
+        .map(|run| {
+            let invocation = selection.invocation(queries, run.kind, run.attempt)?;
+            if invocation.query_bytes() != run.query_bytes {
+                return Err(InductionEvidenceRefusal::Association);
+            }
+            Ok(SecondaryExecution { invocation, run })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let evidence = secondary
+        .iter()
+        .map(|run| run as &dyn InductionInvocationEvidence)
+        .collect::<Vec<_>>();
+    selection.attach_cross_check(
+        queries,
+        answer,
+        primary_attempts,
+        &evidence,
+        comparison.run.clone(),
+    )?;
+    Ok(comparison.run)
+}
+
+struct SecondaryExecution<'selection, 'request, 'run> {
+    invocation: InductionInvocation<'selection, 'request>,
+    run: &'run Z3QueryResult<InductionQueryPart>,
+}
+
+impl InductionInvocationEvidence for SecondaryExecution<'_, '_, '_> {
+    fn invocation(&self) -> &InductionInvocation<'_, '_> {
+        &self.invocation
+    }
+
+    fn status(&self) -> SolverStatus {
+        self.run.status
+    }
+
+    fn stdout(&self) -> Option<&[u8]> {
+        self.run.process.as_ref()?.stdout.as_deref()
+    }
+
+    fn model(&self) -> Option<&[u8]> {
+        None
+    }
+
+    fn proof(&self) -> Option<&[u8]> {
+        None
     }
 }
 
@@ -355,7 +523,7 @@ fn run_part(
             SolverRunLimits {
                 process: limits,
                 deadline: Some(budget.deadline),
-                query: SmtRunLimits::default(),
+                query: budget.query_limits,
             },
             cancel.clone(),
         )
@@ -373,6 +541,14 @@ mod tests {
     use ix_trace_rs::trace;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    fn test_limits(process: ProcessLimits, deadline: Option<Instant>) -> SolverRunLimits {
+        SolverRunLimits {
+            process,
+            deadline,
+            query: SmtRunLimits::default(),
+        }
+    }
 
     fn limits() -> ProcessLimits {
         ProcessLimits {
@@ -403,7 +579,7 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-10")]
     fn grouped_and_witness_parts_spend_the_same_input_and_output_allowances() {
-        let mut budget = ItemBudget::new(limits(), None);
+        let mut budget = ItemBudget::new(test_limits(limits(), None));
         let cancel = Cancel::new();
         assert_eq!(budget.admit(6, &cancel).unwrap().input_bytes.get(), 10);
         assert_eq!(
@@ -436,7 +612,7 @@ mod tests {
         use filament_process_runner::process::{run_bounded_process_until, ProcessRequest};
         let limit = limits();
         let cancel = Cancel::new();
-        let mut budget = ItemBudget::new(limit, None);
+        let mut budget = ItemBudget::new(test_limits(limit, None));
         let launch = |limits, deadline| {
             run_bounded_process_until(
                 ProcessRequest {
@@ -476,7 +652,7 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-10")]
     fn the_request_deadline_and_cancellation_precede_the_next_part() {
-        let mut budget = ItemBudget::new(limits(), Some(Instant::now()));
+        let mut budget = ItemBudget::new(test_limits(limits(), Some(Instant::now())));
         let cancel = Cancel::new();
         assert_eq!(
             budget.admit(1, &cancel),
