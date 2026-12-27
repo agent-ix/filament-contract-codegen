@@ -6,6 +6,12 @@ Contract IR `2e652516`. Both controls stopped before the installed
 backend. These are admission findings. The observed scope peak of
 3,961,458,688 bytes includes compilation of the Codegen test binary.
 
+Both producer defects are fixed in FSL `862cf3529322`. The FSL tests
+emit both source fixtures and admit the packages through the strict IR
+reader. Titan `r44957` passed all 32 focused tests, including both
+regressions. The Codegen qualification controls still need the shared
+FSL pin and installed route. [FSL #6891](https://github.com/agent-ix/filament-spec-language/pull/6891)
+
 ## Boolean ordered set
 
 The original selected predicate is
@@ -24,10 +30,10 @@ limit positions, including two occurrences of `2`. The selected member
 projection therefore refuses with `IllTyped/OperatorIneligible` at
 `/semantic_graph/nodes/17/body/result_type`.
 
-The producer's bound-path rule and the reader's selected field type
-comparison need to agree. Preserve both bound values, the Boolean
-element type and ordered uniqueness. The original installed healthy and
-duplicate-witness controls remain required after admission succeeds.
+The FSL fix retains both bound texts in the `collection_bounds`
+structural ID. The original installed healthy and duplicate-witness
+controls remain required on the new route, with the Boolean element
+type and ordered uniqueness preserved.
 The captured package SHA-256 is
 `65acb2b217014d29ead8eacb85b33f0734e69c865193d03976408258362887a0`.
 
@@ -53,9 +59,9 @@ is directly the product.
 Contract IR derives the expected conversion from the actual argument
 term and refuses with `InvalidPackage/InvalidValue` at
 `/checked_term_data/equality_decisions/0/left/conversion_target`.
-Reconcile the producer's equality operand metadata with the effective
-checked term before measuring its backend cost. The captured package
-SHA-256 is
+The FSL fix derives the sidecar from the effective emitted conversion.
+Measuring backend cost still requires the shared Decimal lowering.
+The captured package SHA-256 is
 `bc2b5598dd70abc29939ad09ee3fd93f591921dd2831a249ac0141fb755e6480`.
 
 The retained qualification test uses the admitted `let` form. Set
