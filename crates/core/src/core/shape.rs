@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Checked value domains shared by proof renderers and playback.
 
+use std::sync::Arc;
+
 use filament_exact::{
-    Bounds, CardinalityBound, CollectionKind, CollectionType, DecimalType, EffectiveId, EnumShape,
-    FloatType, Integer, IntegerInterval, LimitKind, MapType, MemberId, NodeKey, ObjectReference,
-    PopulationId, QuantityCarrier, RationalDomain, Stop, StorageBudget, StorageLease, TextType,
-    UnitId, Value, ValueType, VariantId,
+    Bounds, CardinalityBound, ClockPlaceReference, CollectionKind, CollectionType, DecimalType,
+    EffectiveId, EnumShape, FloatType, Integer, IntegerInterval, LimitKind, MapType, MemberId,
+    NodeKey, ObjectReference, PopulationId, QuantityCarrier, RationalDomain, Stop, StorageBudget,
+    StorageLease, TextType, UnitId, Value, ValueType, VariantId,
 };
 use filament_semantic_value::declaration::{CompositeDeclaration, CompositeShape, TypeEnvironment};
 use ix_trace_rs::implements;
@@ -125,8 +127,8 @@ pub enum Scalar<'a> {
         carrier: Option<Box<Scalar<'a>>>,
         declared: &'a ValueType,
     },
-    /// A finite set of opaque identities, selected by rank.
-    Identity(&'a [Value]),
+    /// The native model owner's admitted clock places, in original rank order.
+    ClockReference(Arc<Vec<ClockPlaceReference>>),
 }
 
 /// The mathematical domain of an integer leaf and its concrete word layout.
@@ -394,8 +396,8 @@ pub trait Declarations<'a> {
     fn integer(&self, _path: &[Part<'_>]) -> Option<&'a IntegerInterval> {
         None
     }
-    /// Find the original admitted finite opaque identity set.
-    fn identities(&self, _path: &[Part<'_>]) -> Option<&'a [Value]> {
+    /// Share the original clock-place domain without filtering by liveness.
+    fn clock_references(&self, _path: &[Part<'_>]) -> Option<Arc<Vec<ClockPlaceReference>>> {
         None
     }
 
@@ -410,6 +412,7 @@ pub struct CheckedDeclarations<'a, 'b> {
     types: &'a TypeEnvironment,
     bounds: &'b Bounds,
     storage: &'b StorageBudget,
+    clocks: Option<Arc<Vec<ClockPlaceReference>>>,
 }
 
 impl<'a, 'b> CheckedDeclarations<'a, 'b> {
@@ -419,7 +422,14 @@ impl<'a, 'b> CheckedDeclarations<'a, 'b> {
             types,
             bounds,
             storage,
+            clocks: None,
         }
+    }
+
+    /// Retain the native model owner's already admitted clock candidates.
+    pub fn with_clock_references(mut self, candidates: Arc<Vec<ClockPlaceReference>>) -> Self {
+        self.clocks = Some(candidates);
+        self
     }
 }
 
@@ -449,6 +459,10 @@ impl<'a> Declarations<'a> for CheckedDeclarations<'a, '_> {
             }
         }
         Ok(())
+    }
+
+    fn clock_references(&self, _: &[Part<'_>]) -> Option<Arc<Vec<ClockPlaceReference>>> {
+        self.clocks.as_ref().map(Arc::clone)
     }
 }
 
@@ -594,10 +608,10 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             ValueType::ClockReference => {
                 let values = self
                     .declarations
-                    .identities(self.path.as_slice())
+                    .clock_references(self.path.as_slice())
                     .ok_or_else(|| self.unbounded())?;
                 u32::try_from(values.len()).map_err(|_| self.too_wide())?;
-                Shape::Scalar(Scalar::Identity(values))
+                Shape::Scalar(Scalar::ClockReference(values))
             }
             ValueType::Text(domain) => self.text_sequence(
                 Extent::Bounded(

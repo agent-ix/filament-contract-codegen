@@ -440,6 +440,8 @@ fn deep_shape_json_preserves_the_exact_reader_boundary() {
 #[test]
 #[trace("FR-022-AC-46")]
 fn reference_and_clock_transport_keep_complete_admitted_identities() {
+    use std::sync::Arc;
+
     use filament_exact::{
         ClockPlaceReference, EffectiveId, ObjectId, ObjectReference, OriginalDeclarationKey,
         PopulationId, UniverseId,
@@ -448,7 +450,7 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
     struct Identities<'a> {
         population: &'a PopulationId,
         references: &'a [ObjectReference],
-        clocks: &'a [Value],
+        clocks: Arc<Vec<ClockPlaceReference>>,
     }
 
     impl<'a> Declarations<'a> for Identities<'a> {
@@ -464,8 +466,8 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
             Some((self.population, 2, self.references))
         }
 
-        fn identities(&self, _: &[Part<'_>]) -> Option<&'a [Value]> {
-            Some(self.clocks)
+        fn clock_references(&self, _: &[Part<'_>]) -> Option<Arc<Vec<ClockPlaceReference>>> {
+            Some(Arc::clone(&self.clocks))
         }
     }
 
@@ -506,16 +508,12 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
             })
             .join("/")
     );
-    let clock = |universe| {
-        Value::ClockReference(
-            ClockPlaceReference::new(universe, &place, &bounds, &storage).unwrap(),
-        )
-    };
-    let clocks = [clock(universe("Root"))];
+    let clock = |universe| ClockPlaceReference::new(universe, &place, &bounds, &storage).unwrap();
+    let clocks = Arc::new(vec![clock(universe("Root"))]);
     let authority = Identities {
         population: &population,
         references: &references,
-        clocks: &clocks,
+        clocks: Arc::clone(&clocks),
     };
 
     let reference_type = ValueType::Reference(base.clone());
@@ -545,7 +543,13 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
 
     let clock_type = ValueType::ClockReference;
     let shape = AdmittedShape::derive(&clock_type, &authority, &bounds, &storage).unwrap();
-    let encoded = shape.encode(&clocks[0], &bounds, &storage).unwrap();
+    let super::Shape::Scalar(super::Scalar::ClockReference(held)) = shape.shape() else {
+        panic!("the shared Shape must retain the existing clock-place domain");
+    };
+    assert!(Arc::ptr_eq(&clocks, held));
+    let encoded = shape
+        .encode(&Value::ClockReference(clocks[0].clone()), &bounds, &storage)
+        .unwrap();
     let Value::ClockReference(decoded) = shape.decode(encoded.values(), &bounds, &storage).unwrap()
     else {
         panic!("clock reference expected")
@@ -553,7 +557,11 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
     assert_eq!(decoded.universe(), &universe("Root"));
     assert_eq!(decoded.text(), place);
     assert!(shape
-        .encode(&clock(universe("Other")), &bounds, &storage)
+        .encode(
+            &Value::ClockReference(clock(universe("Other"))),
+            &bounds,
+            &storage
+        )
         .is_err());
 }
 

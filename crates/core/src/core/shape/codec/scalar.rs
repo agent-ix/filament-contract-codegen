@@ -62,11 +62,9 @@ impl<'s> Codec<'s, '_> {
                 self.encode_integer(quantity.magnitude().numerator())?;
                 self.encode_integer(quantity.magnitude().denominator())
             }
-            (Scalar::Identity(values), Value::ClockReference(reference)) => {
+            (Scalar::ClockReference(values), Value::ClockReference(reference)) => {
                 for (rank, candidate) in values.iter().enumerate() {
-                    let Value::ClockReference(candidate) = candidate else {
-                        return Err(self.invalid("clock-identity-catalog"));
-                    };
+                    self.bounds.poll().map_err(Refusal::Stopped)?;
                     if candidate.universe() == reference.universe()
                         && candidate.text() == reference.text()
                     {
@@ -84,7 +82,7 @@ impl<'s> Codec<'s, '_> {
                 | Scalar::Timestamp
                 | Scalar::Uuid
                 | Scalar::Quantity { .. }
-                | Scalar::Identity(_),
+                | Scalar::ClockReference(_),
                 _,
             ) => Err(self.invalid("scalar-shape")),
         }
@@ -166,12 +164,9 @@ impl<'s> Codec<'s, '_> {
                 self.check_quantity_declared(declared, &value)?;
                 Ok(value)
             }
-            Scalar::Identity(values) => {
+            Scalar::ClockReference(values) => {
                 let rank = self.index(values.len())?;
-                let Value::ClockReference(value) = &values[rank] else {
-                    return Err(self.invalid("clock-identity-catalog"));
-                };
-                value
+                values[rank]
                     .checked_copy(self.bounds, self.storage)
                     .map(Value::ClockReference)
                     .map_err(Refusal::Stopped)
@@ -222,7 +217,7 @@ impl<'s> Codec<'s, '_> {
             | Scalar::Quantity { .. }
             | Scalar::Timestamp
             | Scalar::Uuid
-            | Scalar::Identity(_) => Err(self.invalid("quantity-carrier")),
+            | Scalar::ClockReference(_) => Err(self.invalid("quantity-carrier")),
         }
     }
 
