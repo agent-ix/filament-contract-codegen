@@ -5,7 +5,8 @@
 //! Contract IR and routed through `generate_routed`.
 
 use filament_contract_codegen::{
-    KaniScalarObligationHarness, ObligationDisposition, RoutedGeneration, UnsupportedObligation,
+    GenerationContexts, KaniScalarObligationHarness, ObligationDisposition, RoutedGeneration,
+    UnsupportedObligation,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
@@ -207,6 +208,20 @@ pub(crate) fn routed_nodes(
     unwind: u32,
     native: bool,
 ) -> RoutedGeneration {
+    routed_nodes_with_context(
+        package,
+        nodes,
+        native,
+        &kani_context("crate::subject", unwind),
+    )
+}
+
+fn routed_nodes_with_context(
+    package: &CheckedPackageV2,
+    nodes: &[filament_contract_model::CheckedNodeId],
+    native: bool,
+    contexts: &GenerationContexts<'_>,
+) -> RoutedGeneration {
     let items = nodes
         .iter()
         .enumerate()
@@ -227,14 +242,13 @@ pub(crate) fn routed_nodes(
             .collect::<Vec<_>>();
         let requirements = crate::common::requirements::project(input.source, &input.positions);
         let records = crate::common::requirements::records(&requirements);
-        let contexts = kani_context("crate::subject", unwind);
         return filament_contract_codegen::generate_routed_native(
             crate::generation_context::generation_context!(),
             input.source,
             &input.package,
             &input.positions,
             &crate::common::requirements::bind(bound, &requirements),
-            &crate::common::requirements::with_records(&contexts, &records),
+            &crate::common::requirements::with_records(contexts, &records),
         )
         .expect("the native routed call generates");
     }
@@ -243,7 +257,7 @@ pub(crate) fn routed_nodes(
         &input.package,
         &input.positions,
         &items,
-        &kani_context("crate::subject", unwind),
+        contexts,
     )
     .expect("the routed call generates")
 }
@@ -335,6 +349,29 @@ impl Shape {
     }
 
     fn generate(&self, native: bool) -> RoutedGeneration {
+        self.generate_with_context(native, &kani_context("crate::subject", self.unwind))
+    }
+
+    fn bounded_generation(&self, native: bool) -> RoutedGeneration {
+        let wall_clock = std::time::Duration::from_secs(300);
+        let ceilings = crate::common::proof_ceilings::proof_ceilings_with_wall_clock(wall_clock);
+        let mut contexts = kani_context("crate::subject", self.unwind);
+        contexts.kani.as_mut().expect("the Kani context").ceilings = ceilings;
+        let generation = self.generate_with_context(native, &contexts);
+        let (harness, _) = harness_of(&generation).expect("a bounded division harness");
+        assert_eq!(harness.identity.ceilings, ceilings);
+        assert!(
+            harness.has_valid_provenance(),
+            "the generated identity is sealed"
+        );
+        generation
+    }
+
+    fn generate_with_context(
+        &self,
+        native: bool,
+        contexts: &GenerationContexts<'_>,
+    ) -> RoutedGeneration {
         if let Some(narrow) = self.narrow {
             let profile = (self.operation != "mod").then_some(self.profile);
             let (package, node) = super::integer_division_bounds::reader_division_operation(
@@ -345,7 +382,12 @@ impl Shape {
                 Some(self.right),
                 Some(narrow),
             );
-            return routed_nodes(&package, std::slice::from_ref(&node), self.unwind, native);
+            return routed_nodes_with_context(
+                &package,
+                std::slice::from_ref(&node),
+                native,
+                contexts,
+            );
         }
         let parameters = format!(
             "x: Int[{}, {}], y: Int[{}, {}]",
@@ -363,7 +405,7 @@ impl Shape {
         };
         let package = compile(&text, self.profile);
         let node = division_node(&package, "subject");
-        routed_nodes(&package, std::slice::from_ref(&node), self.unwind, native)
+        routed_nodes_with_context(&package, std::slice::from_ref(&node), native, contexts)
     }
 }
 
@@ -1821,20 +1863,21 @@ fn native_division_mutants_change_only_the_selected_side() {
 }
 
 fn expect_native_verified(shape: &Shape, name: &str) {
-    expect_native_verified_with_wall_clock(shape, name, std::time::Duration::from_secs(600));
-}
-
-fn expect_native_verified_with_wall_clock(
-    shape: &Shape,
-    name: &str,
-    wall_clock: std::time::Duration,
-) {
     let generation = shape.native_generation();
     let (harness, manifest) = harness_of(&generation).expect("a native division harness");
     let mut harness = harness.clone();
-    harness.identity.ceilings =
-        crate::common::proof_ceilings::proof_ceilings_with_wall_clock(wall_clock);
-    let evidence = run_under_real_kani(name, &harness, &manifest, None);
+    harness.identity.ceilings = crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
+        std::time::Duration::from_secs(600),
+    );
+    assert_native_verified(name, &harness, &manifest);
+}
+
+fn assert_native_verified(
+    name: &str,
+    harness: &KaniScalarObligationHarness,
+    manifest: &filament_contract_codegen::Artifact,
+) {
+    let evidence = run_under_real_kani(name, harness, manifest, None);
     assert_eq!(
         evidence.outcome,
         filament_contract_codegen::KaniRunOutcome::Verified,
@@ -2124,6 +2167,28 @@ fn measure_generated_i128(shape: &Shape, name: &str) {
     );
 }
 
+fn variable8_truncating_quotient() -> Shape {
+    Shape {
+        profile: DivisionProfile::Truncating,
+        operation: "div",
+        left: (-128, 127),
+        right: (-128, 127),
+        narrow: None,
+        unwind: 3,
+    }
+}
+
+fn fixed8_floor_quotient() -> Shape {
+    Shape {
+        profile: DivisionProfile::Floor,
+        operation: "div",
+        left: (-128, 127),
+        right: (8, 8),
+        narrow: None,
+        unwind: 3,
+    }
+}
+
 fn assert_variable8_general_quotient_agreement(harness: &KaniScalarObligationHarness) {
     let source = &harness.rust.contents;
     let comparison = function_text(source, "fn outcome_agrees<E>");
@@ -2151,24 +2216,12 @@ fn assert_variable8_general_quotient_agreement(harness: &KaniScalarObligationHar
 #[test]
 #[ignore = "requires the installed Kani backend"]
 fn generated_variable8_emitted_crate_compiles_and_verifies() {
-    let shape = Shape {
-        profile: DivisionProfile::Truncating,
-        operation: "div",
-        left: (-128, 127),
-        right: (-128, 127),
-        narrow: None,
-        unwind: 3,
-    };
-    let generation = shape.generation();
+    let generation = variable8_truncating_quotient().bounded_generation(false);
     let (harness, manifest) = harness_of(&generation).expect("generated harness and manifest");
-    let mut harness = harness.clone();
-    harness.identity.ceilings = crate::common::proof_ceilings::proof_ceilings_with_wall_clock(
-        std::time::Duration::from_secs(300),
-    );
-    assert_variable8_general_quotient_agreement(&harness);
+    assert_variable8_general_quotient_agreement(harness);
     let evidence = run_under_real_kani(
         "ir1561-generated-variable8-compile",
-        &harness,
+        harness,
         &manifest,
         None,
     );
@@ -2194,17 +2247,7 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
                 unwind: 3,
             },
         ),
-        (
-            "variable8",
-            Shape {
-                profile: DivisionProfile::Truncating,
-                operation: "div",
-                left: (-128, 127),
-                right: (-128, 127),
-                narrow: None,
-                unwind: 3,
-            },
-        ),
+        ("variable8", variable8_truncating_quotient()),
         (
             "variable16",
             Shape {
@@ -2241,7 +2284,11 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
     ];
 
     for (name, shape) in shapes {
-        let generation = shape.generation();
+        let generation = if name == "variable8" {
+            shape.bounded_generation(false)
+        } else {
+            shape.generation()
+        };
         let (harness, manifest) = harness_of(&generation)
             .unwrap_or_else(|error| panic!("{name} emits harness and manifest: {error}"));
         assert_eq!(
@@ -2268,6 +2315,9 @@ fn generated_i128_measurement_shapes_emit_harness_and_manifest() {
             assert_variable8_general_quotient_agreement(harness);
         }
     }
+    let floor = fixed8_floor_quotient().bounded_generation(true);
+    let (harness, _) = harness_of(&floor).expect("the bounded native Floor harness");
+    assert!(harness.identity.native_integer_selection.is_some());
 }
 
 #[trace("TC-071", "FR-056-AC-5")]
@@ -2374,18 +2424,9 @@ fn native_constant_divisor_8_bit_div_truncating_verifies() {
 #[test]
 #[ignore = "kani lane: run serially through make kani-gate"]
 fn native_constant_divisor_8_bit_div_floor_verifies() {
-    expect_native_verified_with_wall_clock(
-        &Shape {
-            profile: DivisionProfile::Floor,
-            operation: "div",
-            left: (-128, 127),
-            right: (8, 8),
-            narrow: None,
-            unwind: 3,
-        },
-        "ir854-native-const8-div-Floor",
-        std::time::Duration::from_secs(300),
-    );
+    let generation = fixed8_floor_quotient().bounded_generation(true);
+    let (harness, manifest) = harness_of(&generation).expect("a native division harness");
+    assert_native_verified("ir854-native-const8-div-Floor", harness, &manifest);
 }
 
 /// FR-057-AC-7: the healthy native harness of the 8-bit constant divisor classifies `Verified`
