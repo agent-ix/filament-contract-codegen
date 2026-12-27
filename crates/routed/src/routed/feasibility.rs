@@ -1,16 +1,14 @@
 //! Shared pre-launch feasibility for installed proof routes (ADR-005 §9).
 
-use std::{num::NonZeroU64, time::Instant};
-
-use filament_exact::{Cancel, CancelCause, Stop};
+use filament_exact::StopRecord;
+pub use filament_proof_budget::proof::ProofBudget;
+use ix_trace_rs::implements;
 
 /// The admitted ordered premise and the caller's effective proof limits.
 /// Both validation and launch receive this same request.
 pub struct FeasibilityRequest<'a, Premise: ?Sized> {
     pub premise: &'a Premise,
-    pub deadline: Instant,
-    pub memory_bytes: NonZeroU64,
-    pub cancel: &'a Cancel,
+    pub budget: &'a ProofBudget,
 }
 
 /// A probe response awaiting validation against the original premise.
@@ -21,13 +19,13 @@ pub enum Feasibility<Witness, Evidence> {
 }
 
 #[derive(Debug)]
-pub enum FeasibilityFailure<Evidence> {
+pub enum FeasibilityFailure<'budget, Evidence> {
     /// Validated evidence that the admitted premise has no satisfying input.
     CoverUnsatisfied(Evidence),
     /// The probe did not establish whether the premise is feasible.
     Inconclusive(FeasibilityInconclusive),
     /// The caller, probe, or validator reached an execution stop.
-    Stopped(Stop),
+    Stopped(&'budget StopRecord),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -45,44 +43,42 @@ pub enum FeasibilityInconclusive {
 /// # Errors
 /// Returns validated unsatisfiability, an inconclusive probe, or the first
 /// observed execution stop. Only successful validation reaches the launch.
-pub fn run_after_feasibility<Premise: ?Sized, Witness, Evidence, Output>(
-    request: &FeasibilityRequest<'_, Premise>,
-    probe: impl FnOnce(&FeasibilityRequest<'_, Premise>) -> Result<Feasibility<Witness, Evidence>, Stop>,
-    validate_witness: impl FnOnce(&FeasibilityRequest<'_, Premise>, &Witness) -> Result<bool, Stop>,
-    validate_unsat: impl FnOnce(&FeasibilityRequest<'_, Premise>, &Evidence) -> Result<bool, Stop>,
-    launch: impl FnOnce(&FeasibilityRequest<'_, Premise>) -> Output,
-) -> Result<Output, FeasibilityFailure<Evidence>> {
+#[implements("FSpec-FR-833-AC-28")]
+pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output>(
+    request: &FeasibilityRequest<'budget, Premise>,
+    probe: impl FnOnce(
+        &FeasibilityRequest<'_, Premise>,
+    ) -> Result<Feasibility<Witness, Evidence>, StopRecord>,
+    validate_witness: impl FnOnce(
+        &FeasibilityRequest<'_, Premise>,
+        &Witness,
+    ) -> Result<bool, StopRecord>,
+    validate_unsat: impl FnOnce(&FeasibilityRequest<'_, Premise>, &Evidence) -> Result<bool, StopRecord>,
+    launch: impl FnOnce(&FeasibilityRequest<'_, Premise>) -> Result<Output, StopRecord>,
+) -> Result<Output, FeasibilityFailure<'budget, Evidence>> {
     use FeasibilityFailure::{CoverUnsatisfied, Inconclusive, Stopped};
 
-    let poll = || {
-        if let Some(cause) = request.cancel.cause() {
-            Err(Stopped(Stop::Cancelled { cause }))
-        } else if Instant::now() >= request.deadline {
-            Err(Stopped(Stop::Cancelled {
-                cause: CancelCause::Deadline,
-            }))
-        } else {
-            Ok(())
-        }
-    };
+    let budget = request.budget;
+    let poll = || budget.poll().map_err(Stopped);
+    let latch = |record| Stopped(budget.stop(record));
     poll()?;
-    let response = probe(request);
+    let response = probe(request).map_err(latch)?;
     poll()?;
-    match response.map_err(Stopped)? {
+    match response {
         Feasibility::Sat(witness)
         | Feasibility::Unknown {
             witness: Some(witness),
         } => {
-            let accepted = validate_witness(request, &witness);
+            let accepted = validate_witness(request, &witness).map_err(latch)?;
             poll()?;
-            if !accepted.map_err(Stopped)? {
+            if !accepted {
                 return Err(Inconclusive(FeasibilityInconclusive::InvalidWitness));
             }
         }
         Feasibility::Unsat(evidence) => {
-            let accepted = validate_unsat(request, &evidence);
+            let accepted = validate_unsat(request, &evidence).map_err(latch)?;
             poll()?;
-            return if accepted.map_err(Stopped)? {
+            return if accepted {
                 Err(CoverUnsatisfied(evidence))
             } else {
                 Err(Inconclusive(FeasibilityInconclusive::InvalidUnsatEvidence))
@@ -92,7 +88,7 @@ pub fn run_after_feasibility<Premise: ?Sized, Witness, Evidence, Output>(
             return Err(Inconclusive(FeasibilityInconclusive::Unknown));
         }
     }
-    let output = launch(request);
+    let output = launch(request).map_err(latch)?;
     poll()?;
     Ok(output)
 }

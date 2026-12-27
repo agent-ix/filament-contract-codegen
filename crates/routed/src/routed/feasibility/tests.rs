@@ -1,4 +1,8 @@
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, time::Instant};
+
+use filament_exact::{Cancel, CancelCause, StopCause};
+use filament_proof_budget::proof::ProofCeilings;
+use ix_trace_rs::trace;
 
 use super::*;
 
@@ -10,11 +14,16 @@ fn only_a_native_validated_witness_launches_the_proof() {
 
     let ordered_premise = ["domain", "invariant", "precondition"];
     let cancel = Cancel::new();
+    let budget = ProofBudget::new(
+        Instant::now(),
+        ProofCeilings::default(),
+        None,
+        None,
+        &cancel,
+    );
     let request = FeasibilityRequest {
         premise: &ordered_premise[..],
-        deadline: Instant::now() + Duration::from_secs(300),
-        memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
-        cancel: &cancel,
+        budget: &budget,
     };
     for (response, expected) in [
         (Sat(true), Ok(1)),
@@ -60,7 +69,7 @@ fn only_a_native_validated_witness_launches_the_proof() {
             |seen| {
                 check_request(seen);
                 launches.set(launches.get() + 1);
-                launches.get()
+                Ok(launches.get())
             },
         );
         match (result, expected) {
@@ -79,23 +88,25 @@ fn only_a_native_validated_witness_launches_the_proof() {
 fn original_stop_wins_before_probe_launch_and_publication() {
     for stage in 0..5 {
         let cancel = Cancel::new();
-        let mut deadline = Instant::now() + Duration::from_secs(300);
+        let deadline = (stage == 1).then(Instant::now);
         let expected = match stage {
             0 => {
                 cancel.cancel(CancelCause::Requested);
-                CancelCause::Requested
+                StopCause::Cancelled
             }
-            1 => {
-                deadline = Instant::now();
-                CancelCause::Deadline
-            }
-            _ => CancelCause::Requested,
+            1 => StopCause::Deadline,
+            _ => StopCause::Cancelled,
         };
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            deadline,
+            None,
+            &cancel,
+        );
         let request = FeasibilityRequest {
             premise: &(),
-            deadline,
-            memory_bytes: NonZeroU64::MIN,
-            cancel: &cancel,
+            budget: &budget,
         };
         let probes = Cell::new(0);
         let validations = Cell::new(0);
@@ -105,32 +116,75 @@ fn original_stop_wins_before_probe_launch_and_publication() {
             |seen| {
                 probes.set(probes.get() + 1);
                 if stage == 2 {
-                    seen.cancel.cancel(CancelCause::Requested);
+                    seen.budget.cancel().cancel(CancelCause::Requested);
+                    return Err(StopRecord::search_limit("solver.max_work", 12, 13));
                 }
                 Ok(Feasibility::<_, ()>::Sat(()))
             },
             |seen, _| {
                 validations.set(validations.get() + 1);
                 if stage == 3 {
-                    seen.cancel.cancel(CancelCause::Requested);
+                    seen.budget.cancel().cancel(CancelCause::Requested);
                 }
                 Ok(true)
             },
             |_, _| panic!("SAT should not validate an UNSAT certificate"),
             |seen| {
                 launches.set(launches.get() + 1);
-                seen.cancel.cancel(CancelCause::Requested);
+                seen.budget.cancel().cancel(CancelCause::Requested);
+                Ok(())
             },
         );
         assert!(
             matches!(
                 result,
-                Err(FeasibilityFailure::Stopped(Stop::Cancelled { cause })) if cause == expected
+                Err(FeasibilityFailure::Stopped(record)) if record.cause == expected
             ),
             "stage {stage}: {result:?}"
         );
         assert_eq!(probes.get(), usize::from(stage >= 2));
         assert_eq!(validations.get(), usize::from(stage >= 3));
         assert_eq!(launches.get(), usize::from(stage == 4));
+    }
+}
+
+#[test]
+#[trace("FSpec-FR-833-AC-28")]
+fn callback_failures_latch_the_first_stop_on_the_shared_budget() {
+    for callback_latches_first in [false, true] {
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let request = FeasibilityRequest {
+            premise: &(),
+            budget: &budget,
+        };
+        let first = StopRecord::search_limit("solver.max_work", 12, 13);
+        let later = StopRecord::search_limit("native.max_work", 20, 21);
+        let result = run_after_feasibility(
+            &request,
+            |_| Ok(Feasibility::<(), ()>::Sat(())),
+            |seen, _| {
+                if callback_latches_first {
+                    seen.budget.stop(first.clone());
+                    Err(later.clone())
+                } else {
+                    Err(first.clone())
+                }
+            },
+            |_, _| panic!("SAT should not validate an UNSAT certificate"),
+            |_| -> Result<(), StopRecord> { panic!("a stopped proof cannot launch") },
+        );
+        let Err(FeasibilityFailure::Stopped(record)) = result else {
+            panic!("the callback must stop the shared proof");
+        };
+        assert_eq!(record, &first);
+        assert!(std::ptr::eq(record, budget.stop(later)));
+        assert!(std::ptr::eq(record, budget.poll().unwrap_err()));
     }
 }
