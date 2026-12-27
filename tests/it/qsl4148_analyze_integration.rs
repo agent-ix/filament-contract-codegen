@@ -514,9 +514,9 @@ function Violated using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0)
             let [element] = elements.as_slice() else {
                 panic!("expected a singleton: {document}")
             };
-            let number = element["value"].as_str().unwrap().parse::<i64>().unwrap();
+            let number = element["value"].as_str().expect("an exact integer");
             assert!(
-                number <= 0,
+                number == "0" || number.starts_with('-'),
                 "the model must violate the selected predicate: {document}"
             );
             let bytes = reader.encode(&fresh, limits).unwrap();

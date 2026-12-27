@@ -742,7 +742,7 @@ mod tests {
             parsed.source().reference().clone(),
             "linked-loss".to_owned(),
             fsl_forms::build_unit(&parsed).unwrap(),
-            Default::default(),
+            fsl_semantics::model::intake::SelectedModels::default(),
             Vec::new(),
             &bounds,
             &storage,
