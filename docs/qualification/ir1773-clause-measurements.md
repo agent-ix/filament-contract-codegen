@@ -39,6 +39,25 @@ case and actual invocation, along with the recorded selector. The
 shared proof route needs the captured artifact binding before a result
 can be reused.
 
+## Replay of the retained witnesses
+
+Titan `r44931` regenerated both mutant harnesses, checked the emitted
+source bytes and digest and the recorded harness bytes, then passed the
+retained `r44859` counterexamples to the native invariant replay path.
+The relational case reproduced as an evaluated violation with
+`balance = 0`. The Boolean case stopped at `current_audit` with
+`kani_witness_width_mismatch`.
+
+The installed trace carries the one-byte Boolean value `false`. The
+legacy invariant replay adapter declares every drawn state field as
+`KaniPrimitiveType::I64` and stores all playback entries as signed
+integers. The shared replay needs the emitted field's admitted shape
+to decode and settle that witness. The Boolean backend result remains
+a measured falsification, with front-end qualification still open.
+
 Run the ignored `ir1773_measures_relational_and_compound_boolean_clauses`
 control through ix-build with a fresh `IR1773_EVIDENCE_DIR`. It records
 the full receipt for each case.
+Point `IR1773_EVIDENCE_DIR` at those receipts for the separate ignored
+`ir1773_replays_retained_clause_witnesses` control. This control performs
+native replay without launching Kani.
