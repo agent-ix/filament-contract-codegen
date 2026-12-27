@@ -9,7 +9,7 @@ use super::*;
 #[derive(Debug)]
 struct Witness(bool);
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 struct UnsatEvidence(bool);
 
 #[test]
