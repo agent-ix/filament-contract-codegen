@@ -135,6 +135,14 @@ fn fixture(source: &str) -> Fixture {
 
 impl Fixture {
     fn generate(&self, declaration: &CheckedNodeId) -> KaniObligationOutcome {
+        self.generate_with_ceilings(declaration, LIMITS)
+    }
+
+    fn generate_with_ceilings(
+        &self,
+        declaration: &CheckedNodeId,
+        ceilings: ProofCeilings,
+    ) -> KaniObligationOutcome {
         let rule = SelectedCheckedRule {
             package: &self.package,
             occurrence: &self.occurrence,
@@ -149,7 +157,7 @@ impl Fixture {
                     obligation: &self.obligation,
                 })],
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
-                ceilings: LIMITS,
+                ceilings,
             },
         )
         .expect("negotiate the typed Codegen request")
@@ -162,6 +170,52 @@ impl Fixture {
         };
         harness.clone()
     }
+}
+
+#[trace("FR-056-AC-10", "TC-070")]
+#[test]
+#[ignore = "installed full-width Decimal qualification"]
+fn ir1773_measures_full_width_decimal_multiplication() {
+    let input = fixture(
+        r#"
+type Wide = Decimal[-170141183460469231731687303715884105728,170141183460469231731687303715884105727;0,0;exact];
+function Growth using v(left: Wide, right: Wide): Boolean pure {
+    let product: Wide = convert<Wide>(left * right) in
+    (product = 0.0) implies ((left = 0.0) or (right = 0.0))
+}
+"#,
+    );
+    let outcome = input.generate_with_ceilings(
+        &input.declaration,
+        ProofCeilings {
+            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+            wall_clock: Duration::from_secs(300),
+        },
+    );
+    let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
+        panic!(
+            "full-width Decimal did not reach the backend: {:?}",
+            outcome.records()
+        );
+    };
+    let scratch = ScratchCrate::new(
+        "ir1773-decimal-multiplication",
+        &harness.rust.contents,
+        None,
+    );
+    let run = run_installed(&scratch, harness);
+    assert!(
+        matches!(
+            run.evidence.outcome,
+            KaniRunOutcome::Verified
+                | KaniRunOutcome::Inconclusive {
+                    reason: filament_contract_codegen::KaniInconclusiveReason::TimedOut
+                        | filament_contract_codegen::KaniInconclusiveReason::MemoryExhausted,
+                }
+        ),
+        "expected a checked proof or a measured stop, got {:?}",
+        run.evidence.outcome
+    );
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
