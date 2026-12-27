@@ -20,6 +20,8 @@ pub enum Part<'a> {
     Position(u32),
     /// Payload of an option or a declared union arm.
     Arm(u32),
+    /// The original concrete declaration at a polymorphic record site.
+    Subtype(&'a NodeKey),
     /// The element type of a repeated value.
     Element,
     /// The key type of a map.
@@ -59,6 +61,7 @@ pub enum Shape<'a> {
     Product {
         declaration: &'a NodeKey,
         fields: Vec<Field<'a>>,
+        conforming: Vec<Product<'a>>,
     },
     /// A union or an Exact option.
     Sum {
@@ -234,6 +237,15 @@ pub struct Field<'a> {
     pub shape: Shape<'a>,
 }
 
+/// A concrete declaration's own product layout at a wider record site.
+#[derive(Debug)]
+pub struct Product<'a> {
+    /// Original concrete declaration identity.
+    pub declaration: &'a NodeKey,
+    /// The complete fields of the concrete declaration in checked order.
+    pub fields: Vec<Field<'a>>,
+}
+
 /// An admitted sum arm and its ordered payload.
 #[derive(Debug)]
 pub struct Arm<'a> {
@@ -274,20 +286,34 @@ pub enum Composite<'a> {
 pub trait Declarations<'a> {
     /// Look up a nominal product or union by its admitted declaration.
     fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>>;
+    /// Concrete proper descendants the checked conformance authority allows here.
+    fn conforming_products(&self, _path: &[Part<'_>], _base: &NodeKey) -> &'a [NodeKey] {
+        &[]
+    }
     /// Look up the population and its capacity for this exact reference use.
     fn reference(
         &self,
-        path: &[Part<'_>],
-        object: &EffectiveId,
-    ) -> Option<(&'a PopulationId, u64, &'a [ObjectReference])>;
+        _path: &[Part<'_>],
+        _object: &EffectiveId,
+    ) -> Option<(&'a PopulationId, u64, &'a [ObjectReference])> {
+        None
+    }
     /// Look up the population, member type and capacity admitted for this position.
-    fn population(&self, path: &[Part<'_>]) -> Option<(&'a PopulationId, &'a ValueType, u64)>;
+    fn population(&self, _path: &[Part<'_>]) -> Option<(&'a PopulationId, &'a ValueType, u64)> {
+        None
+    }
     /// Find an explicit finite extent for this unbounded input position.
-    fn extent(&self, path: &[Part<'_>]) -> Option<CardinalityBound>;
+    fn extent(&self, _path: &[Part<'_>]) -> Option<CardinalityBound> {
+        None
+    }
     /// Find an explicit checked finite integer domain for this unbounded position.
-    fn integer(&self, path: &[Part<'_>]) -> Option<&'a IntegerInterval>;
+    fn integer(&self, _path: &[Part<'_>]) -> Option<&'a IntegerInterval> {
+        None
+    }
     /// Find the original admitted finite opaque identity set.
-    fn identities(&self, path: &[Part<'_>]) -> Option<&'a [Value]>;
+    fn identities(&self, _path: &[Part<'_>]) -> Option<&'a [Value]> {
+        None
+    }
 
     /// The admitted finite carrier for a quantity with a semantic magnitude bound.
     fn quantity_carrier(&self, _path: &[Part<'_>]) -> Option<&'a QuantityCarrier> {
@@ -299,25 +325,6 @@ struct Intrinsic;
 
 impl<'a> Declarations<'a> for Intrinsic {
     fn composite(&self, _: &NodeKey) -> Option<Composite<'a>> {
-        None
-    }
-    fn reference(
-        &self,
-        _: &[Part<'_>],
-        _: &EffectiveId,
-    ) -> Option<(&'a PopulationId, u64, &'a [ObjectReference])> {
-        None
-    }
-    fn population(&self, _: &[Part<'_>]) -> Option<(&'a PopulationId, &'a ValueType, u64)> {
-        None
-    }
-    fn extent(&self, _: &[Part<'_>]) -> Option<CardinalityBound> {
-        None
-    }
-    fn integer(&self, _: &[Part<'_>]) -> Option<&'a IntegerInterval> {
-        None
-    }
-    fn identities(&self, _: &[Part<'_>]) -> Option<&'a [Value]> {
         None
     }
 }
@@ -522,19 +529,38 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             .ok_or_else(|| self.unsupported("missing-composite-declaration"))?;
         match composite {
             Composite::Product(members) => {
-                let mut fields = Vec::new();
-                for member in members {
-                    self.charge(std::mem::size_of::<Field<'a>>())?;
-                    let shape = self.child(member.member.part(), member.value_type)?;
-                    fields.push(Field {
-                        member: member.member,
-                        presence: member.presence,
-                        shape,
+                let fields = self.product_fields(members)?;
+                let descendants = self
+                    .declarations
+                    .conforming_products(&self.path, declaration);
+                u32::try_from(descendants.len()).map_err(|_| self.too_wide())?;
+                let mut conforming = Vec::new();
+                for child in descendants {
+                    self.bounds.poll().map_err(Refusal::Stopped)?;
+                    self.charge(std::mem::size_of::<Product<'a>>())?;
+                    if child == declaration
+                        || conforming
+                            .iter()
+                            .any(|p: &Product<'_>| p.declaration == child)
+                    {
+                        return Err(self.unsupported("duplicate-product-declaration"));
+                    }
+                    let Some(Composite::Product(members)) = self.declarations.composite(child)
+                    else {
+                        return Err(self.unsupported("missing-subtype-declaration"));
+                    };
+                    self.path.push(Part::Subtype(child));
+                    let fields = self.product_fields(members)?;
+                    self.path.pop();
+                    conforming.push(Product {
+                        declaration: child,
+                        fields,
                     });
                 }
                 Ok(Shape::Product {
                     declaration,
                     fields,
+                    conforming,
                 })
             }
             Composite::Sum(variants) => {
@@ -561,6 +587,23 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                 })
             }
         }
+    }
+
+    fn product_fields(
+        &mut self,
+        members: &'a [MemberType<'a>],
+    ) -> Result<Vec<Field<'a>>, Refusal<'a>> {
+        let mut fields = Vec::new();
+        for member in members {
+            self.charge(std::mem::size_of::<Field<'a>>())?;
+            let shape = self.child(member.member.part(), member.value_type)?;
+            fields.push(Field {
+                member: member.member,
+                presence: member.presence,
+                shape,
+            });
+        }
+        Ok(fields)
     }
 
     fn rational(&self, domain: &'a RationalDomain) -> Result<Scalar<'a>, Refusal<'a>> {
@@ -712,11 +755,22 @@ impl<'a> Shape<'a> {
         visitor(path, self)?;
         match self {
             Self::Bool | Self::Scalar(_) | Self::Tag(_) | Self::Ref { .. } => {}
-            Self::Product { fields, .. } => {
+            Self::Product {
+                fields, conforming, ..
+            } => {
                 for field in fields {
                     field
                         .shape
                         .visit_child(bounds, visitor, path, field.member.part())?;
+                }
+                for product in conforming {
+                    path.push(Part::Subtype(product.declaration));
+                    for field in &product.fields {
+                        field
+                            .shape
+                            .visit_child(bounds, visitor, path, field.member.part())?;
+                    }
+                    path.pop();
                 }
             }
             Self::Sum { arms, .. } => {

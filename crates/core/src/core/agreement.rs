@@ -3,7 +3,9 @@
 //! and the declared rows, including candidates that cannot yet lower a user proof.
 
 use super::machine as renderer;
+use super::shape::{IntegerDomain, Scalar, Shape};
 
+use filament_contract_model::CheckedApplicationOperation;
 use ix_trace_rs::implements;
 
 type Interval = (i128, i128);
@@ -45,6 +47,43 @@ impl Domain {
             _ => false,
         }
     }
+
+    fn admits_result(self, operands: &[Interval], result: NativeValue) -> bool {
+        let NativeValue::Integer(lo, hi) = result else {
+            return matches!(self, Self::Bool | Self::I128);
+        };
+        let extrema = match (self, operands) {
+            (Self::Add, [(al, ah), (bl, bh)]) => al.checked_add(*bl).zip(ah.checked_add(*bh)),
+            (Self::Sub, [(al, ah), (bl, bh)]) => al.checked_sub(*bh).zip(ah.checked_sub(*bl)),
+            (Self::Negate, [(al, ah)]) => ah.checked_neg().zip(al.checked_neg()),
+            _ => None,
+        };
+        extrema.is_some_and(|(lower, upper)| lo <= lower && upper <= hi)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NativeValue {
+    Boolean,
+    Integer(i128, i128),
+}
+
+impl NativeValue {
+    fn of(shape: &Shape<'_>) -> Option<Self> {
+        match shape {
+            Shape::Bool => Some(Self::Boolean),
+            Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(range))) => {
+                Some(Self::Integer(range.lower, range.upper))
+            }
+            Shape::Scalar(_)
+            | Shape::Tag(_)
+            | Shape::Product { .. }
+            | Shape::Sum { .. }
+            | Shape::Seq { .. }
+            | Shape::Map { .. }
+            | Shape::Ref { .. } => None,
+        }
+    }
 }
 
 /// The encoding selected for one checked operation and its propagated operands.
@@ -57,26 +96,96 @@ pub enum Encoding<'a> {
     Qualified(&'a AgreementRow),
 }
 
-/// Select an available equivalence proof over the complete positional domain.
+/// Select an available equivalence proof for an admitted operation and its
+/// complete positional domain in the same Shape vocabulary used by playback.
 #[implements("FR-038-AC-4")]
-pub fn encoding(op: &str, operands: &[(i128, i128)]) -> Encoding<'static> {
-    let op = op.strip_prefix("filament.op.").unwrap_or(op);
-    let row = PROOFS.iter().find(|row| row.operation() == op);
-    match row {
-        Some(row) if row.domain().admits(operands) && row.evidence().admits(operands) => {
-            Encoding::Qualified(row)
+pub fn encoding(
+    operation: &CheckedApplicationOperation,
+    operands: &[&Shape<'_>],
+    intermediates: &[&Shape<'_>],
+    result: &Shape<'_>,
+) -> Encoding<'static> {
+    let Ok(operation) = operation.read() else {
+        return Encoding::Exact;
+    };
+    // Current rows qualify the catalog's default law and these single-step
+    // expressions. A member, alternate law, mode or intermediate needs its own evidence.
+    if !operation.laws.is_empty()
+        || operation.mode.is_some()
+        || operation.member.is_some()
+        || !intermediates.is_empty()
+    {
+        return Encoding::Exact;
+    }
+    let Some(row) = row(operation.identity) else {
+        return Encoding::Exact;
+    };
+    let Some(result) = NativeValue::of(result) else {
+        return Encoding::Exact;
+    };
+    if row.domain() == Domain::Bool {
+        if operands.len() != row.arity()
+            || operands
+                .iter()
+                .any(|operand| !matches!(operand, Shape::Bool))
+        {
+            return Encoding::Exact;
         }
-        _ => Encoding::Exact,
+        return qualify(row, &[], result);
+    }
+    if operands.len() != row.arity() {
+        return Encoding::Exact;
+    }
+    let mut intervals = [(0, 0); 2];
+    for (interval, operand) in intervals.iter_mut().zip(operands) {
+        let Some(NativeValue::Integer(lo, hi)) = NativeValue::of(operand) else {
+            return Encoding::Exact;
+        };
+        *interval = (lo, hi);
+    }
+    qualify(row, &intervals[..operands.len()], result)
+}
+
+fn row(op: &str) -> Option<&'static AgreementRow> {
+    let op = op.strip_prefix("filament.op.").unwrap_or(op);
+    PROOFS.iter().find(|row| row.operation() == op)
+}
+
+fn qualify(
+    row: &'static AgreementRow,
+    operands: &[Interval],
+    result: NativeValue,
+) -> Encoding<'static> {
+    if row.domain().admits(operands)
+        && row.evidence().admits(operands)
+        && row.domain().admits_result(operands, result)
+    {
+        Encoding::Qualified(row)
+    } else {
+        Encoding::Exact
+    }
+}
+
+impl Encoding<'_> {
+    /// Render the operation only when the original selection issued an agreement row.
+    pub fn render(self, left: &str, right: &str) -> Option<String> {
+        match self {
+            Self::Exact => None,
+            Self::Qualified(row) => row.render(left, right),
+        }
     }
 }
 
 /// Render the shared native expression when a proof covers the selected domain.
+/// Existing primitive renderers supply the full machine result carrier here.
 #[implements("FR-038-AC-4")]
 pub fn expression(op: &str, operands: &[(i128, i128)], a: &str, b: &str) -> Option<String> {
-    let Encoding::Qualified(row) = encoding(op, operands) else {
-        return None;
+    let row = row(op)?;
+    let result = match row.domain() {
+        Domain::Bool | Domain::I128 => NativeValue::Boolean,
+        _ => NativeValue::Integer(i128::MIN, i128::MAX),
     };
-    row.render(a, b)
+    qualify(row, operands, result).render(a, b)
 }
 
 /// Render the inclusive membership expression used by checked narrowing.
@@ -91,6 +200,57 @@ mod tests {
     use ix_trace_rs::trace;
     use std::collections::BTreeSet;
     use syn::visit::Visit;
+
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn shared_shape_qualifies_only_the_checked_operation_and_covered_sites() {
+        use crate::core::shape::Interval;
+        use filament_contract_model::CheckedTerm;
+
+        let package = crate::core::ir::clause::control_fixture::package();
+        let operation = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find_map(|node| match &node.body {
+                CheckedTerm::Application { operation, .. }
+                    if operation.identity() == Some("filament.op.integer.add") =>
+                {
+                    Some(operation)
+                }
+                _ => None,
+            })
+            .expect("checked addition");
+        let inline = |upper| {
+            Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(Interval {
+                lower: 0,
+                upper,
+            })))
+        };
+        let operand = inline(9);
+        let result = inline(18);
+        let clipped = inline(17);
+        assert!(matches!(
+            encoding(operation, &[&operand, &operand], &[], &result),
+            Encoding::Qualified(_)
+        ));
+        assert_eq!(
+            encoding(operation, &[&operand, &operand], &[], &clipped),
+            Encoding::Exact
+        );
+        assert_eq!(
+            encoding(operation, &[&operand, &Shape::Bool], &[], &result),
+            Encoding::Exact
+        );
+        assert_eq!(
+            encoding(operation, &[&operand], &[], &result),
+            Encoding::Exact
+        );
+        assert_eq!(
+            encoding(operation, &[&operand, &operand], &[&operand], &result),
+            Encoding::Exact
+        );
+    }
 
     #[derive(Default)]
     struct Keys(BTreeSet<String>);

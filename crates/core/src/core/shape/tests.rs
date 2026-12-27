@@ -9,7 +9,10 @@ use filament_exact::{
 
 use fsl_foundation::identity_text::WireLimits;
 
-use super::{codec::complete, AdmittedShape, Part, Refusal};
+use super::{
+    codec::complete, AdmittedShape, ArmTypes, Composite, Declarations, Member, MemberType, Part,
+    Presence, Refusal,
+};
 
 fn resources() -> (Bounds, StorageBudget) {
     (
@@ -292,4 +295,155 @@ fn omitted_nested_extent_is_a_located_finite_admission_refusal() {
         panic!("the unbounded option payload has no finite representation");
     };
     assert_eq!(path, [Part::Arm(1), Part::Position(0)]);
+}
+
+#[test]
+fn shared_shape_retains_concrete_declaration_and_presence_through_collections() {
+    use filament_exact::{FieldValue, MemberId, MemberOwner, UnionMember, UnionValue};
+
+    struct Nominals<'a> {
+        base: &'a NodeKey,
+        children: &'a [NodeKey],
+        base_fields: &'a [MemberType<'a>],
+        child_fields: &'a [MemberType<'a>],
+        union: &'a NodeKey,
+        cases: &'a [ArmTypes<'a>],
+    }
+
+    impl<'a> Declarations<'a> for Nominals<'a> {
+        fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>> {
+            if declaration == self.base {
+                Some(Composite::Product(self.base_fields))
+            } else if declaration == &self.children[0] {
+                Some(Composite::Product(self.child_fields))
+            } else if declaration == self.union {
+                Some(Composite::Sum(self.cases))
+            } else {
+                None
+            }
+        }
+
+        fn conforming_products(&self, _: &[Part<'_>], base: &NodeKey) -> &'a [NodeKey] {
+            if base == self.base {
+                self.children
+            } else {
+                &[]
+            }
+        }
+    }
+
+    let (bounds, storage) = resources();
+    let base = node("Base", &bounds, &storage);
+    let children = [node("Child", &bounds, &storage)];
+    let union = node("Member", &bounds, &storage);
+    let boolean = ValueType::Boolean;
+    let key = MemberId::construct(
+        MemberOwner::Node(base.clone()),
+        "ready".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let extra = MemberId::construct(
+        MemberOwner::Node(children[0].clone()),
+        "confirmed".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let ready = Member::Field {
+        key: &key,
+        name: "ready",
+    };
+    let confirmed = Member::Field {
+        key: &extra,
+        name: "confirmed",
+    };
+    let base_fields = [MemberType {
+        member: ready,
+        presence: Presence::Required,
+        value_type: &boolean,
+    }];
+    let child_fields = [
+        MemberType {
+            member: ready,
+            presence: Presence::Required,
+            value_type: &boolean,
+        },
+        MemberType {
+            member: confirmed,
+            presence: Presence::OptionalNullable,
+            value_type: &boolean,
+        },
+    ];
+    let variant =
+        VariantId::construct(union.clone(), "Present".to_owned(), &bounds, &storage).unwrap();
+    let payload = [ValueType::Composite(base.clone())];
+    let cases = [ArmTypes {
+        variant: &variant,
+        payload: &payload,
+    }];
+    let declarations = Nominals {
+        base: &base,
+        children: &children,
+        base_fields: &base_fields,
+        child_fields: &child_fields,
+        union: &union,
+        cases: &cases,
+    };
+    let child = |presence| {
+        complete(filament_exact::from_admitted_slots(
+            children[0].clone(),
+            vec![FieldValue::Present(Value::Boolean(true)), presence].into_boxed_slice(),
+            &bounds,
+            &storage,
+        ))
+        .unwrap()
+    };
+
+    let set = CollectionType::new(
+        CollectionKind::Set,
+        ValueType::Composite(base.clone()),
+        Some(CardinalityBound::at_most(2)),
+    );
+    let value = complete(filament_exact::form(
+        &set,
+        vec![child(FieldValue::Null)],
+        &bounds,
+        &storage,
+    ))
+    .unwrap();
+    let set_type = ValueType::collection(set, &bounds, &storage).unwrap();
+    let set = AdmittedShape::derive(&set_type, &declarations, &bounds, &storage).unwrap();
+    let words = set.encode(&value, &bounds, &storage).unwrap();
+    assert_eq!(words.values(), [1, 1, 1, 2]);
+    let value = set.decode(words.values(), &bounds, &storage).unwrap();
+    let Value::Collection(value) = value else {
+        panic!("set expected")
+    };
+    let [Value::Composite(restored)] = value.elements() else {
+        panic!("record expected")
+    };
+    assert_eq!(restored.declaration(), &children[0]);
+    assert!(matches!(restored.slots()[1], FieldValue::Null));
+    assert!(set.decode(&[1, 2, 1, 2], &bounds, &storage).is_err());
+
+    let union_type = ValueType::Composite(union.clone());
+    let shape = AdmittedShape::derive(&union_type, &declarations, &bounds, &storage).unwrap();
+    let member =
+        UnionMember::construct(union.clone(), "Present".to_owned(), &bounds, &storage).unwrap();
+    let value = complete(UnionValue::construct_admitted(
+        member,
+        vec![child(FieldValue::Absent)],
+        &bounds,
+        &storage,
+    ))
+    .unwrap();
+    let words = shape.encode(&value, &bounds, &storage).unwrap();
+    assert_eq!(words.values(), [0, 1, 1, 1]);
+    let decoded = shape.decode(words.values(), &bounds, &storage).unwrap();
+    assert_eq!(
+        shape.encode(&decoded, &bounds, &storage).unwrap().values(),
+        words.values()
+    );
 }

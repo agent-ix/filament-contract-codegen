@@ -90,6 +90,19 @@ impl AgreementRow {
         self.domain
     }
 
+    pub(super) fn arity(&self) -> usize {
+        match self.domain {
+            Domain::Negate | Domain::I128Unary => 1,
+            Domain::Bool if self.operation == "boolean.not" => 1,
+            Domain::Bool
+            | Domain::I128
+            | Domain::Narrow
+            | Domain::Add
+            | Domain::Sub
+            | Domain::I64Product => 2,
+        }
+    }
+
     /// The generated agreement obligation's selector.
     pub const fn selector(&self) -> &'static str {
         self.selector

@@ -83,7 +83,9 @@ impl<'s> Codec<'s, '_> {
                 for _ in 0..count {
                     values.push(self.at(Part::Element, |ctx| ctx.decode(elem))?);
                 }
-                let value = complete(filament_exact::form_collection(
+                // Recursive Shape decoding has already checked every element,
+                // including nominal conformance at a wider declaration.
+                let value = complete(filament_exact::form(
                     declared,
                     values,
                     self.bounds,

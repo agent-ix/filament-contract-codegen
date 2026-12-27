@@ -8,8 +8,8 @@ use filament_exact::{
 use fsl_foundation::identity_text::WireLimits;
 
 use super::{
-    AdmittedShape, Extent, IntegerDomain, Interval, Part, Presence, Refusal, Scalar, Sequence,
-    Shape,
+    AdmittedShape, Extent, Field, IntegerDomain, Interval, Part, Presence, Refusal, Scalar,
+    Sequence, Shape,
 };
 
 mod scalar;
@@ -180,27 +180,26 @@ impl<'s, 'c> Codec<'s, 'c> {
             Shape::Product {
                 declaration,
                 fields,
+                conforming,
             } => {
                 let Value::Composite(value) = value else {
                     return Err(self.invalid("product"));
                 };
-                if value.declaration() != *declaration || value.slots().len() != fields.len() {
-                    return Err(self.invalid("product-declaration"));
+                if value.declaration() == *declaration {
+                    if !conforming.is_empty() {
+                        self.push(0)?;
+                    }
+                    return self.encode_slots(fields, value.slots());
                 }
-                for (field, slot) in fields.iter().zip(value.slots()) {
-                    self.at(field.member.part(), |ctx| match slot {
-                        FieldValue::Present(value) => {
-                            if field.presence != Presence::Required {
-                                ctx.push(0)?;
-                            }
-                            ctx.encode(&field.shape, value)
-                        }
-                        FieldValue::Absent if field.presence.allows_absent() => ctx.push(1),
-                        FieldValue::Null if field.presence.allows_null() => ctx.push(2),
-                        FieldValue::Absent | FieldValue::Null => Err(ctx.invalid("field-presence")),
-                    })?;
-                }
-                Ok(())
+                let (rank, concrete) = conforming
+                    .iter()
+                    .enumerate()
+                    .find(|(_, candidate)| candidate.declaration == value.declaration())
+                    .ok_or_else(|| self.invalid("product-declaration"))?;
+                self.push(rank as i128 + 1)?;
+                self.at(Part::Subtype(concrete.declaration), |ctx| {
+                    ctx.encode_slots(&concrete.fields, value.slots())
+                })
             }
             Shape::Sum {
                 declaration,
@@ -297,30 +296,19 @@ impl<'s, 'c> Codec<'s, 'c> {
             Shape::Product {
                 declaration,
                 fields,
+                conforming,
             } => {
-                let mut slots = self.vector(fields.len())?;
-                for field in fields {
-                    let slot = self.at(field.member.part(), |ctx| {
-                        let tag = if field.presence == Presence::Required {
-                            0
-                        } else {
-                            ctx.take()?
-                        };
-                        match tag {
-                            0 => ctx.decode(&field.shape).map(FieldValue::Present),
-                            1 if field.presence.allows_absent() => Ok(FieldValue::Absent),
-                            2 if field.presence.allows_null() => Ok(FieldValue::Null),
-                            _ => Err(ctx.invalid("field-presence")),
-                        }
-                    })?;
-                    slots.push(slot);
+                if conforming.is_empty() {
+                    return self.decode_slots(declaration, fields);
                 }
-                complete(filament_exact::from_admitted_slots(
-                    (*declaration).clone(),
-                    slots.into_boxed_slice(),
-                    self.bounds,
-                    self.storage,
-                ))
+                let rank = self.index(conforming.len() + 1)?;
+                if rank == 0 {
+                    return self.decode_slots(declaration, fields);
+                }
+                let concrete = &conforming[rank - 1];
+                self.at(Part::Subtype(concrete.declaration), |ctx| {
+                    ctx.decode_slots(concrete.declaration, &concrete.fields)
+                })
             }
             Shape::Sum {
                 declaration,
@@ -399,6 +387,60 @@ impl<'s, 'c> Codec<'s, 'c> {
                 .map_err(Refusal::Stopped)
             }
         }
+    }
+
+    fn encode_slots(
+        &mut self,
+        fields: &[Field<'s>],
+        slots: &[FieldValue],
+    ) -> Result<(), Refusal<'s>> {
+        if fields.len() != slots.len() {
+            return Err(self.invalid("product-arity"));
+        }
+        for (field, slot) in fields.iter().zip(slots) {
+            self.at(field.member.part(), |ctx| match slot {
+                FieldValue::Present(value) => {
+                    if field.presence != Presence::Required {
+                        ctx.push(0)?;
+                    }
+                    ctx.encode(&field.shape, value)
+                }
+                FieldValue::Absent if field.presence.allows_absent() => ctx.push(1),
+                FieldValue::Null if field.presence.allows_null() => ctx.push(2),
+                FieldValue::Absent | FieldValue::Null => Err(ctx.invalid("field-presence")),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn decode_slots(
+        &mut self,
+        declaration: &filament_exact::NodeKey,
+        fields: &[Field<'s>],
+    ) -> Result<Value, Refusal<'s>> {
+        let mut slots = self.vector(fields.len())?;
+        for field in fields {
+            let slot = self.at(field.member.part(), |ctx| {
+                let tag = if field.presence == Presence::Required {
+                    0
+                } else {
+                    ctx.take()?
+                };
+                match tag {
+                    0 => ctx.decode(&field.shape).map(FieldValue::Present),
+                    1 if field.presence.allows_absent() => Ok(FieldValue::Absent),
+                    2 if field.presence.allows_null() => Ok(FieldValue::Null),
+                    _ => Err(ctx.invalid("field-presence")),
+                }
+            })?;
+            slots.push(slot);
+        }
+        complete(filament_exact::from_admitted_slots(
+            declaration.clone(),
+            slots.into_boxed_slice(),
+            self.bounds,
+            self.storage,
+        ))
     }
 
     fn at<T>(
