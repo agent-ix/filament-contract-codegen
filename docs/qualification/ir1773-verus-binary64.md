@@ -73,3 +73,32 @@ and the owner definition, review the four assumptions as part of the
 trusted base, and run positive and wrong-operand controls through the
 shared route at the matching pins. Broader IEEE operations and
 representations still need their own evidence.
+
+## IR-1697 guard and mutation controls
+
+Luna ran the extended fixture at Codegen
+`18c78a93cd77c91aa3ba17c8a85dba18caa80e45` using Verus
+`0.2026.11.02.8bf68ee` and Rust `1.99.1-x86_64-unknown-linux-gnu`.
+The copied fixture's SHA-256 was
+`44bad2c579a15ed65882d14d8ce72bbe4ce0a4193836b229cfa4a3517c2c2134`.
+Each selector ran in a non-interactive central ix-build request with a
+16,000,000,000-byte hard cap and a 299-second timeout plus one second for
+forced termination. The wall column is the verifier's own total time.
+
+| Selector | Central / Luna | Verus wall | Observed peak | Result |
+| --- | --- | ---: | ---: | --- |
+| `add_positive` | 4766 / r2053 | 1.180 s | 313,339,904 B | Verified |
+| `multiply_positive` | 4768 / r2055 | 1.027 s | 154,583,040 B | Verified |
+| `add_wrong_operand` | 4765 / r2051 | 1.306 s | 317,235,200 B | Intended postcondition failed |
+| `multiply_wrong_operand` | 4767 / r2054 | 0.745 s | Unmeasured | Intended postcondition failed |
+| `add_two_wrong_operands` | 4758 / r2047 | 1.092 s | 137,498,624 B | Intended postcondition failed |
+| `multiply_two_wrong_operands` | 4760 / r2049 | 1.257 s | 186,322,944 B | Intended postcondition failed |
+| `add_outside_guard` | 4761 / r2050 | 1.324 s | 282,611,712 B | Finite-operand precondition failed |
+| `multiply_outside_guard` | 4759 / r2048 | 1.148 s | 283,881,472 B | Finite-operand precondition failed |
+
+The two-operand mutations execute the same Rust operator on `3.0` and
+`4.0` while retaining the expected result for `1.0` and `2.0`. The guard
+controls pass a symbolic nonfinite operand to the guarded callable. The
+original four assumptions are unchanged. These verifier results support
+the finite-input, non-NaN-result diagnostic only. Production identity,
+exception observations and full native row qualification are still open.
