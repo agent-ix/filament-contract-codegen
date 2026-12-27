@@ -20,7 +20,7 @@ use fsl_package::{
     CheckedPackage, EmitLimits, EmitRequest, ReadEqualityRows, ReadIdentityRows, V2ReadLimits,
 };
 use fsl_plan::aot::{ContentDigest, Projection, ProjectionError, ReaderInput};
-use fsl_plan::{coverage, lower, CallKind, Root, Terminator};
+use fsl_plan::{coverage, lower, CallKind, Instr, Machine, Root, Terminator};
 use fsl_semantics::check::PackageDeclarations;
 use fsl_semantics::library::bundle::DefinitionCatalog;
 use fsl_semantics::model::intake::ModelPackageInput;
@@ -30,6 +30,7 @@ const SOURCE: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
     "profile v = \"filament.value.complete/v1\";\n",
     "function add_one using v(n: Int[0, 9]): Int[1, 10] pure { n + 1 }\n",
+    "function add_words using v(a: Int[0, 9], b: Int[0, 9]): Integer pure { a + b }\n",
     "function choose using v(p: Boolean, n: Int[0, 9]): Int[0, 10] pure { if p then add_one(n) else 0 }\n",
     "function countdown using v(n: Int[0, 9]): Boolean pure decreases(n) { if n = 0 then true else countdown(n - 1) }\n",
 );
@@ -124,9 +125,22 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     let rust = render_rust(&projection, &mut meter).expect("render selected checked entry");
     syn::parse_file(&rust.source).expect("generated body parses as Rust");
     assert!(rust.source.contains("runtime.invoke_function("));
-    assert!(rust.source.contains("runtime.invoke(OpId("));
-    assert!(rust.source.contains(".wrapping_add("));
     assert!(rust.source.contains("if slots["));
+    let addition = projection
+        .functions()
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instrs)
+        .find_map(|instruction| match instruction {
+            Instr::Kernel {
+                op,
+                args: [Some(_), Some(_)],
+                ..
+            } => Some(op),
+            _ => None,
+        })
+        .expect("the checked addition with an exact literal uses the boxed kernel");
+    let checked_call = format!("runtime.invoke(OpId({}),", addition.0);
     assert!(rust
         .regions
         .windows(2)
@@ -134,7 +148,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     assert!(rust
         .regions
         .iter()
-        .any(|region| rust.source[region.bytes.clone()].contains(".wrapping_add(")));
+        .any(|region| rust.source[region.bytes.clone()].contains(&checked_call)));
     let deterministic = render_rust(&projection, &mut PrepareSteps::new(&limits, &cancel))
         .expect("repeat rendering");
     assert_eq!(rust.source, deterministic.source);
@@ -165,7 +179,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     assert!(archive.regions.iter().any(|region| match region {
         ArchiveRegion::Rust { bytes, .. } => std::str::from_utf8(&archive.bytes[bytes.clone()])
             .unwrap()
-            .contains(".wrapping_add("),
+            .contains(&checked_call),
         ArchiveRegion::Plan { .. } => false,
     }));
     let repeat =
@@ -180,6 +194,32 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
         assemble_crate(&projection, &wrong, &wire, &mut meter),
         Err(RenderError::Projection(ProjectionError::Binding))
     ));
+
+    let (native, _) = lower_entry(&package, "add_words", digest, &wire, &mut meter);
+    let native_check = native
+        .functions()
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instrs)
+        .find_map(|instruction| match instruction {
+            Instr::Native {
+                machine: Machine::Add,
+                check,
+                ..
+            } => Some(check),
+            _ => None,
+        })
+        .expect("two bounded register parameters produce the proved native addition");
+    let native_rust = render_rust(&native, &mut meter).expect("render proved native addition");
+    syn::parse_file(&native_rust.source).expect("generated native Rust parses");
+    let native_call = format!("runtime.invoke(OpId({}),", native_check.0);
+    assert!(native_rust.regions.iter().any(|region| {
+        let source = &native_rust.source[region.bytes.clone()];
+        source
+            .find(&native_call)
+            .zip(source.find(".wrapping_add("))
+            .is_some_and(|(check, add)| check < add)
+    }));
 
     let (recursive, _) = lower_entry(&package, "countdown", digest, &wire, &mut meter);
     let activation = recursive
