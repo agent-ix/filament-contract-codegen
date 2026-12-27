@@ -22,7 +22,7 @@ use super::{
 use crate::routed::smt::{
     execution::{CheckedSolver, SolverTool},
     run_solver_query_until,
-    z3::run_z3_cross_check_with_limits,
+    z3::run_z3_cross_check_with_budget,
     QuerySelection, SolverStatus,
 };
 
@@ -92,7 +92,7 @@ fn settle_bound_hyper(
             },
             &mut primary,
             solver.primary.arguments.clone(),
-            solver.limits,
+            solver.budget,
             solver.cancel.clone(),
         ) {
             Ok(run) => {
@@ -125,8 +125,8 @@ fn settle_bound_hyper(
         .map(|query| (query.kind(), query.query_bytes().to_vec()))
         .collect();
     let z3 =
-        run_z3_cross_check_with_limits(&exact_queries, solver.z3, solver.limits, solver.cancel);
-    let shared_stop = solver.limits.shared_stop(solver.cancel);
+        run_z3_cross_check_with_budget(&exact_queries, solver.z3, solver.budget, solver.cancel);
+    let shared_stop = solver.budget.shared_stop(solver.cancel);
     if shared_stop.is_none() {
         if let Some(cause) = unavailable {
             return tool_availability_answer(request, index, cause, z3.run, version.as_ref());
@@ -208,7 +208,7 @@ fn late_stop_answer(
     solver: &SolverGroup<'_>,
     cross_check: &CrossCheckRun,
 ) -> Option<Result<ProviderAnswer, TemporalSmtAnswerRefusal>> {
-    let status = solver.limits.shared_stop(solver.cancel)?;
+    let status = solver.budget.shared_stop(solver.cancel)?;
     let failure = match solver.cancel.cause() {
         Some(cause) => HyperSmtFailure::Stopped(Stop::Cancelled { cause }),
         None => HyperSmtFailure::Solver {

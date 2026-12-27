@@ -2,7 +2,7 @@
 
 //! Production FR-315 preparation and direct execution of one selected refinement.
 
-use std::{alloc::Layout, ffi::OsString, num::NonZeroU64, path::Path, time::Instant};
+use std::{alloc::Layout, ffi::OsString, num::NonZeroU64, path::Path};
 
 use crate::replay::{
     encode_refinement_query, RefinementQueryKind, RefinementQueryRequest, SmtEncodingRefusal,
@@ -13,7 +13,7 @@ use fsl_eval::context::EvalContext;
 use fsl_replay_base::limits::SmtRunLimits;
 
 use super::{
-    execution::{CheckedSolver, SolverRunLimits, SolverTool},
+    execution::{CheckedSolver, ItemBudget, SolverRunLimits, SolverTool},
     refinement::{
         refinement_handoff, validate_records, RefinementExpected, RefinementHandoffError,
         RefinementRole, RefinementRun,
@@ -185,7 +185,7 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
         &self.queries
     }
 
-    /// Execute each prepared query unchanged, directly, under its own limits.
+    /// Execute each prepared query unchanged, directly, under the shared limits.
     ///
     /// Non-proof statuses remain typed records; no FSL outcome is constructed.
     pub fn execute(
@@ -196,18 +196,18 @@ impl<'request, 'input> PreparedRefinement<'request, 'input> {
         cancel: &Cancel,
     ) -> Result<RefinementExecution<'request, 'input>, RefinementExecutionError<'request, 'input>>
     {
-        let limits = SolverRunLimits {
+        let mut budget = ItemBudget::new(SolverRunLimits {
             process: limits,
-            deadline: Instant::now().checked_add(limits.wall_clock),
+            deadline: None,
             query: SmtRunLimits::default(),
-        };
+        });
         let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
         self.execute_with(|selection| {
             run_solver_query_until(
                 selection,
                 &mut solver,
                 arguments.to_vec(),
-                limits,
+                &mut budget,
                 cancel.clone(),
             )
         })

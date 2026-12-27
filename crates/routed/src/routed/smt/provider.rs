@@ -33,7 +33,7 @@ use ix_trace_rs::implements;
 
 use super::{
     execution::SolverProbeError,
-    execution::{CheckedSolver, SolverRunLimits, SolverTool},
+    execution::{CheckedSolver, ItemBudget, SolverTool},
     refinement::{RefinementHandoffError, RefinementRole, RefinementRun},
     refinement_driver::{
         prepare_refinement_with, RefinementExecutionError, RefinementPreparationError,
@@ -43,7 +43,7 @@ use super::{
     temporal::{
         execute_temporal_queries, map_proof_outcome, TemporalQueryGroup, TemporalSmtProofError,
     },
-    z3::{run_z3_cross_check_with_limits, Z3SolverSelection},
+    z3::{run_z3_cross_check_with_budget, Z3SolverSelection},
     ProcessLimits, ProcessOutcome, ProcessRun, SolverRunError, SolverStatus,
 };
 
@@ -116,7 +116,7 @@ pub fn linked_smt_engine(
 pub(super) struct SolverGroup<'a> {
     pub(super) primary: &'a ScalarSmtSolverSelection,
     pub(super) z3: Option<&'a Z3SolverSelection>,
-    pub(super) limits: SolverRunLimits,
+    pub(super) budget: &'a mut ItemBudget,
     pub(super) cancel: &'a Cancel,
 }
 
@@ -248,7 +248,8 @@ pub(super) fn settle_temporal_item(
         Err(error) => return failure(TemporalSmtFailure::Subject(error)),
     };
     let basis = selection.proof_basis();
-    let check_stop = |cross_check: Vec<CrossCheckRun>,
+    let check_stop = |budget: &ItemBudget,
+                      cross_check: Vec<CrossCheckRun>,
                       output: &mut OutputAdmission,
                       exec: &mut EvalContext<'_>| {
         if let Some(cause) = solver.cancel.cause() {
@@ -256,7 +257,7 @@ pub(super) fn settle_temporal_item(
                 Stop::Cancelled { cause }.into(),
             )));
         }
-        solver.limits.shared_stop(solver.cancel).map(|status| {
+        budget.shared_stop(solver.cancel).map(|status| {
             match temporal_smt_outcome_evidence(
                 &bound,
                 Err(status),
@@ -270,13 +271,14 @@ pub(super) fn settle_temporal_item(
             }
         })
     };
+    let arguments = solver.proof_arguments();
     let (outcome, cross_check, version) = match execute_temporal_queries(
         bound.certificate_request(),
         basis,
         &solver.primary.executable,
-        &solver.proof_arguments(),
+        &arguments,
         solver.z3,
-        solver.limits,
+        solver.budget,
         exec,
         solver.cancel,
     ) {
@@ -289,7 +291,7 @@ pub(super) fn settle_temporal_item(
                 .iter()
                 .filter(|query| query.process().started)
                 .find_map(|query| query.checked_version().cloned());
-            let shared_stop = solver.limits.shared_stop(solver.cancel);
+            let shared_stop = solver.budget.shared_stop(solver.cancel);
             let first_unproved = queries
                 .iter()
                 .find(|query| query.status() != SolverStatus::Unsat);
@@ -326,7 +328,8 @@ pub(super) fn settle_temporal_item(
                     if let Some(model) = query.process().stdout.as_deref() {
                         match bound.initial_model_counterexample(model, exec) {
                             Ok(Some(candidate)) => {
-                                if let Some(answer) = check_stop(vec![z3.run.clone()], output, exec)
+                                if let Some(answer) =
+                                    check_stop(solver.budget, vec![z3.run.clone()], output, exec)
                                 {
                                     let mut answer = answer?;
                                     retain_primary_tool(&mut answer, version.as_ref())?;
@@ -406,7 +409,7 @@ pub(super) fn settle_temporal_item(
             return Ok(answer);
         }
     };
-    let mut answer = match check_stop(cross_check, output, exec) {
+    let mut answer = match check_stop(solver.budget, cross_check, output, exec) {
         Some(answer) => answer?,
         None => request.temporal_smt_answer(index, evidence)?,
     };
@@ -456,7 +459,7 @@ pub(super) fn settle_refinement_item(
             query,
             &mut primary,
             arguments.clone(),
-            solver.limits,
+            solver.budget,
             solver.cancel.clone(),
         )
     });
@@ -466,8 +469,8 @@ pub(super) fn settle_refinement_item(
             .filter(|query| query.process().started)
             .find_map(|query| query.checked_version().cloned())
     };
-    let cross_check = || {
-        run_z3_cross_check_with_limits(&cross_queries, solver.z3, solver.limits, solver.cancel).run
+    let cross_check = |budget| {
+        run_z3_cross_check_with_budget(&cross_queries, solver.z3, budget, solver.cancel).run
     };
     let executed = match executed {
         Ok(executed) => executed,
@@ -479,11 +482,25 @@ pub(super) fn settle_refinement_item(
             error,
             completed,
         }) => {
-            let cross_check = cross_check();
-            let status = solver
-                .limits
-                .shared_stop(solver.cancel)
-                .unwrap_or_else(|| error.query_status());
+            let cross_check = cross_check(solver.budget);
+            let stopped_attempt = (role, error.query_status());
+            let (role, status) = if let Some(status) = solver.budget.shared_stop(solver.cancel) {
+                (role, status)
+            } else if matches!(
+                stopped_attempt.1,
+                SolverStatus::StoppedAtInputLimit | SolverStatus::StoppedAtOutputLimit
+            ) {
+                completed
+                    .records()
+                    .iter()
+                    .find_map(|run| {
+                        matches!(run.status(), SolverStatus::StoppedAtStepLimit { .. })
+                            .then_some((run.role(), run.status()))
+                    })
+                    .unwrap_or(stopped_attempt)
+            } else {
+                stopped_attempt
+            };
             let version = records_version(completed.records());
             let mut answer = if let Some(cause) = solver.cancel.cause() {
                 failure(RefinementSmtFailure::Encoding(
@@ -508,7 +525,7 @@ pub(super) fn settle_refinement_item(
             return Ok(answer);
         }
     };
-    let z3 = cross_check();
+    let z3 = cross_check(solver.budget);
     let version = records_version(executed.records());
     if let Some(cause) = solver.cancel.cause() {
         let mut answer = failure(RefinementSmtFailure::Encoding(
@@ -521,7 +538,7 @@ pub(super) fn settle_refinement_item(
         Ok(records) => records,
         Err(_) => return failure(refinement_association_fault()),
     };
-    if let Some(status) = solver.limits.shared_stop(solver.cancel) {
+    if let Some(status) = solver.budget.shared_stop(solver.cancel) {
         let mut answer = failure(RefinementSmtFailure::Solver {
             role: None,
             status,
@@ -574,7 +591,7 @@ pub(super) fn settle_refinement_item(
         failure(RefinementSmtFailure::Encoding(
             Stop::Cancelled { cause }.into(),
         ))?
-    } else if let Some(status) = solver.limits.shared_stop(solver.cancel) {
+    } else if let Some(status) = solver.budget.shared_stop(solver.cancel) {
         failure(RefinementSmtFailure::Solver {
             role: None,
             status,
@@ -709,6 +726,16 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-11", "FSpec-FR-331-AC-102")]
     fn linked_solver_loss_after_two_version_probes_settles_failed() {
+        check_linked_scalar_settlement(false);
+    }
+
+    #[test]
+    #[trace("FR-058-AC-10", "FR-058-AC-11")]
+    fn linked_scalar_capture_depletion_prevents_the_z3_probe_and_preserves_the_primary_step_stop() {
+        check_linked_scalar_settlement(true);
+    }
+
+    fn check_linked_scalar_settlement(step_stop: bool) {
         use std::{cell::Cell, rc::Rc};
 
         use filament_exact::{Bounds, Origin, Role, StorageBudget, StorageClass};
@@ -724,6 +751,8 @@ mod tests {
         use fsl_package::CheckedPackage;
         use fsl_route::{request::ExtentClassification, routing::RouteDisposition};
 
+        const VERSION: &[u8] = b"cvc5 1.4.2\n";
+        const STEP_STOP: &[u8] = b"(incomplete RESOURCEOUT)\nunknown\n";
         let source = b"language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function Rule using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0) }";
@@ -782,7 +811,32 @@ mod tests {
                     .is_some()
             })
             .unwrap();
-        let (descriptor, engine) = linked_smt_engine("/fixture/cvc5".into(), None).unwrap();
+        let (descriptor, unpaired_engine) =
+            linked_smt_engine("/fixture/cvc5".into(), None).unwrap();
+        let engine = if step_stop {
+            let provider = ScalarSmtProvider::new(
+                ScalarSmtSolverSelection {
+                    executable: "/fixture/cvc5".into(),
+                    arguments: Vec::new(),
+                },
+                Some(Z3SolverSelection {
+                    executable: "/fixture/z3".into(),
+                    arguments: Vec::new(),
+                }),
+                ProcessLimits {
+                    input_bytes: NonZeroUsize::new(1 << 20).unwrap(),
+                    output_bytes: NonZeroUsize::new(2 * VERSION.len() + STEP_STOP.len()).unwrap(),
+                    wall_clock: Duration::from_secs(30),
+                    memory_bytes: None,
+                },
+                SmtEncodingLimits::default(),
+            );
+            let adapter =
+                BackendTool::new("filament-contract-codegen", env!("CARGO_PKG_VERSION")).unwrap();
+            Engine::external(descriptor.clone(), adapter, Box::new(provider)).unwrap()
+        } else {
+            unpaired_engine
+        };
         let mut engines = Engines::fsl().unwrap();
         engines.with(engine).unwrap();
         let candidate = Candidate::new(descriptor.id().clone());
@@ -827,24 +881,29 @@ mod tests {
             Box::new(move |request, _| {
                 let call = observed.get() + 1;
                 observed.set(call);
-                assert!(
-                    call <= 3,
-                    "the linked scalar item may attempt one query after two probes"
-                );
+                assert_eq!(request.executable, PathBuf::from("/fixture/cvc5"));
+                assert!(call <= 3, "only the primary probes and query are funded");
                 let probe = call < 3;
                 assert_eq!(request.stdin.is_empty(), probe);
                 if !probe {
                     assert!(request.stdin.ends_with(b"(check-sat)\n"));
+                    if step_stop {
+                        assert_eq!(request.limits.output_bytes.get(), STEP_STOP.len());
+                    }
                 }
                 Ok(ProcessRun {
                     executable: request.executable,
                     arguments: request.arguments,
                     limits: request.limits,
-                    started: probe,
-                    stdout: probe.then(|| b"cvc5 1.4.2\n".to_vec()),
+                    started: probe || step_stop,
+                    stdout: if probe {
+                        Some(VERSION.to_vec())
+                    } else {
+                        step_stop.then(|| STEP_STOP.to_vec())
+                    },
                     stderr: None,
                     memory_enforcement_error: None,
-                    outcome: if probe {
+                    outcome: if probe || step_stop {
                         ProcessOutcome::Completed {
                             success: true,
                             exit_code: Some(0),
@@ -872,11 +931,19 @@ mod tests {
             panic!("one selected terminal")
         };
         assert_eq!(record.request_index(), index);
+        assert!(!record.settled_by_disposition());
+        if step_stop {
+            assert!(matches!(
+                record.value(),
+                crate::replay::TerminalValue::Incomplete(crate::replay::IncompleteCause::Stopped { stop })
+                    if stop.setting == Some("smt.max_solver_steps") && stop.needed.is_none()
+            ));
+            return;
+        }
         assert!(matches!(
             record.value(),
             crate::replay::TerminalValue::Failed
         ));
-        assert!(!record.settled_by_disposition());
         assert_eq!(record.diagnostic().unwrap().cause(), "tool-unavailable");
         assert_eq!(record.diagnostic_detail().unwrap()["absent"], "cvc5");
     }

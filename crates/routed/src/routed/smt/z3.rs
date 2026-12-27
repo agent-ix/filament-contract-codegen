@@ -13,7 +13,7 @@ use fsl_analyze::provider::InductionQueryPart;
 use fsl_replay_base::limits::SmtRunLimits;
 use ix_trace_rs::implements;
 
-use super::execution::{CheckedSolver, CheckedSolverRun, SolverRunLimits, SolverTool};
+use super::execution::{CheckedSolver, CheckedSolverRun, ItemBudget, SolverRunLimits, SolverTool};
 use super::refinement::RefinementRole;
 use super::{
     next_attempt, ProcessLimits, ProcessOutcome, ProcessRun, SolverRunError, SolverStatus,
@@ -82,36 +82,24 @@ pub fn run_z3_cross_check(
     limits: ProcessLimits,
     cancel: &Cancel,
 ) -> Z3CrossCheckResult {
-    run_z3_cross_check_with_limits(
+    run_z3_cross_check_with_budget(
         encoded,
         selection,
-        SolverRunLimits {
+        &mut ItemBudget::new(SolverRunLimits {
             process: limits,
             deadline: None,
             query: SmtRunLimits::default(),
-        },
+        }),
         cancel,
     )
 }
 
 #[implements("FR-290-AC-21", "FR-045-AC-3", "FR-045-AC-8")]
-pub(super) fn run_z3_cross_check_with_limits<Kind: CrossCheckRole + Clone>(
+pub(super) fn run_z3_cross_check_with_budget<Kind: CrossCheckRole + Clone>(
     encoded: &[(Kind, Vec<u8>)],
     selection: Option<&Z3SolverSelection>,
-    limits: SolverRunLimits,
+    budget: &mut ItemBudget,
     cancel: &Cancel,
-) -> Z3CrossCheckResult<Kind> {
-    run_z3_cross_check_using(encoded, selection, |solver, arguments, bytes| {
-        solver
-            .run_query(arguments.to_vec(), bytes, limits, cancel.clone())
-            .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel))
-    })
-}
-
-pub(super) fn run_z3_cross_check_using<Kind: CrossCheckRole + Clone>(
-    encoded: &[(Kind, Vec<u8>)],
-    selection: Option<&Z3SolverSelection>,
-    mut invoke: impl FnMut(&mut CheckedSolver<'_>, &[OsString], &[u8]) -> CheckedSolverRun,
 ) -> Z3CrossCheckResult<Kind> {
     let Some(selection) = selection else {
         return absent_result(Vec::new());
@@ -124,7 +112,9 @@ pub(super) fn run_z3_cross_check_using<Kind: CrossCheckRole + Clone>(
             version,
             process_error,
             ..
-        } = invoke(&mut solver, &selection.arguments, bytes);
+        } = solver
+            .run_query(selection.arguments.clone(), bytes, budget, cancel.clone())
+            .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
         Some(Z3Invocation {
             status,
             termination_signal: process.as_ref().and_then(termination_signal),
@@ -263,9 +253,23 @@ fn run_encoded_queries<Kind: CrossCheckRole>(
         let sat_verdict = (result.status == SolverStatus::Sat).then(|| result.kind.sat_verdict());
         let unavailable = result.status == SolverStatus::MissingTool
             || matches!(&result.process_error, Some(SolverRunError::Version(_)));
+        let admission_stop = matches!(
+            result.status,
+            SolverStatus::StoppedAtInputLimit | SolverStatus::StoppedAtOutputLimit
+        ) && !result.process.as_ref().is_some_and(|run| run.started);
         queries.push(result);
         if unavailable {
             return absent_result(queries);
+        }
+        if admission_stop {
+            return if queries
+                .iter()
+                .any(|query| query.process.as_ref().is_some_and(|run| run.started))
+            {
+                ran_result(queries, CrossCheckVerdict::Inconclusive)
+            } else {
+                absent_result(queries)
+            };
         }
         if let Some(verdict) = sat_verdict {
             return ran_result(queries, verdict);

@@ -2,7 +2,7 @@
 
 //! Production execution and FSL settlement for one temporal SMT proof.
 
-use std::{ffi::OsString, fmt, num::NonZeroU64, path::Path, time::Instant};
+use std::{ffi::OsString, fmt, num::NonZeroU64, path::Path};
 
 use filament_exact::Cancel;
 #[cfg(test)]
@@ -23,7 +23,7 @@ use ix_trace_rs::implements;
 #[cfg(test)]
 use std::path::PathBuf;
 
-use super::execution::{CheckedSolver, SolverRunLimits, SolverTool};
+use super::execution::{CheckedSolver, ItemBudget, SolverRunLimits, SolverTool};
 use super::z3::{Z3CrossCheckResult, Z3SolverSelection};
 use super::{
     captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, ProcessLimits, ProcessRun,
@@ -218,11 +218,11 @@ pub fn run_and_settle_temporal_smt_proof(
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
-    let limits = SolverRunLimits {
+    let mut budget = ItemBudget::new(SolverRunLimits {
         process: process_limits,
-        deadline: Instant::now().checked_add(process_limits.wall_clock),
+        deadline: None,
         query: SmtRunLimits::default(),
-    };
+    });
     let TemporalQueryGroup {
         queries,
         cross_check,
@@ -233,7 +233,7 @@ pub fn run_and_settle_temporal_smt_proof(
         executable,
         arguments,
         z3_selection,
-        limits,
+        &mut budget,
         eval,
         cancel,
     )?;
@@ -264,7 +264,7 @@ pub(super) fn execute_temporal_queries(
     executable: &Path,
     arguments: &[OsString],
     z3_selection: Option<&Z3SolverSelection>,
-    limits: SolverRunLimits,
+    budget: &mut ItemBudget,
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<TemporalQueryGroup, TemporalSmtProofError> {
@@ -273,7 +273,7 @@ pub(super) fn execute_temporal_queries(
     let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
     let mut failure = None;
     for (kind, bytes) in &encoded {
-        match run_temporal_query(&mut solver, *kind, bytes, arguments, limits, cancel) {
+        match run_temporal_query(&mut solver, *kind, bytes, arguments, budget, cancel) {
             Ok(query) => queries.push(query),
             Err(error) => {
                 failure = Some((*kind, error));
@@ -282,7 +282,7 @@ pub(super) fn execute_temporal_queries(
         }
     }
     let cross_check =
-        super::z3::run_z3_cross_check_with_limits(&encoded, z3_selection, limits, cancel);
+        super::z3::run_z3_cross_check_with_budget(&encoded, z3_selection, budget, cancel);
     Ok(TemporalQueryGroup {
         queries,
         cross_check,
@@ -295,11 +295,11 @@ fn run_temporal_query(
     kind: SmtQueryKind,
     bytes: &[u8],
     arguments: &[OsString],
-    limits: SolverRunLimits,
+    budget: &mut ItemBudget,
     cancel: &Cancel,
 ) -> Result<TemporalProofQuery, SolverRunError> {
     let attempt = next_attempt()?;
-    let run = solver.run_query(arguments.to_vec(), bytes, limits, cancel.clone())?;
+    let run = solver.run_query(arguments.to_vec(), bytes, budget, cancel.clone())?;
     let Some(process) = run.process else {
         return Err(run.unrecorded_query_error());
     };

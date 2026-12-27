@@ -1,11 +1,9 @@
 //! Bounded cvc5 invocations for FSL's authored induction selections.
 
 use std::ffi::OsString;
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::time::Instant;
+use std::num::NonZeroU64;
 
 use filament_exact::{Cancel, Stop};
-use filament_process_runner::process::{ProcessOutcome, ProcessRun};
 use filament_process_runner::version::ToolVersionSet;
 use fsl_analyze::provider::{
     InductionEncodingRefusal, InductionEvidenceRefusal, InductionInvocation,
@@ -14,98 +12,15 @@ use fsl_analyze::provider::{
 };
 use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
-use fsl_replay_base::limits::SmtRunLimits;
 use ix_trace_rs::implements;
 
-use super::execution::{
-    captured_bytes, CheckedSolver, CheckedSolverRun, SolverRunLimits, SolverTool,
-};
+use super::execution::{CheckedSolver, CheckedSolverRun, ItemBudget, SolverTool};
 use super::provider::{primary_tool_unavailable, retain_primary_tool, tool_availability_answer};
 use super::scalar::ScalarSmtSolverSelection;
-use super::z3::{run_z3_cross_check_using, single_cross_check, Z3QueryResult, Z3SolverSelection};
-use super::{captured_alethe_proof, next_attempt, ProcessLimits, SolverRunError, SolverStatus};
-
-/// One shared allowance for a selected item's grouped and witness invocations.
-pub(super) struct ItemBudget {
-    initial: ProcessLimits,
-    deadline: Instant,
-    input: usize,
-    output: usize,
-    query_limits: SmtRunLimits,
-}
-
-impl ItemBudget {
-    pub(super) fn new(limits: SolverRunLimits) -> Self {
-        let initial = limits.process;
-        let started = Instant::now();
-        let deadline = match (started.checked_add(initial.wall_clock), limits.deadline) {
-            (Some(item), Some(request)) => item.min(request),
-            (Some(item), None) => item,
-            (None, Some(request)) => request,
-            (None, None) => started,
-        };
-        Self {
-            initial,
-            deadline,
-            input: initial.input_bytes.get(),
-            output: initial.output_bytes.get(),
-            query_limits: limits.query,
-        }
-    }
-
-    fn remaining_wall_clock(&self) -> std::time::Duration {
-        self.deadline.saturating_duration_since(Instant::now())
-    }
-
-    fn check_time(&self, cancel: &Cancel) -> Result<std::time::Duration, SolverStatus> {
-        if cancel.cause().is_some() {
-            return Err(SolverStatus::Cancelled);
-        }
-        let wall_clock = self.remaining_wall_clock();
-        if wall_clock.is_zero() {
-            return Err(SolverStatus::StoppedAtWallClockLimit);
-        }
-        Ok(wall_clock)
-    }
-
-    #[implements("FR-058-AC-10")]
-    fn admit(&mut self, input_len: usize, cancel: &Cancel) -> Result<ProcessLimits, SolverStatus> {
-        let wall_clock = self.check_time(cancel)?;
-        let input_bytes = NonZeroUsize::new(self.input)
-            .filter(|left| input_len <= left.get())
-            .ok_or(SolverStatus::StoppedAtInputLimit)?;
-        let output_bytes =
-            NonZeroUsize::new(self.output).ok_or(SolverStatus::StoppedAtOutputLimit)?;
-        self.input -= input_len;
-        Ok(ProcessLimits {
-            input_bytes,
-            output_bytes,
-            wall_clock,
-            ..self.initial
-        })
-    }
-
-    #[implements("FR-058-AC-10")]
-    fn charge_output(&mut self, run: &mut ProcessRun, status: SolverStatus) -> SolverStatus {
-        if matches!(run.outcome, ProcessOutcome::OutputOverLimit { .. }) {
-            self.output = 0;
-            return status;
-        }
-        let size = captured_bytes(run);
-        if size <= self.output {
-            self.output -= size;
-            return status;
-        }
-        self.output = 0;
-        run.stdout = None;
-        run.stderr = None;
-        if matches!(run.outcome, ProcessOutcome::Completed { success: true, .. }) {
-            SolverStatus::StoppedAtOutputLimit
-        } else {
-            status
-        }
-    }
-}
+use super::z3::{
+    run_z3_cross_check_with_budget, single_cross_check, Z3QueryResult, Z3SolverSelection,
+};
+use super::{captured_alethe_proof, next_attempt, SolverRunError, SolverStatus};
 
 /// The process evidence captured for the exact token FSL issued for this attempt.
 struct Execution<'s, 'r> {
@@ -196,24 +111,28 @@ pub(super) fn settle(
     else {
         return Ok(None);
     };
-    let (comparison, comparison_stop) =
-        if primary.shared_stop.is_some() || (primary.unavailable.is_some() && budget.output == 0) {
-            (single_cross_check(None), None)
-        } else {
-            match attach_comparison(
-                selection,
-                &mut answer,
-                &queries,
-                z3,
-                &mut budget,
-                cancel,
-                &primary.attempts,
-            ) {
-                Ok(comparison) => comparison,
-                Err(error) => return settle_evidence(selection, Err(error), exec),
-            }
-        };
-    if let Some(stop) = budget.check_time(cancel).err().or(comparison_stop) {
+    let (comparison, comparison_stop) = if primary.shared_stop.is_some()
+        || (primary.unavailable.is_some() && budget.capture_exhausted())
+    {
+        (single_cross_check(None), None)
+    } else {
+        match attach_comparison(
+            selection,
+            &mut answer,
+            &queries,
+            z3,
+            &mut budget,
+            cancel,
+            &primary.attempts,
+        ) {
+            Ok(comparison) => comparison,
+            Err(error) => return settle_evidence(selection, Err(error), exec),
+        }
+    };
+    if let Some(stop) = budget
+        .shared_stop(cancel)
+        .or(comparison_stop.filter(|_| !primary.reached_step_limit))
+    {
         let mut answer = solver_answer(selection, stop, cancel);
         if let Some(answer) = &mut answer {
             if let Err(error) = retain_primary_tool(answer, primary.version.as_ref()) {
@@ -245,6 +164,7 @@ struct PrimaryEvidence {
     version: Option<ToolVersionSet>,
     unavailable: Option<SmtToolUnavailable>,
     shared_stop: Option<SolverStatus>,
+    reached_step_limit: bool,
 }
 
 impl PrimaryEvidence {
@@ -253,6 +173,7 @@ impl PrimaryEvidence {
         self.shared_stop = self
             .shared_stop
             .or_else(|| shared_solver_stop(run.status()));
+        self.reached_step_limit |= matches!(run.status(), SolverStatus::StoppedAtStepLimit { .. });
         if self.unavailable.is_none() {
             self.unavailable = primary_tool_unavailable(
                 run.status(),
@@ -348,9 +269,7 @@ fn attach_comparison(
 ) -> Result<(crate::replay::CrossCheckRun, Option<SolverStatus>), InductionEvidenceRefusal> {
     let encoded = [InductionQueryPart::Base, InductionQueryPart::Step]
         .map(|part| (part, queries.bytes(part).to_vec()));
-    let comparison = run_z3_cross_check_using(&encoded, z3, |solver, arguments, query| {
-        run_budgeted_query(solver, arguments.to_vec(), query, budget, cancel)
-    });
+    let comparison = run_z3_cross_check_with_budget(&encoded, z3, budget, cancel);
     if let Some(status) = comparison.queries.iter().find_map(|run| {
         if matches!(run.process_error.as_ref(), Some(SolverRunError::Version(_))) {
             None
@@ -539,193 +458,15 @@ fn run_part(
             .map(OsString::from),
         );
     }
-    run_budgeted_query(solver, arguments, query, budget, cancel)
-}
-
-fn run_budgeted_query(
-    solver: &mut CheckedSolver<'_>,
-    arguments: Vec<OsString>,
-    query: &[u8],
-    budget: &mut ItemBudget,
-    cancel: &Cancel,
-) -> CheckedSolverRun {
-    let limits = match budget.admit(query.len(), cancel) {
-        Ok(limits) => limits,
-        Err(status) => return CheckedSolverRun::stopped(status),
-    };
-    let mut child = solver
-        .run_query(
-            arguments,
-            query,
-            SolverRunLimits {
-                process: limits,
-                deadline: Some(budget.deadline),
-                query: budget.query_limits,
-            },
-            cancel.clone(),
-        )
-        .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel));
-    budget.output = budget.output.saturating_sub(child.probe_output_bytes);
-    if let Some(process) = &mut child.process {
-        child.status = budget.charge_output(process, child.status);
-    }
-    child
+    solver
+        .run_query(arguments, query, budget, cancel.clone())
+        .unwrap_or_else(|error| CheckedSolverRun::refused(error, cancel))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
-    use std::path::PathBuf;
-    use std::time::Duration;
-
-    fn test_limits(process: ProcessLimits, deadline: Option<Instant>) -> SolverRunLimits {
-        SolverRunLimits {
-            process,
-            deadline,
-            query: SmtRunLimits::default(),
-        }
-    }
-
-    #[test]
-    #[trace("FR-058-AC-10")]
-    fn exhausted_primary_capture_prevents_the_alternate_probe_and_query() {
-        let mut budget = ItemBudget::new(test_limits(limits(), None));
-        let mut primary = completed(b"0123456789", b"");
-        assert_eq!(
-            budget.charge_output(&mut primary, SolverStatus::Unsat),
-            SolverStatus::Unsat
-        );
-        let z3 = Z3SolverSelection {
-            executable: "/unused/z3".into(),
-            arguments: Vec::new(),
-        };
-        let queries = [(InductionQueryPart::Base, b"base".to_vec())];
-        let cancel = Cancel::new();
-        let comparison =
-            run_z3_cross_check_using(&queries, Some(&z3), |solver, arguments, query| {
-                run_budgeted_query(solver, arguments.to_vec(), query, &mut budget, &cancel)
-            });
-        let [attempt] = comparison.queries.as_slice() else {
-            panic!("expected one refused query")
-        };
-        assert_eq!(attempt.status, SolverStatus::StoppedAtOutputLimit);
-        assert!(attempt.process.is_none() && attempt.process_error.is_none());
-        assert_eq!(budget.output, 0);
-    }
-
-    fn limits() -> ProcessLimits {
-        ProcessLimits {
-            input_bytes: NonZeroUsize::new(10).unwrap(),
-            output_bytes: NonZeroUsize::new(10).unwrap(),
-            wall_clock: Duration::from_secs(60),
-            memory_bytes: None,
-        }
-    }
-
-    fn completed(stdout: &[u8], stderr: &[u8]) -> ProcessRun {
-        ProcessRun {
-            executable: PathBuf::from("/unused/cvc5"),
-            arguments: Vec::new(),
-            limits: limits(),
-            started: true,
-            stdout: Some(stdout.to_vec()),
-            stderr: Some(stderr.to_vec()),
-            memory_enforcement_error: None,
-            outcome: ProcessOutcome::Completed {
-                success: true,
-                exit_code: Some(0),
-                signal: None,
-            },
-        }
-    }
-
-    #[test]
-    #[trace("FR-058-AC-10")]
-    fn grouped_and_witness_parts_spend_the_same_input_and_output_allowances() {
-        let mut budget = ItemBudget::new(test_limits(limits(), None));
-        let cancel = Cancel::new();
-        assert_eq!(budget.admit(6, &cancel).unwrap().input_bytes.get(), 10);
-        assert_eq!(
-            budget.charge_output(&mut completed(b"sat\n", b"!"), SolverStatus::Sat),
-            SolverStatus::Sat
-        );
-        let next = budget.admit(3, &cancel).unwrap();
-        assert_eq!(next.input_bytes.get(), 4);
-        assert_eq!(next.output_bytes.get(), 5);
-        let mut excess = completed(b"sat\n", b"!!");
-        assert_eq!(
-            budget.charge_output(&mut excess, SolverStatus::Sat),
-            SolverStatus::StoppedAtOutputLimit
-        );
-        assert!(excess.stdout.is_none() && excess.stderr.is_none());
-
-        let executable = PathBuf::from("/unused/cvc5");
-        let mut solver = CheckedSolver::new(SolverTool::Cvc5, &executable);
-        let input_stopped = run_part(&mut solver, b"query", false, &mut budget, &cancel);
-        assert_eq!(input_stopped.status, SolverStatus::StoppedAtInputLimit);
-        assert!(input_stopped.process.is_none());
-        let output_stopped = run_part(&mut solver, b"x", false, &mut budget, &cancel);
-        assert_eq!(output_stopped.status, SolverStatus::StoppedAtOutputLimit);
-        assert!(output_stopped.process.is_none());
-    }
-
-    #[test]
-    #[trace("FR-058-AC-10")]
-    fn later_real_capture_receives_only_the_previous_attempts_remainder() {
-        use filament_process_runner::process::{run_bounded_process_until, ProcessRequest};
-        let limit = limits();
-        let cancel = Cancel::new();
-        let mut budget = ItemBudget::new(test_limits(limit, None));
-        let launch = |limits, deadline| {
-            run_bounded_process_until(
-                ProcessRequest {
-                    executable: "/bin/sh".into(),
-                    arguments: ["-c", "printf 123; printf 456 >&2"]
-                        .map(OsString::from)
-                        .into(),
-                    stdin: Vec::new(),
-                    limits,
-                    cancel: cancel.clone(),
-                },
-                deadline,
-            )
-            .unwrap()
-        };
-        let deadline = budget.deadline;
-        let mut grouped = launch(budget.admit(1, &cancel).unwrap(), deadline);
-        assert!(matches!(
-            grouped.outcome,
-            ProcessOutcome::Completed { success: true, .. }
-        ));
-        budget.charge_output(&mut grouped, SolverStatus::Sat);
-        let limits = budget.admit(1, &cancel).unwrap();
-        assert_eq!(limits.output_bytes.get(), 4);
-        assert_eq!(budget.deadline, deadline);
-        let witness = launch(limits, budget.deadline);
-        assert!(matches!(
-            witness.outcome,
-            ProcessOutcome::OutputOverLimit { .. }
-        ));
-        assert_eq!(
-            witness.stdout.unwrap().len() + witness.stderr.unwrap().len(),
-            4
-        );
-    }
-
-    #[test]
-    #[trace("FR-058-AC-10")]
-    fn the_request_deadline_and_cancellation_precede_the_next_part() {
-        let mut budget = ItemBudget::new(test_limits(limits(), Some(Instant::now())));
-        let cancel = Cancel::new();
-        assert_eq!(
-            budget.admit(1, &cancel),
-            Err(SolverStatus::StoppedAtWallClockLimit)
-        );
-        cancel.cancel(filament_exact::CancelCause::Requested);
-        assert_eq!(budget.admit(1, &cancel), Err(SolverStatus::Cancelled));
-    }
-
     #[test]
     #[trace("FR-058-AC-10")]
     fn caller_deadline_cancellation_keeps_the_original_exact_cause() {

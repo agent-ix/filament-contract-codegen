@@ -211,11 +211,11 @@ pub fn run_solver_query<Product, Item, Instance, Kind>(
         selection,
         &mut solver,
         arguments,
-        execution::SolverRunLimits {
+        &mut execution::ItemBudget::new(execution::SolverRunLimits {
             process: limits,
             deadline: None,
             query: SmtRunLimits::default(),
-        },
+        }),
         cancel,
     )
 }
@@ -225,7 +225,7 @@ fn run_solver_query_until<Product, Item, Instance, Kind>(
     selection: QuerySelection<Product, Item, Instance, Kind>,
     solver: &mut execution::CheckedSolver<'_>,
     arguments: Vec<OsString>,
-    limits: execution::SolverRunLimits,
+    budget: &mut execution::ItemBudget,
     cancel: Cancel,
 ) -> Result<SolverExecution<Product, Item, Instance, Kind>, SolverRunError> {
     let association = QueryAssociation {
@@ -235,7 +235,7 @@ fn run_solver_query_until<Product, Item, Instance, Kind>(
     let run = solver.run_query(
         arguments,
         &association.selection.query_bytes,
-        limits,
+        budget,
         cancel,
     )?;
     let Some(process) = run.process else {

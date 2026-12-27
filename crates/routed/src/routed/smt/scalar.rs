@@ -25,7 +25,7 @@ use fsl_replay_base::limits::SmtRunLimits;
 use fsl_replay_base::outcome::accounting::AccountingError;
 use ix_trace_rs::implements;
 
-use super::execution::{run_checked_query, CheckedSolverRun, SolverRunLimits, SolverTool};
+use super::execution::{CheckedSolver, CheckedSolverRun, ItemBudget, SolverRunLimits, SolverTool};
 use super::provider::{
     primary_tool_unavailable, retain_primary_tool, settle_hyper_item, settle_refinement_item,
     settle_temporal_item, SolverGroup,
@@ -210,15 +210,15 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             let query_limits = request
                 .smt_run_limits(index)
                 .expect("each selected provider item has an admitted SMT limit pair");
-            let limits = SolverRunLimits {
+            let mut budget = ItemBudget::new(SolverRunLimits {
                 process: self.process_limits,
                 deadline,
                 query: query_limits,
-            };
+            });
             let group = SolverGroup {
                 primary: &self.primary,
                 z3: self.z3.as_ref(),
-                limits,
+                budget: &mut budget,
                 cancel,
             };
             let native_answer = match request.targets().get(index.get()) {
@@ -255,7 +255,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                         &selection,
                         &self.primary,
                         self.z3.as_ref(),
-                        super::induction::ItemBudget::new(limits),
+                        budget,
                         &self.encoding_limits,
                         caller.bounds().cancel(),
                         output_admission,
@@ -323,7 +323,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 fsl_analyze::provider::ScalarSmtInvocationRole::Primary,
                 &self.primary.executable,
                 &self.primary.arguments,
-                limits,
+                &mut budget,
                 cancel.clone(),
             ) {
                 Ok(execution) => execution,
@@ -353,13 +353,19 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                     fsl_analyze::provider::ScalarSmtInvocationRole::Z3,
                     &solver.executable,
                     &solver.arguments,
-                    limits,
+                    &mut budget,
                     cancel.clone(),
                 )
                 .ok()
-                .filter(|run| run.checked_version().is_some())
+                .filter(|run| {
+                    run.checked_version().is_some()
+                        && !(matches!(
+                            run.status(),
+                            SolverStatus::StoppedAtInputLimit | SolverStatus::StoppedAtOutputLimit
+                        ) && !run.process().is_some_and(|process| process.started))
+                })
             });
-            if let Some(stop) = limits.shared_stop(cancel) {
+            if let Some(stop) = budget.shared_stop(cancel) {
                 primary.status = stop;
             }
             if let Some(cause) = primary_tool_unavailable(
@@ -381,7 +387,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 &evidence,
                 &mut exec,
             );
-            let mut answer = match admit_scalar_handoff(settled, limits, cancel) {
+            let mut answer = match admit_scalar_handoff(settled, &budget, cancel) {
                 Ok(Ok(answer)) => answer,
                 Ok(Err(_)) => return Ok(answers),
                 Err(cause) => {
@@ -409,13 +415,13 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
 
 fn admit_scalar_handoff<T>(
     settled: T,
-    limits: SolverRunLimits,
+    budget: &ItemBudget,
     cancel: &Cancel,
 ) -> Result<T, ScalarQueryInconclusiveCause> {
     if let Some(cause) = cancel.cause() {
         return Err(ScalarQueryInconclusiveCause::Cancelled(cause));
     }
-    limits.shared_stop(cancel).map_or(Ok(settled), |status| {
+    budget.shared_stop(cancel).map_or(Ok(settled), |status| {
         Err(ScalarQueryInconclusiveCause::Solver(status))
     })
 }
@@ -616,11 +622,11 @@ pub fn run_scalar_query<'selection, 'request>(
         role,
         &executable,
         &arguments,
-        SolverRunLimits {
+        &mut ItemBudget::new(SolverRunLimits {
             process: limits,
             deadline: None,
             query: SmtRunLimits::default(),
-        },
+        }),
         cancel,
     )
 }
@@ -631,7 +637,7 @@ fn run_scalar_query_with_limits<'selection, 'request>(
     role: fsl_analyze::provider::ScalarSmtInvocationRole,
     executable: &Path,
     arguments: &[OsString],
-    limits: SolverRunLimits,
+    budget: &mut ItemBudget,
     cancel: Cancel,
 ) -> Result<ScalarSmtExecution<'selection, 'request>, ScalarSmtRunError> {
     use fsl_analyze::provider::ScalarSmtInvocationRole;
@@ -649,15 +655,17 @@ fn run_scalar_query_with_limits<'selection, 'request>(
         version,
         process_error,
         ..
-    } = run_checked_query(
+    } = CheckedSolver::new(
         match role {
             ScalarSmtInvocationRole::Primary => SolverTool::Cvc5,
             ScalarSmtInvocationRole::Z3 => SolverTool::Z3,
         },
-        executable.to_path_buf(),
+        executable,
+    )
+    .run_query(
         arguments.to_vec(),
         invocation.query_bytes(),
-        limits,
+        budget,
         cancel.clone(),
     )
     .unwrap_or_else(|error| CheckedSolverRun::refused(error, &cancel));
@@ -690,7 +698,7 @@ mod tests {
     #[trace("FR-058-AC-5")]
     fn late_scalar_publication_keeps_expiry_and_original_cancellation_distinct() {
         use super::{
-            admit_scalar_handoff, ProviderAnswer, ProviderVerdict, RequestIndex,
+            admit_scalar_handoff, ItemBudget, ProviderAnswer, ProviderVerdict, RequestIndex,
             ScalarQueryInconclusiveCause, SolverRunLimits,
         };
         use filament_checked::model::capability::Capability;
@@ -719,17 +727,18 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(admit_scalar_handoff(proof(), limits, &cancel).is_ok());
+        assert!(admit_scalar_handoff(proof(), &ItemBudget::new(limits), &cancel).is_ok());
         limits.deadline = Some(Instant::now());
+        let budget = ItemBudget::new(limits);
         assert!(matches!(
-            admit_scalar_handoff(proof(), limits, &cancel),
+            admit_scalar_handoff(proof(), &budget, &cancel),
             Err(ScalarQueryInconclusiveCause::Solver(
                 SolverStatus::StoppedAtWallClockLimit
             ))
         ));
         cancel.cancel(CancelCause::Requested);
         assert!(matches!(
-            admit_scalar_handoff(proof(), limits, &cancel),
+            admit_scalar_handoff(proof(), &budget, &cancel),
             Err(ScalarQueryInconclusiveCause::Cancelled(
                 CancelCause::Requested
             ))
