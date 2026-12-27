@@ -41,7 +41,11 @@ fn main() -> io::Result<()> {
         child.wait()?;
     } else {
         query.extend_from_slice(b"\n--qsl3125-run--\n");
-        fs::write(capture, query)?;
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(capture)?
+            .write_all(&query)?;
         match mode.to_str().expect("UTF-8 fixture mode") {
             "immediate" | "nonzero" => {}
             "wall-clock" => thread::sleep(Duration::from_secs(5)),
