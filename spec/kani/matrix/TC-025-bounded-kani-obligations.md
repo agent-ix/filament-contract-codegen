@@ -437,8 +437,12 @@ unsatisfiable requires as `cover_unsatisfied`.
 ## State transitions, censuses and dispositions
 
 1. Generate a zero-input transition over one bounded-integer state value, run it for an identity
-   subject and for a subject that changes the value. The identity subject verifies, and the
-   changing subject is falsified with a concrete counterexample (FR-015-AC-19).
+   subject and for a subject that changes the value. Count successful proof checks and inspect the
+   non-vacuity cover: only at least one successful check with satisfied cover verifies the identity
+   subject; zero successful checks or unsatisfied cover is inconclusive with
+   `KaniVacuousProof`. Falsify the changing subject with an in-domain counterexample and execute
+   its playback against the generated harness to reproduce the false transition claim
+   (FR-015-AC-19).
 2. Generate a harness for each Boolean connective and each integer comparison claim, and compare
    the embedded oracle with the FR-014 crate's function byte for byte. They are identical
    (FR-015-AC-20).
@@ -450,8 +454,11 @@ unsatisfiable requires as `cover_unsatisfied`.
 5. Request items that settle `supported`, `requires-bound` and `unsupported` together. Each has
    exactly one `ObligationDisposition`, and each item that is not `supported` keeps its source
    identity and reason with no harness and no assumption (FR-015-AC-23).
-6. Run a falsifiable plain bounded-integer comparison harness. The falsified run prints a concrete
-   playback (FR-015-AC-24).
+6. Run a falsifiable plain bounded-integer comparison harness. Verify its proof checks and
+   non-vacuity cover; zero successful checks or an unsatisfied cover is inconclusive with
+   `KaniVacuousProof`. For a falsified run, execute Kani's concrete playback against the generated
+   comparison harness and confirm it is an in-domain counterexample that reproduces the false
+   comparison (FR-015-AC-24).
 7. Request a supported V2 clause obligation with valid censuses whose dependencies are all passed,
    one missing and one failed. Parse each persisted identity record and inspect the full sorted
    census, readiness `ready`, `incomplete` and `incomplete`, and execution `not_run`
