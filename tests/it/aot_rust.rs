@@ -16,13 +16,15 @@ use fsl_foundation::identity_text::WireLimits;
 use fsl_package::contract_model::{NativeJoinLocus, NativeJoinLocusSource};
 use fsl_package::input_preparation::InputPreparation;
 use fsl_package::{
-    admit_checked_package_with_catalog, emit, AnalysisView, BarePackage, BareSupply,
-    CheckedPackage, EmitLimits, EmitRequest, ReadEqualityRows, ReadIdentityRows, V2ReadLimits,
+    read_original_package, AnalysisView, BarePackage, BareSupply, CanonicalPackageRead,
+    CheckedPackage, EmitLimits, OriginalPackageRead, ReadEqualityRows, ReadIdentityRows,
+    V2ReadLimits,
 };
-use fsl_plan::aot::{ContentDigest, Projection, ProjectionError, ReaderInput};
+use fsl_plan::aot::{Projection, ProjectionError, ReaderInput};
 use fsl_plan::{coverage, lower, CallKind, Instr, Machine, Root, Terminator};
 use fsl_semantics::check::PackageDeclarations;
 use fsl_semantics::library::bundle::DefinitionCatalog;
+use fsl_semantics::library::LibraryName;
 use fsl_semantics::model::intake::ModelPackageInput;
 use ix_trace_rs::trace;
 
@@ -67,13 +69,12 @@ fn package(bounds: &Bounds, storage: &StorageBudget) -> CheckedPackage {
 }
 
 fn lower_entry(
-    package: &CheckedPackage,
+    read: &OriginalPackageRead<'_>,
     name: &str,
-    digest: ContentDigest,
     wire: &WireLimits<'_>,
     meter: &mut PrepareSteps<'_>,
 ) -> (Projection, OccurrenceKey) {
-    let graph = package.checker_record();
+    let graph = read.admitted_read().source().checker_record();
     let state = graph
         .checked()
         .functions()
@@ -101,7 +102,7 @@ fn lower_entry(
         lower(graph, &[Root::Function(index)], coverage(), meter).expect("lower checked entry");
     let selected = *lowered.roots[0].as_ref().expect("covered shared plan");
     let occurrence = OccurrenceKey::new(node, origin);
-    let projection = Projection::freeze(lowered.plan, &[(&occurrence, selected)], digest, wire)
+    let projection = Projection::freeze_source(lowered, &[(&occurrence, selected)], read, wire)
         .expect("freeze checked projection");
     (projection, occurrence)
 }
@@ -117,11 +118,18 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let wire = WireLimits::new(&bounds, &storage);
     let package = package(&bounds, &storage);
-    let emitted = emit(&package, &EmitRequest::new(EmitLimits::fixture())).expect("E5 fixture");
-    let digest = ContentDigest::package(emitted.package().bytes());
+    let read = read_original_package(
+        &package,
+        LibraryName::new("test:aot-rust").expect("fixture package identity"),
+        &ModelPackageInput::new(),
+        V2ReadLimits::fixture(),
+        EmitLimits::fixture(),
+        &cancel,
+    )
+    .expect("original E5 fixture");
     let limits = PrepareLimits::default();
     let mut meter = PrepareSteps::new(&limits, &cancel);
-    let (projection, occurrence) = lower_entry(&package, "choose", digest, &wire, &mut meter);
+    let (projection, occurrence) = lower_entry(&read, "choose", &wire, &mut meter);
     let rust = render_rust(&projection, &mut meter).expect("render selected checked entry");
     syn::parse_file(&rust.source).expect("generated body parses as Rust");
     assert!(rust.source.contains("runtime.invoke_function("));
@@ -161,7 +169,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
         cargo_lock: b"version = 4\n",
         child_main: b"mod body;\nfn main() {}\n",
         package: "test:aot-rust",
-        package_bytes: emitted.package().bytes(),
+        package_bytes: read.admitted_read().canonical_bytes(),
         occurrences: &[&occurrence],
         identity_witness: b"[]",
         equality_witness: Some(b"[]"),
@@ -195,7 +203,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
         Err(RenderError::Projection(ProjectionError::Binding))
     ));
 
-    let (native, _) = lower_entry(&package, "add_words", digest, &wire, &mut meter);
+    let (native, _) = lower_entry(&read, "add_words", &wire, &mut meter);
     let native_check = native
         .functions()
         .iter()
@@ -221,7 +229,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
             .is_some_and(|(check, add)| check < add)
     }));
 
-    let (recursive, _) = lower_entry(&package, "countdown", digest, &wire, &mut meter);
+    let (recursive, _) = lower_entry(&read, "countdown", &wire, &mut meter);
     let activation = recursive
         .functions()
         .iter()
@@ -331,7 +339,7 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
     let evidence =
         fsl_package::checked_package_evidence(&ModelPackageInput::new(), &Default::default())
             .expect("independent fixture package evidence");
-    let admitted = admit_checked_package_with_catalog(
+    let admitted = CanonicalPackageRead::admit(
         &package_bytes,
         &evidence,
         &DefinitionCatalog::default(),
@@ -340,12 +348,12 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
         &storage,
     )
     .expect("E5 admission without source");
-    let identities = ReadIdentityRows::read(&identity_bytes, &admitted, &bounds, &storage)
-        .expect("the E5 package joins the original identity witness");
-    let equality = ReadEqualityRows::read(&equality_bytes, &admitted, &bounds, &storage)
+    let identities =
+        ReadIdentityRows::read(&identity_bytes, admitted.admitted(), &bounds, &storage)
+            .expect("the E5 package joins the original identity witness");
+    let equality = ReadEqualityRows::read(&equality_bytes, admitted.admitted(), &bounds, &storage)
         .expect("the E5 package joins the original equality witness");
-    let bare = BarePackage::new(&admitted)
-        .with_canonical_bytes(&package_bytes)
+    let bare = BarePackage::new(admitted.admitted())
         .with_supply(
             BareSupply {
                 identities: &identities,
@@ -374,12 +382,8 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
     let origin = Origin::construct(role, function.declaration.ordinal, &bounds, &storage)
         .expect("checked declaration origin");
     let occurrence = OccurrenceKey::new(node, origin);
-    let request = ReaderInput {
-        package: &bare,
-        world: &world,
-        function: &function,
-        declaration: &occurrence,
-    };
+    let request = ReaderInput::new(admitted.binding(), &bare, &world, &function, &occurrence)
+        .expect("strict E5 graph, package bytes and selected function share one admission");
     let mut preparation = InputPreparation::new(
         &bounds,
         &storage,

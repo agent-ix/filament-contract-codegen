@@ -111,7 +111,7 @@ pub fn generate_value_function(
     limits: &WireLimits<'_>,
     meter: &mut PrepareSteps<'_>,
 ) -> Result<CrateArchive, RenderError> {
-    if inputs.package != input.package.package().name() {
+    if inputs.package != input.package_name() || inputs.package_bytes != input.package_bytes() {
         return Err(ProjectionError::Binding.into());
     }
     let plan = lower_reader_function(input, preparation, limits, meter)?;
