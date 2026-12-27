@@ -932,10 +932,12 @@ fn first_captured_query(bytes: &[u8]) -> &[u8] {
     &bytes[..end]
 }
 
+#[derive(Debug)]
 struct ScalarAssociationProbe {
     observed: Arc<Mutex<Option<(Vec<u8>, bool, bool)>>>,
 }
 
+#[derive(Debug)]
 struct ScalarSettlementProbe {
     stdout: Vec<u8>,
     z3_stdout: Option<Vec<u8>>,
@@ -1533,9 +1535,15 @@ fn large_reordered_model_replays_and_nonreproducing_model_stays_inconclusive() {
     else {
         panic!("the scalar model retains two exact integer assignments");
     };
-    assert_eq!(numerator.to_string(), "1267650600228229401496703205377");
-    assert_eq!(divisor.to_string(), "0");
     let (bounds, storage) = scalar_provider_owners(&Cancel::new());
+    assert_eq!(
+        numerator
+            .to_decimal_text(&bounds, &storage)
+            .expect("the exact numerator renders within bounds")
+            .as_str(),
+        "1267650600228229401496703205377"
+    );
+    assert!(divisor.is_zero());
     let mut evaluation = evaluation_context(&bounds);
     let replay_target = ValueTarget::select(
         &package,
