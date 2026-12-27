@@ -192,6 +192,7 @@ fn scalar_division_claim_for_out_of_fragment(
 ) -> filament_semantic_value::provenance::OccurrenceKey {
     let (bounds, storage) = scalar_provider_owners(&Cancel::new());
     let evaluation = evaluation_context(&bounds);
+    let mut refusals = Vec::new();
     package
         .checker_record()
         .requirements()
@@ -203,15 +204,25 @@ fn scalar_division_claim_for_out_of_fragment(
             {
                 return None;
             }
-            let target = ValueTarget::select(package, owner, occurrence, &bounds, &storage).ok()?;
+            let target = match ValueTarget::select(package, owner, occurrence, &bounds, &storage) {
+                Ok(target) => target,
+                Err(refusal) => {
+                    refusals.push(format!("selection: {refusal:?}"));
+                    return None;
+                }
+            };
             let mut admission = analyze_output_admission();
+            let encoded = fsl_replay::encode_scalar_smt_query(
+                &target,
+                &fsl_replay::SmtEncodingLimits::default(),
+                &mut admission,
+                &evaluation,
+            );
+            if let Err(refusal) = &encoded {
+                refusals.push(format!("encoding: {refusal:?}"));
+            }
             matches!(
-                fsl_replay::encode_scalar_smt_query(
-                    &target,
-                    &fsl_replay::SmtEncodingLimits::default(),
-                    &mut admission,
-                    &evaluation,
-                ),
+                encoded,
                 Err(fsl_replay::ScalarSmtEncodingRefusal::Unsupported(
                     fsl_replay::SmtEncodingRefusal::Refused(fsl_replay::Refusal::OutOfFragment {
                         form: "expression outside total linear scalar fragment",
@@ -221,7 +232,9 @@ fn scalar_division_claim_for_out_of_fragment(
             )
             .then(|| occurrence.clone())
         })
-        .unwrap_or_else(|| panic!("{owner} has no out-of-fragment division occurrence"))
+        .unwrap_or_else(|| {
+            panic!("{owner} has no out-of-fragment division occurrence: {refusals:?}")
+        })
 }
 
 fn selected_target<'a>(
@@ -858,6 +871,7 @@ fn run_provider_for_items_with_descriptor_and_cancel<'a>(
         descriptor,
         cancel,
         fsl_analyze::provider::ProviderOptions::default(),
+        Duration::from_secs(30),
     )
 }
 
@@ -869,6 +883,7 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
     descriptor: BackendDescriptor,
     cancel: Cancel,
     options: fsl_analyze::provider::ProviderOptions,
+    wall_clock: Duration,
 ) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
     let alternate = z3.map(|selection| cg::smt::z3::Z3SolverSelection {
         executable: selection.executable,
@@ -879,7 +894,7 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
         alternate,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_secs(30),
+            wall_clock,
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: None,
         },
@@ -1460,8 +1475,8 @@ fn quantified_and_object_navigation_operands_are_refused_before_solver_launch() 
         "qsl-3125-quantifier-object-fragment",
         "profile m = \"filament.model.complete/v1\";\n\
          object Dog identity (age) { age: Integer; }\n\
-         function quantified using v(s: Sequence<Integer>[0, 3], divisor: Integer): Integer pure { if forall(x in s: x != 0) then 1 div divisor else 0 }\n\
-         function object_div using v(r: Reference<Dog>): Integer pure { 1 div deref(r).age }\n",
+         function quantified using v(s: Sequence<Integer>[0, 3], numerator: Integer, divisor: Integer): Integer pure { if forall(x in s: x != 0) then numerator div divisor else 0 }\n\
+         function object_div using v(numerator: Integer, r: Reference<Dog>): Integer pure { numerator div deref(r).age }\n",
     );
     let descriptor = broad_scalar_test_descriptor();
     let items = ["quantified", "object_div"]
@@ -1974,9 +1989,9 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
     let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let mut options = fsl_analyze::provider::ProviderOptions::default();
-    // Each query can finish within 24 seconds on its own. Both need at least
-    // 26 seconds when they share the request deadline.
-    options.provider_limits.deadline_ms = 24_000;
+    // The 13-second primary and 40-second alternate can finish individually.
+    // Both version checks and both queries share the 50-second request deadline.
+    options.provider_limits.deadline_ms = 50_000;
     let record = run_provider_for_items_with_descriptor_cancel_and_options(
         vec![item],
         fixture_solver(
@@ -1993,6 +2008,7 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
         scalar_provider_descriptor(),
         Cancel::new(),
         options,
+        Duration::from_secs(60),
     )
     .remove(0);
     assert!(
@@ -2008,6 +2024,8 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
     let paths = captured_paths(&captured);
     assert_eq!(paths.len(), 2);
     let queries = captured_bytes(&paths);
+    assert!(!queries[0].is_empty(), "the primary query started");
+    assert!(!queries[1].is_empty(), "Z3 started with the remaining time");
     assert_eq!(
         first_captured_query(&queries[1]),
         first_captured_query(&queries[0])
@@ -2039,12 +2057,31 @@ fn missing_cvc5_is_unavailable_and_does_not_prove_or_refute() {
         None,
         fsl_replay::CertificationPolicy::AdmitAny,
     );
-    assert!(matches!(
-        records[0].terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Unsupported(
-            fsl_replay::UnavailabilityCause::SolverAbsent
-        ))
-    ));
+    let terminal = records[0]
+        .terminal()
+        .expect("missing cvc5 settles unavailable");
+    assert!(
+        matches!(
+            terminal.value(),
+            fsl_replay::TerminalValue::Unsupported(fsl_replay::UnavailabilityCause::Disposition)
+        ),
+        "{:?}",
+        terminal.value()
+    );
+    assert!(!terminal.settled_by_disposition());
+    assert_eq!(
+        terminal
+            .diagnostic()
+            .expect("typed tool diagnostic")
+            .cause(),
+        "tool-unavailable"
+    );
+    assert_eq!(
+        terminal
+            .diagnostic_detail()
+            .expect("tool diagnostic detail")["absent"],
+        "cvc5"
+    );
     assert!(captured_bytes(&captured_paths(&captured))
         .iter()
         .all(Vec::is_empty));

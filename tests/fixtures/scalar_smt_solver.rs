@@ -54,7 +54,8 @@ fn main() -> io::Result<()> {
         match mode.to_str().expect("UTF-8 fixture mode") {
             "immediate" | "nonzero" => {}
             "wall-clock" => thread::sleep(Duration::from_secs(12)),
-            "primary-delay" | "z3-delay" => thread::sleep(Duration::from_secs(13)),
+            "primary-delay" => thread::sleep(Duration::from_secs(13)),
+            "z3-delay" => thread::sleep(Duration::from_secs(40)),
             "memory" => {
                 let pressure = vec![1_u8; 64 * 1024 * 1024];
                 std::hint::black_box(pressure);
