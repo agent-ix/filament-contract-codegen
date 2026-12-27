@@ -4,15 +4,20 @@ use std::num::NonZeroU64;
 
 use filament_exact::CancelCause;
 use fsl_analyze::provider::{
-    BoundHyperSmt, HyperSmtFailure, HyperSmtSelection, ProviderAnswer, ProviderRequest,
-    TemporalSmtAnswerRefusal,
+    BoundHyperSmt, HyperSmtFailure, HyperSmtInvocationEvidence, HyperSmtQuery, HyperSmtSelection,
+    ProviderAnswer, ProviderRequest, TemporalSmtAnswerRefusal,
 };
 use fsl_eval::{context::EvalContext, smt::SmtQueryKind};
 use fsl_foundation::RequestIndex;
-use fsl_replay_base::model_check::hyper_smt_outcome::{HyperSmtOutcome, HyperSmtResult, SmtMethod};
+use fsl_replay_base::model_check::hyper_smt_outcome::{
+    HyperProductIdentity, HyperSmtOutcome, HyperSmtResult, SmtMethod,
+};
 use ix_trace_rs::implements;
 
-use super::{primary_tool_unavailable, retain_primary_tool, SolverGroup};
+use super::{
+    primary_tool_unavailable, retain_primary_tool, successful_stdout, tool_availability_answer,
+    SolverGroup,
+};
 use crate::routed::smt::{
     execution::{CheckedSolver, SolverTool},
     run_solver_query_until,
@@ -66,22 +71,23 @@ fn settle_bound_hyper(
     let Some((first, rest)) = encoded.split_first() else {
         return request.hyper_smt_failure(index, HyperSmtFailure::Selection);
     };
-    if rest.iter().any(|query| query.product != first.product) {
+    if rest.iter().any(|query| query.product() != first.product()) {
         return request.hyper_smt_failure(index, HyperSmtFailure::Selection);
     }
     let mut primary = CheckedSolver::new(SolverTool::Cvc5, &solver.primary.executable);
     let mut version = None;
     let mut non_proof = None;
     let mut unavailable = None;
+    let mut runs = Vec::with_capacity(encoded.len());
     for query in &encoded {
         let status = match run_solver_query_until(
             QuerySelection {
-                product: &query.product,
-                item: (),
-                instance: (),
+                product: query.product(),
+                item: index,
+                instance: query.product().instance(),
                 depth,
-                kind: query.kind,
-                query_bytes: query.script.clone(),
+                kind: query.kind(),
+                query_bytes: query.query_bytes().to_vec(),
             },
             &mut primary,
             solver.primary.arguments.clone(),
@@ -92,13 +98,15 @@ fn settle_bound_hyper(
                 if run.process().started && version.is_none() {
                     version = run.checked_version().cloned();
                 }
+                let status = run.query().status;
                 unavailable = primary_tool_unavailable(
-                    run.query().status,
+                    status,
                     Some(run.process()),
                     run.checked_version(),
                     None,
                 );
-                run.query().status
+                runs.push((query, run));
+                status
             }
             Err(error) => {
                 let status = error.query_status();
@@ -107,25 +115,42 @@ fn settle_bound_hyper(
             }
         };
         if status != SolverStatus::Unsat {
-            non_proof = Some((query.kind, status));
+            non_proof = Some((query.kind(), status));
             break;
         }
     }
     let exact_queries: Vec<_> = encoded
         .iter()
-        .map(|query| (query.kind, query.script.clone()))
+        .map(|query| (query.kind(), query.query_bytes().to_vec()))
         .collect();
     let z3 =
         run_z3_cross_check_with_limits(&exact_queries, solver.z3, solver.limits, solver.cancel);
     let shared_stop = solver.limits.shared_stop(solver.cancel);
     if shared_stop.is_none() {
         if let Some(cause) = unavailable {
-            let mut answer = request.smt_tool_unavailable(index, cause, Some(z3.run))?;
-            retain_primary_tool(&mut answer, version.as_ref())?;
-            return Ok(answer);
+            return tool_availability_answer(request, index, cause, z3.run, version.as_ref());
         }
     }
-    let non_proof = shared_stop.map(|status| (first.kind, status)).or(non_proof);
+    let non_proof = shared_stop
+        .map(|status| (first.kind(), status))
+        .or(non_proof);
+    if let Some((
+        _,
+        status @ (SolverStatus::StoppedAtInputLimit
+        | SolverStatus::StoppedAtOutputLimit
+        | SolverStatus::StoppedAtMemoryLimit),
+    )) = non_proof
+    {
+        let mut answer = request.hyper_smt_failure(
+            index,
+            HyperSmtFailure::Solver {
+                status,
+                cross_check: z3.run,
+            },
+        )?;
+        retain_primary_tool(&mut answer, version.as_ref())?;
+        return Ok(answer);
+    }
     let result = match product_result(non_proof, method, depth.get(), solver.cancel.cause()) {
         Ok(result) => result,
         Err(error) => {
@@ -134,16 +159,61 @@ fn settle_bound_hyper(
             return Ok(answer);
         }
     };
-    let Some(first) = encoded.into_iter().next() else {
-        return request.hyper_smt_failure(index, HyperSmtFailure::Selection);
+    let product = match HyperProductIdentity::of(&bound.query_request(), exec) {
+        Ok(product) if &product == first.product() => product,
+        Ok(_) => return request.hyper_smt_failure(index, HyperSmtFailure::Selection),
+        Err(error) => return request.hyper_smt_failure(index, HyperSmtFailure::Encoding(error)),
     };
     let outcome = HyperSmtOutcome {
         result,
-        product: Ok(first.product),
+        product: Ok(product),
     };
-    let mut answer = request.hyper_smt_answer(index, bound, outcome, None, z3.run)?;
+    let evidence: Vec<_> = runs
+        .iter()
+        .map(|(query, run)| {
+            let association = &run.query().association;
+            HyperEvidence {
+                query,
+                attempt: association.attempt(),
+                bytes: &association.selection.query_bytes,
+                status: run.query().status,
+                stdout: successful_stdout(run.process()),
+            }
+        })
+        .collect();
+    let evidence: Vec<&dyn HyperSmtInvocationEvidence> = evidence
+        .iter()
+        .map(|run| run as &dyn HyperSmtInvocationEvidence)
+        .collect();
+    let mut answer = request.hyper_smt_answer(index, bound, &evidence, outcome, None, z3.run)?;
     retain_primary_tool(&mut answer, version.as_ref())?;
     Ok(answer)
+}
+
+struct HyperEvidence<'run> {
+    query: &'run HyperSmtQuery,
+    attempt: NonZeroU64,
+    bytes: &'run [u8],
+    status: SolverStatus,
+    stdout: Option<&'run [u8]>,
+}
+
+impl HyperSmtInvocationEvidence for HyperEvidence<'_> {
+    fn query(&self) -> &HyperSmtQuery {
+        self.query
+    }
+    fn attempt(&self) -> NonZeroU64 {
+        self.attempt
+    }
+    fn query_bytes(&self) -> &[u8] {
+        self.bytes
+    }
+    fn status(&self) -> SolverStatus {
+        self.status
+    }
+    fn stdout(&self) -> Option<&[u8]> {
+        self.stdout
+    }
 }
 
 #[implements("FR-058-AC-12")]

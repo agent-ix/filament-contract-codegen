@@ -228,17 +228,24 @@ impl<'a> CheckedSolver<'a> {
         let version = if self.version.is_some() || query.len() > process_limits.input_bytes.get() {
             self.version.clone()
         } else {
-            Some(
-                check_version(
-                    self.tool,
-                    self.executable,
-                    limits,
-                    &cancel,
-                    &mut output_left,
-                    &mut launch,
-                )
-                .map_err(|failure| SolverRunError::Version(Box::new(failure)))?,
-            )
+            match check_version(
+                self.tool,
+                self.executable,
+                limits,
+                &cancel,
+                &mut output_left,
+                &mut launch,
+            ) {
+                Ok(version) => Some(version),
+                Err(failure) => {
+                    let mut run = CheckedSolverRun::refused(
+                        SolverRunError::Version(Box::new(failure)),
+                        &cancel,
+                    );
+                    run.probe_output_bytes = process_limits.output_bytes.get() - output_left;
+                    return Ok(run);
+                }
+            }
         };
         let probe_output_bytes = process_limits.output_bytes.get() - output_left;
         let Some(output_bytes) = NonZeroUsize::new(output_left) else {
@@ -262,6 +269,7 @@ impl<'a> CheckedSolver<'a> {
             ]);
         }
         let (deadline, query_deadline) = limits.deadline(true)?;
+        process_limits.wall_clock = deadline.saturating_duration_since(Instant::now());
         let result = run_query_bytes_with(
             query,
             self.executable.to_owned(),
@@ -369,6 +377,7 @@ fn check_version(
                 stdin: Vec::new(),
                 limits: ProcessLimits {
                     output_bytes,
+                    wall_clock: deadline.saturating_duration_since(Instant::now()),
                     ..limits.bounded_process()
                 },
                 cancel: cancel.clone(),
@@ -376,7 +385,11 @@ fn check_version(
             deadline,
         )
         .map_err(SolverProbeError::Process)?;
-        *output_left = output_left.saturating_sub(captured_bytes(&run));
+        *output_left = if matches!(run.outcome, ProcessOutcome::OutputOverLimit { .. }) {
+            0
+        } else {
+            output_left.saturating_sub(captured_bytes(&run))
+        };
         if matches!(run.outcome, ProcessOutcome::Completed { success: true, .. })
             && run.started
             && run.memory_enforcement_error.is_none()
@@ -563,9 +576,11 @@ mod tests {
                 },
             );
             assert_eq!(calls, 2);
-            let Err(error @ SolverRunError::Version(_)) = result else {
+            let run = result.expect("the bounded version refusal retains its capture usage");
+            let Some(error @ SolverRunError::Version(_)) = run.process_error else {
                 panic!("expected version rejection")
             };
+            assert_eq!(run.probe_output_bytes, selection.len() + observed.len());
             let reported = primary_tool_unavailable(error.query_status(), None, None, Some(&error));
             if selection == observed {
                 assert!(
@@ -617,11 +632,15 @@ mod tests {
                     Ok(process)
                 },
             );
-            let Err(error) = result else {
-                panic!("the interrupted probe cannot admit execution");
-            };
+            let run = result.expect("the bounded version refusal retains its capture usage");
+            let error = run
+                .process_error
+                .expect("the interrupted probe cannot admit execution");
             assert_eq!(calls, 1);
             assert_eq!(error.query_status(), status);
+            if matches!(status, SolverStatus::MissingTool) {
+                assert_eq!(run.probe_output_bytes, limits().process.output_bytes.get());
+            }
         }
     }
 
@@ -637,6 +656,7 @@ mod tests {
             ),
         ];
         for (deadline, status) in candidate {
+            let maximum = Duration::from_secs(if deadline.is_some() { 10 } else { 60 });
             let result = run_checked_query_with(
                 SolverTool::Cvc5,
                 "/solver".into(),
@@ -649,6 +669,7 @@ mod tests {
                 Cancel::new(),
                 |request, _| {
                     if request.stdin.is_empty() {
+                        assert!(request.limits.wall_clock <= Duration::from_secs(120));
                         return Ok(completed(request, b"cvc5 1.4.2\n"));
                     }
                     let mut process = completed(request, b"");
@@ -658,6 +679,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(result.status, status);
+            let actual = result.process.unwrap().limits.wall_clock;
+            assert!(!actual.is_zero() && actual <= maximum);
         }
     }
 

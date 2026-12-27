@@ -20,10 +20,10 @@ use ix_trace_rs::implements;
 use super::execution::{
     captured_bytes, CheckedSolver, CheckedSolverRun, SolverRunLimits, SolverTool,
 };
-use super::provider::{primary_tool_unavailable, retain_primary_tool};
+use super::provider::{primary_tool_unavailable, retain_primary_tool, tool_availability_answer};
 use super::scalar::ScalarSmtSolverSelection;
-use super::z3::{run_z3_cross_check_with_limits, Z3QueryResult, Z3SolverSelection};
-use super::{captured_alethe_proof, next_attempt, ProcessLimits, SolverStatus};
+use super::z3::{run_z3_cross_check_using, single_cross_check, Z3QueryResult, Z3SolverSelection};
+use super::{captured_alethe_proof, next_attempt, ProcessLimits, SolverRunError, SolverStatus};
 
 /// One shared allowance for a selected item's grouped and witness invocations.
 pub(super) struct ItemBudget {
@@ -87,6 +87,10 @@ impl ItemBudget {
 
     #[implements("FR-058-AC-10")]
     fn charge_output(&mut self, run: &mut ProcessRun, status: SolverStatus) -> SolverStatus {
+        if matches!(run.outcome, ProcessOutcome::OutputOverLimit { .. }) {
+            self.output = 0;
+            return status;
+        }
         let size = captured_bytes(run);
         if size <= self.output {
             self.output -= size;
@@ -192,22 +196,24 @@ pub(super) fn settle(
     else {
         return Ok(None);
     };
-    if let Err(error) = retain_primary_tool(&mut answer, primary.version.as_ref()) {
-        return settle_evidence(selection, Err(error.into()), exec);
-    }
-    let comparison = match attach_comparison(
-        selection,
-        &mut answer,
-        &queries,
-        z3,
-        &budget,
-        cancel,
-        &primary.attempts,
-    ) {
-        Ok(comparison) => comparison,
-        Err(error) => return settle_evidence(selection, Err(error), exec),
-    };
-    if let Err(stop) = budget.check_time(cancel) {
+    let (comparison, comparison_stop) =
+        if primary.shared_stop.is_some() || (primary.unavailable.is_some() && budget.output == 0) {
+            (single_cross_check(None), None)
+        } else {
+            match attach_comparison(
+                selection,
+                &mut answer,
+                &queries,
+                z3,
+                &mut budget,
+                cancel,
+                &primary.attempts,
+            ) {
+                Ok(comparison) => comparison,
+                Err(error) => return settle_evidence(selection, Err(error), exec),
+            }
+        };
+    if let Some(stop) = budget.check_time(cancel).err().or(comparison_stop) {
         let mut answer = solver_answer(selection, stop, cancel);
         if let Some(answer) = &mut answer {
             if let Err(error) = retain_primary_tool(answer, primary.version.as_ref()) {
@@ -217,14 +223,18 @@ pub(super) fn settle(
         return Ok(answer);
     }
     if let Some(cause) = primary.unavailable {
-        if let Ok(mut refusal) =
-            request.smt_tool_unavailable(selection.request_index(), cause, Some(comparison))
-        {
-            if let Err(error) = retain_primary_tool(&mut refusal, primary.version.as_ref()) {
-                return settle_evidence(selection, Err(error.into()), exec);
-            }
+        if let Ok(refusal) = tool_availability_answer(
+            request,
+            selection.request_index(),
+            cause,
+            comparison,
+            primary.version.as_ref(),
+        ) {
             return Ok(Some(refusal));
         }
+    }
+    if let Err(error) = retain_primary_tool(&mut answer, primary.version.as_ref()) {
+        return settle_evidence(selection, Err(error.into()), exec);
     }
     Ok(Some(answer))
 }
@@ -234,11 +244,15 @@ struct PrimaryEvidence {
     attempts: Vec<NonZeroU64>,
     version: Option<ToolVersionSet>,
     unavailable: Option<SmtToolUnavailable>,
+    shared_stop: Option<SolverStatus>,
 }
 
 impl PrimaryEvidence {
     fn record(&mut self, run: &Execution<'_, '_>) {
         self.attempts.push(run.invocation.attempt());
+        self.shared_stop = self
+            .shared_stop
+            .or_else(|| shared_solver_stop(run.status()));
         if self.unavailable.is_none() {
             self.unavailable = primary_tool_unavailable(
                 run.status(),
@@ -251,6 +265,17 @@ impl PrimaryEvidence {
             self.version.clone_from(&run.child.version);
         }
     }
+}
+
+fn shared_solver_stop(status: SolverStatus) -> Option<SolverStatus> {
+    matches!(
+        status,
+        SolverStatus::StoppedAtInputLimit
+            | SolverStatus::StoppedAtOutputLimit
+            | SolverStatus::StoppedAtWallClockLimit
+            | SolverStatus::Cancelled
+    )
+    .then_some(status)
 }
 
 fn settle_primary(
@@ -317,22 +342,24 @@ fn attach_comparison(
     answer: &mut ProviderAnswer,
     queries: &InductionQueries,
     z3: Option<&Z3SolverSelection>,
-    budget: &ItemBudget,
+    budget: &mut ItemBudget,
     cancel: &Cancel,
     primary_attempts: &[NonZeroU64],
-) -> Result<crate::replay::CrossCheckRun, InductionEvidenceRefusal> {
+) -> Result<(crate::replay::CrossCheckRun, Option<SolverStatus>), InductionEvidenceRefusal> {
     let encoded = [InductionQueryPart::Base, InductionQueryPart::Step]
         .map(|part| (part, queries.bytes(part).to_vec()));
-    let comparison = run_z3_cross_check_with_limits(
-        &encoded,
-        z3,
-        SolverRunLimits {
-            process: budget.initial,
-            deadline: Some(budget.deadline),
-            query: budget.query_limits,
-        },
-        cancel,
-    );
+    let comparison = run_z3_cross_check_using(&encoded, z3, |solver, arguments, query| {
+        run_budgeted_query(solver, arguments.to_vec(), query, budget, cancel)
+    });
+    if let Some(status) = comparison.queries.iter().find_map(|run| {
+        if matches!(run.process_error.as_ref(), Some(SolverRunError::Version(_))) {
+            None
+        } else {
+            shared_solver_stop(run.status)
+        }
+    }) {
+        return Ok((comparison.run, Some(status)));
+    }
     let secondary = comparison
         .queries
         .iter()
@@ -355,7 +382,7 @@ fn attach_comparison(
         &evidence,
         comparison.run.clone(),
     )?;
-    Ok(comparison.run)
+    Ok((comparison.run, None))
 }
 
 struct SecondaryExecution<'selection, 'request, 'run> {
@@ -498,10 +525,6 @@ fn run_part(
     budget: &mut ItemBudget,
     cancel: &Cancel,
 ) -> CheckedSolverRun {
-    let limits = match budget.admit(query.len(), cancel) {
-        Ok(limits) => limits,
-        Err(status) => return CheckedSolverRun::stopped(status),
-    };
     let mut arguments = ["--lang=smt2", "--produce-models", "--dump-models"]
         .map(OsString::from)
         .to_vec();
@@ -516,6 +539,20 @@ fn run_part(
             .map(OsString::from),
         );
     }
+    run_budgeted_query(solver, arguments, query, budget, cancel)
+}
+
+fn run_budgeted_query(
+    solver: &mut CheckedSolver<'_>,
+    arguments: Vec<OsString>,
+    query: &[u8],
+    budget: &mut ItemBudget,
+    cancel: &Cancel,
+) -> CheckedSolverRun {
+    let limits = match budget.admit(query.len(), cancel) {
+        Ok(limits) => limits,
+        Err(status) => return CheckedSolverRun::stopped(status),
+    };
     let mut child = solver
         .run_query(
             arguments,
@@ -548,6 +585,33 @@ mod tests {
             deadline,
             query: SmtRunLimits::default(),
         }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-10")]
+    fn exhausted_primary_capture_prevents_the_alternate_probe_and_query() {
+        let mut budget = ItemBudget::new(test_limits(limits(), None));
+        let mut primary = completed(b"0123456789", b"");
+        assert_eq!(
+            budget.charge_output(&mut primary, SolverStatus::Unsat),
+            SolverStatus::Unsat
+        );
+        let z3 = Z3SolverSelection {
+            executable: "/unused/z3".into(),
+            arguments: Vec::new(),
+        };
+        let queries = [(InductionQueryPart::Base, b"base".to_vec())];
+        let cancel = Cancel::new();
+        let comparison =
+            run_z3_cross_check_using(&queries, Some(&z3), |solver, arguments, query| {
+                run_budgeted_query(solver, arguments.to_vec(), query, &mut budget, &cancel)
+            });
+        let [attempt] = comparison.queries.as_slice() else {
+            panic!("expected one refused query")
+        };
+        assert_eq!(attempt.status, SolverStatus::StoppedAtOutputLimit);
+        assert!(attempt.process.is_none() && attempt.process_error.is_none());
+        assert_eq!(budget.output, 0);
     }
 
     fn limits() -> ProcessLimits {

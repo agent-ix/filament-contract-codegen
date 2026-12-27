@@ -1,9 +1,15 @@
 //! The single linked SMT registration and its FSL-owned target handoffs.
 
-use std::{ffi::OsString, num::NonZeroUsize, path::PathBuf, time::Duration};
+use std::{
+    ffi::OsString,
+    num::{NonZeroU64, NonZeroUsize},
+    path::PathBuf,
+    time::Duration,
+};
 
 use crate::replay::{
-    CertificateCheckLimits, RefinementQueryKind, SmtEncodingLimits, SmtEncodingRefusal,
+    CertificateCheckLimits, CrossCheckRun, RefinementQueryKind, SmtEncodingLimits,
+    SmtEncodingRefusal,
 };
 use filament_checked::model::capability::Capability;
 use filament_exact::{Cancel, Stop};
@@ -13,8 +19,8 @@ use fsl_analyze::{
     model_check::smt::{temporal_smt_outcome_evidence, TemporalSmtEvidenceError},
     provider::{
         ProviderAnswer, ProviderRegistrationRefusal, ProviderRequest, RefinementSmtFailure,
-        RefinementSmtSelection, SmtToolUnavailable, TemporalSmtAnswerRefusal, TemporalSmtFailure,
-        TemporalSmtSelection,
+        RefinementSmtInvocationEvidence, RefinementSmtQuery, RefinementSmtSelection,
+        SmtToolUnavailable, TemporalSmtAnswerRefusal, TemporalSmtFailure, TemporalSmtSelection,
     },
 };
 use fsl_eval::{context::EvalContext, smt::SmtQueryKind};
@@ -28,8 +34,10 @@ use ix_trace_rs::implements;
 use super::{
     execution::SolverProbeError,
     execution::{CheckedSolver, SolverRunLimits, SolverTool},
-    refinement::{RefinementHandoffError, RefinementRole},
-    refinement_driver::{prepare_refinement, RefinementExecutionError, RefinementPreparationError},
+    refinement::{RefinementHandoffError, RefinementRole, RefinementRun},
+    refinement_driver::{
+        prepare_refinement_with, RefinementExecutionError, RefinementPreparationError,
+    },
     run_solver_query_until,
     scalar::{ScalarSmtProvider, ScalarSmtSolverSelection},
     temporal::{
@@ -132,12 +140,35 @@ pub(super) fn retain_primary_tool(
     answer: &mut ProviderAnswer,
     version: Option<&ToolVersionSet>,
 ) -> Result<(), AccountingError> {
-    if let Some([version]) = version.map(ToolVersionSet::versions) {
-        let tool = BackendTool::new(version.component(), version.release())
-            .expect("the admitted solver version has a nonempty component and release");
+    if let Some(tool) = primary_backend_tool(version) {
         answer.set_tool(tool)?;
     }
     Ok(())
+}
+
+fn primary_backend_tool(version: Option<&ToolVersionSet>) -> Option<BackendTool> {
+    let Some([version]) = version.map(ToolVersionSet::versions) else {
+        return None;
+    };
+    Some(
+        BackendTool::new(version.component(), version.release())
+            .expect("the admitted solver version has a nonempty component and release"),
+    )
+}
+
+pub(super) fn tool_availability_answer(
+    request: &ProviderRequest<'_>,
+    index: RequestIndex,
+    cause: SmtToolUnavailable,
+    cross_check: CrossCheckRun,
+    prior_version: Option<&ToolVersionSet>,
+) -> Result<ProviderAnswer, TemporalSmtAnswerRefusal> {
+    if matches!(cause, SmtToolUnavailable::ToolLost) {
+        if let Some(tool) = primary_backend_tool(prior_version) {
+            return request.smt_tool_lost_after_queries(index, tool, Some(cross_check));
+        }
+    }
+    request.smt_tool_unavailable(index, cause, Some(cross_check))
 }
 
 pub(super) fn primary_tool_unavailable(
@@ -217,6 +248,28 @@ pub(super) fn settle_temporal_item(
         Err(error) => return failure(TemporalSmtFailure::Subject(error)),
     };
     let basis = selection.proof_basis();
+    let check_stop = |cross_check: Vec<CrossCheckRun>,
+                      output: &mut OutputAdmission,
+                      exec: &mut EvalContext<'_>| {
+        if let Some(cause) = solver.cancel.cause() {
+            return Some(failure(TemporalSmtFailure::Encoding(
+                Stop::Cancelled { cause }.into(),
+            )));
+        }
+        solver.limits.shared_stop(solver.cancel).map(|status| {
+            match temporal_smt_outcome_evidence(
+                &bound,
+                Err(status),
+                cross_check,
+                selection.certificate_limits(),
+                output,
+                exec,
+            ) {
+                Ok(evidence) => request.temporal_smt_answer(index, evidence),
+                Err(error) => failure(TemporalSmtFailure::Evidence(error)),
+            }
+        })
+    };
     let (outcome, cross_check, version) = match execute_temporal_queries(
         bound.certificate_request(),
         basis,
@@ -255,9 +308,13 @@ pub(super) fn settle_temporal_item(
                     })
                 };
                 if let Some(cause) = unavailable {
-                    let mut answer = request.smt_tool_unavailable(index, cause, Some(z3.run))?;
-                    retain_primary_tool(&mut answer, version.as_ref())?;
-                    return Ok(answer);
+                    return tool_availability_answer(
+                        request,
+                        index,
+                        cause,
+                        z3.run,
+                        version.as_ref(),
+                    );
                 }
                 if let Some(query) = first_unproved.filter(|query| {
                     query.status() == SolverStatus::Sat
@@ -269,6 +326,12 @@ pub(super) fn settle_temporal_item(
                     if let Some(model) = query.process().stdout.as_deref() {
                         match bound.initial_model_counterexample(model, exec) {
                             Ok(Some(candidate)) => {
+                                if let Some(answer) = check_stop(vec![z3.run.clone()], output, exec)
+                                {
+                                    let mut answer = answer?;
+                                    retain_primary_tool(&mut answer, version.as_ref())?;
+                                    return Ok(answer);
+                                }
                                 let mut answer = request.temporal_smt_counterexample(
                                     index,
                                     &bound,
@@ -331,7 +394,7 @@ pub(super) fn settle_temporal_item(
     let evidence = match temporal_smt_outcome_evidence(
         &bound,
         outcome.as_ref().map_err(|status| *status),
-        cross_check,
+        cross_check.clone(),
         selection.certificate_limits(),
         output,
         exec,
@@ -343,7 +406,10 @@ pub(super) fn settle_temporal_item(
             return Ok(answer);
         }
     };
-    let mut answer = request.temporal_smt_answer(index, evidence)?;
+    let mut answer = match check_stop(cross_check, output, exec) {
+        Some(answer) => answer?,
+        None => request.temporal_smt_answer(index, evidence)?,
+    };
     retain_primary_tool(&mut answer, version.as_ref())?;
     Ok(answer)
 }
@@ -357,7 +423,13 @@ pub(super) fn settle_refinement_item(
     exec: &mut EvalContext<'_>,
 ) -> Result<ProviderAnswer, TemporalSmtAnswerRefusal> {
     let failure = |cause| request.refinement_smt_failure(index, cause);
-    let prepared = match prepare_refinement(selection.query_request(), exec, solver.cancel) {
+    let mut queries = Vec::new();
+    let prepared = match prepare_refinement_with(selection.query_request(), solver.cancel, |role| {
+        let query = selection.encode_query(role, exec)?;
+        let bytes = query.query_bytes().to_vec();
+        queries.push(query);
+        Ok(bytes)
+    }) {
         Ok(prepared) => prepared,
         Err(RefinementPreparationError::Encoding { refusal, .. }) => {
             return failure(RefinementSmtFailure::Encoding(refusal));
@@ -412,21 +484,27 @@ pub(super) fn settle_refinement_item(
                 .limits
                 .shared_stop(solver.cancel)
                 .unwrap_or_else(|| error.query_status());
+            let version = records_version(completed.records());
             let mut answer = if let Some(cause) = solver.cancel.cause() {
                 failure(RefinementSmtFailure::Encoding(
                     Stop::Cancelled { cause }.into(),
                 ))?
             } else if let Some(cause) = primary_tool_unavailable(status, None, None, Some(&error)) {
-                request.smt_tool_unavailable(index, cause, Some(cross_check))?
-            } else {
-                request.refinement_smt_answer(
+                return tool_availability_answer(
+                    request,
                     index,
-                    Some((refinement_kind(role), status)),
-                    None,
+                    cause,
                     cross_check,
-                )?
+                    version.as_ref(),
+                );
+            } else {
+                failure(RefinementSmtFailure::Solver {
+                    role: Some(refinement_kind(role)),
+                    status,
+                    cross_check,
+                })?
             };
-            retain_primary_tool(&mut answer, records_version(completed.records()).as_ref())?;
+            retain_primary_tool(&mut answer, version.as_ref())?;
             return Ok(answer);
         }
     };
@@ -439,30 +517,41 @@ pub(super) fn settle_refinement_item(
         retain_primary_tool(&mut answer, version.as_ref())?;
         return Ok(answer);
     }
-    let shared_stop = solver.limits.shared_stop(solver.cancel);
-    let first_unproved = executed
-        .records()
+    let records = match executed.associated_records() {
+        Ok(records) => records,
+        Err(_) => return failure(refinement_association_fault()),
+    };
+    if let Some(status) = solver.limits.shared_stop(solver.cancel) {
+        let mut answer = failure(RefinementSmtFailure::Solver {
+            role: None,
+            status,
+            cross_check: z3,
+        })?;
+        retain_primary_tool(&mut answer, version.as_ref())?;
+        return Ok(answer);
+    }
+    let first_unproved = records
         .iter()
         .find(|query| query.status() != SolverStatus::Unsat);
-    if shared_stop.is_none() {
-        if let Some(cause) = first_unproved.and_then(|query| {
-            primary_tool_unavailable(
-                query.status(),
-                Some(query.process()),
-                query.checked_version(),
-                None,
-            )
-        }) {
-            let mut answer = request.smt_tool_unavailable(index, cause, Some(z3))?;
-            retain_primary_tool(&mut answer, version.as_ref())?;
-            return Ok(answer);
-        }
+    if let Some(cause) = first_unproved.and_then(|query| {
+        primary_tool_unavailable(
+            query.status(),
+            Some(query.process()),
+            query.checked_version(),
+            None,
+        )
+    }) {
+        return tool_availability_answer(request, index, cause, z3, version.as_ref());
     }
-    let non_proof = shared_stop
-        .map(|status| (RefinementQueryKind::Initial, status))
-        .or_else(|| first_unproved.map(|query| (refinement_kind(query.role()), query.status())));
-    let (non_proof, certificate) = if non_proof.is_some() {
-        (non_proof, None)
+    let Some(evidence) = refinement_evidence(&queries, &records) else {
+        return failure(refinement_association_fault());
+    };
+    let evidence = evidence
+        .iter()
+        .map(|run| run as &dyn RefinementSmtInvocationEvidence)
+        .collect::<Vec<_>>();
+    let certificate = if first_unproved.is_some() {
+        None
     } else {
         match executed.handoff() {
             Ok(handoff) => match selection.query_request().assemble_smt_certificate(
@@ -470,26 +559,110 @@ pub(super) fn settle_refinement_item(
                 selection.certificate_limits(),
                 solver.cancel,
             ) {
-                Ok(certificate) => (None, Some(certificate)),
+                Ok(certificate) => Some(certificate),
                 Err(error) => {
                     let mut answer = failure(RefinementSmtFailure::Certificate(error))?;
                     retain_primary_tool(&mut answer, version.as_ref())?;
                     return Ok(answer);
                 }
             },
-            Err(RefinementHandoffError::MissingField) => (None, None),
-            Err(_) => (
-                Some((
-                    RefinementQueryKind::Initial,
-                    SolverStatus::MalformedResponse,
-                )),
-                None,
-            ),
+            Err(RefinementHandoffError::MissingField) => None,
+            Err(_) => return failure(refinement_association_fault()),
         }
     };
-    let mut answer = request.refinement_smt_answer(index, non_proof, certificate, z3)?;
+    let mut answer = if let Some(cause) = solver.cancel.cause() {
+        failure(RefinementSmtFailure::Encoding(
+            Stop::Cancelled { cause }.into(),
+        ))?
+    } else if let Some(status) = solver.limits.shared_stop(solver.cancel) {
+        failure(RefinementSmtFailure::Solver {
+            role: None,
+            status,
+            cross_check: z3,
+        })?
+    } else {
+        request.refinement_smt_answer(index, &evidence, certificate, z3)?
+    };
     retain_primary_tool(&mut answer, version.as_ref())?;
     Ok(answer)
+}
+
+fn refinement_association_fault() -> RefinementSmtFailure {
+    RefinementSmtFailure::Encoding(SmtEncodingRefusal::fault(
+        "refinement-execution-association",
+    ))
+}
+
+struct RefinementEvidence<'run> {
+    query: &'run RefinementSmtQuery,
+    attempt: NonZeroU64,
+    query_bytes: &'run [u8],
+    status: SolverStatus,
+    stdout: Option<&'run [u8]>,
+    proof: Option<&'run [u8]>,
+}
+
+fn refinement_evidence<'run, Item, Subjects>(
+    queries: &'run [RefinementSmtQuery],
+    records: &[&'run RefinementRun<Item, Subjects>],
+) -> Option<Vec<RefinementEvidence<'run>>> {
+    if queries.len() != records.len() {
+        return None;
+    }
+    queries
+        .iter()
+        .zip(records)
+        .map(|(query, run)| {
+            let query_bytes = run.query_bytes()?;
+            if query.kind() != refinement_kind(run.role()) || query.query_bytes() != query_bytes {
+                return None;
+            }
+            let stdout = successful_stdout(run.process());
+            Some(RefinementEvidence {
+                query,
+                attempt: run.attempt(),
+                query_bytes,
+                status: run.status(),
+                stdout,
+                proof: run.proof_bytes(),
+            })
+        })
+        .collect()
+}
+
+fn successful_stdout(process: &ProcessRun) -> Option<&[u8]> {
+    if process.started
+        && process.memory_enforcement_error.is_none()
+        && matches!(
+            process.outcome,
+            ProcessOutcome::Completed { success: true, .. }
+        )
+    {
+        process.stdout.as_deref()
+    } else {
+        None
+    }
+}
+
+impl RefinementSmtInvocationEvidence for RefinementEvidence<'_> {
+    fn query(&self) -> &RefinementSmtQuery {
+        self.query
+    }
+    fn attempt(&self) -> NonZeroU64 {
+        self.attempt
+    }
+    fn query_bytes(&self) -> &[u8] {
+        self.query_bytes
+    }
+    fn status(&self) -> SolverStatus {
+        self.status
+    }
+    fn stdout(&self) -> Option<&[u8]> {
+        self.stdout
+    }
+    fn proof(&self) -> Option<&[u8]> {
+        self.proof
+    }
 }
 
 fn refinement_kind(role: RefinementRole) -> RefinementQueryKind {

@@ -15,8 +15,8 @@ use fsl_replay_base::limits::SmtRunLimits;
 use super::{
     execution::{CheckedSolver, SolverRunLimits, SolverTool},
     refinement::{
-        refinement_handoff, RefinementExpected, RefinementHandoffError, RefinementRole,
-        RefinementRun,
+        refinement_handoff, validate_records, RefinementExpected, RefinementHandoffError,
+        RefinementRole, RefinementRun,
     },
     run_solver_query_until, QuerySelection, SolverExecution, SolverRunError,
 };
@@ -87,6 +87,16 @@ pub fn prepare_refinement<'request, 'input>(
     eval: &mut EvalContext<'_>,
     cancel: &Cancel,
 ) -> Result<PreparedRefinement<'request, 'input>, RefinementPreparationError> {
+    prepare_refinement_with(request, cancel, |kind| {
+        encode_refinement_query(request, kind, eval)
+    })
+}
+
+pub(super) fn prepare_refinement_with<'request, 'input>(
+    request: &'request RefinementQueryRequest<'input>,
+    cancel: &Cancel,
+    mut encode: impl FnMut(RefinementQueryKind) -> Result<Vec<u8>, SmtEncodingRefusal>,
+) -> Result<PreparedRefinement<'request, 'input>, RefinementPreparationError> {
     check_cancel(cancel)?;
     let step_count =
         request
@@ -116,11 +126,9 @@ pub fn prepare_refinement<'request, 'input>(
                 row: u64::try_from(row).map_err(|_| RefinementPreparationError::CountOverflow)?,
             },
         };
-        let query = encode_refinement_query(request, kind, eval).map_err(|refusal| {
-            RefinementPreparationError::Encoding {
-                role: Some(role),
-                refusal,
-            }
+        let query = encode(kind).map_err(|refusal| RefinementPreparationError::Encoding {
+            role: Some(role),
+            refusal,
         })?;
         queries.push((role, query));
     }
@@ -271,6 +279,16 @@ impl<'request, 'input> RefinementExecution<'request, 'input> {
     #[must_use]
     pub fn records(&self) -> &[RefinementRun<NodeKey, RefinementSubjects<'request, 'input>>] {
         &self.records
+    }
+
+    /// Check every role and invocation association independently of proof availability.
+    pub(super) fn associated_records(
+        &self,
+    ) -> Result<
+        Vec<&RefinementRun<NodeKey, RefinementSubjects<'request, 'input>>>,
+        RefinementHandoffError,
+    > {
+        validate_records(self.step_count, &self.expected, &self.records)
     }
 
     /// Validate the complete evidence and serialize only a proof-bearing collection.

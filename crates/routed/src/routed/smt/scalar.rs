@@ -14,7 +14,10 @@ use std::{
 
 use filament_exact::Cancel;
 use filament_process_runner::version::ToolVersionSet;
-use fsl_analyze::provider::{InductionSelectionRefusal, ProviderTarget, TemporalSmtAnswerRefusal};
+use fsl_analyze::provider::{
+    InductionSelectionRefusal, ProviderAnswer, ProviderPluginInput, ProviderTarget,
+    ProviderVerdict, ScalarQueryInconclusiveCause, TemporalSmtAnswerRefusal,
+};
 use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::RequestIndex;
@@ -372,14 +375,23 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 }
             }
             let evidence = ScalarSmtExecutionPair::new(primary, z3);
-            let mut answer = match fsl_analyze::provider::settle_scalar_smt_provider_answer(
+            let settled = fsl_analyze::provider::settle_scalar_smt_provider_answer(
                 &provider_selection,
                 &query,
                 &evidence,
                 &mut exec,
-            ) {
-                Ok(answer) => answer,
-                Err(_) => return Ok(answers),
+            );
+            let mut answer = match admit_scalar_handoff(settled, limits, cancel) {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(_)) => return Ok(answers),
+                Err(cause) => {
+                    let Ok(answer) =
+                        ProviderAnswer::new(index, item.kind(), ProviderVerdict::Unknown)
+                    else {
+                        return Ok(answers);
+                    };
+                    answer.with_plugin_input(ProviderPluginInput::ScalarSmtInconclusive(cause))
+                }
             };
             if evidence
                 .primary
@@ -393,6 +405,19 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         }
         Ok(answers)
     }
+}
+
+fn admit_scalar_handoff<T>(
+    settled: T,
+    limits: SolverRunLimits,
+    cancel: &Cancel,
+) -> Result<T, ScalarQueryInconclusiveCause> {
+    if let Some(cause) = cancel.cause() {
+        return Err(ScalarQueryInconclusiveCause::Cancelled(cause));
+    }
+    limits.shared_stop(cancel).map_or(Ok(settled), |status| {
+        Err(ScalarQueryInconclusiveCause::Solver(status))
+    })
 }
 
 /// Why an FSL query could not be associated with a bounded process attempt.
@@ -660,6 +685,56 @@ mod tests {
     use super::{captured_proof_range, SolverStatus};
     use ix_trace_rs::trace;
     use std::ffi::OsString;
+
+    #[test]
+    #[trace("FR-058-AC-5")]
+    fn late_scalar_publication_keeps_expiry_and_original_cancellation_distinct() {
+        use super::{
+            admit_scalar_handoff, ProviderAnswer, ProviderVerdict, RequestIndex,
+            ScalarQueryInconclusiveCause, SolverRunLimits,
+        };
+        use filament_checked::model::capability::Capability;
+        use filament_exact::{Cancel, CancelCause};
+        use std::{
+            num::NonZeroUsize,
+            time::{Duration, Instant},
+        };
+
+        let cancel = Cancel::new();
+        let mut limits = SolverRunLimits {
+            process: super::ProcessLimits {
+                input_bytes: NonZeroUsize::new(4096).unwrap(),
+                output_bytes: NonZeroUsize::new(4096).unwrap(),
+                wall_clock: Duration::from_secs(60),
+                memory_bytes: None,
+            },
+            deadline: None,
+            query: Default::default(),
+        };
+        let proof = || {
+            ProviderAnswer::new(
+                RequestIndex::new(0),
+                Capability::ValueValidity,
+                ProviderVerdict::Proved,
+            )
+            .unwrap()
+        };
+        assert!(admit_scalar_handoff(proof(), limits, &cancel).is_ok());
+        limits.deadline = Some(Instant::now());
+        assert!(matches!(
+            admit_scalar_handoff(proof(), limits, &cancel),
+            Err(ScalarQueryInconclusiveCause::Solver(
+                SolverStatus::StoppedAtWallClockLimit
+            ))
+        ));
+        cancel.cancel(CancelCause::Requested);
+        assert!(matches!(
+            admit_scalar_handoff(proof(), limits, &cancel),
+            Err(ScalarQueryInconclusiveCause::Cancelled(
+                CancelCause::Requested
+            ))
+        ));
+    }
 
     fn proof_arguments() -> Vec<OsString> {
         ["--dump-proofs", "--proof-format-mode=alethe"]

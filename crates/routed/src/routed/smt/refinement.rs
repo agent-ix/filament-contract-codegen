@@ -190,10 +190,29 @@ pub fn refinement_handoff<Item: Eq, Subjects: Eq>(
     records: &[RefinementRun<Item, Subjects>],
 ) -> Result<Vec<u8>, RefinementHandoffError> {
     let ordered = validate_records(step_count, expected, records)?;
+    for record in &ordered {
+        validate_unsat_run(record)?;
+    }
+    for record in &ordered {
+        let proof = record
+            .proof_bytes
+            .as_deref()
+            .ok_or(RefinementHandoffError::MissingField)?;
+        if record
+            .process
+            .stdout
+            .as_deref()
+            .and_then(|stdout| captured_alethe_proof(stdout).ok().flatten())
+            != Some(proof)
+            || !cvc5_proof_dump_selected(&record.process.arguments)
+        {
+            return Err(RefinementHandoffError::ProofProvenanceUnavailable);
+        }
+    }
     serialize_verified_fields(&ordered)
 }
 
-fn validate_records<'a, Item: Eq, Subjects: Eq>(
+pub(super) fn validate_records<'a, Item: Eq, Subjects: Eq>(
     step_count: usize,
     expected: &'a [RefinementExpected<Item, Subjects>],
     records: &'a [RefinementRun<Item, Subjects>],
@@ -239,38 +258,28 @@ fn validate_records<'a, Item: Eq, Subjects: Eq>(
         {
             return Err(RefinementHandoffError::Association);
         }
-        if record.status != SolverStatus::Unsat {
-            return Err(RefinementHandoffError::NonProof(record.status));
-        }
-        if !record.process.started
-            || !matches!(
-                record.process.outcome,
-                ProcessOutcome::Completed { success: true, .. }
-            )
-        {
-            return Err(RefinementHandoffError::NonProof(
-                SolverStatus::ProcessFailed,
-            ));
-        }
-        let Some(proof) = record.proof_bytes.as_deref() else {
-            return Err(RefinementHandoffError::MissingField);
-        };
-        if record
-            .process
-            .stdout
-            .as_deref()
-            .and_then(|stdout| captured_alethe_proof(stdout).ok().flatten())
-            != Some(proof)
-            || !cvc5_proof_dump_selected(&record.process.arguments)
-        {
-            return Err(RefinementHandoffError::ProofProvenanceUnavailable);
-        }
-        for field in [query, proof] {
-            u64::try_from(field.len()).map_err(|_| RefinementHandoffError::LengthOverflow)?;
-        }
         validated.push(record);
     }
     Ok(validated)
+}
+
+pub(super) fn validate_unsat_run<Item, Subjects>(
+    record: &RefinementRun<Item, Subjects>,
+) -> Result<(), RefinementHandoffError> {
+    if record.status != SolverStatus::Unsat {
+        return Err(RefinementHandoffError::NonProof(record.status));
+    }
+    if !record.process.started
+        || !matches!(
+            record.process.outcome,
+            ProcessOutcome::Completed { success: true, .. }
+        )
+    {
+        return Err(RefinementHandoffError::NonProof(
+            SolverStatus::ProcessFailed,
+        ));
+    }
+    Ok(())
 }
 
 fn serialize_verified_fields<Item, Subjects>(
@@ -639,6 +648,26 @@ mod tests {
         let (expected, record) = run(RefinementRole::Base, b"");
         assert_eq!(record.proof_bytes(), Some(b"".as_slice()));
         assert!(refinement_handoff(0, &[expected], &[record]).is_ok());
+    }
+
+    #[test]
+    #[trace("FR-045-AC-6", "FR-045-AC-7")]
+    fn missing_proof_does_not_hide_a_later_association_or_status_failure() {
+        let (base, without_proof) = run_with_proof(RefinementRole::Base, None);
+        let (step, mut step_run) = run(RefinementRole::Step { row: 0 }, b"(step)");
+        step_run.status = SolverStatus::Unknown;
+        let expected = [base, step];
+        let mut records = [without_proof, step_run];
+        assert_eq!(
+            refinement_handoff(1, &expected, &records),
+            Err(RefinementHandoffError::NonProof(SolverStatus::Unknown))
+        );
+        records[1].status = SolverStatus::Unsat;
+        records[1].item = "other-refinement";
+        assert_eq!(
+            refinement_handoff(1, &expected, &records),
+            Err(RefinementHandoffError::Association)
+        );
     }
 
     /// Non-proof process outcomes retain their typed cause and produce no handoff.
