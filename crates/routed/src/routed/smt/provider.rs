@@ -62,6 +62,7 @@ pub fn linked_smt_engine(
         ProviderOrigin::Linked,
         ProviderParty::FirstParty,
         [
+            (Capability::ValueValidity, Mode::Bounded),
             (Capability::ValueValidity, Mode::Unbounded),
             (Capability::TemporalSatisfaction, Mode::Bounded),
             (Capability::TemporalSatisfaction, Mode::Unbounded),
@@ -713,6 +714,9 @@ mod tests {
         assert_eq!(descriptor.id().as_str(), "smt");
         assert_eq!(descriptor.origin(), ProviderOrigin::Linked);
         assert_eq!(descriptor.party(), ProviderParty::FirstParty);
+        assert!(descriptor
+            .advertises()
+            .any(|pair| pair == (Capability::ValueValidity, Mode::Bounded)));
 
         let mut engines = Engines::fsl().unwrap();
         engines.with(engine).unwrap();

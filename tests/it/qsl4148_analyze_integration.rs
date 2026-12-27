@@ -171,10 +171,16 @@ fn solver_model_package(source: &str) -> (CheckedPackage, fsl_model_intake::Mode
             "kind": {"module": model_id, "name": "population"}, "members": [cell_uri],
             "extent": "closed", "origin": provenance()}]
     }).to_string().into_bytes();
-    let (cancel, bounds, storage) = test_owners();
-    let model_input =
-        fsl_model_intake::package_input([model_document.as_slice()], &bounds, &storage)
-            .expect("the model package input admits");
+    checked_solver_model(source, &model_document)
+}
+
+fn checked_solver_model(
+    source: &str,
+    model_document: &[u8],
+) -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
+    let (_cancel, bounds, storage) = test_owners();
+    let model_input = fsl_model_intake::package_input([model_document], &bounds, &storage)
+        .expect("the model package input admits");
     let parsed = fsl_cst::parse(
         &fsl_cst::ParserContext::new(),
         SourceIdentity::new("qsl-4148", "temporal-proof"),
@@ -209,6 +215,207 @@ fn solver_model_package(source: &str) -> (CheckedPackage, fsl_model_intake::Mode
     )
     .expect("the temporal package checks");
     (CheckedPackage::link(graph), model_input)
+}
+
+fn framed_slot_model() -> Vec<u8> {
+    let model_id = "ir33/slots";
+    let slot = "ix://ir33/slots/Slot";
+    let level = "ix://ir33/slots/Level";
+    let population = "ix://ir33/slots/slots";
+    let origin = json!({"source":{"sourceIdentity":"ix://ir33/slots/spec",
+        "path":"slots.fspec","startLine":1,"startColumn":1}});
+    let kind = |name| json!({"module":model_id,"name":name});
+    let constraints = [("min", "0"), ("max", "1")].map(|(keyword, value)| {
+        json!({"identity":format!("{level}/{keyword}"),"keyword":keyword,
+            "operands":{"value":value},"appliesTo":"ix://filament/native/Integer",
+            "diagnosticCode":format!("bound.{keyword}"),"origin":origin})
+    });
+    let field = |name, type_ref, presence| {
+        json!({"identity":format!("{slot}/{name}"),"name":name,"typeRef":type_ref,
+            "presence":presence,"nullable":false,"defaultKind":"none",
+            "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true},"origin":origin})
+    };
+    let constructs = [
+        (
+            "object_type",
+            fsl_semantics::model::intake::meaning::OBJECT_TYPE,
+        ),
+        (
+            "population",
+            fsl_semantics::model::intake::meaning::POPULATION,
+        ),
+        (
+            "value_type",
+            fsl_semantics::model::intake::meaning::VALUE_TYPE,
+        ),
+    ]
+    .map(|(name, meaning)| {
+        json!({"kind":kind(name),"moduleVersion":"1.0.0",
+            "construct":{"identity":"none","shape":"record","members":{},"meaning":meaning}})
+    });
+    json!({
+        "contractVersion":"2.0.0",
+        "canonicalization":{"algorithm":"rfc8785-v1"},
+        "source":{"identity":"ix://ir33/slots/spec","version":"1.0.0","dialect":"spec-bundle"},
+        "package":{"identity":model_id,"version":"1.0.0","mappingVersions":[],"profileVersions":[]},
+        "occurrences":[],"extensions":[],"constructs":constructs,
+        "types":[
+            {"identity":level,"displayName":"Level","kind":kind("value_type"),"scalar":"integer",
+                "roles":[],"origin":origin,"constraints":constraints,"extensions":[],"unknownPolicy":"reject"},
+            {"identity":slot,"displayName":"Slot","kind":kind("object_type"),"roles":[],
+                "origin":origin,"constraints":[],"extensions":[],"unknownPolicy":"reject",
+                "supertypes":[],"relationships":[],
+                "fields":[field("held",level,"optional"),
+                    field("flag","ix://filament/native/Boolean","required")],
+                "operations":[{"identity":format!("{slot}/flip"),"name":"flip",
+                    "params":[],"pre":[],"post":[],"origin":origin,
+                    "frame":{"modifies":[],"creates":[],"deletes":[],
+                        "modifies_receiver":[format!("{slot}/flag")]}}]}
+        ],
+        "populations":[{"identity":population,"displayName":"slots","kind":kind("population"),
+            "members":[slot],"extent":"closed","origin":origin}]
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[test]
+#[trace("FSpec-TC-270", "FSpec-FR-355-AC-1", "FSpec-FR-355-AC-2")]
+#[ignore = "requires qualified cvc5 and hard process-group memory enforcement"]
+fn temporal_induction_matches_native_exhaustion_of_the_framed_population() {
+    use filament_checked::model::capability::Capability;
+    use filament_semantic_value::provenance::OccurrenceKey;
+    use fsl_analyze::analyze::document::Negotiate;
+    use fsl_analyze::analyze::{
+        analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, ItemForm,
+        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+    };
+    use fsl_eval::simulation::model::PopulationUniverse;
+    use fsl_replay::ProofBasis;
+    use fsl_route::request::ExtentClassification;
+    use fsl_semantics::model::observation::{document_reference, DocumentProvision};
+
+    let source = r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile t = "filament.temporal.infinite-trace/v1";
+model M = "ir33/slots";
+pre MayFlip using v on M::Slot::flip { present(self.held) }
+post Flip using v on M::Slot::flip { self.flag = not pre(self.flag) }
+temporal Safe using t over (s: M::Slot) clock "model-steps" on origin {
+    always holds(not present(s.held) implies not s.flag)
+}
+"#;
+    let (package, models) = checked_solver_model(source, &framed_slot_model());
+    let [clause] = package.checked().temporal_clauses() else {
+        panic!("expected exactly one checked temporal clause");
+    };
+    let claim = OccurrenceKey::new(clause.identity().clone(), clause.claim().clone());
+    let universe = PopulationUniverse {
+        population: filament_checked::key::DeclarationKey {
+            package: "ir33/slots".into(),
+            node: "ix://ir33/slots/slots".into(),
+        },
+        keys: ["a".into(), "b".into()].into(),
+    };
+    // A slot without a value cannot flip. Keeping its flag false detects an
+    // operation that writes another member's flag outside the receiver frame.
+    let bytes = json!({
+        "format":"filament.state.snapshot/v1",
+        "identity":{"authority":"test","identity":"ir33-slots-start"},
+        "observation":"current","model":{"identity":"ir33/slots"},
+        "anchor":{"kind":"initialization","name":"start"},
+        "populations":[{"population":"ix://ir33/slots/slots","complete":true,"objects":[
+            {"key":"a","type":"ix://ir33/slots/Slot","fields":{
+                "held":{"absent":{}},"flag":{"boolean":false}}},
+            {"key":"b","type":"ix://ir33/slots/Slot","fields":{
+                "held":{"present":{"integer":"0"}},"flag":{"boolean":false}}}
+        ]}]
+    })
+    .to_string()
+    .into_bytes();
+    let initial = document_reference(&bytes).expect("snapshot has a document reference");
+    let snapshots = DocumentProvision::from([(initial.clone(), bytes)]);
+    let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = std::env::var_os("FILAMENT_Z3_BIN").map(Into::into);
+    let (descriptor, smt) = cg::smt::linked_smt_engine(cvc5.into(), z3).unwrap();
+    let mut engines = Engines::fsl().unwrap();
+    engines.with(smt).unwrap();
+    let mut registry = Registry::new();
+    for registration in engines.registrations() {
+        registry.register(registration.clone()).unwrap();
+    }
+    let (cancel, bounds, storage) = test_owners();
+    let eval = eval_context(&bounds);
+    let index = RequestIndex::new(0);
+    for (backend, basis) in [
+        (BackendId::new("en-1"), ProofBasis::Exhaustive),
+        (descriptor.id().clone(), ProofBasis::Inductive { depth: 1 }),
+    ] {
+        let registered = registry
+            .descriptor(&backend)
+            .expect("backend is registered");
+        let candidates = registry.candidates(Capability::TemporalSatisfaction, Some(&backend));
+        let fsl_route::CandidateOutcome::Candidates(set) = &candidates else {
+            panic!("expected candidates for {backend:?}");
+        };
+        let mut item = ClaimItem::new(
+            &package,
+            index,
+            claim.clone(),
+            Capability::TemporalSatisfaction,
+            ExtentClassification::Unbounded {
+                finite_bound_available: false,
+            },
+            eval.bounds(),
+            eval.builder(),
+        )
+        .unwrap();
+        item.backend = Some(backend.clone());
+        item.candidates = set.candidates().to_vec();
+        item.form = Some(ItemForm::Temporal(TemporalItem::default()));
+        let mut negotiator = CodegenNegotiator {
+            descriptor: codegen_descriptor(registered),
+            calls: AtomicUsize::new(0),
+        };
+        let (disposition, diagnostic) = negotiator
+            .negotiate(&item, &candidates, &bounds, &storage, &cancel)
+            .unwrap();
+        assert_eq!(disposition.target().map(Candidate::id), Some(&backend));
+        let outcome = analyze(
+            &package,
+            &AnalyzeRequest {
+                binding: SubjectBinding {
+                    packages: &models,
+                    snapshots: &snapshots,
+                    initial: vec![initial.clone()],
+                    universes: vec![universe.clone()],
+                    universe_selectors: Vec::new(),
+                },
+                provision: SourceProvision::single(
+                    package.checker_record().source(),
+                    source.as_bytes(),
+                ),
+                items: vec![NegotiatedItem {
+                    item,
+                    disposition,
+                    diagnostic,
+                }],
+                certification: Default::default(),
+                invocation: None,
+            },
+            &engines,
+            &AnalyzeLimits::published(DeadlineSupply::Unbounded),
+            &cancel,
+        )
+        .expect("both routes admit the same finite model")
+        .into_value();
+        let [record] = outcome.records.as_slice() else {
+            panic!("expected one result from {backend:?}");
+        };
+        assert_eq!(record.request_index(), index);
+        assert_eq!(record.backend(), Some(&backend));
+        assert_eq!(record.value().proof_basis(), Some(&basis), "{record:?}");
+    }
 }
 
 fn single_cell_initial() -> (
@@ -930,7 +1137,10 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
             filament_checked::model::capability::Capability::ValueValidity => {
                 cg::RequestedKind::Known(cg::CapabilityKind::ValueValidity)
             }
-            _ => panic!("the fixture requests value validity only"),
+            filament_checked::model::capability::Capability::TemporalSatisfaction => {
+                cg::RequestedKind::Known(cg::CapabilityKind::TemporalSatisfaction)
+            }
+            _ => panic!("the fixture requests value or temporal validity only"),
         };
         let extent = match item.extent {
             fsl_route::request::ExtentClassification::Bounded => cg::Mode::Bounded,

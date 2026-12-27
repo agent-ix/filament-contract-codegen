@@ -70,8 +70,11 @@ is an optional same-query cross-check in that engine. The value subset is FSL
 [FR-1065](ix://agent-ix/filament-spec-language/FR-1065)'s declared syntax.
 It includes authentic div/rem/mod scalar-operation definedness with an
 unbounded Integer result and total linear operands or guards, plus the exact
-FR-346 universal integer-set fragment encoded and replayed by FSL. A valid
-out-of-set form is unsupported with
+FR-346 universal integer-set fragment encoded and replayed by FSL. The same
+descriptor SHALL advertise `value-validity` in both bounded and unbounded
+modes. An authored finite claim in the encoded fragment SHALL retain the
+original parameter or collection element bounds through encoding and replay.
+A form outside the encoded fragment is unsupported with
 the existing located cause and warning. Invalid package/item/target binding
 retains invalid-request; a bounded-only candidate retains requires-bound for
 unbounded Integer rather than inventing an interval. One unsupported item
@@ -221,7 +224,7 @@ without proof credit.
 | FR-058-AC-9 | The registered linked provider runs the two FSL-owned authored induction parts using strict Alethe. The correct fixture and a broken fixture travel through source and compiled-package public requests. The correct case settles proved only after FSL checks both exact certificates. The broken case settles refuted only after native replay of a Base or strictly descending Step witness. Unsupported selected induction forms launch nothing. Ordinary scalar dispatch retains its existing selection and behavior. | Test |
 | FR-058-AC-10 | Both grouped parts and any dedicated witness runs use distinct attempts and their exact typed FSL parts. A dedicated witness result or a malformed or incomplete process response cannot supply a proof part. Each selected scalar, authored induction, temporal, refinement or two-run item uses one input and capture allowance and one absolute deadline across primary and alternate probes, queries and continuations. Input admitted for an attempt and captured stdout and stderr consume the item's allowance even when the attempt fails. A remaining allowance that cannot fund the next invocation prevents its launch. The original cancellation applies throughout. | Test |
 | FR-058-AC-11 | The registered adapter uses the FR-045 runner for both probes and queries. The checked primary and alternate solver versions are associated with their own executions, and a failed probe starts no query for its solver. A started query that fails still supplies a terminal item through the existing provider handoff. Its process failure remains distinct from a probe refusal, a named step stop and a bare unknown. For each linked SMT form, accounting carries the one unambiguous checked Z3 identity from the item's started query records, including when the terminal reports disagreement, stop or primary failure. Unconfigured, probe-refused and unstarted Z3 runs supply no alternate tool identity. The result comparison remains independent. | Test |
-| FR-058-AC-12 | The `smt` linked engine and descriptor are constructed together. Checked value, temporal, refinement and two-run selections reach the corresponding FSL query and settlement APIs through that engine. Every advertised fragment has an actual configured-tool witness. A refused form launches neither solver, and a foreign query or attempt supplies no proof or counterexample evidence. | Test |
+| FR-058-AC-12 | The `smt` linked engine and descriptor are constructed together. An authored bounded value claim in FSL's encoded fragment negotiates to the same descriptor as its unbounded counterpart and retains its exact finite domain. Checked value, temporal, refinement and two-run selections reach the corresponding FSL query and settlement APIs through that engine. Every advertised fragment has an actual configured-tool witness. A refused form launches neither solver, and a foreign query or attempt supplies no proof or counterexample evidence. | Test |
 
 ## Retired test cases
 
