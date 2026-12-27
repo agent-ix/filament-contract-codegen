@@ -27,8 +27,11 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+// Each checked invocation includes two separately scoped version probes.
+const FIXTURE_WALL_CLOCK: Duration = Duration::from_secs(15);
 
 fn negotiate_item(
     manifest: &[cg::NegotiationDescriptor],
@@ -106,6 +109,7 @@ fn checked_source(package: &str, declarations_source: &str) -> CheckedPackage {
         fsl_cst::SyntaxLimits::default(),
     )
     .expect("the source checked division package parses");
+    assert!(parsed.is_admissible(), "{:?}\n{text}", parsed.diagnostics());
     let unit = fsl_forms::build_unit(&parsed).expect("the division unit builds");
     let (bounds, storage) = scalar_provider_owners(&Cancel::new());
     let mut declarations = fsl_semantics::check::PackageDeclarations::assemble(
@@ -127,7 +131,8 @@ fn checked_source(package: &str, declarations_source: &str) -> CheckedPackage {
     );
     let graph = declarations
         .check(
-            CheckMode::Linked,
+            // Leave definedness to native replay, as in FSL's DIV-14 fixture.
+            CheckMode::Kernel,
             CheckingLimits::default(),
             &fsl_eval::value::S6aRewardEvaluator,
         )
@@ -421,7 +426,7 @@ fn precharged_projection_limit_is_retained_before_solver_launch() {
         None,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("positive input bound"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: FIXTURE_WALL_CLOCK,
             output_bytes: NonZeroUsize::new(1 << 20).expect("positive output bound"),
             memory_bytes: None,
         },
@@ -480,7 +485,7 @@ fn div14_holding_and_mutated_divisor_are_source_checked_targets() {
     ));
 
     let (mutated_package, mutated_claim) =
-        checked_division_source("qsl-3125-div14-mutated", "if b == 0 then a div b else 0");
+        checked_division_source("qsl-3125-div14-mutated", "if b = 0 then a div b else 0");
     let mutated = selected_target(&mutated_package, "quotient", &mutated_claim);
     assert_eq!(mutated.claim(), &mutated_claim);
     assert!(matches!(
@@ -552,12 +557,17 @@ fn div14_without_a_registered_scalar_provider_stays_unsupported() {
 fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
     let (package, occurrence) =
         checked_division_source("qsl-3125-bounded-only", "if b != 0 then a div b else 0");
+    let bounded = [scalar_codegen_descriptor(cg::Mode::Bounded)];
+    let mut request = scalar_request(&package, &occurrence);
     assert!(matches!(
-        negotiate_item(
-            &[scalar_codegen_descriptor(cg::Mode::Bounded)],
-            &scalar_request(&package, &occurrence)
-        )
-        .expect("the bounded-only negotiation is valid"),
+        negotiate_item(&bounded, &request).expect("the unboundable request is valid"),
+        cg::SettlementDisposition::Unsupported { .. }
+    ));
+    let extent = request.extent.as_mut().expect("the request is unbounded");
+    assert!(extent.bounds.is_empty());
+    extent.finite_bound_available = true;
+    assert!(matches!(
+        negotiate_item(&bounded, &request).expect("the request permits a caller-supplied bound"),
         cg::SettlementDisposition::RequiresBound { .. }
     ));
 }
@@ -864,7 +874,7 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
         alternate,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: FIXTURE_WALL_CLOCK,
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: None,
         },
@@ -1003,9 +1013,12 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSettlementProbe {
             cancel.clone(),
         )
         .expect("the bounded settlement probe solver completes");
+        if let Some(error) = primary.process_error() {
+            eprintln!("primary process evidence: {error:?}");
+        }
         let z3 = self.z3_stdout.as_ref().map(|stdout| {
             let executable = fixture_solver("settlement-probe-z3", stdout, &self.captured);
-            cg::smt::scalar::run_scalar_query(
+            let run = cg::smt::scalar::run_scalar_query(
                 selection,
                 fsl_analyze::provider::ScalarSmtInvocationRole::Z3,
                 executable.executable,
@@ -1013,7 +1026,11 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSettlementProbe {
                 self.process_limits,
                 cancel.clone(),
             )
-            .expect("the bounded settlement probe Z3 solver completes")
+            .expect("the bounded settlement probe Z3 solver completes");
+            if let Some(error) = run.process_error() {
+                eprintln!("Z3 process evidence: {error:?}");
+            }
+            run
         });
         let mut invocations = self
             .invocations
@@ -1284,7 +1301,7 @@ fn real_cvc5_div14_holding_and_mutated_divisor_settle_through_fsl_replay() {
     ));
 
     let mutated = run_with_real_cvc5(
-        "if b == 0 then a div b else 0",
+        "if b = 0 then a div b else 0",
         "qsl-3125-div14-real-mutated",
     );
     assert!(matches!(
@@ -1501,7 +1518,7 @@ fn source_guard_above_two_to_the_hundred_remains_in_the_query() {
 fn large_reordered_model_replays_and_nonreproducing_model_stays_inconclusive() {
     let (package, occurrence) = checked_division_source(
         "qsl-3125-reordered-large-model",
-        "if b == 0 then a div b else 0",
+        "if b = 0 then a div b else 0",
     );
     let target = selected_target(&package, "quotient", &occurrence);
     let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
@@ -1578,7 +1595,7 @@ fn large_reordered_model_replays_and_nonreproducing_model_stays_inconclusive() {
     let _ = captured_bytes(&captured_paths(&refuted_capture));
 
     let (holding, holding_capture) = run_with_fake_solver(
-        "if b == 0 then a div b else 0",
+        "if b = 0 then a div b else 0",
         "qsl-3125-replay-holds",
         b"sat\n((p0 7) (p1 2))\n",
         None,
@@ -1611,13 +1628,13 @@ fn missing_nonintegral_and_duplicate_models_remain_inconclusive_through_provider
         let package_name = format!("qsl-3125-model-control-{case}");
         let (settlement, captured, _, _) = probe_scalar_settlement(
             &package_name,
-            "if b == 0 then a div b else 0",
+            "if b = 0 then a div b else 0",
             stdout.as_bytes(),
             None,
             false,
             cg::smt::ProcessLimits {
                 input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-                wall_clock: Duration::from_secs(2),
+                wall_clock: FIXTURE_WALL_CLOCK,
                 output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
                 memory_bytes: None,
             },
@@ -1645,7 +1662,7 @@ fn unknown_solver_status_stays_inconclusive() {
         false,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: FIXTURE_WALL_CLOCK,
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: None,
         },
@@ -1684,7 +1701,7 @@ fn absent_or_contradictory_solver_status_never_settles() {
             false,
             cg::smt::ProcessLimits {
                 input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-                wall_clock: Duration::from_secs(2),
+                wall_clock: FIXTURE_WALL_CLOCK,
                 output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
                 memory_bytes: None,
             },
@@ -1715,7 +1732,7 @@ fn absent_or_contradictory_solver_status_never_settles() {
 fn input_stop_and_cancellation_keep_typed_scalar_causes() {
     let limits = cg::smt::ProcessLimits {
         input_bytes: NonZeroUsize::new(1).expect("input bound is positive"),
-        wall_clock: Duration::from_secs(2),
+        wall_clock: FIXTURE_WALL_CLOCK,
         output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
         memory_bytes: None,
     };
@@ -1751,8 +1768,9 @@ fn input_stop_and_cancellation_keep_typed_scalar_causes() {
         false,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_secs(2),
-            output_bytes: NonZeroUsize::new(4).expect("capture bound is positive"),
+            wall_clock: FIXTURE_WALL_CLOCK,
+            // Fund both version observations, then exhaust capture in the query.
+            output_bytes: NonZeroUsize::new(64).expect("capture bound is positive"),
             memory_bytes: None,
         },
         Cancel::new(),
@@ -1766,7 +1784,7 @@ fn input_stop_and_cancellation_keep_typed_scalar_causes() {
             z3: None,
         }
     ));
-    let _ = captured_bytes(&captured_paths(&captured));
+    assert!(!captured_bytes(&captured_paths(&captured))[0].is_empty());
 
     let cancel = Cancel::new();
     cancel.cancel(filament_exact::CancelCause::Requested);
@@ -1804,7 +1822,7 @@ fn wall_clock_stop_is_typed() {
         false,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_millis(20),
+            wall_clock: Duration::from_secs(8),
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: None,
         },
@@ -1819,7 +1837,7 @@ fn wall_clock_stop_is_typed() {
             z3: None,
         }
     ));
-    let _ = captured_bytes(&captured_paths(&captured));
+    assert!(!captured_bytes(&captured_paths(&captured))[0].is_empty());
 }
 
 #[trace("FR-058-AC-5")]
@@ -1834,7 +1852,7 @@ fn memory_stop_is_typed_for_a_live_solver_child() {
         false,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: FIXTURE_WALL_CLOCK,
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: NonZeroU64::new(16 << 20),
         },
@@ -1866,7 +1884,8 @@ fn cancellation_after_query_dispatch_terminates_the_solver_child() {
     let cancel_after_launch = cancel.clone();
     let capture_for_watcher = Arc::clone(&captured);
     let watcher = std::thread::spawn(move || {
-        for _ in 0..400 {
+        let deadline = Instant::now() + FIXTURE_WALL_CLOCK;
+        while Instant::now() < deadline {
             let marker_seen = captured_paths(&capture_for_watcher).iter().any(|path| {
                 std::fs::read(path).is_ok_and(|bytes| {
                     bytes
@@ -1889,7 +1908,7 @@ fn cancellation_after_query_dispatch_terminates_the_solver_child() {
         false,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-            wall_clock: Duration::from_secs(2),
+            wall_clock: FIXTURE_WALL_CLOCK,
             output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
             memory_bytes: None,
         },
@@ -1948,7 +1967,8 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
     let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let mut options = fsl_analyze::provider::ProviderOptions::default();
-    options.provider_limits.deadline_ms = 1_500;
+    // Both queries can start, but two five-second queries cannot both finish.
+    options.provider_limits.deadline_ms = 8_000;
     let record = run_provider_for_items_with_descriptor_cancel_and_options(
         vec![item],
         fixture_solver(
@@ -1979,7 +1999,9 @@ fn z3_uses_the_remaining_request_deadline_after_the_primary_run() {
     ));
     let paths = captured_paths(&captured);
     assert_eq!(paths.len(), 2);
-    let _ = captured_bytes(&paths);
+    let queries = captured_bytes(&paths);
+    assert!(!queries[0].is_empty(), "the primary query started");
+    assert_eq!(queries[1], queries[0], "Z3 started the exact same query");
 }
 
 #[trace("FR-058-AC-5")]
@@ -2133,7 +2155,7 @@ fn fsl_owner_cross_check_table_preserves_primary_settlement_rules() {
     ];
     for (case, (primary, z3)) in cases.into_iter().enumerate() {
         let body = if primary.starts_with(b"sat") {
-            "if b == 0 then a div b else 0"
+            "if b = 0 then a div b else 0"
         } else {
             "if b != 0 then a div b else 0"
         };
@@ -2145,7 +2167,7 @@ fn fsl_owner_cross_check_table_preserves_primary_settlement_rules() {
             false,
             cg::smt::ProcessLimits {
                 input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-                wall_clock: Duration::from_secs(2),
+                wall_clock: FIXTURE_WALL_CLOCK,
                 output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
                 memory_bytes: None,
             },
@@ -2313,7 +2335,7 @@ fn fsl_owner_non_success_primary_is_not_rescued_by_z3() {
             nonzero_exit,
             cg::smt::ProcessLimits {
                 input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
-                wall_clock: Duration::from_secs(2),
+                wall_clock: FIXTURE_WALL_CLOCK,
                 output_bytes: NonZeroUsize::new(1 << 20).expect("output bound is positive"),
                 memory_bytes: None,
             },
@@ -2366,7 +2388,7 @@ fn fsl_owner_non_success_primary_is_not_rescued_by_z3() {
     let records = run_provider_for_items(
         vec![item],
         fixture_solver_nonzero_exit("failed-primary", b"unsat\n", &captured),
-        Some(fixture_solver("suppressed-z3", b"unsat\n", &captured)),
+        Some(fixture_solver("failed-primary-z3", b"unsat\n", &captured)),
         fsl_replay::CertificationPolicy::AdmitAny,
     );
     let terminal = records[0].terminal().expect("the failed primary settles");
@@ -2375,9 +2397,17 @@ fn fsl_owner_non_success_primary_is_not_rescued_by_z3() {
         fsl_replay::TerminalValue::ToolFailed(fsl_replay::ToolFailure::Crash)
     ));
     assert!(terminal.cross_check().is_none());
-    let captured = captured_bytes(&captured_paths(&captured));
-    assert!(!captured[0].is_empty(), "the primary ran");
-    assert!(captured[1].is_empty(), "Z3 was not launched");
+    let tool = records[0]
+        .accounting
+        .as_ref()
+        .as_ref()
+        .expect("the failed item retains its accounting")
+        .cross_check_tool()
+        .expect("the started alternate retains its checked identity");
+    assert_eq!((tool.name(), tool.version()), ("z3", "4.16.0"));
+    let queries = captured_bytes(&captured_paths(&captured));
+    assert!(!queries[0].is_empty(), "the primary ran");
+    assert_eq!(queries[1], queries[0], "Z3 ran the exact same query");
 }
 
 #[trace("FR-058-AC-7")]
