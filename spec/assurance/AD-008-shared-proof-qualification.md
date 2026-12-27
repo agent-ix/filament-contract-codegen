@@ -79,6 +79,59 @@ Historical data sources are [IR-844](https://linear.app/agent-ix/issue/IR-844),
 [IR-1022](https://linear.app/agent-ix/issue/IR-1022) and
 [IR-1244](https://linear.app/agent-ix/issue/IR-1244).
 
+### IR-1436 comparison by proof tuple
+
+The four architecture gates are closed under their recorded dispositions.
+Each prediction below comes from ADR-005 and applies to its replacement
+tuple. The observed historical cases use different inputs, encodings or
+measurement scopes. A measured error against the prediction requires a
+current matching proof and the same aggregate peak definition.
+
+| Tuple and encoding change | Predicted peak for the replacement | Retained observations | Same-tuple prediction check |
+| --- | ---: | --- | --- |
+| IR-844 full-i64 three-charge schedule. Use checked bounded scalar work in the current Bounds and StorageBudget owner with the first typed stop preserved. | 4 GB scalar planning target | The monolithic solver reached 42 GB uncapped and died in propositional reduction under the 40 GiB scope. The later u64 units transition and occurrence/saturation proofs measured 1.18 GB and 0.69 GB under a 24 GiB scope. The split units proofs and adapter lemma carry the closed gate. | Unmeasured for the replacement schedule. |
+| IR-241 bounded composite equality over the admitted declaration and operands. Admit the identity once and preserve the actual equality and stop observations. | 12 GB aggregate composite planning target | The fixed opaque-key candidate compiled in 26.68 s with 3.75 GiB max process RSS. The older full attempt failed a fixture initialization unwind check, and the fixed-key run produced no solver verdict. The bounded shadow and native refinement carry the closed gate. | Unmeasured for the production composite proof. |
+| IR-1022 full `Int[0,1000]` postcondition, with a lossless width transformation and exact-999 playback. | 14 GB aggregate engineering target, including up to 11.8 GB solver work for adverse inputs | The original 16 GiB healthy run exhausted memory. The #800 thinner harness verified healthy in 44.6 s at 2.78 GB, with failing mutant playback at 999, 999 and 1000. The #805 two-phase run measured 2.80 GB healthy and up to 11.64 GB for the retained mutants under the historical 24 GiB envelope. | Unmeasured at the current matching envelope and emitted source. |
+| IR-1244 prepared-function compile without the symbolic retained reader. Preserve checked projection, result membership and typed refusal. | 4–10 GB compile planning range | The full Factory and retained-reader-plus-result-guard diagnostics both hit 17,179,869,184 B before the backend. S1's pre-decoded compile diagnostic reported 4.6 GB and 90 s. Terra `r2572` later compiled in 355.424 s at 3,131,715,584 B peak PSS. A separate solver attempt, Terra `r2661`, timed out at 1,801.741 s and 7,335,997,440 B sampled PSS. | The compile observations use historical scopes and the solver attempt is a different phase. Current matching peak unmeasured. |
+
+The IR-1436 research and subsequent #1041 delivery provide a separate
+paired result for IR-948. The final reviewed head `902df5aa` verified
+healthy and reached its cover (Titan `r20511`). The under-debit mutant
+falsified and reproduced its decoded witness natively (Titan `r20515`).
+The sampled product peaks were 117,239,808 B and 31,019,008 B. The
+enclosing cgroup peaks were 8,608,862,208 B and 151,035,904 B. The first
+scope includes compilation. Those distinct scopes should stay in the
+record even for the same run.
+[ADR-005 §10](https://github.com/agent-ix/filament-specification/blob/a40aadd025b6cd14fcf8d9b0776fa9d22f91a3fe/spec/decisions/ADR-005-kani-generation-ownership.md#10-qualification-scale-and-experiments)
+[IR-1436 research](https://linear.app/agent-ix/issue/IR-1436#comment-76caa764)
+[IR-1436 installed receipt](https://linear.app/agent-ix/issue/IR-1436#comment-f793c98a)
+
+### IR-1436 X8 containment evidence
+
+The Codegen draft still uses its in-tree runner. Contract IR has shared
+scope and reservation controls, with Codegen adoption tracked separately.
+X8 requires the scope to cover retained host allocation, the actual
+checker, all children and teardown. The following receipts establish
+individual controls with the indicated limits.
+
+| X8 observation | Retained evidence | Remaining whole-proof evidence |
+| --- | --- | --- |
+| Scope readback and refused reservation | Codegen #1067 confirmed waiter membership and cap before granting execution. Titan `r20499` completed 50 real-systemd immediate launches. Its pre-grant refusal keeps `started=false`; Contract IR #1396 tested exact page-floor admission and logical reservation denial (central `4336`, Terra `r3765`). | Read controller limits and verify refusal under competition from retained allocation and a live child within the enclosing scope. |
+| Forked workers and kill race | The launcher controls kill a real grandchild. The live OOM control prevents the parent success marker. The orphan race control stops its drains and uses explicit test cleanup for the escaped orphan. | Exercise a late fork under the hard scope with a process census or `populated 0` after teardown, while the first stop remains authoritative. |
+| Retained host memory | Contract IR `ProofBudget` tests account for retained reservations alongside competing child reservations. The Linux launcher applies child `memory.max` and retains terminal OOM evidence. | Touch real host pages during concurrent execution. Capture controller `memory.peak` for that enclosing scope with its baseline and provenance. Sampled process-group RSS cannot establish this peak. |
+| Checker inspection | FSL settlement inspects the Lean artifact on the host before launching the external checker under its evidence budget. | Include both the structural inspection and the actual external checker in the admitted whole-proof lease and measure their timeout, flood and memory stops. |
+| Output flood | The current Codegen process-group flood control stops an over-limit launcher. The shared deterministic control retains output exhaustion when cleanup cannot be confirmed. | Run combined stdout/stderr flood with a descendant in the hard scope and check teardown and suppression of its success marker. |
+| Timeout during witness | The Codegen two-phase witness control enforces the unchanged absolute deadline and rejects a late healthy report. IR-1436 `r20515` separately records ordinary native settlement. | Exercise the witness timeout with a live descendant under the shared hard scope and retain the terminal process census. |
+| Allocation failure after admission | Codegen's native equality preparation can inject a real allocator failure and retain the preparation error. | Inject after a successful shared retained-memory reservation. Check the typed allocation stop, release of the lease, absence of any backend start and suppression of publication. |
+
+The existing controls support these individual invariants. The shared
+route still needs the combined live containment receipt before X8 is
+qualified. In particular, the cgroup peak of an enclosing build lease can
+include unrelated work in the same lease. It belongs to that lease's
+record alongside any separately measured proof-scope peak.
+[Codegen #1067 real-scope receipt](https://linear.app/agent-ix/issue/IR-1436#comment-8f3ee1dc)
+[Contract IR shared process controls](https://github.com/agent-ix/filament-contract-ir/pull/1396)
+
 ## Decisions
 
 Keep semantic agreement independent of measured cost. Use Exact for a
