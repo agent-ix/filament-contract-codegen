@@ -1820,7 +1820,7 @@ fn wall_clock_stop_is_typed() {
 }
 
 #[trace("FR-058-AC-5")]
-#[ignore = "live-solver-test qualification requires hard host process-group memory enforcement"]
+#[ignore = "make live-solver-memory-test requires hard host process-group memory enforcement"]
 #[test]
 fn memory_stop_is_typed_for_a_live_solver_child() {
     let (settlement, captured, _, _) = probe_scalar_settlement(
@@ -2348,6 +2348,27 @@ fn fsl_owner_non_success_primary_is_not_rescued_by_z3() {
         assert_ne!(attempts[0].0, attempts[1].0);
         assert_eq!(attempts[0].1, attempts[1].1);
     }
+
+    let (package, claim) =
+        checked_division_source("qsl-5002-failed-primary", "if b != 0 then a div b else 0");
+    let target = selected_target(&package, "quotient", &claim);
+    let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let records = run_provider_for_items(
+        vec![item],
+        fixture_solver_nonzero_exit("failed-primary", b"unsat\n", &captured),
+        Some(fixture_solver("suppressed-z3", b"unsat\n", &captured)),
+        fsl_replay::CertificationPolicy::AdmitAny,
+    );
+    let terminal = records[0].terminal().expect("the failed primary settles");
+    assert!(matches!(
+        terminal.value(),
+        fsl_replay::TerminalValue::ToolFailed(fsl_replay::ToolFailure::Crash)
+    ));
+    assert!(terminal.cross_check().is_none());
+    let captured = captured_bytes(&captured_paths(&captured));
+    assert!(!captured[0].is_empty(), "the primary ran");
+    assert!(captured[1].is_empty(), "Z3 was not launched");
 }
 
 #[trace("FR-058-AC-7")]

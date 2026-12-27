@@ -25,9 +25,8 @@ fn main() -> io::Result<()> {
             .append(true)
             .open(capture)?
             .write_all(b"\n--qsl3125-run--\n")?;
-        loop {
-            thread::park();
-        }
+        thread::sleep(Duration::from_secs(5));
+        return Ok(());
     }
     let response = args.next().expect("solver response");
     let mut query = Vec::new();
