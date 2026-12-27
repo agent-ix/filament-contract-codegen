@@ -180,8 +180,7 @@ fn ir1773_measures_full_width_decimal_multiplication() {
         r#"
 type Wide = Decimal[-170141183460469231731687303715884105728,170141183460469231731687303715884105727;0,0;exact];
 function Growth using v(left: Wide, right: Wide): Boolean pure {
-    let product: Wide = convert<Wide>(left * right) in
-    (product = 0.0) implies ((left = 0.0) or (right = 0.0))
+    (convert<Wide>(left * right) = 0.0) implies ((left = 0.0) or (right = 0.0))
 }
 "#,
     );
@@ -195,7 +194,7 @@ function Growth using v(left: Wide, right: Wide): Boolean pure {
     let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
         panic!(
             "full-width Decimal did not reach the backend: {:?}",
-            outcome.records()
+            outcome.records()[0].disposition
         );
     };
     let scratch = ScratchCrate::new(
