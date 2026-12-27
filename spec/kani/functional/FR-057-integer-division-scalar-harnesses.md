@@ -148,6 +148,13 @@ Keep a single final completion cover.
 Neither side may substitute a machine division, remainder, modulo or quotient
 window calculation without the corresponding agreement proof under FR-038.
 
+For a General oracle, Codegen MAY emit a typed inline i128 endpoint for an
+already checked, canonically representable result-domain endpoint. It SHALL
+preserve the exact value, the order of endpoints, the Exact interval
+constructor and its constant owner. A wide endpoint retains the canonical
+parser. The independent General reference, caller-owned limits and storage,
+two i64 draws, and final completion cover still apply.
+
 ### `i64::MIN / -1` and the result range
 
 Exact represents `i64::MIN / -1 = 2^63` without wrapping or panicking.
@@ -219,6 +226,15 @@ generated shape recorded `Verified`; unmeasured shapes carry no verdict.
 | FR-057-AC-10 | Each emitted `div`, `rem` and `mod` harness has exactly one completion cover after all assertions. An unsatisfied cover, a failed unwind, a timeout, memory exhaustion or a missing verdict cannot yield `Verified`, and classifications keep their FR-017 and FR-029 distinctions. | Test |
 | FR-057-AC-11 | For a given generator version, adding a division claim must preserve the disposition and any emitted harness bytes of sibling integer add, subtract, multiply, negate, integer comparison, Boolean implication, enum comparison and float comparison claims. FR-015-AC-115 checks the four arithmetic operations against the current reference renderer. FR-038 governs changes to machine expressions between versions. | Test |
 | FR-057-AC-12 | Run evidence records the selected node and source association, the operation identity, the profile (for `div` and `rem`), the route, and the operand and result ranges. It also records the full ordered backend arguments, every unwind and option, the target, limits, raw checks and cover, playback, exit and the typed terminal outcome. Replay uses the retained generated artifact without hand editing. | Test |
+
+The generated General oracle shall construct a checked inline result interval
+from the original endpoints as specified above. The tests exercise negative
+and extreme typed endpoints, and confirm that an endpoint outside i128 retains
+canonical parsing (FR-057-AC-13).
+
+| ID | Criterion | Verification |
+|----|-----------|--------------|
+| FR-057-AC-13 | The General oracle uses the lossless typed i128 endpoint only for a representable checked interval, retaining the Exact constructor and owner. The emitted wide case keeps the existing canonical parsing. | Test (TC-071) |
 
 ## Dependencies
 
