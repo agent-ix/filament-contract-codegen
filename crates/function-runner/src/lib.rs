@@ -1414,7 +1414,7 @@ mod tests {
         let mut linked = function();
         let type_node = linked.declaring_object.clone();
         linked.value_views.fields.insert(
-            fsl_foundation::Identifier::new("count"),
+            filament_exact::Identifier::new("count"),
             ValueView {
                 type_node: type_node.clone(),
                 members: BTreeMap::from([(
