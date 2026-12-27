@@ -14,12 +14,17 @@ use std::{
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next().expect("fixture mode");
-    // The runner probes each solver twice before it sends a query. Probes
-    // receive only the version switch, so they leave query captures alone.
     match mode.to_str() {
-        Some("--version") => return io::stdout().write_all(b"cvc5 1.4.2\n"),
-        Some("-version") => return io::stdout().write_all(b"Z3 version 4.16.0\n"),
-        _ => {}
+        Some("--version") => {
+            record_launch(b"cvc5 probe\n")?;
+            return io::stdout().write_all(b"cvc5 1.4.2\n");
+        }
+        Some("-version") => {
+            record_launch(b"z3 probe\n")?;
+            return io::stdout().write_all(b"Z3 version 4.16.0\n");
+        }
+        Some("descendant") => {}
+        _ => record_launch(b"query\n")?,
     }
     let capture = PathBuf::from(args.next().expect("query capture path"));
     if mode == "descendant" {
@@ -74,4 +79,14 @@ fn main() -> io::Result<()> {
         process::exit(7);
     }
     Ok(())
+}
+
+// A probe receives no query capture argument. Its executable path identifies
+// the fixture's receipt file, independently of the exact query capture.
+fn record_launch(receipt: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(env::current_exe()?.with_extension("launches"))?
+        .write_all(receipt)
 }

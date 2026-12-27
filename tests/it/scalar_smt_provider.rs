@@ -22,7 +22,7 @@ use std::{
     ffi::OsString,
     num::NonZeroU64,
     num::NonZeroUsize,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
@@ -324,11 +324,15 @@ const VALUE_LIMITS: filament_exact::ValueLimits =
     filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS;
 
 fn scalar_provider_descriptor() -> BackendDescriptor {
+    scalar_provider_descriptor_for_mode(fsl_route::Mode::Unbounded)
+}
+
+fn scalar_provider_descriptor_for_mode(mode: fsl_route::Mode) -> BackendDescriptor {
     descriptor_from_manifest(
         Candidate::new(BackendId::new(SCALAR_BACKEND)),
         ProviderOrigin::Linked,
         fsl_route::ProviderParty::FirstParty,
-        [(Some("value-validity"), Some("unbounded"))],
+        [(Some("value-validity"), Some(mode.to_wire()))],
         ManifestMembers {
             domains: Some(&["integer"]),
             fairness_kinds: None,
@@ -481,9 +485,7 @@ fn precharged_projection_limit_is_retained_before_solver_launch() {
         "{result:?}"
     );
     assert_eq!(output.projected_nodes(), 1);
-    assert!(captured_bytes(&captured_paths(&captured))
-        .iter()
-        .all(Vec::is_empty));
+    assert_no_solver_launch(&captured);
 }
 
 #[trace("FR-058-AC-1")]
@@ -573,17 +575,50 @@ fn bounded_only_candidate_keeps_requires_bound_for_unbounded_integer() {
         checked_division_source("qsl-3125-bounded-only", "if b != 0 then a div b else 0");
     let bounded = [scalar_codegen_descriptor(cg::Mode::Bounded)];
     let mut request = scalar_request(&package, &occurrence);
-    assert!(matches!(
-        negotiate_item(&bounded, &request).expect("the unboundable request is valid"),
-        cg::SettlementDisposition::Unsupported { .. }
-    ));
-    let extent = request.extent.as_mut().expect("the request is unbounded");
-    assert!(extent.bounds.is_empty());
-    extent.finite_bound_available = true;
-    assert!(matches!(
-        negotiate_item(&bounded, &request).expect("the request permits a caller-supplied bound"),
-        cg::SettlementDisposition::RequiresBound { .. }
-    ));
+    let descriptor = scalar_provider_descriptor_for_mode(fsl_route::Mode::Bounded);
+    for finite_bound_available in [false, true] {
+        let extent = request.extent.as_mut().expect("the request is unbounded");
+        assert!(extent.bounds.is_empty());
+        extent.finite_bound_available = finite_bound_available;
+        let disposition = negotiate_item(&bounded, &request).expect("the bounded request is valid");
+        let (disposition, expected) = match (finite_bound_available, disposition) {
+            (false, cg::SettlementDisposition::Unsupported { .. }) => {
+                (RouteDisposition::Unsupported, DispositionKind::Unsupported)
+            }
+            (true, cg::SettlementDisposition::RequiresBound { .. }) => (
+                RouteDisposition::RequiresBound,
+                DispositionKind::RequiresBound,
+            ),
+            (_, other) => panic!("unexpected bounded negotiation: {other:?}"),
+        };
+        let target = selected_target(&package, "quotient", &occurrence);
+        let item = fsl_analyze::analyze::value_item(
+            RequestIndex::new(0),
+            &package,
+            &occurrence,
+            Ok(ValueRequest {
+                target: NativeValueTarget::new(target),
+                max_cases: None,
+                reported: None,
+            }),
+            VALUE_LIMITS,
+        )
+        .disposed(disposition, None);
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let records = run_provider_for_items_with_descriptor(
+            vec![item],
+            fixture_solver("bounded-candidate", b"unsat\n", &captured),
+            None,
+            fsl_replay::CertificationPolicy::AdmitAny,
+            descriptor.clone(),
+        );
+        let AnalysisSettlement::Disposed(disposed) = &records[0].settlement else {
+            panic!("the bounded candidate must settle before solver execution");
+        };
+        assert_eq!(disposed.kind, expected);
+        assert!(records[0].terminal().is_none());
+        assert_no_solver_launch(&captured);
+    }
 }
 
 #[trace("FR-058-AC-2")]
@@ -617,8 +652,7 @@ fn mismatched_target_binding_is_invalid_and_does_not_launch_a_solver() {
         }
     ));
     assert!(terminal.diagnostic().is_some());
-    let bytes = captured_bytes(&captured_paths(&captured));
-    assert!(bytes.iter().all(Vec::is_empty));
+    assert_no_solver_launch(&captured);
 }
 
 fn real_cvc5_selection() -> cg::smt::scalar::ScalarSmtSolverSelection {
@@ -722,6 +756,10 @@ fn fixture_solver(
     captured: &Arc<Mutex<Vec<CapturedQuery>>>,
 ) -> cg::smt::scalar::ScalarSmtSolverSelection {
     let path = capture_path(role);
+    let executable = path.with_extension("solver");
+    // Each selection needs a distinct executable path so bare version probes
+    // can identify their receipts without query arguments.
+    std::fs::hard_link(solver_executable(), &executable).expect("stage the selected fixture path");
     captured
         .lock()
         .expect("capture log lock is not poisoned")
@@ -735,7 +773,7 @@ fn fixture_solver(
         response => ("immediate", response),
     };
     cg::smt::scalar::ScalarSmtSolverSelection {
-        executable: solver_executable(),
+        executable,
         arguments: vec![
             OsString::from(mode),
             path.into_os_string(),
@@ -930,6 +968,34 @@ fn captured_paths(captured: &Arc<Mutex<Vec<CapturedQuery>>>) -> Vec<PathBuf> {
         .iter()
         .map(|query| query.path.clone())
         .collect()
+}
+
+fn launch_receipts(query: &Path) -> Vec<u8> {
+    std::fs::read(query.with_extension("launches")).expect("read solver launch receipts")
+}
+
+fn assert_no_solver_launch(captured: &Arc<Mutex<Vec<CapturedQuery>>>) {
+    let paths = captured_paths(captured);
+    assert!(
+        !paths.is_empty(),
+        "the control must select a solver fixture"
+    );
+    for path in paths {
+        assert!(
+            !path
+                .with_extension("launches")
+                .try_exists()
+                .expect("check for solver launches"),
+            "unexpected solver launches for {}: {:?}",
+            path.display(),
+            String::from_utf8_lossy(&launch_receipts(&path))
+        );
+        assert!(
+            !path.try_exists().expect("check for query capture"),
+            "unexpected query capture for {}",
+            path.display()
+        );
+    }
 }
 
 fn captured_bytes(paths: &[PathBuf]) -> Vec<Vec<u8>> {
@@ -1406,6 +1472,10 @@ fn nonlinear_item_is_unsupported_without_shifting_the_supported_target() {
     ));
     let paths = captured_paths(&captured);
     assert_eq!(paths.len(), 1);
+    assert_eq!(
+        launch_receipts(&paths[0]),
+        b"cvc5 probe\ncvc5 probe\nquery\n"
+    );
     let bytes = captured_bytes(&paths).remove(0);
     assert_eq!(
         String::from_utf8_lossy(&bytes)
@@ -1463,9 +1533,7 @@ fn recursive_and_rational_scalar_targets_are_typed_unsupported_without_launch() 
             }
         ))
     )));
-    assert!(captured_bytes(&captured_paths(&captured))
-        .iter()
-        .all(Vec::is_empty));
+    assert_no_solver_launch(&captured);
 }
 
 #[trace("FR-058-AC-2")]
@@ -1512,9 +1580,7 @@ fn quantified_and_object_navigation_operands_are_refused_before_solver_launch() 
             }
         ))
     )));
-    assert!(captured_bytes(&captured_paths(&captured))
-        .iter()
-        .all(Vec::is_empty));
+    assert_no_solver_launch(&captured);
 }
 
 #[trace("FR-058-AC-2")]
@@ -1772,9 +1838,7 @@ fn input_stop_and_cancellation_keep_typed_scalar_causes() {
             z3: None,
         }
     ));
-    assert!(captured_bytes(&captured_paths(&captured))
-        .iter()
-        .all(Vec::is_empty));
+    assert_no_solver_launch(&captured);
 
     let mut output = b"unsat\n".to_vec();
     output.extend([b'x'; 128]);
@@ -1826,7 +1890,7 @@ fn input_stop_and_cancellation_keep_typed_scalar_causes() {
         Some(filament_exact::CancelCause::Requested)
     );
 
-    let _ = captured_bytes(&captured_paths(&captured));
+    assert_no_solver_launch(&captured);
 }
 
 #[trace("FR-058-AC-5")]
@@ -2481,9 +2545,37 @@ fn uncertified_unsat_is_not_accepted_by_require_certified() {
         Some(b"unsat\n"),
         fsl_replay::CertificationPolicy::RequireCertified,
     );
+    let terminal = records[0].terminal().expect("the solver results settled");
+    let fsl_replay::TerminalValue::Inconclusive(
+        fsl_replay::InconclusiveCause::RetainedProofNotCertified(proof),
+    ) = terminal.value()
+    else {
+        panic!(
+            "the policy must withhold the retained proof: {:?}",
+            terminal.value()
+        );
+    };
+    assert_eq!(
+        proof.certification(),
+        fsl_replay::Certification::Uncertified
+    );
     assert!(matches!(
-        records[0].terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Inconclusive(_))
+        terminal.cross_check(),
+        Some(fsl_replay::CrossCheck {
+            tool,
+            verdict: fsl_replay::CrossCheckVerdict::Proved,
+        }) if tool == "z3"
     ));
-    let _ = captured_bytes(&captured_paths(&captured));
+    let paths = captured_paths(&captured);
+    let [primary, alternate] = paths.as_slice() else {
+        panic!("the test selects a primary and alternate fixture");
+    };
+    assert_eq!(launch_receipts(primary), b"cvc5 probe\ncvc5 probe\nquery\n");
+    assert_eq!(launch_receipts(alternate), b"z3 probe\nz3 probe\nquery\n");
+    let queries = captured_bytes(&paths);
+    assert!(!first_captured_query(&queries[0]).is_empty());
+    assert_eq!(
+        queries[0], queries[1],
+        "both solvers received the exact same query"
+    );
 }
