@@ -7,12 +7,16 @@ use filament_exact::{
     PopulationId, QuantityCarrier, RationalDomain, Stop, StorageBudget, StorageLease, TextType,
     UnitId, Value, ValueType, VariantId,
 };
+use ix_trace_rs::implements;
 
 mod codec;
+mod comparison;
+mod traversal;
 pub use codec::Words;
+use traversal::{enter, one, root, two, Action, Edge, WorkStack};
 
 /// A path within an original input, result, or state declaration.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Part<'a> {
     /// A declared record field.
     Field(&'a str),
@@ -29,6 +33,10 @@ pub enum Part<'a> {
     /// The value type of a map.
     Value,
 }
+
+/// A child site in the originating admitted shape.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Site(usize);
 
 /// The precise reason a proof cannot represent a checked value.
 #[derive(Debug)]
@@ -71,15 +79,15 @@ pub enum Shape<'a> {
     },
     /// A finite sequence, set, bag, ordered set, text, or population.
     Seq {
-        elem: Box<Shape<'a>>,
+        elem: Site,
         len: Extent,
         order: Order,
         kind: Sequence<'a>,
     },
     /// Distinct admitted keys paired with checked values.
     Map {
-        key: Box<Shape<'a>>,
-        value: Box<Shape<'a>>,
+        key: Site,
+        value: Site,
         len: Extent,
         declared: &'a MapType,
     },
@@ -234,7 +242,7 @@ pub struct Field<'a> {
     /// Presence requirements independent of the value shape.
     pub presence: Presence,
     /// The member's recursive encoding.
-    pub shape: Shape<'a>,
+    pub shape: Site,
 }
 
 /// A concrete declaration's own product layout at a wider record site.
@@ -252,7 +260,7 @@ pub struct Arm<'a> {
     /// The nominal variant, absent for Exact option arms.
     pub variant: Option<&'a VariantId>,
     /// The original payload positions.
-    pub payload: Vec<Shape<'a>>,
+    pub payload: Vec<Site>,
 }
 
 /// A declaration-owned child input to shape derivation.
@@ -332,7 +340,7 @@ impl<'a> Declarations<'a> for Intrinsic {
 /// One shape whose retained storage belongs to the original proof owner.
 #[derive(Debug)]
 pub struct AdmittedShape<'a> {
-    shape: Shape<'a>,
+    nodes: WorkStack<Shape<'a>>,
     _storage: StorageLease,
 }
 
@@ -348,6 +356,7 @@ impl<'a> AdmittedShape<'a> {
     }
 
     /// Derive once from the original type and declaration authority.
+    #[implements("FR-022-AC-46")]
     pub fn derive(
         value_type: &'a ValueType,
         declarations: &impl Declarations<'a>,
@@ -359,19 +368,30 @@ impl<'a> AdmittedShape<'a> {
             bounds,
             account: storage,
             storage: storage.reserve(0).map_err(Refusal::Stopped)?,
-            path: Vec::new(),
-            projected: 0,
+            nodes: WorkStack::new(storage).map_err(Refusal::Stopped)?,
+            pending: WorkStack::new(storage).map_err(Refusal::Stopped)?,
+            path: WorkStack::new(storage).map_err(Refusal::Stopped)?,
         };
-        let shape = derivation.shape(value_type)?;
+        derivation.child(root(), value_type)?;
+        derivation.project()?;
         Ok(Self {
-            shape,
+            nodes: derivation.nodes,
             _storage: derivation.storage,
         })
     }
 
     /// Borrow the same derived representation for rendering, playback, and meaning.
     pub fn shape(&self) -> &Shape<'a> {
-        &self.shape
+        self.node(Site(0))
+    }
+
+    /// Read a child edge issued by this admitted shape.
+    pub fn at(&self, site: Site) -> Option<&Shape<'a>> {
+        self.nodes.as_slice().get(site.0)
+    }
+
+    fn node(&self, site: Site) -> &Shape<'a> {
+        &self.nodes.as_slice()[site.0]
     }
 }
 
@@ -380,30 +400,51 @@ struct Derive<'a, 'b, D> {
     bounds: &'b Bounds,
     account: &'b StorageBudget,
     storage: StorageLease,
-    path: Vec<Part<'a>>,
-    projected: u64,
+    nodes: WorkStack<Shape<'a>>,
+    pending: WorkStack<Action<'a, &'a ValueType>>,
+    path: WorkStack<Part<'a>>,
 }
 
 impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
-    fn shape(&mut self, value_type: &'a ValueType) -> Result<Shape<'a>, Refusal<'a>> {
+    fn project(&mut self) -> Result<(), Refusal<'a>> {
+        while let Some(action) = self.pending.pop() {
+            self.bounds.poll().map_err(Refusal::Stopped)?;
+            match action {
+                Action::Enter { site, item, edge } => {
+                    let length = enter(&mut self.path, edge)?;
+                    self.pending
+                        .push(Action::Leave(length))
+                        .map_err(Refusal::Stopped)?;
+                    let start = self.pending.len();
+                    let shape = self.shape(item)?;
+                    self.pending.as_mut_slice()[start..].reverse();
+                    self.nodes.as_mut_slice()[site.0] = shape;
+                }
+                Action::Leave(length) => self.path.truncate(length),
+            }
+        }
+        Ok(())
+    }
+
+    fn add_node(&mut self, shape: Shape<'a>) -> Result<Site, Refusal<'a>> {
         self.bounds.poll().map_err(Refusal::Stopped)?;
-        self.projected = self
-            .projected
+        let site = self.nodes.len();
+        let count = filament_exact::length_amount(site)
             .checked_add(1)
             .ok_or_else(|| self.too_wide())?;
         self.bounds
-            .check(LimitKind::ValueOccurrences, self.projected)
+            .check(LimitKind::ValueOccurrences, count)
             .map_err(Refusal::Stopped)?;
-        // Bound the recursion of both this walk and the retained representation.
-        if self.path.len() >= 128 {
-            return Err(self.too_wide());
-        }
-        self.charge(std::mem::size_of::<Shape<'a>>())?;
+        self.nodes.push(shape).map_err(Refusal::Stopped)?;
+        Ok(Site(site))
+    }
+
+    fn shape(&mut self, value_type: &'a ValueType) -> Result<Shape<'a>, Refusal<'a>> {
         let shape = match value_type {
             ValueType::Boolean => Shape::Bool,
             ValueType::Int(domain) => Shape::Scalar(Scalar::Integer(self.interval(domain)?)),
             ValueType::Integer => {
-                let scalar = match self.declarations.integer(&self.path) {
+                let scalar = match self.declarations.integer(self.path.as_slice()) {
                     Some(domain) => Scalar::Integer(self.interval(domain)?),
                     None => Scalar::Integer(IntegerDomain::Unbounded),
                 };
@@ -415,7 +456,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             ValueType::Quantity(unit) => {
                 let carrier = self
                     .declarations
-                    .quantity_carrier(&self.path)
+                    .quantity_carrier(self.path.as_slice())
                     .ok_or_else(|| self.unbounded())?;
                 Shape::Scalar(self.quantity(unit, carrier, value_type)?)
             }
@@ -425,7 +466,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             ValueType::BoundedQuantity(quantity) => {
                 let carrier = self
                     .declarations
-                    .quantity_carrier(&self.path)
+                    .quantity_carrier(self.path.as_slice())
                     .ok_or_else(|| self.unbounded())?;
                 Shape::Scalar(self.quantity(quantity.unit(), carrier, value_type)?)
             }
@@ -434,7 +475,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             ValueType::ClockReference => {
                 let values = self
                     .declarations
-                    .identities(&self.path)
+                    .identities(self.path.as_slice())
                     .ok_or_else(|| self.unbounded())?;
                 u32::try_from(values.len()).map_err(|_| self.too_wide())?;
                 Shape::Scalar(Scalar::Identity(values))
@@ -462,7 +503,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             }
             ValueType::Option(option) => {
                 self.charge(2 * std::mem::size_of::<Arm<'a>>())?;
-                let payload = self.child(Part::Arm(1), option.payload())?;
+                let payload = self.child(two(Part::Arm(1), Part::Position(0)), option.payload())?;
                 Shape::Sum {
                     declaration: None,
                     option_payload: Some(option.payload()),
@@ -480,21 +521,21 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             }
             ValueType::Composite(declaration) => self.composite(declaration)?,
             ValueType::Collection(collection) => Shape::Seq {
-                elem: Box::new(self.child(Part::Element, collection.element())?),
+                elem: self.child(one(Part::Element), collection.element())?,
                 len: self.extent(collection.bound()),
                 order: collection.kind().into(),
                 kind: Sequence::Collection(collection),
             },
             ValueType::Map(map) => Shape::Map {
-                key: Box::new(self.child(Part::Key, map.key())?),
-                value: Box::new(self.child(Part::Value, map.values())?),
+                key: self.child(one(Part::Key), map.key())?,
+                value: self.child(one(Part::Value), map.values())?,
                 len: self.extent(map.bound()),
                 declared: map,
             },
             ValueType::Reference(object) => {
                 let (population, capacity, slots) = self
                     .declarations
-                    .reference(&self.path, object)
+                    .reference(self.path.as_slice(), object)
                     .ok_or_else(|| self.unbounded())?;
                 if u64::try_from(slots.len()).map_err(|_| self.too_wide())? > capacity {
                     return Err(self.too_wide());
@@ -508,11 +549,11 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             ValueType::Population(declared) => {
                 let (population, member, capacity) = self
                     .declarations
-                    .population(&self.path)
+                    .population(self.path.as_slice())
                     .ok_or_else(|| self.unbounded())?;
                 let maximum = declared.map_or(capacity, |bound| bound.min(capacity));
                 Shape::Seq {
-                    elem: Box::new(self.child(Part::Element, member)?),
+                    elem: self.child(one(Part::Element), member)?,
                     len: self.extent(Some(CardinalityBound::at_most(maximum))),
                     order: Order::Sequence,
                     kind: Sequence::Population(population),
@@ -529,10 +570,10 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             .ok_or_else(|| self.unsupported("missing-composite-declaration"))?;
         match composite {
             Composite::Product(members) => {
-                let fields = self.product_fields(members)?;
+                let fields = self.product_fields(members, None)?;
                 let descendants = self
                     .declarations
-                    .conforming_products(&self.path, declaration);
+                    .conforming_products(self.path.as_slice(), declaration);
                 u32::try_from(descendants.len()).map_err(|_| self.too_wide())?;
                 let mut conforming = Vec::new();
                 for child in descendants {
@@ -549,9 +590,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                     else {
                         return Err(self.unsupported("missing-subtype-declaration"));
                     };
-                    self.path.push(Part::Subtype(child));
-                    let fields = self.product_fields(members)?;
-                    self.path.pop();
+                    let fields = self.product_fields(members, Some(Part::Subtype(child)))?;
                     conforming.push(Product {
                         declaration: child,
                         fields,
@@ -568,13 +607,13 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                 for (rank, variant) in variants.iter().enumerate() {
                     let rank = u32::try_from(rank).map_err(|_| self.too_wide())?;
                     self.charge(std::mem::size_of::<Arm<'a>>())?;
-                    self.path.push(Part::Arm(rank));
                     let mut payload = Vec::new();
                     for (position, value_type) in variant.payload.iter().enumerate() {
                         let position = u32::try_from(position).map_err(|_| self.too_wide())?;
-                        payload.push(self.child(Part::Position(position), value_type)?);
+                        payload.push(
+                            self.child(two(Part::Arm(rank), Part::Position(position)), value_type)?,
+                        );
                     }
-                    self.path.pop();
                     arms.push(Arm {
                         variant: Some(variant.variant),
                         payload,
@@ -592,11 +631,12 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
     fn product_fields(
         &mut self,
         members: &'a [MemberType<'a>],
+        outer: Option<Part<'a>>,
     ) -> Result<Vec<Field<'a>>, Refusal<'a>> {
         let mut fields = Vec::new();
         for member in members {
             self.charge(std::mem::size_of::<Field<'a>>())?;
-            let shape = self.child(member.member.part(), member.value_type)?;
+            let shape = self.child([outer, Some(member.member.part())], member.value_type)?;
             fields.push(Field {
                 member: member.member,
                 presence: member.presence,
@@ -665,20 +705,21 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
         })
     }
 
-    fn child(
-        &mut self,
-        part: Part<'a>,
-        value_type: &'a ValueType,
-    ) -> Result<Shape<'a>, Refusal<'a>> {
-        self.path.push(part);
-        let result = self.shape(value_type);
-        self.path.pop();
-        result
+    fn child(&mut self, edge: Edge<'a>, value_type: &'a ValueType) -> Result<Site, Refusal<'a>> {
+        let site = self.add_node(Shape::Bool)?;
+        self.pending
+            .push(Action::Enter {
+                site,
+                item: value_type,
+                edge,
+            })
+            .map_err(Refusal::Stopped)?;
+        Ok(site)
     }
 
     fn extent(&self, declared: Option<CardinalityBound>) -> Extent {
         declared
-            .or_else(|| self.declarations.extent(&self.path))
+            .or_else(|| self.declarations.extent(self.path.as_slice()))
             .map_or(Extent::Unbounded, Extent::Bounded)
     }
 
@@ -688,13 +729,12 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
         kind: Sequence<'a>,
         maximum: i128,
     ) -> Result<Shape<'a>, Refusal<'a>> {
-        self.charge(std::mem::size_of::<Shape<'a>>())?;
-        let elem = Box::new(Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(
+        let elem = self.add_node(Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(
             Interval {
                 lower: 0,
                 upper: maximum,
             },
-        ))));
+        ))))?;
         Ok(Shape::Seq {
             elem,
             len,
@@ -715,138 +755,143 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
 
     fn unbounded(&self) -> Refusal<'a> {
         Refusal::RequiresBound {
-            path: self.path.clone(),
+            path: self.path.as_slice().to_vec(),
         }
     }
 
     fn too_wide(&self) -> Refusal<'a> {
         Refusal::TooWide {
-            path: self.path.clone(),
+            path: self.path.as_slice().to_vec(),
         }
     }
 
     fn unsupported(&self, kind: &'static str) -> Refusal<'a> {
         Refusal::Unsupported {
-            path: self.path.clone(),
+            path: self.path.as_slice().to_vec(),
             kind,
         }
     }
 }
 
-impl<'a> Shape<'a> {
+impl<'a> AdmittedShape<'a> {
     /// Visit the original scalar and structural sites in encoding order.
     /// Collection children are visited once as layout templates. A renderer
     /// uses the associated extent and emits the applicable repeated sites.
+    #[implements("FR-022-AC-46")]
     pub fn visit(
         &self,
         bounds: &Bounds,
-        visitor: &mut impl FnMut(&[Part<'a>], &Self) -> Result<(), Refusal<'a>>,
+        storage: &StorageBudget,
+        visitor: &mut impl FnMut(&[Part<'a>], &Shape<'a>) -> Result<(), Refusal<'a>>,
     ) -> Result<(), Refusal<'a>> {
-        self.visit_at(bounds, visitor, &mut Vec::new())
+        let mut path = WorkStack::new(storage).map_err(Refusal::Stopped)?;
+        let mut pending = WorkStack::new(storage).map_err(Refusal::Stopped)?;
+        pending
+            .push(Action::Enter {
+                site: Site(0),
+                item: (),
+                edge: root(),
+            })
+            .map_err(Refusal::Stopped)?;
+        while let Some(action) = pending.pop() {
+            bounds.poll().map_err(Refusal::Stopped)?;
+            match action {
+                Action::Enter { site, edge, .. } => {
+                    let begin = enter(&mut path, edge)?;
+                    let shape = self.node(site);
+                    visitor(path.as_slice(), shape)?;
+                    pending
+                        .push(Action::Leave(begin))
+                        .map_err(Refusal::Stopped)?;
+                    let start = pending.len();
+                    shape.children(|site, edge| {
+                        bounds.poll().map_err(Refusal::Stopped)?;
+                        pending
+                            .push(Action::Enter {
+                                site,
+                                item: (),
+                                edge,
+                            })
+                            .map_err(Refusal::Stopped)
+                    })?;
+                    pending.as_mut_slice()[start..].reverse();
+                }
+                Action::Leave(begin) => path.truncate(begin),
+            }
+        }
+        Ok(())
     }
 
-    fn visit_at(
+    /// Check that every symbolic collection or scalar has a finite machine bound.
+    /// An unbounded Shape remains available to a prover with mathematical domains.
+    pub fn admit_finite(
         &self,
         bounds: &Bounds,
-        visitor: &mut impl FnMut(&[Part<'a>], &Self) -> Result<(), Refusal<'a>>,
-        path: &mut Vec<Part<'a>>,
+        storage: &StorageBudget,
     ) -> Result<(), Refusal<'a>> {
-        bounds.poll().map_err(Refusal::Stopped)?;
-        visitor(path, self)?;
+        self.visit(bounds, storage, &mut |path, shape| match shape {
+            Shape::Scalar(Scalar::Integer(IntegerDomain::Unbounded))
+            | Shape::Seq {
+                len: Extent::Unbounded,
+                ..
+            }
+            | Shape::Map {
+                len: Extent::Unbounded,
+                ..
+            } => Err(Refusal::RequiresBound {
+                path: path.to_vec(),
+            }),
+            Shape::Bool
+            | Shape::Scalar(_)
+            | Shape::Tag(_)
+            | Shape::Product { .. }
+            | Shape::Sum { .. }
+            | Shape::Seq { .. }
+            | Shape::Map { .. }
+            | Shape::Ref { .. } => Ok(()),
+        })
+    }
+}
+
+impl<'a> Shape<'a> {
+    fn children(
+        &self,
+        mut child: impl FnMut(Site, Edge<'a>) -> Result<(), Refusal<'a>>,
+    ) -> Result<(), Refusal<'a>> {
         match self {
             Self::Bool | Self::Scalar(_) | Self::Tag(_) | Self::Ref { .. } => {}
             Self::Product {
                 fields, conforming, ..
             } => {
                 for field in fields {
-                    field
-                        .shape
-                        .visit_child(bounds, visitor, path, field.member.part())?;
+                    child(field.shape, one(field.member.part()))?;
                 }
                 for product in conforming {
-                    path.push(Part::Subtype(product.declaration));
                     for field in &product.fields {
-                        field
-                            .shape
-                            .visit_child(bounds, visitor, path, field.member.part())?;
+                        child(
+                            field.shape,
+                            two(Part::Subtype(product.declaration), field.member.part()),
+                        )?;
                     }
-                    path.pop();
                 }
             }
             Self::Sum { arms, .. } => {
-                for (tag, arm) in arms.iter().enumerate() {
-                    for (position, shape) in arm.payload.iter().enumerate() {
-                        // Arm and position are distinct so the same leaf order
-                        // cannot authenticate a value from another variant.
-                        shape.visit_under_arm(bounds, visitor, path, tag, position)?;
+                for (rank, arm) in arms.iter().enumerate() {
+                    for (position, site) in arm.payload.iter().enumerate() {
+                        child(
+                            *site,
+                            two(Part::Arm(rank as u32), Part::Position(position as u32)),
+                        )?;
                     }
                 }
             }
-            Self::Seq { elem, .. } => elem.visit_child(bounds, visitor, path, Part::Element)?,
+            Self::Seq { elem, .. } => child(*elem, one(Part::Element))?,
             Self::Map { key, value, .. } => {
-                key.visit_child(bounds, visitor, path, Part::Key)?;
-                value.visit_child(bounds, visitor, path, Part::Value)?;
+                child(*key, one(Part::Key))?;
+                child(*value, one(Part::Value))?;
             }
         }
         Ok(())
-    }
-
-    fn visit_child(
-        &self,
-        bounds: &Bounds,
-        visitor: &mut impl FnMut(&[Part<'a>], &Self) -> Result<(), Refusal<'a>>,
-        path: &mut Vec<Part<'a>>,
-        part: Part<'a>,
-    ) -> Result<(), Refusal<'a>> {
-        path.push(part);
-        let result = self.visit_at(bounds, visitor, path);
-        path.pop();
-        result
-    }
-
-    fn visit_under_arm(
-        &self,
-        bounds: &Bounds,
-        visitor: &mut impl FnMut(&[Part<'a>], &Self) -> Result<(), Refusal<'a>>,
-        path: &mut Vec<Part<'a>>,
-        tag: usize,
-        position: usize,
-    ) -> Result<(), Refusal<'a>> {
-        let segment =
-            |index| u32::try_from(index).map_err(|_| Refusal::TooWide { path: path.clone() });
-        let (tag, position) = (segment(tag)?, segment(position)?);
-        path.push(Part::Arm(tag));
-        path.push(Part::Position(position));
-        let result = self.visit_at(bounds, visitor, path);
-        path.pop();
-        path.pop();
-        result
-    }
-
-    /// Check that every symbolic collection or scalar has a finite machine bound.
-    /// An unbounded Shape remains available to a prover with mathematical domains.
-    pub fn admit_finite(&self, bounds: &Bounds) -> Result<(), Refusal<'a>> {
-        self.visit(bounds, &mut |path, shape| match shape {
-            Self::Scalar(Scalar::Integer(IntegerDomain::Unbounded))
-            | Self::Seq {
-                len: Extent::Unbounded,
-                ..
-            }
-            | Self::Map {
-                len: Extent::Unbounded,
-                ..
-            } => Err(Refusal::RequiresBound {
-                path: path.to_vec(),
-            }),
-            Self::Bool
-            | Self::Scalar(_)
-            | Self::Tag(_)
-            | Self::Product { .. }
-            | Self::Sum { .. }
-            | Self::Seq { .. }
-            | Self::Map { .. }
-            | Self::Ref { .. } => Ok(()),
-        })
     }
 }
 

@@ -54,6 +54,12 @@ remains the production definition. Existing narrow fixtures qualify only the
 facts and controls they exercise and do not admit other operations or
 representations.
 
+The shared Shape in [FR-022](FR-022-routed-generation.md) supplies the value
+domains at each original read site. Verus uses their original mathematical
+semantics and the resolved binding for Rust construction and views. The
+renderer checks validity of actual result and state views as obligations and
+retains the authored premises and applicability of each selected member.
+
 ## Inputs
 
 - The routed item, its original checked package and occurrence, its checked

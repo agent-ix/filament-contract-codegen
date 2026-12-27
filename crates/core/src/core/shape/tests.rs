@@ -8,6 +8,7 @@ use filament_exact::{
 };
 
 use fsl_foundation::identity_text::WireLimits;
+use ix_trace_rs::trace;
 
 use super::{
     codec::complete, AdmittedShape, ArmTypes, Composite, Declarations, Member, MemberType, Part,
@@ -48,6 +49,7 @@ fn round_trip(ty: &ValueType, value: &Value, bounds: &Bounds, storage: &StorageB
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn every_intrinsic_scalar_has_a_stable_exact_codec() {
     let (bounds, storage) = resources();
     round_trip(
@@ -135,6 +137,7 @@ fn every_intrinsic_scalar_has_a_stable_exact_codec() {
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn wide_integer_keeps_the_original_finite_bounds() {
     let (bounds, storage) = resources();
     let parse = |text| {
@@ -148,7 +151,7 @@ fn wide_integer_keeps_the_original_finite_bounds() {
         IntegerInterval::construct(Integer::from(-5_i64), parse(upper), &bounds, &storage).unwrap(),
     );
     let shape = AdmittedShape::derive_intrinsic(&ty, &bounds, &storage).unwrap();
-    shape.shape().admit_finite(&bounds).unwrap();
+    shape.admit_finite(&bounds, &storage).unwrap();
     round_trip(&ty, &Value::Integer(parse(upper)), &bounds, &storage);
     let outside = Value::Integer(parse("340282366920938463463374607431768211457"));
     assert!(shape.encode(&outside, &bounds, &storage).is_err());
@@ -159,6 +162,7 @@ fn wide_integer_keeps_the_original_finite_bounds() {
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn bool_and_integer_reject_out_of_domain_words_and_incomplete_evidence() {
     let (bounds, storage) = resources();
     let ty = ValueType::Int(interval(1, 3, &bounds, &storage));
@@ -172,6 +176,7 @@ fn bool_and_integer_reject_out_of_domain_words_and_incomplete_evidence() {
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn each_collection_order_keeps_the_exact_membership() {
     let (bounds, storage) = resources();
     for order in CollectionKind::ALL {
@@ -200,6 +205,7 @@ fn each_collection_order_keeps_the_exact_membership() {
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn option_of_mapping_and_sequence_of_enum_use_the_same_recursive_codec() {
     let (bounds, storage) = resources();
     let variant = VariantId::construct(
@@ -254,6 +260,7 @@ fn option_of_mapping_and_sequence_of_enum_use_the_same_recursive_codec() {
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn text_bytes_and_recursive_json_restore_exact_values() {
     let (bounds, storage) = resources();
     let text = TextType::new(1, 4, TextProfile::Nfc).unwrap();
@@ -287,17 +294,93 @@ fn text_bytes_and_recursive_json_restore_exact_values() {
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
 fn omitted_nested_extent_is_a_located_finite_admission_refusal() {
     let (bounds, storage) = resources();
     let ty = ValueType::option(ValueType::String, &bounds, &storage).unwrap();
     let shape = AdmittedShape::derive_intrinsic(&ty, &bounds, &storage).unwrap();
-    let Err(Refusal::RequiresBound { path }) = shape.shape().admit_finite(&bounds) else {
+    let Err(Refusal::RequiresBound { path }) = shape.admit_finite(&bounds, &storage) else {
         panic!("the unbounded option payload has no finite representation");
     };
     assert_eq!(path, [Part::Arm(1), Part::Position(0)]);
 }
 
 #[test]
+#[trace("FR-022-AC-46")]
+fn deep_shape_round_trips_and_checks_the_original_bounds() {
+    const LEVELS: usize = 320;
+    let (bounds, _) = resources();
+    let storage = StorageBudget::new(StorageClass::Workspace, 128_000_000);
+    let mut ty = ValueType::Boolean;
+    let mut value = Value::Boolean(true);
+    for _ in 0..LEVELS {
+        let payload = ty.checked_copy(&bounds, &storage).unwrap();
+        value = complete(filament_exact::OptionValue::construct_admitted(
+            payload,
+            Some(value),
+            &bounds,
+            &storage,
+        ))
+        .unwrap();
+        ty = ValueType::option(ty, &bounds, &storage).unwrap();
+    }
+    let shape = AdmittedShape::derive_intrinsic(&ty, &bounds, &storage).unwrap();
+    let mut deepest = 0;
+    shape
+        .visit(&bounds, &storage, &mut |path, _| {
+            deepest = deepest.max(path.len());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(deepest, 2 * LEVELS);
+    shape.admit_finite(&bounds, &storage).unwrap();
+    round_trip(&ty, &value, &bounds, &storage);
+
+    let mut limits = *bounds.limits();
+    limits.value_occurrences = 128;
+    let bounded = Bounds::new(limits, Cancel::new());
+    assert!(matches!(
+        AdmittedShape::derive_intrinsic(&ty, &bounded, &storage),
+        Err(Refusal::Stopped(filament_exact::Stop::ValueLimit {
+            limit: filament_exact::LimitKind::ValueOccurrences,
+            ..
+        }))
+    ));
+}
+
+#[test]
+#[trace("FR-022-AC-46")]
+fn deep_shape_json_preserves_the_exact_reader_boundary() {
+    use filament_exact::{JsonObjectError, SemanticStop, Stop};
+
+    let (bounds, storage) = resources();
+    let nested = |levels| format!("{}true{}", "[".repeat(levels), "]".repeat(levels));
+    let source = nested(127);
+    let value = Value::JsonObject(JsonObject::from_json_text(&source, &bounds, &storage).unwrap());
+    round_trip(&ValueType::JsonObject, &value, &bounds, &storage);
+
+    let ty = ValueType::JsonObject;
+    let shape = AdmittedShape::derive_intrinsic(&ty, &bounds, &storage).unwrap();
+    for depth in [128, 320] {
+        assert!(matches!(
+            JsonObject::from_json_text(&nested(depth), &bounds, &storage),
+            Err(Stop::Semantic(SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            )))
+        ));
+        let mut words = [5, 1].repeat(depth);
+        words.push(2);
+        assert!(matches!(
+            shape.decode(&words, &bounds, &storage),
+            Err(Refusal::Stopped(Stop::Semantic(SemanticStop::JsonObject(
+                JsonObjectError::InvalidJson
+            ))))
+        ));
+    }
+}
+
+#[test]
+#[trace("FR-022-AC-46")]
 fn shared_shape_retains_concrete_declaration_and_presence_through_collections() {
     use filament_exact::{FieldValue, MemberId, MemberOwner, UnionMember, UnionValue};
 

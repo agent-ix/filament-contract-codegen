@@ -64,12 +64,29 @@ Codegen core and qualification evidence; this requirement defines no parallel
 row, selector, or approval type. Cost remains a separate admission decision
 and cannot establish semantic agreement.
 
+Codegen core owns the closed value `Shape` derived from the original checked
+types, declaration identities, and effective bounds of each prepared read
+site. Its arms cover Boolean, scalar, tag, product, sum, sequence, map and
+reference values. The same Shape defines symbolic validity, Rust value
+construction, views of actual Rust outcomes, Exact playback conversion, and
+the selected equality, order and membership laws. Each nested site keeps its
+own admitted bounds, presence and declaration identity. Callers establish
+phase-specific referent liveness when the original operation resolves a
+reference. Admitted identities also support transport, equality and keys.
+
+Shape traversal, playback and release use bounded owned storage and remain
+safe for admitted nesting depth. The caller's original bounds and live proof
+storage govern allocation and admission. Canonical JSON transport still passes
+through Exact's JSON reader. The representation keeps that reader's failure
+as the original cause.
+
 The prepared facts are borrowed for the complete job and are not copied into
 a second request. The Driver's captured `UserSourceSnapshot` is the source
 authority for resolution, emission and later playback. A provider receives
-inputs, not predicted results or post-state. The real function is invoked at
-most once when the selected target requires it, and FSL evaluates the
-observed return and images against the original obligation. A missing
+inputs, and FSL evaluates the actual return and images against the original
+obligation. Each selected invocation site contributes at most one actual
+invocation. A rule that compares independent executions retains the checked
+inputs and observed outcome of each execution at its own site. A missing
 declaration, stale source, unsupported projection or failed evidence check
 stops before proof credit and reports a named refusal.
 
@@ -796,6 +813,8 @@ disposition.
 | FR-022-AC-43 | One job's member identity and ordered inventory are retained through both provider adapters and returned evidence. Before generation publishes an artifact and before either provider launches, FSL independently compares the original obligation's ordered restrictions, expected premises, member inventory and source sites with the emitted-read/site inventory Codegen reports from the checked prepared member. A missing, duplicated, narrowed, reordered or cross-bound member/site, or disagreement in any premise or restriction, refuses before publication and launch. The successful comparison binding is retained with the typed evidence and checked again at settlement. | Test |
 | FR-022-AC-44 | A proof job borrows the same admitted shared `ProofBudget` from Contract IR's runner and the Exact `Cancel` through preparation, emission, provider execution and evidence return. Child limits do not exceed caller or remaining parent allowance; no phase renews the deadline or replaces the first-stop authority. A stop preserves its first cause, terminates and accounts for the run, and cannot be overwritten by late success; the Kani and Verus adapters launch no fallback provider. | Test |
 | FR-022-AC-45 | An adversarial renderer control that drops an endpoint from an ordered domain, reverses argument positions, omits an expected member/site, changes a precondition into an assumption, or filters an error outcome is refused by FSL's pre-publication comparison. In every case no artifact is published, no Kani/Verus process launches, and no result can be settled; the exact renderer output and mismatch locus remain available for diagnosis. An unchanged renderer passes and retains the comparison binding through settlement. | Test |
+| FR-022-AC-46 | A checked Shape visits, encodes, decodes and releases admitted scalar and nested structural values under the original budget. Exercise each original arm and nested site, including a conforming concrete declaration carried through a wider record site, optional absence or null, malformed ranks and independently bounded collections. Exercise 320 admitted nested Exact options. A smaller original occurrence budget returns the kernel's stop. JSON traversal preserves the admitted parser boundary and the Exact refusal for input outside it. | Test |
+| FR-022-AC-47 | Using one prepared member and Shape, Kani and Verus construct the selected Rust values and view each actual returned or mutated value, including an error outcome when the call can return one. A control that changes the actual value outside the original checked domain fails the corresponding validity obligation. Both routes retain the original read sites and apply the same Exact laws for playback and evaluation. | Test |
 
 ## Dependencies
 
