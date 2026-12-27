@@ -1076,6 +1076,8 @@ name = "filament-codegen-rule-function"
 version = "0.1.0"
 dependencies = [
  "filament-codegen-core",
+ "filament-codegen-user-source",
+ "filament-contract-model",
  "filament-exact",
  "fsl-package",
  "fsl-semantics",

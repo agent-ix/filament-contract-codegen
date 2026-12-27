@@ -11,6 +11,7 @@ pub use invocation::{Invocation, PreparedMember};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
+use filament_codegen_core::core::shape::{IntegerDomain, Interval, Scalar, Shape};
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
@@ -25,6 +26,31 @@ pub struct IntegerRange {
     pub lower: i64,
     /// Inclusive upper bound.
     pub upper: i64,
+}
+
+impl IntegerRange {
+    /// The common encoding of this admitted signed range.
+    pub fn shape(self) -> Shape<'static> {
+        Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(Interval {
+            lower: i128::from(self.lower),
+            upper: i128::from(self.upper),
+        })))
+    }
+}
+
+/// Whether the entire original integer domain fits the resolved signed ABI.
+pub fn fits_signed_integer(range: IntegerRange, width: u32) -> bool {
+    let Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(range))) = range.shape() else {
+        return false;
+    };
+    if range.lower > range.upper || !(1..=128).contains(&width) {
+        return false;
+    }
+    if width == 128 {
+        return true;
+    }
+    let limit = 1_i128 << (width - 1);
+    -limit <= range.lower && range.upper < limit
 }
 
 /// Model range facts supplied by the checked-clause lowering path.

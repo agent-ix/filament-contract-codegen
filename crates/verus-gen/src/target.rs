@@ -5,7 +5,7 @@ use std::{ops::Range, path::Path};
 use filament_checked::model::observation::Observation;
 use filament_codegen_core::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES};
 use filament_codegen_rule_function::{
-    resolve, IntegerRange, RangeFacts, ResolveCode, ResolvedFunction,
+    fits_signed_integer, resolve, IntegerRange, RangeFacts, ResolveCode, ResolvedFunction,
 };
 use filament_exact::{Bounds, StorageBudget};
 use fsl_foundation::source::provenance::SourceRegion;
@@ -174,11 +174,12 @@ fn checked_inhabitant(
         .find(|candidate| candidate.rust_name == *field_name)
         .ok_or_else(missing)?;
     let bits = resolved_field.rust_width.ok_or_else(missing)?;
-    if bits < 64 {
-        let limit = 1_i64 << (bits - 1);
-        if range.lower < -limit || range.upper >= limit {
-            return Err(unsupported(Unsupported::InexactIntegerRepresentation));
-        }
+    let domain = IntegerRange {
+        lower: range.lower,
+        upper: range.upper,
+    };
+    if !fits_signed_integer(domain, bits) {
+        return Err(unsupported(Unsupported::InexactIntegerRepresentation));
     }
     if !resolved.single_field_receiver
         || !(range.lower..=range.upper).contains(&0)
