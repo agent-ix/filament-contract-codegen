@@ -105,6 +105,17 @@ fn copy_range(
         .expect("copied interval is ordered")
 }
 
+fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
+    match operation {
+        ScalarOperation::Add { left, right }
+        | ScalarOperation::Subtract { left, right }
+        | ScalarOperation::Multiply { left, right }
+        | ScalarOperation::Divide { left, right }
+        | ScalarOperation::Remainder { left, right }
+        | ScalarOperation::Modulo { left, right } => vec![left, right],
+        ScalarOperation::Negate { operand } => vec![operand],
+    }
+}
 /// The obligation identity FSL's public mint gives `claim`, so a mutated claim stays
 /// self-consistent with the identity it travels under.
 fn remint(wire: &mut ReplayRequestWire, claim: &OperatorClaim) {
