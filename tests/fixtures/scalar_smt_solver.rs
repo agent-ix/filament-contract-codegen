@@ -14,6 +14,13 @@ use std::{
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next().expect("fixture mode");
+    // The runner probes each solver twice before it sends a query. Probes
+    // receive only the version switch, so they leave query captures alone.
+    match mode.to_str() {
+        Some("--version") => return io::stdout().write_all(b"cvc5 1.4.2\n"),
+        Some("-version") => return io::stdout().write_all(b"Z3 version 4.16.0\n"),
+        _ => {}
+    }
     let capture = PathBuf::from(args.next().expect("query capture path"));
     if mode == "descendant" {
         let lease = OpenOptions::new()

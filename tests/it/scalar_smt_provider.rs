@@ -416,7 +416,6 @@ fn precharged_projection_limit_is_retained_before_solver_launch() {
     let item = scalar_provider_item(RequestIndex::new(0), &package, &claim, target);
     let captured = Arc::new(Mutex::new(Vec::new()));
     let cancel = Cancel::new();
-    let (bounds, storage) = scalar_provider_owners(&cancel);
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         fixture_solver("projected-limit", b"unsat\n", &captured),
         None,
@@ -427,8 +426,6 @@ fn precharged_projection_limit_is_retained_before_solver_launch() {
             memory_bytes: None,
         },
         fsl_replay::SmtEncodingLimits::default(),
-        bounds,
-        storage,
     );
     let engine = Engine::external(
         scalar_provider_descriptor(),
@@ -611,7 +608,6 @@ fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::A
     let (package, occurrence) = checked_division_source(package_name, body);
     let target = selected_target(&package, "quotient", &occurrence);
     let item = scalar_provider_item(RequestIndex::new(0), &package, &occurrence, target);
-    let (bounds, storage) = scalar_provider_owners(&Cancel::new());
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         cg::smt::scalar::ScalarSmtSolverSelection {
             executable,
@@ -628,8 +624,6 @@ fn run_with_real_cvc5(body: &str, package_name: &str) -> fsl_analyze::analyze::A
             memory_bytes: None,
         },
         fsl_replay::SmtEncodingLimits::default(),
-        bounds,
-        storage,
     );
     let engine = Engine::external(
         scalar_provider_descriptor(),
@@ -861,10 +855,13 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
     cancel: Cancel,
     options: fsl_analyze::provider::ProviderOptions,
 ) -> Vec<fsl_analyze::analyze::AnalyzeRecord> {
-    let (bounds, storage) = scalar_provider_owners(&cancel);
+    let alternate = z3.map(|selection| cg::smt::z3::Z3SolverSelection {
+        executable: selection.executable,
+        arguments: selection.arguments,
+    });
     let provider = cg::smt::scalar::ScalarSmtProvider::new(
         primary,
-        z3,
+        alternate,
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("input bound is positive"),
             wall_clock: Duration::from_secs(2),
@@ -872,8 +869,6 @@ fn run_provider_for_items_with_descriptor_cancel_and_options<'a>(
             memory_bytes: None,
         },
         fsl_replay::SmtEncodingLimits::default(),
-        bounds,
-        storage,
     );
     let engine = Engine::external(
         descriptor,
