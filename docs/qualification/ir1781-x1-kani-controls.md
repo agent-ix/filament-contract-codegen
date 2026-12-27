@@ -6,6 +6,8 @@ The [qualification test](../../tests/it/ir1781_x1.rs) uses the installed standal
 the existing bounded process runner, the exported report reader, and the strict assertion playback
 reader. Its native confirmation evaluates the handwritten Rust subject on the retained typed draws.
 
+Terra run r3975 qualified all 34 cold and warm rows with Kani 0.68.0 and CBMC 6.11.0.
+
 ## Reproduction
 
 Set `IR1781_KANI_BIN` to the absolute path of the pinned standalone Kani 0.68.0 executable.
@@ -95,10 +97,9 @@ the failed check while the printed block supplies only reachability.
 | Selected assertion mutant | 737 / 7,309,492,224 | 705 / 7,311,011,840 |
 | Same-draw batch | 1,001 / 7,310,573,568 | 956 / 7,311,613,952 |
 
-The preserved same-draw control expects the measured refusal. A new replacement batch
-selects the same first harness and a separate second harness whose cover is satisfied at byte
-`6` and whose assertion fails at byte `7`. Qualification of two distinct assertion witnesses
-is pending a live run. The acceptance case requires the strict reader to select both witnesses
+The replacement batch selects the same first harness and a separate second harness whose
+cover is satisfied at byte `6` and whose assertion fails at byte `7`. The acceptance case
+requires the strict reader to select both witnesses
 by name and the handwritten native predicates to reproduce both assertions. If the pin still
 cannot provide both witnesses, ADR-005 §10 calls for split independent harness reports under
 one budget, preserving all checks.
@@ -140,9 +141,46 @@ draws. Both outcomes require the report to identify the failed assertion.
 
 The primary mutant now covers the passing draw `true, -3_i8, 259_u16` and retains the unique
 failure at `true, -3_i8, 258_u16`. The healthy threshold still covers the original edge at
-`258`. Live qualification of the revised primary and the complete distinct pair is pending.
+`258`. Terra r3975 measured the revised pair below.
 
 | File | Original SHA-256 | Published SHA-256 |
 |---|---|---|
 | [Terra distinct batch report](ir1781-evidence/terra-distinct-batch.report.json) | `96b0a31b8d60bf05dfff11a0387114e26bb711fc710493fefb60a14200990596` | `603f4b30e97a3d317c50e4479d24f5bc17083f0992babd08502cf44a8acd3788` |
 | [Terra distinct batch stdout](ir1781-evidence/terra-distinct-batch.stdout.txt) | `b0597dcfc292e5a474028b5cd9e13b62d897776489bef5393d901eabbb63532b` | `834e001ee2ff9e50bdc4091b7906225b736f2ac446ff1a9e905dac07b059d13c` |
+
+### Terra r3975
+
+Central admission request `4793` ran commit `a33fddbc4556bf4230dede6e2da32f3463928125`
+with handwritten source SHA-256
+`e68e3b3aba9863ea32a788fb1e5fba32f607b931da99426f5b92be06b6e2f95b`. All three Rust
+tests passed, including the installed cold and warm suite and both report regressions. All
+34 trial rows passed. Trial wall times ranged from 308 to 1,069 ms. The maximum trial
+aggregate peak was 6,742,745,088 bytes and the enclosing lifetime peak was 9,581,015,040
+bytes, against the effective 16,000,000,000-byte limit with swap disabled.
+
+The loop bounds `1`, `2`, and `5` verified lengths `0`, `1`, and `4` respectively.
+An unwind bound of zero also verified the length-zero case. One-short bounds failed
+unwinding for lengths `1` and `4` and for recursion. The false guard and absent cover
+were refused, while the wrong stub and panic reported the authored assertion failures.
+The standalone mutant replayed with the Boolean, signed 8-bit, and little-endian unsigned
+16-bit draws `true, -3, 258`. Duplicated and truncated playback were refused.
+
+Both rounds refused the same-draw second harness's byte-`7` cover as assertion evidence.
+The distinct batch confirmed both failed assertions against the handwritten native predicates.
+The first cover used `true, -3, 259` and its assertion witness used `true, -3, 258`. The
+second cover used byte `6` and its assertion witness used byte `7`. The cold report records
+294 ms for the first harness and 56 ms for the second.
+
+| r3975 case | First wall ms / peak B | Repeat wall ms / peak B |
+|---|---:|---:|
+| Selected assertion mutant | 674 / 6,726,828,032 | 656 / 6,711,521,280 |
+| Same-draw batch | 935 / 6,725,083,136 | 935 / 6,711,373,824 |
+| Distinct batch | 955 / 6,721,716,224 | 1,069 / 6,711,595,008 |
+
+Only the documented scratch and toolchain prefixes and stdout heading spaces were changed
+in the published cold artifacts.
+
+| File | Original SHA-256 | Published SHA-256 |
+|---|---|---|
+| [Qualified distinct batch report](ir1781-evidence/terra-qualified-batch.report.json) | `ae21ed4ea764ee6c30ee342912d28cae5e83aea58ae9b97f555840f687a52b00` | `553aecedce1421547514306201af194788e9f9168125c0927fe37a9e030a702d` |
+| [Qualified distinct batch stdout](ir1781-evidence/terra-qualified-batch.stdout.txt) | `45a00c47c03879d1331c905f421a8445e76c026fb5b4489885a57af102c47b3e` | `a6186a97bad05b79e9ead81aaa5785f65fe0c1e5ccaad5ed3698b80b22c0ebb7` |
