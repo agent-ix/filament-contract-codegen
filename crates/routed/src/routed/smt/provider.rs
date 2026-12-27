@@ -429,7 +429,7 @@ fn settle_exact_temporal_item(
     let TemporalQueryGroup {
         queries,
         cross_check: z3,
-        failure,
+        failure: process_failure,
     } = execute_encoded_temporal_queries_with_attempt(
         &encoded,
         &solver.primary.executable,
@@ -442,7 +442,7 @@ fn settle_exact_temporal_item(
     *solver.cross_check_tool = z3.checked_tool()?;
     let primary = queries.first();
     let version = primary.and_then(|query| query.checked_version());
-    let process_error = failure.as_ref().map(|(_, error)| error);
+    let process_error = process_failure.as_ref().map(|(_, error)| error);
     let mut completion = primary
         .map(|query| query.status())
         .or_else(|| process_error.map(SolverRunError::query_status))
