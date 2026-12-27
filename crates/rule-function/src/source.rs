@@ -30,6 +30,10 @@ pub(super) fn error(code: ResolveCode, element: impl Into<String>) -> ResolveErr
 }
 
 impl LibrarySource {
+    pub(super) fn entry(&self) -> &Path {
+        &self.entry
+    }
+
     pub fn from_crate(directory: &Path) -> Result<Self, ResolveError> {
         let root = directory
             .canonicalize()
