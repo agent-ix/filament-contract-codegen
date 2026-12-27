@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A subprocess fixture that preserves the solver stream and process boundary.
+
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
+    path::PathBuf,
+    process::{self, Command},
+    thread,
+    time::Duration,
+};
+
+fn main() -> io::Result<()> {
+    let mut args = env::args_os().skip(1);
+    let mode = args.next().expect("fixture mode");
+    let capture = PathBuf::from(args.next().expect("query capture path"));
+    if mode == "descendant" {
+        let lease = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(capture.with_extension("lease"))?;
+        lease.lock()?;
+        OpenOptions::new()
+            .append(true)
+            .open(capture)?
+            .write_all(b"\n--qsl3125-run--\n")?;
+        loop {
+            thread::park();
+        }
+    }
+    let response = args.next().expect("solver response");
+    let mut query = Vec::new();
+    io::stdin().read_to_end(&mut query)?;
+    if mode == "descendant-test" {
+        fs::write(&capture, query)?;
+        let mut child = Command::new(env::current_exe()?)
+            .arg("descendant")
+            .arg(capture)
+            .spawn()?;
+        child.wait()?;
+    } else {
+        query.extend_from_slice(b"\n--qsl3125-run--\n");
+        fs::write(capture, query)?;
+        match mode.to_str().expect("UTF-8 fixture mode") {
+            "immediate" | "nonzero" => {}
+            "wall-clock" => thread::sleep(Duration::from_secs(5)),
+            "primary-delay" => thread::sleep(Duration::from_millis(900)),
+            "z3-delay" => thread::sleep(Duration::from_millis(800)),
+            "memory" => {
+                let pressure = vec![1_u8; 64 * 1024 * 1024];
+                std::hint::black_box(pressure);
+            }
+            other => panic!("unexpected solver fixture mode {other}"),
+        }
+    }
+    io::stdout().write_all(response.as_encoded_bytes())?;
+    if mode == "nonzero" {
+        process::exit(7);
+    }
+    Ok(())
+}
