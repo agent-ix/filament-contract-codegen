@@ -435,8 +435,13 @@ members against the operation's declaration in the domain package.
   puts in the selection (FR-024-AC-57).
 - When the generator builds the current snapshot, it shall bind every declared field of the
   object, taking each drawn field from the playback and each unread declared field from the
-  caller's `unread_values` (a `Vec<(String, i64)>`, as `playback` is) (FR-024-AC-58,
-  FR-024-AC-69; IR-1512).
+  caller's `unread_values` (a `Vec<(String, i64)>`) (FR-024-AC-58, FR-024-AC-69).
+  Decode a drawn field in the primitive representation emitted by the selected harness and
+  check that representation against the admitted model field. Keep the decoded field in the
+  existing typed witness value through snapshot construction (FR-024-AC-58, FR-024-AC-61).
+  A Boolean occupies one byte in the emitted order. The current snapshot carries its Boolean
+  value even when integer draws precede or follow it. A numeric witness value cannot substitute
+  for a Boolean field.
 - The generator shall give no field an invented value (FR-024-AC-58; IR-1512).
 - If a name in `unread_values` is drawn by the harness, is read by the clause, is not declared by
   the object, is repeated, or names a field with no `i64` accessor range (the distinct

@@ -29,7 +29,9 @@ use std::{collections::BTreeMap, fmt};
 use ix_trace_rs::implements;
 
 use filament_canonical::{Encode, FixedShape, ReadError};
-use filament_contract_model::{CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2};
+use filament_contract_model::{
+    CheckedMemberType, CheckedModelFieldsError, CheckedNodeId, CheckedPackageV2,
+};
 use filament_exact::Integer;
 use filament_semantic_value::bound::DomainKey;
 use filament_semantic_value::catalog::InternalFault;
@@ -1292,18 +1294,18 @@ pub struct IntegerValue {
 }
 
 #[derive(Deserialize, Serialize, FixedShape)]
-pub struct SnapshotObject {
+pub struct SnapshotObject<T = IntegerValue> {
     pub key: String,
     #[serde(rename = "type")]
     object_type: String,
-    pub fields: BTreeMap<String, IntegerValue>,
+    pub fields: BTreeMap<String, T>,
 }
 
 #[derive(Deserialize, Serialize, FixedShape)]
-pub struct SnapshotPopulation {
+pub struct SnapshotPopulation<T = IntegerValue> {
     pub population: String,
     complete: bool,
-    pub objects: Vec<SnapshotObject>,
+    pub objects: Vec<SnapshotObject<T>>,
 }
 
 #[derive(Serialize, FixedShape)]
@@ -1367,25 +1369,18 @@ impl Snapshot {
     }
 }
 
-/// The one `complete` population holding `object`, every declared field an integer.
-fn populations(object: &StateObjectAddress, values: &[(String, i64)]) -> Vec<SnapshotPopulation> {
+/// The one `complete` population holding `object` and its declared fields.
+fn populations<T>(
+    object: &StateObjectAddress,
+    fields: impl IntoIterator<Item = (String, T)>,
+) -> Vec<SnapshotPopulation<T>> {
     vec![SnapshotPopulation {
         population: object.population.clone(),
         complete: true,
         objects: vec![SnapshotObject {
             key: object.key.clone(),
             object_type: object.object_type.clone(),
-            fields: values
-                .iter()
-                .map(|(field, value)| {
-                    (
-                        field.clone(),
-                        IntegerValue {
-                            integer: value.to_string(),
-                        },
-                    )
-                })
-                .collect(),
+            fields: fields.into_iter().collect(),
         }],
     }]
 }
@@ -1404,7 +1399,17 @@ fn snapshot(
         identity: label.into(),
         observation,
         model: model.clone(),
-        populations: populations(object, values),
+        populations: populations(
+            object,
+            values.iter().map(|(field, value)| {
+                (
+                    field.clone(),
+                    IntegerValue {
+                        integer: value.to_string(),
+                    },
+                )
+            }),
+        ),
     };
     let EncodedDocument { bytes } = encode_document(&document).map_err(DocumentError::Encode)?;
     Ok(Snapshot { bytes })
@@ -1467,6 +1472,7 @@ fn model_header(
 struct StateField {
     name: String,
     range: Option<(i64, i64)>,
+    boolean: bool,
 }
 
 /// Which supplied values are being bound.
@@ -1494,17 +1500,18 @@ fn state_fields(
         })?;
     let mut resolved = Vec::with_capacity(requested.len());
     for name in requested {
-        if fields.field(name).is_none() {
+        let Some(field) = fields.field(name) else {
             return Err(StateClauseReplayError::ModelFields {
                 object: object.clone(),
                 cause: StateClauseModelFieldsCause::Absent {
                     field: name.clone(),
                 },
             });
-        }
+        };
         resolved.push(StateField {
             name: name.clone(),
             range: replay_range(graph, object, name)?,
+            boolean: matches!(field.member_type(), Some(CheckedMemberType::Boolean)),
         });
     }
     Ok(resolved)
@@ -1545,6 +1552,23 @@ fn bind(
     values: &[(String, i64)],
     side: Side,
 ) -> Result<Vec<(String, i64)>, StateClauseReplayError> {
+    bind_projected(fields, values, |field, value| {
+        if let (Side::Playback, Some((minimum, maximum))) = (side, field.range) {
+            if !(minimum..=maximum).contains(value) {
+                return Err(StateClauseReplayError::OutOfDomain {
+                    field: field.name.clone(),
+                });
+            }
+        }
+        Ok(*value)
+    })
+}
+
+fn bind_projected<T, U>(
+    fields: &[StateField],
+    values: &[(String, T)],
+    project: impl Fn(&StateField, &T) -> Result<U, StateClauseReplayError>,
+) -> Result<Vec<(String, U)>, StateClauseReplayError> {
     for (position, (name, _)) in values.iter().enumerate() {
         if !fields.iter().any(|field| field.name == *name) {
             return Err(StateClauseReplayError::UndeclaredField {
@@ -1566,14 +1590,7 @@ fn bind(
                 .ok_or_else(|| StateClauseReplayError::MissingField {
                     field: field.name.clone(),
                 })?;
-            if let (Side::Playback, Some((minimum, maximum))) = (side, field.range) {
-                if !(minimum..=maximum).contains(value) {
-                    return Err(StateClauseReplayError::OutOfDomain {
-                        field: field.name.clone(),
-                    });
-                }
-            }
-            Ok((field.name.clone(), *value))
+            project(field, value).map(|value| (field.name.clone(), value))
         })
         .collect()
 }

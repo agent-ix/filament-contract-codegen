@@ -13,21 +13,28 @@ use std::{
     ffi::OsString,
     fmt::Write as FmtWrite,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write as IoWrite},
+    mem::size_of,
     num::{NonZeroU64, NonZeroUsize},
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use filament_codegen_rule_function::{fits_signed_word, ResolvedFunction, ResolvedParameter};
 use filament_codegen_user_source::{
-    create_confined_launcher, SnapshotError, UserProofBoundaryError, UserSourceSnapshot,
+    create_confined_launcher, create_confined_launcher_with_preflight, PrivateTree, SnapshotError,
+    UserProofBoundaryError, UserSourceSnapshot,
 };
-use filament_exact::Cancel;
+use filament_exact::{Cancel, StopRecord, StorageLease};
+use filament_process_runner::launch::{LaunchOutcome, ProofLaunchOptions};
+use filament_process_runner::owners::LaunchOwners;
 use filament_process_runner::process::{
-    run_bounded_process, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun,
+    run_bounded_process, ProcessError, ProcessFailurePhase, ProcessLimits, ProcessOutcome,
+    ProcessRequest, ProcessRun,
 };
+use filament_process_runner::proof::ProofBudget;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +71,7 @@ pub struct RunLimits {
     pub wall_clock: Duration,
     /// Required whole-process memory ceiling.
     pub memory_bytes: NonZeroU64,
-    /// Maximum retained bytes from each process stream.
+    /// Captured bytes per stream for standalone calls, or combined per process for linked proofs.
     pub output_bytes: NonZeroUsize,
 }
 
@@ -84,7 +91,7 @@ pub struct FunctionRunRequest<'a> {
     pub proof_predicted_panic: bool,
     /// Same process ceilings used by the proof route.
     pub limits: RunLimits,
-    /// Caller-owned cancellation handle.
+    /// Standalone caller's cancellation handle.
     pub cancel: &'a Cancel,
 }
 
@@ -141,6 +148,46 @@ pub struct ConcreteObservation {
     pub result: NamedConcreteValue,
     /// Receiver fields after the call.
     pub post_state: Vec<NamedConcreteValue>,
+}
+
+impl ConcreteObservation {
+    fn storage_bytes(&self) -> u64 {
+        let mut bytes = byte_count(self.run_value.capacity())
+            .saturating_add(byte_count(self.receiver_type.capacity()))
+            .saturating_add(byte_count(self.function.capacity()))
+            .saturating_add(self.result.storage_bytes());
+        for values in [&self.pre_state, &self.arguments, &self.post_state] {
+            bytes = bytes.saturating_add(byte_count(
+                values
+                    .capacity()
+                    .saturating_mul(size_of::<NamedConcreteValue>()),
+            ));
+            for value in values {
+                bytes = bytes.saturating_add(value.storage_bytes());
+            }
+        }
+        bytes
+    }
+}
+
+impl NamedConcreteValue {
+    fn storage_bytes(&self) -> u64 {
+        byte_count(self.name.capacity())
+            .saturating_add(byte_count(self.rust_type.capacity()))
+            .saturating_add(self.value.storage_bytes())
+    }
+}
+
+impl ConcreteValue {
+    fn storage_bytes(&self) -> u64 {
+        match self {
+            Self::Boolean(_) | Self::Unit => 0,
+            Self::Integer(text) => byte_count(text.capacity()),
+            Self::ResultOk(value) | Self::ResultErr(value) => {
+                byte_count(size_of::<Self>()).saturating_add(value.storage_bytes())
+            }
+        }
+    }
 }
 
 /// Named assumption under which linked user code is executed.
@@ -250,6 +297,14 @@ pub enum FunctionRunError {
     /// A bounded process operation could not be supervised.
     #[error(transparent)]
     Process(#[from] filament_process_runner::process::ProcessError),
+    /// The original proof owner stopped replay before an observation could settle.
+    #[error("the proof stopped during function replay {phase:?}: {stop:?}")]
+    ProofStopped {
+        /// Phase in which the original stop was observed.
+        phase: FunctionRunPhase,
+        /// First stop retained by the proof owner.
+        stop: Box<StopRecord>,
+    },
     /// Cargo could not build the generated function-run target.
     #[error("isolated function-run target build failed: {detail}")]
     Build {
@@ -316,54 +371,139 @@ enum RunEnd {
 pub fn run_function(
     request: &FunctionRunRequest<'_>,
 ) -> Result<FunctionRunOutcome, FunctionRunError> {
+    run_function_inner(request, None).map(|(outcome, _)| outcome)
+}
+
+/// Build and run one function within the original proof's resource account.
+///
+/// The proof owns cancellation and the absolute deadline. Keep the returned
+/// storage lease alive for as long as the observation is retained.
+/// The caller continues to own the borrowed request data and source snapshot.
+///
+/// # Errors
+/// Returns the original proof stop or a failure to stage, build, or supervise the replay.
+#[implements("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+pub fn run_function_in_proof(
+    request: &FunctionRunRequest<'_>,
+    proof: &ProofBudget,
+) -> Result<(FunctionRunOutcome, StorageLease), FunctionRunError> {
+    let (outcome, storage) = run_function_inner(request, Some(proof))?;
+    proof_poll(Some(proof), FunctionRunPhase::Run)?;
+    let storage = match storage {
+        Some(storage) => storage,
+        None => proof
+            .retain(0)
+            .map_err(|stop| proof_stopped(FunctionRunPhase::Run, stop))?,
+    };
+    Ok((outcome, storage))
+}
+
+fn run_function_inner(
+    request: &FunctionRunRequest<'_>,
+    budget: Option<&ProofBudget>,
+) -> Result<(FunctionRunOutcome, Option<StorageLease>), FunctionRunError> {
+    let prepare = FunctionRunPhase::Prepare;
+    let build_phase = FunctionRunPhase::Build;
+    let run_phase = FunctionRunPhase::Run;
+    proof_poll(budget, prepare)?;
+    let mut rendered_storage = match budget {
+        Some(proof) => proof_retain(Some(proof), prepare, render_workspace(request)?)?,
+        None => None,
+    };
     let run_value = next_run_value();
     let result_relative = format!("target/.function-run-result-{run_value}.json");
-    let (source, expected) = render_target(
-        request.function,
-        request.result_error_type,
-        request.inputs,
-        &run_value,
-        &result_relative,
-    )?;
+    let (source, expected) = proof_step(budget, prepare, || {
+        render_target(
+            request.function,
+            request.result_error_type,
+            request.inputs,
+            &run_value,
+            &result_relative,
+        )
+    })?;
+    if budget.is_some() {
+        resize_reservation(
+            budget,
+            prepare,
+            &mut rendered_storage,
+            expected
+                .storage_bytes()
+                .saturating_add(byte_count(source.capacity())),
+        )?;
+    }
     if !request.cargo.is_absolute() {
         return Err(refusal("cargo", "selected executable must be absolute"));
     }
-    request.user_source.verify()?;
-    let proof = request.user_source.create_proof_tree()?;
-    let target = proof.path().join("target");
-    fs::create_dir_all(&target)?;
-    prepare_package(proof.path(), request.user_source, &source)?;
-    let launcher = create_confined_launcher(proof.path(), &target, request.cargo)?;
+    let (proof, target, launcher, build_launcher_owner) = proof_step(budget, prepare, || {
+        request.user_source.verify()?;
+        proof_poll(budget, prepare)?;
+        let proof = request.user_source.create_proof_tree()?;
+        let target = proof.path().join("target");
+        fs::create_dir_all(&target)?;
+        prepare_package(proof.path(), request.user_source, &source, budget)?;
+        let (launcher, owner) =
+            stage_confined_launcher(proof.path(), &target, request.cargo, request, budget)?;
+        Ok((proof, target, launcher, owner))
+    })?;
+    drop(source);
+    if budget.is_some() {
+        resize_reservation(
+            budget,
+            prepare,
+            &mut rendered_storage,
+            expected.storage_bytes(),
+        )?;
+    }
     // Keep the user's lockfile as Cargo's resolution seed. The proof package adds only a local
     // runner root, so offline build may add that root while preserving the pinned dependency set.
-    let build = bounded_process(&launcher, build_arguments(proof.path(), &target), request)?;
-    if let Some(outcome) = phase_stop_outcome(&build.outcome, FunctionRunPhase::Build) {
-        return Ok(outcome);
+    let (build, build_capture) = bounded_process(
+        &launcher,
+        build_arguments(proof.path(), &target),
+        request,
+        budget,
+        build_phase,
+    )?;
+    if let Some(outcome) = phase_stop_outcome(&build.outcome, build_phase) {
+        return Ok((outcome, None));
     }
     match build.outcome {
         ProcessOutcome::Completed { success: true, .. } => {}
         _ => {
-            return Err(FunctionRunError::Build {
-                detail: process_detail(&build),
-            });
+            let detail = proof_step(budget, build_phase, || Ok(process_detail(&build)))?;
+            return Err(FunctionRunError::Build { detail });
         }
     }
-    request.user_source.verify()?;
-    let result_path = proof.path().join(&result_relative);
-    let end_path = proof.path().join(end_record_path(&result_relative));
-    remove_previous_record(&result_path)?;
-    remove_previous_record(&end_path)?;
-    let executable = target.join("debug/filament-function-runner");
-    let run_launcher = create_confined_launcher(proof.path(), &target, &executable)?;
-    let run = bounded_process(&run_launcher, Vec::new(), request)?;
-    request.user_source.verify()?;
-    Ok(final_run_outcome(
-        &run.outcome,
+    drop(build);
+    drop(build_capture);
+    drop(build_launcher_owner);
+    let (result_path, end_path, run_launcher, run_launcher_owner) =
+        proof_step(budget, prepare, || {
+            request.user_source.verify()?;
+            proof_poll(budget, prepare)?;
+            let result_path = proof.path().join(&result_relative);
+            let end_path = proof.path().join(end_record_path(&result_relative));
+            remove_previous_record(&result_path)?;
+            remove_previous_record(&end_path)?;
+            let executable = target.join("debug/filament-function-runner");
+            let (run_launcher, owner) =
+                stage_confined_launcher(proof.path(), &target, &executable, request, budget)?;
+            Ok((result_path, end_path, run_launcher, owner))
+        })?;
+    let (run, run_capture) =
+        bounded_process(&run_launcher, Vec::new(), request, budget, run_phase)?;
+    drop(run_launcher_owner);
+    let parent_outcome = run.outcome;
+    drop((run.stdout, run.stderr));
+    drop(run_capture);
+    proof_step(budget, run_phase, || Ok(request.user_source.verify()?))?;
+    final_run_outcome(
+        &parent_outcome,
         &end_path,
         &result_path,
         &expected,
         request.proof_predicted_panic,
-    ))
+        budget,
+    )
 }
 
 fn final_run_outcome(
@@ -372,11 +512,154 @@ fn final_run_outcome(
     result_path: &Path,
     expected: &Expected,
     proof_predicted_panic: bool,
-) -> FunctionRunOutcome {
-    match classify_process_outcome(parent) {
-        Some(outcome) => outcome,
-        None => record_outcome(end_path, result_path, expected, proof_predicted_panic),
+    budget: Option<&ProofBudget>,
+) -> Result<(FunctionRunOutcome, Option<StorageLease>), FunctionRunError> {
+    let phase = FunctionRunPhase::Run;
+    proof_poll(budget, phase)?;
+    if let Some(outcome) = classify_process_outcome(parent) {
+        return Ok((outcome, None));
     }
+    // The two capped records decode in sequence. Allow room for the raw byte
+    // vector, JSON scratch and amortized growth of the typed value vectors.
+    let mut decoded = proof_retain(budget, phase, (MAX_RESULT_BYTES + 1) * 16)?;
+    let outcome = proof_step(budget, phase, || {
+        Ok(record_outcome(
+            end_path,
+            result_path,
+            expected,
+            proof_predicted_panic,
+            budget,
+        ))
+    })?;
+    if budget.is_some() {
+        let retained = match &outcome {
+            FunctionRunOutcome::Completed(observation) => observation.storage_bytes(),
+            _ => 0,
+        };
+        resize_reservation(budget, phase, &mut decoded, retained)?;
+    }
+    proof_poll(budget, phase)?;
+    Ok((outcome, decoded))
+}
+
+fn proof_stopped(phase: FunctionRunPhase, stop: &StopRecord) -> FunctionRunError {
+    FunctionRunError::ProofStopped {
+        phase,
+        stop: Box::new(stop.clone()),
+    }
+}
+
+fn proof_poll(
+    budget: Option<&ProofBudget>,
+    phase: FunctionRunPhase,
+) -> Result<(), FunctionRunError> {
+    match budget {
+        Some(proof) => proof.poll().map_err(|stop| proof_stopped(phase, stop)),
+        None => Ok(()),
+    }
+}
+
+fn proof_step<T>(
+    budget: Option<&ProofBudget>,
+    phase: FunctionRunPhase,
+    step: impl FnOnce() -> Result<T, FunctionRunError>,
+) -> Result<T, FunctionRunError> {
+    proof_poll(budget, phase)?;
+    let result = step();
+    proof_poll(budget, phase)?;
+    result
+}
+
+fn proof_retain(
+    budget: Option<&ProofBudget>,
+    phase: FunctionRunPhase,
+    bytes: u64,
+) -> Result<Option<StorageLease>, FunctionRunError> {
+    budget
+        .map(|proof| {
+            proof
+                .retain(bytes)
+                .map_err(|stop| proof_stopped(phase, stop))
+        })
+        .transpose()
+}
+
+fn resize_reservation(
+    budget: Option<&ProofBudget>,
+    phase: FunctionRunPhase,
+    storage: &mut Option<StorageLease>,
+    bytes: u64,
+) -> Result<(), FunctionRunError> {
+    if let (Some(proof), Some(storage)) = (budget, storage) {
+        storage.resize(bytes).map_err(|error| {
+            let stop = StopRecord::from_kernel(error, "storage.workspace_bytes")
+                .expect("a live storage reservation can only reach its byte limit");
+            proof_stopped(phase, proof.stop(stop))
+        })?;
+    }
+    Ok(())
+}
+
+fn byte_count(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+fn render_workspace(request: &FunctionRunRequest<'_>) -> Result<u64, FunctionRunError> {
+    let function = request.function;
+    let mapped = function
+        .fields
+        .len()
+        .saturating_add(function.parameters.len());
+    if mapped > 256 || request.inputs.len() > 256 {
+        return Err(refusal(
+            "inputs",
+            "linked input count exceeds the runner bound",
+        ));
+    }
+    let mut bytes = 0_usize;
+    let mut count = |text: &str| {
+        bytes = bytes.saturating_add(text.len()).saturating_add(1);
+        if bytes > MAX_TARGET_SOURCE_BYTES {
+            return Err(refusal(
+                "target",
+                "linked source components exceed the target source bound",
+            ));
+        }
+        Ok(())
+    };
+    for identifier in function.receiver.iter().chain(&function.function) {
+        count(identifier)?;
+    }
+    for input in request.inputs {
+        count(&input.name)?;
+    }
+    for (name, rust_name, rust_type) in function
+        .fields
+        .iter()
+        .map(|field| (&field.model_name, &field.rust_name, &field.rust_type))
+        .chain(function.parameters.iter().map(|parameter| {
+            (
+                &parameter.model_name,
+                &parameter.rust_name,
+                &parameter.rust_type,
+            )
+        }))
+    {
+        for text in [name, rust_name, rust_type] {
+            count(text)?;
+        }
+    }
+    for text in [function.return_type.as_deref(), request.result_error_type]
+        .into_iter()
+        .flatten()
+    {
+        count(text)?;
+    }
+    // Allow for the reusable generated template, the temporary Rust and JSON
+    // spellings of the selected strings and the two named-input tables.
+    Ok(byte_count(MAX_TARGET_SOURCE_BYTES)
+        .saturating_mul(4)
+        .saturating_add(byte_count(bytes).saturating_mul(32)))
 }
 
 fn end_record_path(result_path: &str) -> String {
@@ -388,8 +671,9 @@ fn record_outcome(
     result_path: &Path,
     expected: &Expected,
     proof_predicted_panic: bool,
+    budget: Option<&ProofBudget>,
 ) -> FunctionRunOutcome {
-    match parse_end(end_path, expected) {
+    match parse_end(end_path, expected, budget) {
         Ok(RunEnd::ExitCode { code: 0 }) => FunctionRunOutcome::ExitedWithoutRecord,
         Ok(RunEnd::ExitCode { code }) => FunctionRunOutcome::DidNotReturn {
             exit_code: Some(code),
@@ -401,7 +685,7 @@ fn record_outcome(
             signal: Some(signal),
         },
         Ok(end @ (RunEnd::Returned | RunEnd::Panicked)) => {
-            match (end, parse_result(result_path, expected)) {
+            match (end, parse_result(result_path, expected, budget)) {
                 (RunEnd::Returned, Ok(ParsedResult::Completed(observation))) => {
                     FunctionRunOutcome::Completed(*observation)
                 }
@@ -490,14 +774,125 @@ fn bounded_process(
     launcher: &Path,
     arguments: Vec<std::ffi::OsString>,
     request: &FunctionRunRequest<'_>,
-) -> Result<ProcessRun, FunctionRunError> {
-    Ok(run_bounded_process(ProcessRequest {
+    budget: Option<&ProofBudget>,
+    phase: FunctionRunPhase,
+) -> Result<(ProcessRun, Option<StorageLease>), FunctionRunError> {
+    let request = ProcessRequest {
         executable: launcher.to_owned(),
         arguments,
         stdin: Vec::new(),
         limits: process_limits(request.limits),
-        cancel: request.cancel.clone(),
-    })?)
+        cancel: budget.map_or(request.cancel, ProofBudget::cancel).clone(),
+    };
+    if let Some(proof) = budget {
+        let capture = proof_retain(budget, phase, transport_bytes(request.limits.output_bytes))?;
+        let run = proof_step(budget, phase, || {
+            let child = proof
+                .child(request.limits.memory_bytes)
+                .map_err(|stop| proof_stopped(phase, stop))?;
+            require_confirmed_containment(child.run_process(request, &[])?)
+        })?;
+        Ok((run, capture))
+    } else {
+        Ok((run_bounded_process(request)?, None))
+    }
+}
+
+fn require_confirmed_containment(mut run: ProcessRun) -> Result<ProcessRun, FunctionRunError> {
+    if !run.started {
+        if let ProcessOutcome::MemoryEnforcementUnavailable { detail } = run.outcome {
+            return Err(UserProofBoundaryError::boundary_unavailable(detail).into());
+        }
+    }
+    if let Some(detail) = run.memory_enforcement_error.take() {
+        return Err(ProcessError::Io {
+            phase: ProcessFailurePhase::Wait,
+            source: io::Error::other(detail),
+        }
+        .into());
+    }
+    Ok(run)
+}
+
+fn stage_confined_launcher(
+    proof_directory: &Path,
+    target: &Path,
+    executable: &Path,
+    request: &FunctionRunRequest<'_>,
+    budget: Option<&ProofBudget>,
+) -> Result<(PathBuf, Option<PrivateTree>), FunctionRunError> {
+    let Some(proof) = budget else {
+        return Ok((
+            create_confined_launcher(proof_directory, target, executable)?,
+            None,
+        ));
+    };
+    let owner = request.user_source.create_proof_tree()?;
+    let launcher = create_confined_launcher_with_preflight(
+        proof_directory,
+        target,
+        executable,
+        &owner,
+        |check| preflight_in_proof(check, proof, request.limits),
+    )?;
+    Ok((launcher, Some(owner)))
+}
+
+fn preflight_in_proof(
+    check: Command,
+    proof: &ProofBudget,
+    limits: RunLimits,
+) -> Result<(), FunctionRunError> {
+    let phase = FunctionRunPhase::Prepare;
+    let _capture = proof_retain(Some(proof), phase, transport_bytes(limits.output_bytes))?;
+    proof_step(Some(proof), phase, || {
+        let child = proof
+            .child(Some(limits.memory_bytes))
+            .map_err(|stop| proof_stopped(phase, stop))?;
+        let result = child
+            .launch(
+                check,
+                limits.wall_clock,
+                NonZeroUsize::MIN,
+                ProofLaunchOptions {
+                    combined_output_bytes: Some(limits.output_bytes),
+                    clear_environment: false,
+                    null_stdin: true,
+                },
+                &LaunchOwners::real(),
+            )
+            .map_err(|error| {
+                UserProofBoundaryError::boundary_unavailable(format!(
+                    "required launcher could not start: {error}"
+                ))
+            })?;
+        if let Some(detail) = result.memory.enforcement_error {
+            return Err(UserProofBoundaryError::boundary_unavailable(detail).into());
+        }
+        match result.outcome {
+            LaunchOutcome::Completed { exited_successfully: true, .. } => Ok(()),
+            LaunchOutcome::Completed { exit_code, terminating_signal, .. } => {
+                Err(UserProofBoundaryError::boundary_rejected(format!("host rejected boundary preflight (exit {exit_code:?}, signal {terminating_signal:?})")).into())
+            }
+            LaunchOutcome::MemoryEnforcementUnavailable { detail }
+            | LaunchOutcome::MemoryObservationFailed { detail, .. }
+            | LaunchOutcome::OutputUnread { detail, .. } => Err(UserProofBoundaryError::boundary_unavailable(detail).into()),
+            LaunchOutcome::Cancelled { .. }
+            | LaunchOutcome::TimedOut
+            | LaunchOutcome::MemoryLimitExceeded
+            | LaunchOutcome::OutputOverLimit { .. } => {
+                Err(UserProofBoundaryError::boundary_unavailable("bounded confinement preflight did not complete").into())
+            }
+        }
+    })
+}
+
+fn transport_bytes(output_bytes: NonZeroUsize) -> u64 {
+    // Two 64 KiB read buffers and two growing capture vectors. The build
+    // failure may render the bytes as lossy UTF-8 while capture is still live.
+    byte_count(output_bytes.get())
+        .saturating_mul(8)
+        .saturating_add(2 * 64 * 1024 + 1024)
 }
 
 fn process_limits(limits: RunLimits) -> ProcessLimits {
@@ -509,24 +904,52 @@ fn process_limits(limits: RunLimits) -> ProcessLimits {
     }
 }
 
-fn prepare_package(proof: &Path, user: &UserSourceSnapshot, source: &str) -> io::Result<()> {
+fn prepare_package(
+    proof: &Path,
+    user: &UserSourceSnapshot,
+    source: &str,
+    budget: Option<&ProofBudget>,
+) -> Result<(), FunctionRunError> {
     let peer = user
         .directory()
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "snapshot path is not UTF-8"))?;
+    let _manifest_storage = proof_retain(
+        budget,
+        FunctionRunPhase::Prepare,
+        byte_count(peer.len())
+            .saturating_mul(16)
+            .saturating_add(byte_count(user.package_name().len()).saturating_mul(3))
+            .saturating_add(1024),
+    )?;
     let user_path = toml_string(&format!("../{peer}"));
     let package_name = toml_string(user.package_name());
     let manifest = format!(
         "[package]\nname = 'filament-function-runner'\nversion = '0.0.0'\nedition = {}\npublish = false\n[workspace]\n[dependencies]\nreplay_user_crate = {{ package = {package_name}, path = {user_path} }}\n",
         toml_string(user.edition())
     );
-    fs::write(proof.join("Cargo.toml"), manifest)?;
+    write_staged(&proof.join("Cargo.toml"), manifest.as_bytes(), budget)?;
     if let Some(lockfile) = user.lockfile() {
-        fs::write(proof.join("Cargo.lock"), lockfile)?;
+        write_staged(&proof.join("Cargo.lock"), lockfile, budget)?;
     }
+    proof_poll(budget, FunctionRunPhase::Prepare)?;
     fs::create_dir(proof.join("src"))?;
-    fs::write(proof.join("src/main.rs"), source)
+    write_staged(&proof.join("src/main.rs"), source.as_bytes(), budget)
+}
+
+fn write_staged(
+    path: &Path,
+    bytes: &[u8],
+    budget: Option<&ProofBudget>,
+) -> Result<(), FunctionRunError> {
+    proof_poll(budget, FunctionRunPhase::Prepare)?;
+    let mut file = fs::File::create(path)?;
+    for chunk in bytes.chunks(64 * 1024) {
+        proof_poll(budget, FunctionRunPhase::Prepare)?;
+        file.write_all(chunk)?;
+    }
+    Ok(())
 }
 
 fn build_arguments(proof: &Path, target: &Path) -> Vec<OsString> {
@@ -556,6 +979,34 @@ struct Expected {
     pre_state: Vec<(String, String)>,
     arguments: Vec<(String, String)>,
     result: ResultAbi,
+}
+
+impl Expected {
+    fn storage_bytes(&self) -> u64 {
+        let mut bytes = byte_count(self.run_value.capacity())
+            .saturating_add(byte_count(self.receiver_type.capacity()))
+            .saturating_add(byte_count(self.function.capacity()))
+            .saturating_add(byte_count(self.result.success.capacity()))
+            .saturating_add(
+                self.result
+                    .error
+                    .as_ref()
+                    .map_or(0, |error| byte_count(error.capacity())),
+            );
+        for values in [&self.pre_state, &self.arguments] {
+            bytes = bytes.saturating_add(byte_count(values.capacity().saturating_mul(size_of::<(
+                String,
+                String,
+            )>(
+            ))));
+            for (name, rust_type) in values {
+                bytes = bytes
+                    .saturating_add(byte_count(name.capacity()))
+                    .saturating_add(byte_count(rust_type.capacity()));
+            }
+        }
+        bytes
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -983,26 +1434,69 @@ fn json_result_expression(abi: &ResultAbi) -> String {
     )
 }
 
-fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ResultRecordIssue> {
-    let file = fs::File::open(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            ResultRecordIssue::Missing
-        } else {
-            ResultRecordIssue::Invalid
+fn read_record<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    budget: Option<&ProofBudget>,
+) -> Result<T, ResultRecordIssue> {
+    if let Some(proof) = budget {
+        proof.poll().map_err(|_| ResultRecordIssue::Invalid)?;
+        // The confined tree has finished executing. Treat only its own regular
+        // files as records, so a FIFO or symlink cannot block the replay read.
+        if !fs::symlink_metadata(path)
+            .map_err(record_file_issue)?
+            .is_file()
+        {
+            return Err(ResultRecordIssue::Invalid);
         }
-    })?;
+    }
+    let file = fs::File::open(path).map_err(record_file_issue)?;
     let mut bytes = Vec::new();
-    file.take(MAX_RESULT_BYTES + 1)
+    let mut reader = RecordRead {
+        source: file.take(MAX_RESULT_BYTES + 1),
+        budget,
+    };
+    reader
         .read_to_end(&mut bytes)
         .map_err(|_| ResultRecordIssue::Invalid)?;
     if bytes.len() as u64 > MAX_RESULT_BYTES {
         return Err(ResultRecordIssue::Invalid);
     }
+    if let Some(proof) = budget {
+        proof.poll().map_err(|_| ResultRecordIssue::Invalid)?;
+    }
     serde_json::from_slice(&bytes).map_err(|_| ResultRecordIssue::Invalid)
 }
 
-fn parse_end(path: &Path, expected: &Expected) -> Result<RunEnd, ResultRecordIssue> {
-    let record: EndRecord = read_record(path)?;
+fn record_file_issue(error: io::Error) -> ResultRecordIssue {
+    if error.kind() == io::ErrorKind::NotFound {
+        ResultRecordIssue::Missing
+    } else {
+        ResultRecordIssue::Invalid
+    }
+}
+
+struct RecordRead<'a, R> {
+    source: R,
+    budget: Option<&'a ProofBudget>,
+}
+
+impl<R: Read> Read for RecordRead<'_, R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if let Some(proof) = self.budget {
+            proof
+                .poll()
+                .map_err(|_| io::Error::other("the proof stopped during record read"))?;
+        }
+        self.source.read(output)
+    }
+}
+
+fn parse_end(
+    path: &Path,
+    expected: &Expected,
+    budget: Option<&ProofBudget>,
+) -> Result<RunEnd, ResultRecordIssue> {
+    let record: EndRecord = read_record(path, budget)?;
     if record.format != "filament.function-run-end/v1" {
         return Err(ResultRecordIssue::Invalid);
     }
@@ -1013,8 +1507,12 @@ fn parse_end(path: &Path, expected: &Expected) -> Result<RunEnd, ResultRecordIss
 }
 
 #[implements("FR-017-AC-76")]
-fn parse_result(path: &Path, expected: &Expected) -> Result<ParsedResult, ResultRecordIssue> {
-    match read_record::<WireReport>(path)? {
+fn parse_result(
+    path: &Path,
+    expected: &Expected,
+    budget: Option<&ProofBudget>,
+) -> Result<ParsedResult, ResultRecordIssue> {
+    match read_record::<WireReport>(path, budget)? {
         WireReport::Completed {
             format,
             observation,
@@ -1156,12 +1654,16 @@ fn refusal(name: &str, reason: &'static str) -> FunctionRunError {
 }
 
 fn process_detail(run: &ProcessRun) -> String {
-    let stderr = run
-        .stderr
-        .as_deref()
-        .map(String::from_utf8_lossy)
-        .unwrap_or_default();
-    format!("{:?}; bounded stderr: {stderr}", run.outcome)
+    let mut detail = format!("{:?}; bounded stderr: ", run.outcome);
+    if let Some(stderr) = &run.stderr {
+        for chunk in stderr.utf8_chunks() {
+            detail.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                detail.push('\u{fffd}');
+            }
+        }
+    }
+    detail
 }
 
 #[cfg(test)]
@@ -1390,7 +1892,7 @@ mod tests {
             RESULT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&proof).unwrap();
-        prepare_package(&proof, &user_source, "fn main() {}\n").unwrap();
+        prepare_package(&proof, &user_source, "fn main() {}\n", None).unwrap();
         let manifest = fs::read_to_string(proof.join("Cargo.toml")).unwrap();
         assert!(manifest.contains("replay_user_crate"));
         assert!(!manifest.contains("serde_json"));
@@ -1452,7 +1954,7 @@ mod tests {
     fn result_reader_ignores_stdout_and_requires_private_result_file() {
         let path = result_path("missing");
         assert!(matches!(
-            parse_result(&path, &expected("run-missing")),
+            parse_result(&path, &expected("run-missing"), None),
             Err(ResultRecordIssue::Missing)
         ));
     }
@@ -1463,7 +1965,7 @@ mod tests {
         let path = result_path("mismatch");
         write_observation(&path, &observation("run-mismatch", false));
 
-        let result = parse_result(&path, &expected("run-mismatch")).unwrap();
+        let result = parse_result(&path, &expected("run-mismatch"), None).unwrap();
         assert_eq!(
             result,
             ParsedResult::Completed(Box::new(observation("run-mismatch", false))),
@@ -1508,7 +2010,7 @@ mod tests {
         });
         fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
         assert_eq!(
-            parse_result(&path, &expected("caught-run")),
+            parse_result(&path, &expected("caught-run"), None),
             Ok(ParsedResult::Panicked)
         );
         fs::remove_file(path).unwrap();
@@ -1520,7 +2022,7 @@ mod tests {
         let stale_path = result_path("stale");
         write_observation(&stale_path, &observation("older-run", false));
         assert_eq!(
-            parse_result(&stale_path, &expected("current-run")),
+            parse_result(&stale_path, &expected("current-run"), None),
             Err(ResultRecordIssue::Stale)
         );
         fs::remove_file(stale_path).unwrap();
@@ -1534,7 +2036,7 @@ mod tests {
         .unwrap();
         fs::write(&partial_path, &partial[..10]).unwrap();
         assert_eq!(
-            parse_result(&partial_path, &expected("partial-run")),
+            parse_result(&partial_path, &expected("partial-run"), None),
             Err(ResultRecordIssue::Invalid)
         );
         fs::remove_file(partial_path).unwrap();
@@ -1556,7 +2058,7 @@ mod tests {
         );
         fs::write(&multiple_path, bytes).unwrap();
         assert_eq!(
-            parse_result(&multiple_path, &expected("multiple-run")),
+            parse_result(&multiple_path, &expected("multiple-run"), None),
             Err(ResultRecordIssue::Invalid)
         );
         fs::remove_file(multiple_path).unwrap();
@@ -1570,7 +2072,7 @@ mod tests {
         });
         fs::write(&unknown_path, serde_json::to_vec(&unknown).unwrap()).unwrap();
         assert_eq!(
-            parse_result(&unknown_path, &expected("unknown-run")),
+            parse_result(&unknown_path, &expected("unknown-run"), None),
             Err(ResultRecordIssue::Invalid)
         );
         fs::remove_file(unknown_path).unwrap();
@@ -1582,7 +2084,7 @@ mod tests {
         let path = result_path("oversized");
         fs::write(&path, vec![b'x'; MAX_RESULT_BYTES as usize + 1]).unwrap();
         assert!(matches!(
-            parse_result(&path, &expected("too-large")),
+            parse_result(&path, &expected("too-large"), None),
             Err(ResultRecordIssue::Invalid)
         ));
         fs::remove_file(path).unwrap();
@@ -1662,7 +2164,7 @@ mod tests {
         let observed = observation("run-expected", true);
         let expected = expected("run-expected");
         write_observation(&result_path, &observed);
-        let outcome = || record_outcome(&end_path, &result_path, &expected, false);
+        let outcome = || record_outcome(&end_path, &result_path, &expected, false, None);
         assert_eq!(
             outcome(),
             FunctionRunOutcome::DidNotReturn {
@@ -1725,7 +2227,10 @@ mod tests {
                 &result_path,
                 &expected,
                 false,
-            ),
+                None,
+            )
+            .unwrap()
+            .0,
             FunctionRunOutcome::DidNotReturn {
                 exit_code: Some(134),
                 signal: None,
@@ -1743,7 +2248,10 @@ mod tests {
                 &result_path,
                 &expected,
                 false,
-            ),
+                None,
+            )
+            .unwrap()
+            .0,
             FunctionRunOutcome::Completed(observed),
             "successful parent status delegates end classification to the child record"
         );
@@ -1797,6 +2305,164 @@ mod tests {
         assert_eq!(limits.wall_clock, requested.wall_clock);
         assert_eq!(limits.memory_bytes, Some(requested.memory_bytes));
         assert_eq!(limits.output_bytes, requested.output_bytes);
+    }
+
+    #[trace("FR-017-AC-76", "FSpec-FR-833-AC-28")]
+    #[test]
+    fn linked_function_replay_preserves_the_original_stop_before_staging() {
+        use filament_process_runner::proof::ProofCeilings;
+        use std::time::Instant;
+
+        let owner = Cancel::new();
+        owner.cancel(filament_exact::CancelCause::Requested);
+        let proof = ProofBudget::new(Instant::now(), ProofCeilings::default(), None, None, &owner);
+        let request = FunctionRunRequest {
+            user_source: &fixture_snapshot(),
+            function: &function(),
+            result_error_type: None,
+            inputs: &inputs(),
+            cargo: Path::new("relative-cargo"),
+            proof_predicted_panic: false,
+            limits: RunLimits {
+                wall_clock: Duration::from_secs(1),
+                memory_bytes: NonZeroU64::new(1024 * 1024).unwrap(),
+                output_bytes: NonZeroUsize::new(1024).unwrap(),
+            },
+            cancel: &Cancel::new(),
+        };
+        assert!(matches!(
+            run_function_in_proof(&request, &proof),
+            Err(FunctionRunError::ProofStopped { phase: FunctionRunPhase::Prepare, stop })
+                if stop.cause == filament_exact::StopCause::Cancelled
+        ));
+        assert_eq!(proof.memory().live(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[trace("FR-017-AC-75", "FSpec-FR-833-AC-27")]
+    #[test]
+    fn linked_function_launcher_stages_outside_the_writable_proof_tree() {
+        use std::os::unix::fs::symlink;
+
+        let snapshot = fixture_snapshot();
+        let proof = snapshot.create_proof_tree().unwrap();
+        let owner = snapshot.create_proof_tree().unwrap();
+        let target = proof.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let sentinel = owner.path().join("sentinel");
+        fs::write(&sentinel, "original").unwrap();
+        symlink(&sentinel, proof.path().join(".proof-launcher")).unwrap();
+        let check = |command: Command| {
+            assert_eq!(command.get_program(), "bwrap");
+            assert!(command
+                .get_args()
+                .any(|argument| argument == "--unshare-net"));
+            Ok::<_, UserProofBoundaryError>(())
+        };
+        let path = create_confined_launcher_with_preflight(
+            proof.path(),
+            &target,
+            Path::new("/bin/true"),
+            &owner,
+            check,
+        )
+        .unwrap();
+        assert!(path.starts_with(owner.path().canonicalize().unwrap()));
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "original");
+        let script = fs::read(&path).unwrap();
+        let error = create_confined_launcher_with_preflight(
+            proof.path(),
+            &target,
+            Path::new("/bin/true"),
+            &owner,
+            check,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.code,
+            filament_codegen_user_source::ConfinedLauncherCode::Io
+        );
+        assert_eq!(fs::read(path).unwrap(), script);
+    }
+
+    #[trace("FR-017-AC-75", "FR-017-AC-76")]
+    #[test]
+    fn linked_function_scope_unavailability_is_a_prelaunch_refusal() {
+        let run = ProcessRun {
+            executable: PathBuf::from("/host-owned/wrapper"),
+            arguments: Vec::new(),
+            limits: process_limits(RunLimits {
+                wall_clock: Duration::from_secs(1),
+                memory_bytes: NonZeroU64::MIN,
+                output_bytes: NonZeroUsize::MIN,
+            }),
+            started: false,
+            stdout: None,
+            stderr: None,
+            memory_enforcement_error: None,
+            outcome: ProcessOutcome::MemoryEnforcementUnavailable {
+                detail: "required host scope unavailable".to_owned(),
+            },
+        };
+        assert!(matches!(
+            require_confirmed_containment(run),
+            Err(FunctionRunError::Boundary(error))
+                if error.code == filament_codegen_user_source::ConfinedLauncherCode::BoundaryUnavailable
+        ));
+    }
+
+    #[trace("FR-017-AC-76", "FSpec-FR-833-AC-27")]
+    #[test]
+    fn linked_function_decoding_transfers_the_observation_reservation() {
+        use filament_process_runner::proof::ProofCeilings;
+        use std::time::Instant;
+
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let path = result_path("linked-record");
+        let end_path = result_path("linked-end");
+        let run_value = "linked-run";
+        let expected = expected(run_value);
+        let observed = observation(run_value, true);
+        write_observation(&path, &observed);
+        fs::write(
+            &end_path,
+            serde_json::to_vec(&serde_json::json!({
+                "format": "filament.function-run-end/v1",
+                "run_value": run_value,
+                "end": {"status": "returned"},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (outcome, storage) = final_run_outcome(
+            &ProcessOutcome::Completed {
+                success: true,
+                exit_code: Some(0),
+                signal: None,
+            },
+            &end_path,
+            &path,
+            &expected,
+            false,
+            Some(&proof),
+        )
+        .unwrap();
+        assert_eq!(outcome, FunctionRunOutcome::Completed(observed));
+        let storage = storage.unwrap();
+        assert!(storage.bytes() > 0);
+        assert!(storage.bytes() < MAX_RESULT_BYTES);
+        assert_eq!(proof.memory().live(), storage.bytes());
+        drop(outcome);
+        drop(storage);
+        assert_eq!(proof.memory().live(), 0);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(end_path).unwrap();
     }
 
     #[trace("FR-017-AC-76")]
@@ -1911,7 +2577,7 @@ mod tests {
             observed.result.value = invalid;
             write_observation(&path, &observed);
             assert!(matches!(
-                parse_result(&path, &expected),
+                parse_result(&path, &expected, None),
                 Err(ResultRecordIssue::Invalid)
             ));
         }

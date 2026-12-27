@@ -3888,6 +3888,9 @@ pub(in crate::kani::generate) fn render_clause(
             domain: (i128::from(draw_minimum), i128::from(draw_maximum)),
             then,
         });
+        if input.boolean {
+            boolean_draws.push(input.name.clone());
+        }
         if let Some(field) = &input.state_field {
             state_fields.push(V2ClauseStateField {
                 declaring_node_id: field.declaring_node_id.clone(),
@@ -3902,9 +3905,6 @@ pub(in crate::kani::generate) fn render_clause(
                 minimum: draw_minimum,
                 maximum: draw_maximum,
             });
-            if input.boolean {
-                boolean_draws.push(input.name.clone());
-            }
         }
     }
     for group in &lowered.argument_groups {

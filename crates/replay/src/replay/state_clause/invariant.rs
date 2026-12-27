@@ -11,7 +11,6 @@
 
 use ix_trace_rs::implements;
 
-use filament_canonical::FixedShape;
 use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
 use fsl_foundation::QualifiedName;
 use fsl_package::ObligationIdentity;
@@ -24,18 +23,21 @@ use fsl_replay_base::{
 };
 use fsl_replay_spine::spine::call_site::CallSiteUnit;
 use fsl_semantics::model::observation::{
-    AnchorKind, ClauseSelectionInput, SelectedAnchor, SelectedObject,
+    AnchorKind, ClauseSelectionInput, SelectedAnchor, SelectedObject, SnapshotValue,
 };
 use serde::Serialize;
 
 use super::{
-    bind, encode_document, ensure_unique_documents, model_header, populations, replay_range,
-    state_fields, DocumentError, DocumentLabel, IdentityMember, ModelHeader, Side,
+    bind_projected, encode_document, ensure_unique_documents, model_header, populations,
+    replay_range, state_fields, DocumentError, DocumentLabel, IdentityMember, ModelHeader,
     SnapshotPopulation, StateClauseHarnessMember, StateClauseModelFieldsCause, StateClauseReplay,
-    StateClauseReplayError, StateObjectAddress,
+    StateClauseReplayError, StateField, StateObjectAddress,
 };
 use crate::{
-    core::ir::clause::{read_clause, ClauseGraphView},
+    core::{
+        canonical::{preimage_shape_changed, preimage_value},
+        ir::clause::{read_clause, ClauseGraphView},
+    },
     kani::{
         abi::{KaniBindingRole, KaniPrimitiveType},
         identity::{
@@ -88,8 +90,8 @@ pub struct InvariantReplayInputs<'a> {
     pub anchor: SelectedAnchor,
     /// The current snapshot's identity labels.
     pub snapshot_label: DocumentLabel,
-    /// The decoded playback: the `i64` Kani bound to each drawn field.
-    pub playback: Vec<(String, i64)>,
+    /// The decoded playback: the Boolean or signed 64-bit value Kani bound to each drawn field.
+    pub playback: Vec<(String, WitnessValue)>,
     /// The value of each declared field the invariant does not read, by name. A name the harness
     /// draws or the clause reads, an undeclared or repeated name, and a value outside the field's
     /// `i64` accessor range are refused; so is a name whose field has no `i64` range.
@@ -99,21 +101,21 @@ pub struct InvariantReplayInputs<'a> {
 }
 
 /// A snapshot's `anchor` member.
-#[derive(Serialize, FixedShape)]
+#[derive(Serialize)]
 struct AnchorMember {
     kind: &'static str,
     name: String,
 }
 
 /// The current snapshot of an invariant: the role `current` and the anchor.
-#[derive(Serialize, FixedShape)]
+#[derive(Serialize)]
 struct CurrentSnapshotDocument {
     format: &'static str,
     identity: IdentityMember,
     observation: &'static str,
     anchor: AnchorMember,
     model: ModelHeader,
-    populations: Vec<SnapshotPopulation>,
+    populations: Vec<SnapshotPopulation<serde_json::Value>>,
 }
 
 impl InvariantReplayInputs<'_> {
@@ -155,16 +157,16 @@ impl InvariantReplayInputs<'_> {
         if harness.obligation != self.obligation_identity {
             return Err(StateClauseReplayError::ObligationIdentityMismatch);
         }
-        let mismatch = |member| Err(StateClauseReplayError::HarnessMismatch { member });
+        let mismatch = |member| StateClauseReplayError::HarnessMismatch { member };
         if identity.clause != *self.clause_node {
-            return mismatch(StateClauseHarnessMember::Clause);
+            return Err(mismatch(StateClauseHarnessMember::Clause));
         }
         if identity
             .state_fields
             .iter()
             .any(|field| field.declaring_node_id != *self.object_node)
         {
-            return mismatch(StateClauseHarnessMember::Object);
+            return Err(mismatch(StateClauseHarnessMember::Object));
         }
         let drawn = identity
             .state_fields
@@ -173,23 +175,38 @@ impl InvariantReplayInputs<'_> {
         if identity.state_fields.is_empty()
             || !drawn.eq(self.state_fields.iter().map(String::as_str))
         {
-            return mismatch(StateClauseHarnessMember::StateFields);
+            return Err(mismatch(StateClauseHarnessMember::StateFields));
         }
         let limits = WitnessDecodeLimits {
             bytes: limits.bytes.min(self.run.decode_limits.bytes),
             values: limits.values.min(self.run.decode_limits.values),
         };
+        let fields = state_fields(
+            &ClauseGraphView::new(self.package),
+            self.object_node,
+            &self.state_fields,
+        )?;
         let bindings = identity
             .state_fields
             .iter()
-            .map(|field| ObligationBinding {
-                identifier: field.identifier.clone(),
-                role: KaniBindingRole::Argument,
-                primitive_type: KaniPrimitiveType::I64,
-                integer_bounds: None,
-                dependencies: Vec::new(),
+            .zip(&fields)
+            .map(|(draw, field)| {
+                if identity.boolean_draws.contains(&draw.identifier) != field.boolean {
+                    return Err(mismatch(StateClauseHarnessMember::StateFields));
+                }
+                Ok(ObligationBinding {
+                    identifier: draw.identifier.clone(),
+                    role: KaniBindingRole::Argument,
+                    primitive_type: if field.boolean {
+                        KaniPrimitiveType::Boolean
+                    } else {
+                        KaniPrimitiveType::I64
+                    },
+                    integer_bounds: None,
+                    dependencies: Vec::new(),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let decoded = decode_playback(
             identity.harness_symbol.as_str(),
             identity.module_symbol.as_str(),
@@ -205,24 +222,49 @@ impl InvariantReplayInputs<'_> {
             .values
             .into_iter()
             .zip(&identity.state_fields)
-            .map(|((name, value), field)| {
-                // The `i64` binding the decoder types yields only an integer within `i64`, so
-                // this refusal is the decoder contract's guard, not a reachable input.
-                let integer = match value {
-                    WitnessValue::Integer(integer) => i64::try_from(integer).ok(),
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    StateClauseReplayError::Decode(DecodeFailure::new(
-                        "kani_witness_unsupported_value",
-                        identity.harness_symbol.as_str(),
-                        &name,
-                    ))
-                })?;
-                Ok((field.field_name.clone(), integer))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|((_, value), field)| (field.field_name.clone(), value))
+            .collect();
         Ok(())
+    }
+}
+
+/// Bind the typed playback to an admitted scalar field and project the value in the forms
+/// required by the native snapshot and the existing compact witness transcript.
+struct DrawnField {
+    observation: SnapshotValue,
+    transcript: i128,
+}
+
+fn drawn_field(
+    field: &StateField,
+    value: &WitnessValue,
+) -> Result<DrawnField, StateClauseReplayError> {
+    match (field.boolean, value) {
+        (true, WitnessValue::Boolean(value)) => Ok(DrawnField {
+            observation: SnapshotValue::boolean(*value),
+            transcript: i128::from(*value),
+        }),
+        (false, WitnessValue::Integer(value)) => {
+            let valid = i64::try_from(*value).ok().is_some_and(|value| {
+                field
+                    .range
+                    .is_none_or(|(min, max)| (min..=max).contains(&value))
+            });
+            if !valid {
+                return Err(StateClauseReplayError::OutOfDomain {
+                    field: field.name.clone(),
+                });
+            }
+            Ok(DrawnField {
+                observation: SnapshotValue::integer(value.to_string()),
+                transcript: *value,
+            })
+        }
+        _ => Err(StateClauseReplayError::Decode(DecodeFailure::new(
+            "cg_witness_type_mismatch",
+            &field.name,
+            "invariant state field",
+        ))),
     }
 }
 
@@ -283,10 +325,10 @@ fn ensure_declaring_object(
 fn complete_snapshot(
     graph: &ClauseGraphView<'_>,
     object: &CheckedNodeId,
-    drawn: &[(String, i64)],
+    drawn: &[(String, DrawnField)],
     read: &[String],
     supplied: &[(String, i64)],
-) -> Result<Vec<(String, i64)>, StateClauseReplayError> {
+) -> Result<Vec<(String, SnapshotValue)>, StateClauseReplayError> {
     let declared = graph
         .package()
         .model_object_fields(object)
@@ -319,9 +361,15 @@ fn complete_snapshot(
             let name = field.name();
             drawn
                 .iter()
-                .chain(supplied)
                 .find(|(bound, _)| bound == name)
-                .map(|(_, value)| (name.to_owned(), *value))
+                .map(|(_, value)| value.observation.clone())
+                .or_else(|| {
+                    supplied
+                        .iter()
+                        .find(|(bound, _)| bound == name)
+                        .map(|(_, value)| SnapshotValue::integer(value.to_string()))
+                })
+                .map(|value| (name.to_owned(), value))
                 .ok_or_else(|| StateClauseReplayError::MissingField {
                     field: name.to_owned(),
                 })
@@ -430,11 +478,20 @@ impl StateClauseReplay {
             storage,
         )?;
         let fields = state_fields(&graph, object_node, &requested)?;
-        let drawn = bind(&fields, &playback, Side::Playback)?;
+        let drawn = bind_projected(&fields, &playback, drawn_field)?;
         let values = complete_snapshot(&graph, object_node, &drawn, &read, &unread_values)?;
 
         let model = model_header(&packages, &object.object_type)
             .map_err(|cause| StateClauseReplayError::Document(DocumentError::Model(cause)))?;
+        let values = values
+            .into_iter()
+            .map(|(field, value)| {
+                value.to_json().map(|json| (field, json)).map_err(|_| {
+                    preimage_shape_changed("invariant snapshot field has no native value form")
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|cause| StateClauseReplayError::Document(DocumentError::Encode(cause)))?;
         let document = CurrentSnapshotDocument {
             format: "filament.state.snapshot/v1",
             identity: (&snapshot_label).into(),
@@ -447,9 +504,10 @@ impl StateClauseReplay {
                 name: anchor.name.clone(),
             },
             model,
-            populations: populations(&object, &values),
+            populations: populations(&object, values),
         };
-        let snapshot = encode_document(&document)
+        let snapshot = preimage_value(&document)
+            .and_then(|document| encode_document(&document))
             .map_err(|cause| StateClauseReplayError::Document(DocumentError::Encode(cause)))?;
 
         let selected =
@@ -457,7 +515,7 @@ impl StateClauseReplay {
         // The transcript carries the playback's bindings only, never a supplied value.
         let bindings = drawn
             .iter()
-            .map(|(field, value)| (field.as_str(), i128::from(*value)))
+            .map(|(field, value)| (field.as_str(), value.transcript))
             .collect::<Vec<_>>();
         // An object-type invariant has no operation: the transcript names the anchor.
         let witness = render_witness(&anchor.name, clause.0.as_str(), &bindings)
@@ -539,7 +597,9 @@ mod tests {
             },
             populations: Vec::new(),
         };
-        let snapshot = encode_document(&document).expect("the snapshot encodes");
+        let snapshot = preimage_value(&document)
+            .and_then(|document| encode_document(&document))
+            .expect("the snapshot encodes");
         let twin = br#"{"identity":{"authority":"test","identity":"twin-current"},"x":1}"#;
         // A supplied package declaring the snapshot's labels collides with it.
         let colliding = [ProvidedDocument {

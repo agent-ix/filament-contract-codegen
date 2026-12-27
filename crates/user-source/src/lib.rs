@@ -10,6 +10,7 @@ use std::{
     env, fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use ix_trace_rs::implements;
@@ -17,8 +18,9 @@ use sha2::{Digest, Sha256};
 
 #[cfg(target_os = "linux")]
 use std::{
-    os::unix::fs::PermissionsExt,
-    process::{Command, Stdio},
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    process::Stdio,
 };
 
 pub use tree::{verify_files, PrivateTree};
@@ -137,6 +139,16 @@ pub struct ConfinedLauncherError {
 }
 
 impl ConfinedLauncherError {
+    /// Report that the host could not start or supervise the boundary preflight.
+    pub fn boundary_unavailable(detail: impl Into<String>) -> Self {
+        Self::new(ConfinedLauncherCode::BoundaryUnavailable, detail)
+    }
+
+    /// Report that the bounded preflight ran and the host rejected the boundary.
+    pub fn boundary_rejected(detail: impl Into<String>) -> Self {
+        Self::new(ConfinedLauncherCode::BoundaryRejected, detail)
+    }
+
     fn new(code: ConfinedLauncherCode, detail: impl Into<String>) -> Self {
         Self {
             code,
@@ -165,13 +177,55 @@ pub fn create_confined_launcher(
     target: &Path,
     launcher: &Path,
 ) -> Result<PathBuf, ConfinedLauncherError> {
+    create_confined_launcher_inner(proof, target, launcher, None, |mut check| {
+        let available = check.status().map_err(|error| {
+            ConfinedLauncherError::boundary_unavailable(format!(
+                "required launcher could not start: {error}"
+            ))
+        })?;
+        if !available.success() {
+            return Err(ConfinedLauncherError::boundary_rejected(format!(
+                "host rejected boundary preflight ({available})"
+            )));
+        }
+        Ok(())
+    })
+}
+
+/// Prepare the existing confined launcher after the caller supervises its preflight.
+///
+/// `preflight` must run the supplied check and report any failed or unconfirmed
+/// completion. Keep `host_directory` alive for the lifetime of the launcher.
+/// It must be outside the writable proof tree.
+///
+/// # Errors
+/// Returns a preparation or confinement refusal, or the caller's preflight error.
+#[implements("FR-017-AC-75", "FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+pub fn create_confined_launcher_with_preflight<E: From<ConfinedLauncherError>>(
+    proof: &Path,
+    target: &Path,
+    launcher: &Path,
+    host_directory: &PrivateTree,
+    preflight: impl FnOnce(Command) -> Result<(), E>,
+) -> Result<PathBuf, E> {
+    create_confined_launcher_inner(proof, target, launcher, Some(host_directory), preflight)
+}
+
+fn create_confined_launcher_inner<E: From<ConfinedLauncherError>>(
+    proof: &Path,
+    target: &Path,
+    launcher: &Path,
+    host_directory: Option<&PrivateTree>,
+    preflight: impl FnOnce(Command) -> Result<(), E>,
+) -> Result<PathBuf, E> {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (proof, target, launcher);
+        let _ = (proof, target, launcher, host_directory, preflight);
         return Err(ConfinedLauncherError::new(
             ConfinedLauncherCode::UnsupportedPlatform,
             "user-library proofs require Linux",
-        ));
+        )
+        .into());
     }
 
     #[cfg(target_os = "linux")]
@@ -183,11 +237,25 @@ pub fn create_confined_launcher(
             .canonicalize()
             .map_err(|error| ConfinedLauncherError::io("cannot resolve target directory", error))?;
         if !target.starts_with(&proof) {
-            return Err(ConfinedLauncherError::new(
-                ConfinedLauncherCode::BoundaryRejected,
+            return Err(ConfinedLauncherError::boundary_rejected(
                 "target directory is outside the proof package",
-            ));
+            )
+            .into());
         }
+        let wrapper = if let Some(directory) = host_directory {
+            let path = directory.path().canonicalize().map_err(|error| {
+                ConfinedLauncherError::io("cannot resolve host launcher directory", error)
+            })?;
+            if path.starts_with(&proof) {
+                return Err(ConfinedLauncherError::boundary_rejected(
+                    "host launcher directory is inside the writable proof package",
+                )
+                .into());
+            }
+            path.join(".proof-launcher")
+        } else {
+            proof.join(".proof-launcher")
+        };
         let launcher = if launcher.is_absolute() || launcher.components().count() == 1 {
             launcher.to_owned()
         } else {
@@ -229,20 +297,8 @@ pub fn create_confined_launcher(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let available = check.status().map_err(|error| {
-            ConfinedLauncherError::new(
-                ConfinedLauncherCode::BoundaryUnavailable,
-                format!("required launcher could not start: {error}"),
-            )
-        })?;
-        if !available.success() {
-            return Err(ConfinedLauncherError::new(
-                ConfinedLauncherCode::BoundaryRejected,
-                format!("host rejected boundary preflight ({available})"),
-            ));
-        }
+        preflight(check)?;
 
-        let wrapper = proof.join(".proof-launcher");
         let script = format!(
             "#!/bin/sh\nexport CARGO_NET_OFFLINE=true TMPDIR={target} TMP={target} TEMP={target}\nexec \\
              bwrap --die-with-parent --unshare-net --ro-bind / / --proc /proc --dev /dev \\
@@ -253,10 +309,23 @@ pub fn create_confined_launcher(
             target = shell_quote(&target),
             launcher = shell_quote(&launcher),
         );
-        fs::write(&wrapper, script)
-            .map_err(|error| ConfinedLauncherError::io("cannot write launcher", error))?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))
-            .map_err(|error| ConfinedLauncherError::io("cannot enable launcher", error))?;
+        if host_directory.is_some() {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&wrapper)
+                .map_err(|error| ConfinedLauncherError::io("cannot create host launcher", error))?;
+            file.write_all(script.as_bytes())
+                .map_err(|error| ConfinedLauncherError::io("cannot write launcher", error))?;
+            file.set_permissions(fs::Permissions::from_mode(0o700))
+                .map_err(|error| ConfinedLauncherError::io("cannot enable launcher", error))?;
+        } else {
+            fs::write(&wrapper, script)
+                .map_err(|error| ConfinedLauncherError::io("cannot write launcher", error))?;
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))
+                .map_err(|error| ConfinedLauncherError::io("cannot enable launcher", error))?;
+        }
         Ok(wrapper)
     }
 }
