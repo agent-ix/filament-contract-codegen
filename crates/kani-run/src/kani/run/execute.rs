@@ -1792,12 +1792,7 @@ fn run_phase_single_with_authorization(
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
-    let (arguments, command) = launch_command(
-        request,
-        phase,
-        &report_path,
-        library_only || linked.is_some(),
-    );
+    let (arguments, command) = launch_command(request, phase, &report_path, library_only);
     let positions = linked.as_ref().map(|(position, _)| [*position]);
     let mut captured = None;
     let authorized =
@@ -2039,6 +2034,7 @@ fn execute_kani_obligations_with_budget(
         .iter()
         .map(|request| require_in_crate(request).map(|sites| BoundCheckSites { proof, ..sites }))
         .collect::<Result<Vec<_>, _>>()?;
+    let library_only = linked.is_some();
     let mut runs = Vec::new();
     let mut held: Vec<(usize, &KaniExecutionRequest<'_>, KaniExecutionEvidence)> = Vec::new();
     for group in plan_groups(requests.iter().enumerate(), Phase::Proof) {
@@ -2047,7 +2043,7 @@ fn execute_kani_obligations_with_budget(
             [(position, only)] => run_phase_single_with_authorization(
                 only,
                 Phase::Proof,
-                false,
+                library_only,
                 &check_sites[*position],
                 linked.as_deref_mut().map(|run| (*position, run)),
             )
@@ -2055,6 +2051,7 @@ fn execute_kani_obligations_with_budget(
             _ => run_group_with_authorization(
                 &group,
                 Phase::Proof,
+                library_only,
                 &check_sites,
                 linked.as_deref_mut(),
             ),
@@ -2093,10 +2090,16 @@ fn execute_kani_obligations_with_budget(
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let witnessed = match group.as_slice() {
             [(position, only)] => {
-                run_phase_single(only, Phase::Witness, false, &check_sites[*position])
+                run_phase_single(only, Phase::Witness, library_only, &check_sites[*position])
                     .map(|evidence| vec![evidence])
             }
-            _ => run_group(&group, Phase::Witness, &check_sites),
+            _ => run_group_with_authorization(
+                &group,
+                Phase::Witness,
+                library_only,
+                &check_sites,
+                None,
+            ),
         };
         let mut proofs = Vec::with_capacity(members.len());
         for position in &members {
@@ -2229,17 +2232,10 @@ fn batch_launch_command(
 
 /// The run of a group of more than one harness, in one process.
 #[implements("FR-017-AC-69")]
-fn run_group(
-    group: &[(usize, &KaniExecutionRequest<'_>)],
-    phase: Phase,
-    check_sites: &[BoundCheckSites],
-) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
-    run_group_with_authorization(group, phase, check_sites, None)
-}
-
 fn run_group_with_authorization(
     group: &[(usize, &KaniExecutionRequest<'_>)],
     phase: Phase,
+    library_only: bool,
     check_sites: &[BoundCheckSites],
     linked: Option<&mut linked::LinkedExecution<'_>>,
 ) -> Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal> {
@@ -2254,7 +2250,7 @@ fn run_group_with_authorization(
     let report_path = fresh_report_path(first.target_directory);
     remove_stale_report(&report_path)?;
     let (arguments, command) =
-        batch_launch_command(first, &selections, phase, &report_path, linked.is_some());
+        batch_launch_command(first, &selections, phase, &report_path, library_only);
     let positions: Vec<_> = group.iter().map(|(position, _)| *position).collect();
     let mut captured = None;
     let authorized = linked.map(|run| linked::AuthorizedGroup {
