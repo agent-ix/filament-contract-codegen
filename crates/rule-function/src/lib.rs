@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use fsl_package::BoundItem;
-use fsl_semantics::check::{AbstractionKey, CheckedBinding, RustReceiver};
+use fsl_semantics::check::{AbstractionKey, BindingValueViews, CheckedBinding, RustReceiver};
 use ix_trace_rs::implements;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
 
@@ -121,6 +121,11 @@ pub struct ResolvedFunction {
     pub fields: Vec<ResolvedField>,
     /// Bound operation parameters in model-name order.
     pub parameters: Vec<ResolvedParameter>,
+    /// The checked recursive value meanings attached to the selected object and frame.
+    ///
+    /// These views remain tied to the admitted binding while downstream proof lowering
+    /// constructs or observes the corresponding Rust values.
+    pub value_views: BindingValueViews,
     /// The concrete Rust return type, or `None` for unit.
     pub return_type: Option<String>,
     /// The finite linked return struct, when the method returns one.
@@ -281,6 +286,7 @@ pub fn resolve_in_crate_for_preservation(
     )
 }
 
+#[implements("FSpec-FR-451-AC-1")]
 fn resolve_source(
     bound: &BoundItem,
     library: LibrarySource,
@@ -321,6 +327,24 @@ fn resolve_source(
             &format!("object type for {:?}", bound.item),
         ));
     };
+    let object_views = binding_value_views(
+        bound,
+        &AbstractionKey::Object((*object_key).clone()),
+        object.rust_type.as_str(),
+    )?;
+    let frame_views = binding_value_views(
+        bound,
+        &AbstractionKey::Frame((*operation).clone()),
+        frame.function.as_str(),
+    )?;
+    if !keys_are_subset(object_views.fields.keys(), object.fields.keys())
+        || !keys_are_subset(frame_views.parameters.keys(), frame.parameters.keys())
+        || !object_views.parameters.is_empty()
+        || object_views.result.is_some()
+        || !frame_views.fields.is_empty()
+    {
+        return Err(fail(ResolveCode::InvalidDomain, frame.function.as_str()));
+    }
     if frame.receiver != RustReceiver::SelfValue {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
@@ -515,6 +539,11 @@ fn resolve_source(
     if verus_profile && parameters.is_empty() != return_type.is_some() {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     }
+    let value_views = BindingValueViews {
+        fields: object_views.fields.clone(),
+        parameters: frame_views.parameters.clone(),
+        result: frame_views.result.clone(),
+    };
     let function = ResolvedFunction {
         model_operation: operation.operation.as_str().to_owned(),
         declaring_object: fsl_semantics::model::key::object_type_node_key(
@@ -539,6 +568,7 @@ fn resolve_source(
         receiver: receiver_path,
         fields,
         parameters,
+        value_views,
         return_type,
         return_aggregate,
         return_union,
@@ -556,6 +586,33 @@ fn resolve_source(
         function,
         error_type,
     })
+}
+
+fn binding_value_views<'a>(
+    bound: &'a BoundItem,
+    key: &AbstractionKey,
+    element: &str,
+) -> Result<&'a BindingValueViews, ResolveError> {
+    let mut matching = bound
+        .value_views
+        .iter()
+        .filter(|(candidate, _)| candidate == key)
+        .map(|(_, views)| views);
+    let Some(views) = matching.next() else {
+        return Err(source::error(ResolveCode::InvalidDomain, element));
+    };
+    if matching.next().is_some() {
+        return Err(source::error(ResolveCode::InvalidDomain, element));
+    }
+    Ok(views)
+}
+
+fn keys_are_subset<K: PartialEq>(
+    subset: impl Iterator<Item = K>,
+    superset: impl Iterator<Item = K>,
+) -> bool {
+    let superset: Vec<K> = superset.collect();
+    subset.all(|key| superset.contains(&key))
 }
 
 fn result_payloads<'a>(ty: &'a Type, items: &[Item]) -> Option<(&'a Type, &'a Type)> {

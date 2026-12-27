@@ -502,6 +502,23 @@ fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
     assert_eq!(resolved.fields[0].model_range, Some(field_range));
     assert!(resolved.parameters.is_empty());
     assert_eq!(resolved.return_type.as_deref(), Some("bool"));
+    let object_views = bound
+        .value_views
+        .iter()
+        .find_map(|(key, views)| {
+            matches!(key, fsl_semantics::check::AbstractionKey::Object(_)).then_some(views)
+        })
+        .expect("checked object value views");
+    let frame_views = bound
+        .value_views
+        .iter()
+        .find_map(|(key, views)| {
+            matches!(key, fsl_semantics::check::AbstractionKey::Frame(_)).then_some(views)
+        })
+        .expect("checked frame value views");
+    assert_eq!(resolved.value_views.fields, object_views.fields);
+    assert_eq!(resolved.value_views.parameters, frame_views.parameters);
+    assert_eq!(resolved.value_views.result, frame_views.result);
     assert_eq!(resolved.assumed_ranges, [field_range]);
     assert!(resolved.mutable_receiver);
     let artifact = generate_test(post_request(&package, &selected, &bound, &root))

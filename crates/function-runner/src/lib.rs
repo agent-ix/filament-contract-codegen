@@ -1220,6 +1220,7 @@ mod tests {
                 aggregate: None,
                 union: None,
             }],
+            value_views: Default::default(),
             return_type: Some("bool".to_owned()),
             return_aggregate: None,
             return_union: None,
