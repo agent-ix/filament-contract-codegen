@@ -50,14 +50,32 @@ The current signed product fixture restricts the product to i64.
 Production widening, sign extension, narrow result membership and
 overflow of the narrow carrier need their composed evidence.
 
-The source for `convert` checks integer identity only. It cannot
-authorize operations that change representation, scale, rounding or
-units. The `narrow` placement fixture uses exact addition of zero and
-requires the checked conversion definition before the row can be reused
-for a source conversion. The `composite_eq_step` receipt checks
-composition of completed Boolean results. Whole record or tuple
-admission also requires checked declarations, full field coverage and
-the actual owner equality outcome.
+## Production links
+
+The baseline pins Eval `9b908674` and FSL `c1624862`. The Eval paths
+below are relative to `crates/filament-eval/src`. The Exact bridge
+source is `src/kani_integer_bridge.rs` at `b9f306dd`, with assumptions
+and scopes in `docs/integer-agreement.md`. These are source links to
+specific obligations. A qualifying row also needs matching verdicts,
+covers and negative controls.
+
+| Catalog operations | Evaluated production path | Composition needed for agreement |
+| --- | --- | --- |
+| `integer.add`, `integer.sub`, `integer.negate` | `interp/integer.rs` calls `evaluate_integer_arithmetic` with the checked node's result interval and execution bounds and builder. | Exact's `add`, `subtract` and `negate` bridge subjects draw signed i64 operands. Compose with the machine fixture only inside that ingress domain, with result placement and caller stops preserved. |
+| `integer.mul` | The same Eval path supplies `IntegerArithmetic::Multiply`. | Exact's `multiply` bridge checks both calls around a shared abstract primitive and checks the native capacity branch. Its concrete production primitive proof and the composed ingress and continuation evidence remain required. |
+| `integer.lt`, `integer.le`, `integer.gt`, `integer.ge` | `interp/integer.rs` calls Exact `order_numbers` on integer operands. | Exact's `ordering` bridge draws signed i64 operands. The separate `inline_compare` obligation covers all signed i128 pairs but only the inline comparison subroutine. The wider machine fixture needs a matching public-evaluator bridge before it can authorize wider ingress. |
+| `integer.eq`, `integer.ne`, `boolean.eq`, `boolean.ne` | `interp/integer.rs` calls the checked equality decision with the active type scope, bounds and builder. | Exact's scalar equality bridge subjects compare real planned equality with native equality after scalar admission. The integer draw is signed i64. Preserve the checked relation, operand plan, semantic result and live stops. |
+| `boolean.and`, `boolean.or`, `boolean.implies`, `boolean.not` | `interp/control.rs` calls `evaluate_boolean` when the required operands complete. `and`, `or` and `implies` can return after the left operand. | Compose the completed-value fixture with operand evaluation order, short-circuit behavior and typed stops. Include a skipped right operand with a detectable stop. |
+| `numeric.convert` | FSL package projection constructs `ConvertScalar`; `interp/numeric.rs::convert_scalar` selects the checked conversion and enforces the target. | The machine fixture covers integer identity. Bind the identity subdomain and checked target membership. Representation, scale, rounding and unit changes require their own applicable definitions and evidence. |
+| `numeric.narrow` | FSL package projection constructs `Coerce`; `interp/control.rs` calls `exec.add` with zero and the selected interval. `exec.rs` calls `evaluate_integer_arithmetic`. | The machine fixture uses the same arithmetic definition. Bind the actual checked target and caller bounds and compare the exact refusal payload as well as the completed value. |
+
+The Exact bridges use permitting accounting and explicit subroutine
+assumptions where recorded. Their composition needs a production owner
+and retained execution evidence for live resource, cancellation and
+provenance behavior. The `composite_eq_step` fixture checks composition
+of completed Boolean results. Whole record or tuple admission also
+requires checked declarations, full field coverage and the actual
+owner equality outcome.
 
 The [pinned catalog crosswalk](https://linear.app/agent-ix/issue/IR-1773#comment-f01bb222)
 contains all 198 operation identities, their law and mode fields and
