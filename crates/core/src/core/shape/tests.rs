@@ -124,6 +124,20 @@ fn every_intrinsic_scalar_has_a_stable_exact_codec() {
             &storage,
         );
     }
+    let ty = ValueType::Float(FloatType::exact(IeeeWidth::Binary64));
+    for bits in [
+        1,
+        0x8000_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x7ff8_0000_0000_0001,
+    ] {
+        round_trip(
+            &ty,
+            &Value::Float(IeeeValue::binary64(bits)),
+            &bounds,
+            &storage,
+        );
+    }
     let uuid = Uuid::from_canonical_text("fedcba98-7654-3210-fedc-ba9876543210").unwrap();
     round_trip(&ValueType::Uuid, &Value::Uuid(uuid), &bounds, &storage);
     let timestamp =
@@ -801,4 +815,220 @@ fn shared_shape_retains_concrete_declaration_and_presence_through_collections() 
         shape.encode(&decoded, &bounds, &storage).unwrap().values(),
         words.values()
     );
+}
+
+#[test]
+#[trace("FR-022-AC-46")]
+fn tuple_uses_the_checked_positions_and_rejects_a_swapped_value() {
+    use filament_exact::FieldValue;
+
+    struct Tuple<'a> {
+        key: &'a NodeKey,
+        fields: &'a [MemberType<'a>],
+    }
+
+    impl<'a> Declarations<'a> for Tuple<'a> {
+        fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>> {
+            (declaration == self.key).then_some(Composite::Product(self.fields))
+        }
+    }
+
+    let (bounds, storage) = resources();
+    let key = node("Tuple", &bounds, &storage);
+    let integer = ValueType::Int(interval(5, 9, &bounds, &storage));
+    let fields = [
+        MemberType {
+            member: Member::Position(0),
+            presence: Presence::Required,
+            value_type: &ValueType::Boolean,
+        },
+        MemberType {
+            member: Member::Position(1),
+            presence: Presence::Required,
+            value_type: &integer,
+        },
+    ];
+    let authority = Tuple {
+        key: &key,
+        fields: &fields,
+    };
+    let ty = ValueType::Composite(key.clone());
+    let shape = AdmittedShape::derive(&ty, &authority, &bounds, &storage).unwrap();
+    let tuple = |values: [Value; 2]| {
+        complete(filament_exact::from_admitted_slots(
+            key.clone(),
+            Box::new(values.map(FieldValue::Present)),
+            &bounds,
+            &storage,
+        ))
+        .unwrap()
+    };
+    let value = tuple([Value::Boolean(true), Value::Integer(Integer::from(7_i64))]);
+    let words = shape.encode(&value, &bounds, &storage).unwrap();
+    assert_eq!(words.values(), [1, 7]);
+    let decoded = shape.decode(words.values(), &bounds, &storage).unwrap();
+    let Value::Composite(decoded) = decoded else {
+        panic!("the tuple retains its exact declaration");
+    };
+    assert_eq!(decoded.declaration(), &key);
+    assert_eq!(decoded.slots().len(), 2);
+    assert!(shape.decode(&[7, 1], &bounds, &storage).is_err());
+    let swapped = tuple([Value::Integer(Integer::from(7_i64)), Value::Boolean(true)]);
+    assert!(shape.encode(&swapped, &bounds, &storage).is_err());
+}
+
+#[test]
+#[trace("FR-022-AC-46", "FR-106-AC-80")]
+fn population_handle_and_nested_reference_keep_their_checked_identity() {
+    use filament_exact::{
+        EffectiveId, FieldValue, MemberId, MemberOwner, ObjectId, ObjectReference,
+        OriginalDeclarationKey, PopulationId, UniverseId,
+    };
+
+    struct Slots<'a> {
+        record: &'a NodeKey,
+        fields: &'a [MemberType<'a>],
+        population: &'a PopulationId,
+        element: &'a ValueType,
+        object_type: &'a EffectiveId,
+        references: &'a [ObjectReference],
+    }
+
+    impl<'a> Declarations<'a> for Slots<'a> {
+        fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>> {
+            (declaration == self.record).then_some(Composite::Product(self.fields))
+        }
+
+        fn reference(
+            &self,
+            _: &[Part<'_>],
+            object: &EffectiveId,
+        ) -> Option<(&'a PopulationId, u64, &'a [ObjectReference])> {
+            (object == self.object_type).then_some((self.population, 3, self.references))
+        }
+
+        fn population(&self, _: &[Part<'_>]) -> Option<(&'a PopulationId, &'a ValueType, u64)> {
+            Some((self.population, self.element, 3))
+        }
+    }
+
+    let (bounds, storage) = resources();
+    let record = node("Record", &bounds, &storage);
+    let population =
+        PopulationId::construct(node("Population", &bounds, &storage), &bounds, &storage).unwrap();
+    let foreign =
+        PopulationId::construct(node("Foreign", &bounds, &storage), &bounds, &storage).unwrap();
+    let declaration = OriginalDeclarationKey::construct(
+        "types".to_owned(),
+        "Object".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let object_type = EffectiveId::construct(None, declaration, &bounds, &storage).unwrap();
+    let universe =
+        UniverseId::construct(node("Universe", &bounds, &storage), &bounds, &storage).unwrap();
+    let reference = ObjectReference::construct(
+        universe,
+        object_type.clone(),
+        ObjectId::construct("absent".to_owned(), &bounds, &storage).unwrap(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let references = [reference];
+    let member = MemberId::construct(
+        MemberOwner::Node(record.clone()),
+        "target".to_owned(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let reference_type = ValueType::Reference(object_type.clone());
+    let fields = [MemberType {
+        member: Member::Field {
+            key: &member,
+            name: "target",
+        },
+        presence: Presence::Required,
+        value_type: &reference_type,
+    }];
+    let record_type = ValueType::Composite(record.clone());
+    let authority = Slots {
+        record: &record,
+        fields: &fields,
+        population: &population,
+        element: &record_type,
+        object_type: &object_type,
+        references: &references,
+    };
+    let population_type = ValueType::Population(Some(2));
+    let shape = AdmittedShape::derive(&population_type, &authority, &bounds, &storage).unwrap();
+    let Shape::Seq {
+        elem,
+        len,
+        kind: Sequence::Population(id),
+        ..
+    } = shape.shape()
+    else {
+        panic!("the population retains its member representation");
+    };
+    assert_eq!(*id, &population);
+    assert_eq!(*len, super::Extent::Bounded(CardinalityBound::at_most(2)));
+    assert!(matches!(shape.at(*elem), Some(Shape::Product { .. })));
+    let words = shape
+        .encode(&Value::Population(population.clone()), &bounds, &storage)
+        .unwrap();
+    assert_eq!(words.values(), [0]);
+    assert!(
+        matches!(shape.decode(words.values(), &bounds, &storage).unwrap(), Value::Population(id) if id == population)
+    );
+    assert!(shape
+        .encode(&Value::Population(foreign), &bounds, &storage)
+        .is_err());
+
+    let optional_record = ValueType::option(
+        record_type.checked_copy(&bounds, &storage).unwrap(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let map = MapType::new(
+        ValueType::Boolean,
+        optional_record,
+        Some(CardinalityBound::at_most(1)),
+    )
+    .unwrap();
+    let value = complete(filament_exact::from_admitted_slots(
+        record.clone(),
+        Box::new([FieldValue::Present(Value::Reference(references[0].clone()))]),
+        &bounds,
+        &storage,
+    ))
+    .unwrap();
+    let value = complete(filament_exact::OptionValue::construct_admitted(
+        record_type.checked_copy(&bounds, &storage).unwrap(),
+        Some(value),
+        &bounds,
+        &storage,
+    ))
+    .unwrap();
+    let value = filament_exact::from_admitted_map(
+        map.checked_copy(&bounds, &storage).unwrap(),
+        vec![(Value::Boolean(true), value)],
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let ty = ValueType::map(map, &bounds, &storage).unwrap();
+    let shape = AdmittedShape::derive(&ty, &authority, &bounds, &storage).unwrap();
+    let words = shape.encode(&value, &bounds, &storage).unwrap();
+    let decoded = shape.decode(words.values(), &bounds, &storage).unwrap();
+    assert_eq!(
+        shape.encode(&decoded, &bounds, &storage).unwrap().values(),
+        words.values()
+    );
+    let mut wrong_slot = words.values().to_vec();
+    *wrong_slot.last_mut().unwrap() = 1;
+    assert!(shape.decode(&wrong_slot, &bounds, &storage).is_err());
 }
