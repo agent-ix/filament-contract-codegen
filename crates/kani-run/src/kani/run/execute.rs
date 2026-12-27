@@ -1792,7 +1792,12 @@ fn run_phase_single_with_authorization(
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let report_path = fresh_report_path(request.target_directory);
     remove_stale_report(&report_path)?;
-    let (arguments, command) = launch_command(request, phase, &report_path, library_only);
+    let (arguments, command) = launch_command(
+        request,
+        phase,
+        &report_path,
+        library_only || linked.is_some(),
+    );
     let positions = linked.as_ref().map(|(position, _)| [*position]);
     let mut captured = None;
     let authorized =
@@ -2189,6 +2194,7 @@ fn batch_launch_command(
     selections: &[String],
     phase: Phase,
     report_path: &Path,
+    library_only: bool,
 ) -> (Vec<String>, Command) {
     let mut arguments = vec!["kani".to_owned()];
     for selection in selections {
@@ -2204,6 +2210,9 @@ fn batch_launch_command(
         arguments.extend(["--harness-timeout".to_owned(), seconds.to_string()]);
     }
     arguments.extend(without_selection(first.harness.view().phase_options(phase)));
+    if library_only {
+        arguments.push("--lib".to_owned());
+    }
     arguments.extend([
         "-Z".to_owned(),
         "unstable-options".to_owned(),
@@ -2244,7 +2253,8 @@ fn run_group_with_authorization(
     let selections: Vec<String> = views.iter().map(|view| view.selection.clone()).collect();
     let report_path = fresh_report_path(first.target_directory);
     remove_stale_report(&report_path)?;
-    let (arguments, command) = batch_launch_command(first, &selections, phase, &report_path);
+    let (arguments, command) =
+        batch_launch_command(first, &selections, phase, &report_path, linked.is_some());
     let positions: Vec<_> = group.iter().map(|(position, _)| *position).collect();
     let mut captured = None;
     let authorized = linked.map(|run| linked::AuthorizedGroup {
@@ -6063,6 +6073,7 @@ exec sleep 45
                 &["a::check".to_owned(), "b::check".to_owned()],
                 Phase::Proof,
                 Path::new("/target/report.json"),
+                false,
             );
             let at = arguments
                 .iter()
