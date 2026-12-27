@@ -9,6 +9,8 @@ use std::process::Command;
 use ix_trace_rs::trace;
 use serde_json::Value;
 
+use crate::scratch_crate::TemporaryDirectory;
+
 #[allow(dead_code)]
 #[path = "../fixtures/installed-proof/w01/src/lib.rs"]
 mod subject;
@@ -289,8 +291,8 @@ fn run_observer(executable: &Path, args: &[String]) -> BTreeMap<String, String> 
 fn w01_mutations_discriminate_the_authored_witnesses() {
     let manifest = json_file(&bundle().join("manifest.json"));
     let original = fs::read_to_string(bundle().join("src/lib.rs")).unwrap();
-    let healthy_directory = tempfile::tempdir().unwrap();
-    let healthy = observer(healthy_directory.path(), &original);
+    let healthy_directory = TemporaryDirectory::new("w01-healthy-observer");
+    let healthy = observer(&healthy_directory.path, &original);
     let mut checked = 0;
     for control in manifest["controls"].as_array().unwrap() {
         let Some(edit) = control.get("edit") else {
@@ -314,11 +316,8 @@ fn w01_mutations_discriminate_the_authored_witnesses() {
         let before = edit["before"].as_str().unwrap();
         let after = edit["after"].as_str().unwrap();
         assert_eq!(original.matches(before).count(), 1, "{id}");
-        let mutant_directory = tempfile::tempdir().unwrap();
-        let mutant = observer(
-            mutant_directory.path(),
-            &original.replacen(before, after, 1),
-        );
+        let mutant_directory = TemporaryDirectory::new("w01-mutant-observer");
+        let mutant = observer(&mutant_directory.path, &original.replacen(before, after, 1));
         let expected = control["replay"].as_object().unwrap();
         let original = run_observer(&healthy, &args);
         let changed = run_observer(&mutant, &args);
