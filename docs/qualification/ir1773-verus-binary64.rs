@@ -90,12 +90,16 @@ pub fn multiply_two_wrong_operands(left: f64, right: f64) -> (actual: f64)
     wrong_left * wrong_right
 }
 
-pub fn add_outside_guard() -> f64 {
-    add_positive(f64::INFINITY, 2.0f64)
+pub fn add_outside_guard(nonfinite: f64) -> f64
+    requires !nonfinite.is_finite_spec(),
+{
+    add_positive(nonfinite, 2.0f64)
 }
 
-pub fn multiply_outside_guard() -> f64 {
-    multiply_positive(f64::INFINITY, 0.0f64)
+pub fn multiply_outside_guard(nonfinite: f64) -> f64
+    requires !nonfinite.is_finite_spec(),
+{
+    multiply_positive(nonfinite, 0.0f64)
 }
 
 fn main() {}
