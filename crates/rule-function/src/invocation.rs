@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_codegen_core::core::shape::{
-    AdmittedShape, IntegerDomain, Refusal as ShapeRefusal, Scalar, Shape,
+    AdmittedShape, Declarations, IntegerDomain, Refusal as ShapeRefusal, Scalar, Shape,
 };
 use filament_codegen_user_source::UserSourceSnapshot;
-use filament_contract_model::{CheckedNodeId, CheckedNodeKind, CompositeTypeForm};
-use filament_exact::{Bounds, StorageBudget};
+use filament_contract_model::{
+    CheckedAbstractionField, CheckedAbstractionParameter, CheckedNodeId, CheckedNodeKind,
+    CheckedTerm, CheckedValueView, CompositeTypeForm, ExactTypeProjection,
+};
+use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
 use fsl_package::{BarePackage, OperationBinding, ProofJob, ProofMember, ProofSelectionRefusal};
+use ix_trace_rs::implements;
 
 use super::{
     resolve_layout, source, IntegerRange, LibrarySource, RangeFacts, ResolveCode, ResolveError,
@@ -36,11 +40,56 @@ pub struct PreparedMember<'a> {
     job: ProofJob<'a>,
     position: usize,
     invocation: Invocation<'a>,
+    sites: Vec<ReadSite<'a>>,
+    _site_storage: StorageLease,
+}
+
+/// One original checked input or observation supplied to the common representation.
+#[derive(Debug)]
+pub enum ReadSiteOrigin<'a> {
+    /// An input-only member's parameter node, in declaration order.
+    Input(&'a CheckedNodeId),
+    /// The original Rust field mapping for both entry and current receiver views.
+    Receiver(&'a CheckedAbstractionField),
+    /// The original Rust argument mapping, in the resolved function's argument order.
+    Parameter(&'a CheckedAbstractionParameter),
+    /// The original checked success-result view.
+    Result(&'a CheckedValueView),
+}
+
+/// A site and its Exact type projected through the same admitted package.
+#[derive(Debug)]
+pub struct ReadSite<'a> {
+    origin: ReadSiteOrigin<'a>,
+    projection: ExactTypeProjection,
+}
+
+impl<'a> ReadSite<'a> {
+    /// The original parameter or Rust binding at this site.
+    pub const fn origin(&self) -> &ReadSiteOrigin<'a> {
+        &self.origin
+    }
+
+    /// Borrow the same checked type for symbolic shapes and native playback.
+    pub const fn projection(&self) -> &ExactTypeProjection {
+        &self.projection
+    }
+
+    /// Admit the Shape of this original site using its declaration and extent authority.
+    pub fn shape<'site>(
+        &'site self,
+        declarations: &impl Declarations<'site>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<AdmittedShape<'site>, ShapeRefusal<'site>> {
+        AdmittedShape::derive(self.projection.value_type(), declarations, bounds, storage)
+    }
 }
 
 impl<'a> PreparedMember<'a> {
     /// Prepare the original member once, using the same positional and source
     /// authority for generation, either backend, and a later concrete replay.
+    #[implements("FR-022-AC-41")]
     pub fn prepare(
         job: ProofJob<'a>,
         position: usize,
@@ -63,10 +112,13 @@ impl<'a> PreparedMember<'a> {
                 Self::resolve_selected(&job, call, source, bounds, storage)?
             }
         };
+        let (sites, site_storage) = read_sites(&job, &invocation, bounds, storage)?;
         Ok(Self {
             job,
             position,
             invocation,
+            sites,
+            _site_storage: site_storage,
         })
     }
 
@@ -152,6 +204,11 @@ impl<'a> PreparedMember<'a> {
         self.position
     }
 
+    /// Borrow the original value sites in their admitted construction order.
+    pub fn read_sites(&self) -> &[ReadSite<'a>] {
+        &self.sites
+    }
+
     /// Borrow the original FSL proof for this member.
     pub fn job(&self) -> &ProofJob<'a> {
         &self.job
@@ -160,6 +217,100 @@ impl<'a> PreparedMember<'a> {
     /// Borrow the selected call or inputs-only activity.
     pub fn invocation(&self) -> &Invocation<'a> {
         &self.invocation
+    }
+}
+
+fn read_sites<'a>(
+    job: &ProofJob<'a>,
+    invocation: &Invocation<'a>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(Vec<ReadSite<'a>>, StorageLease), ResolveError> {
+    let inputs = match invocation {
+        Invocation::InputsOnly => job.input_parameters().map_err(selection_error)?,
+        Invocation::Call { .. } => &[],
+    };
+    let count = match invocation {
+        Invocation::InputsOnly => inputs.len(),
+        Invocation::Call { binding, .. } => {
+            binding.receiver().fields.len()
+                + binding.frame().parameters.len()
+                + usize::from(binding.frame().result_view.is_some())
+        }
+    };
+    let bytes = count
+        .checked_mul(std::mem::size_of::<ReadSite<'a>>())
+        .ok_or_else(|| {
+            stopped_site(Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            }))
+        })?;
+    let held = storage.reserve(bytes as u64).map_err(stopped_site)?;
+    let mut sites = Vec::new();
+    sites.try_reserve_exact(count).map_err(|_| {
+        stopped_site(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        }))
+    })?;
+    let mut push = |origin, node| -> Result<(), ResolveError> {
+        let projection = job
+            .type_projection(node, bounds, storage)
+            .map_err(selection_error)?;
+        sites.push(ReadSite { origin, projection });
+        Ok(())
+    };
+    match invocation {
+        Invocation::InputsOnly => {
+            for input in inputs {
+                let CheckedTerm::Reference { target } = input else {
+                    return Err(source::error(
+                        ResolveCode::WrongSelection,
+                        "checked input parameter",
+                    ));
+                };
+                push(ReadSiteOrigin::Input(target), target)?;
+            }
+        }
+        Invocation::Call {
+            binding, resolved, ..
+        } => {
+            for field in &binding.receiver().fields {
+                push(ReadSiteOrigin::Receiver(field), &field.view.type_id)?;
+            }
+            for parameter in &resolved.function.parameters {
+                let mapping = binding
+                    .frame()
+                    .parameters
+                    .iter()
+                    .find(|mapping| {
+                        mapping.name.as_ref() == parameter.model_name
+                            && mapping.parameter_ident.as_ref() == parameter.rust_name
+                    })
+                    .ok_or_else(|| {
+                        source::error(ResolveCode::WrongSelection, &parameter.model_name)
+                    })?;
+                push(ReadSiteOrigin::Parameter(mapping), &mapping.view.type_id)?;
+            }
+            if let Some(result) = &binding.frame().result_view {
+                push(ReadSiteOrigin::Result(result), &result.type_id)?;
+            }
+        }
+    }
+    Ok((sites, held))
+}
+
+fn selection_error(refusal: ProofSelectionRefusal) -> ResolveError {
+    match refusal {
+        ProofSelectionRefusal::Stopped(stop) => stopped_site(stop),
+        other => source::error(ResolveCode::InvalidDomain, other.to_string()),
+    }
+}
+
+fn stopped_site(stop: Stop) -> ResolveError {
+    ResolveError {
+        code: ResolveCode::Stopped,
+        element: "checked read site".to_owned(),
+        stop: Some(stop),
     }
 }
 

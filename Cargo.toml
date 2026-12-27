@@ -78,6 +78,9 @@ filament-codegen-kani-run = { path = "crates/kani-run" }
 filament-codegen-replay = { path = "crates/replay" }
 filament-codegen-routed = { path = "crates/routed" }
 filament-codegen-function-runner = { workspace = true }
+filament-codegen-rule-function.workspace = true
+filament-codegen-user-source = { path = "crates/user-source" }
+filament-codegen-verus-run = { path = "crates/verus-run" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "3cdcd0c948e016e38dfb6c3a13772bb85bcff5d2" }
 filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "2e6525160771427e29b069112d42284f45d5de66" }
 filament-contract-runtime = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "dc133316714b17780f061be697a7f8a8a80f6aaf" }

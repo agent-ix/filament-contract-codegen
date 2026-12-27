@@ -80,6 +80,13 @@ pub use routed::smt;
 
 /// Confined replay of a linked Rust function on a sealed user-source snapshot.
 pub use filament_codegen_function_runner as function_runner;
+pub use filament_codegen_rule_function::{
+    Invocation, PreparedMember, ReadSite, ReadSiteOrigin,
+    ResolveCode as ProofInvocationRefusalCode, ResolveError as ProofInvocationRefusal,
+    ResolvedPreservationFunction as ResolvedProofFunction,
+};
+pub use filament_codegen_user_source::UserSourceSnapshot;
+pub use filament_codegen_verus_run as verus_run;
 
 /// Returns the explicit four-label invocation reference shared by test fixtures.
 #[cfg(any(test, feature = "test-support"))]
