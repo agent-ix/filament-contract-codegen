@@ -250,7 +250,7 @@ pub(super) fn settle_temporal_item(
     let (bound, prepared) = match request.prepare_linked_temporal_queries(index) {
         Ok(PreparedLinkedTemporalQueries::Legacy(bound, prepared)) => (bound, prepared),
         Ok(PreparedLinkedTemporalQueries::Exact(attempt)) => {
-            return settle_exact_temporal_item(request, selection, *attempt, solver, output, exec);
+            return settle_exact_temporal_item(request, *attempt, solver, output);
         }
         Err(cause) => return failure(cause),
     };
@@ -408,23 +408,21 @@ pub(super) fn settle_temporal_item(
 #[implements("FR-058-AC-11", "FR-058-AC-12")]
 fn settle_exact_temporal_item(
     request: &ProviderRequest<'_>,
-    selection: &TemporalSmtSelection<'_>,
     attempt: ExactTemporalModelAttempt<'_>,
     solver: SolverGroup<'_>,
     output: &mut OutputAdmission,
-    exec: &mut EvalContext<'_>,
 ) -> Result<ProviderAnswer, TemporalSmtAnswerRefusal> {
     let index = attempt.request_index();
     let failure = |cause| request.temporal_smt_failure(index, cause);
-    let invocation = match super::next_attempt() {
-        Ok(invocation) => invocation,
-        Err(_) => {
-            return failure(TemporalSmtFailure::Encoding(SmtEncodingRefusal::fault(
-                "solver attempt identities exhausted",
-            )))
-        }
+    let (Ok(invocation), Ok(alternate_id)) = (
+        super::next_attempt(),
+        solver.z3.map(|_| super::next_attempt()).transpose(),
+    ) else {
+        return failure(TemporalSmtFailure::Encoding(SmtEncodingRefusal::fault(
+            "solver attempt identities exhausted",
+        )));
     };
-    let attempt = attempt.bind_primary_attempt(invocation);
+    let attempt = attempt.bind_solver_attempts(invocation, alternate_id);
     let encoded = [(attempt.role(), attempt.query().to_vec())];
     let TemporalQueryGroup {
         queries,
@@ -437,7 +435,7 @@ fn settle_exact_temporal_item(
         solver.z3,
         solver.budget,
         solver.cancel,
-        Some(invocation),
+        (Some(invocation), alternate_id),
     );
     *solver.cross_check_tool = z3.checked_tool()?;
     let primary = queries.first();
@@ -508,39 +506,22 @@ fn settle_exact_temporal_item(
                 .as_ref()
                 .and_then(|process| process.stdout.as_deref()),
         });
-    let mut answer = attempt.settle(
+    let mut answer = attempt.settle_with_late_stop(
         request,
         ExactTemporalSolverResult {
             completion,
             primary,
             alternate,
-            cross_check: z3.run.clone(),
+            cross_check: z3.run,
             proof,
         },
         output,
+        || solver.budget.shared_stop(solver.cancel),
     )?;
     if let Some(cause) = solver.cancel.cause() {
         answer = failure(TemporalSmtFailure::Encoding(
             Stop::Cancelled { cause }.into(),
         ))?;
-    } else if let Some(status) = solver.budget.shared_stop(solver.cancel) {
-        let late = match selection.bind(exec) {
-            Ok(Some(bound)) => temporal_smt_outcome_evidence(
-                &bound,
-                Err(status),
-                vec![z3.run],
-                selection.certificate_limits(),
-                output,
-                exec,
-            )
-            .map_err(TemporalSmtFailure::Evidence),
-            Ok(None) => Err(TemporalSmtFailure::NoSubject),
-            Err(error) => Err(TemporalSmtFailure::Subject(error)),
-        };
-        answer = match late {
-            Ok(evidence) => request.temporal_smt_answer(index, evidence)?,
-            Err(cause) => failure(cause)?,
-        };
     }
     retain_primary_tool(&mut answer, version)?;
     Ok(answer)

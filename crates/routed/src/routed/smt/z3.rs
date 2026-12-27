@@ -139,11 +139,22 @@ pub(super) fn run_z3_cross_check_with_budget<Kind: CrossCheckRole + Clone>(
     budget: &mut ItemBudget,
     cancel: &Cancel,
 ) -> Z3CrossCheckResult<Kind> {
+    run_z3_cross_check_with_budget_and_attempt(encoded, selection, budget, cancel, None)
+}
+
+#[implements("FR-290-AC-21", "FR-045-AC-3", "FR-045-AC-8")]
+pub(super) fn run_z3_cross_check_with_budget_and_attempt<Kind: CrossCheckRole + Clone>(
+    encoded: &[(Kind, Vec<u8>)],
+    selection: Option<&Z3SolverSelection>,
+    budget: &mut ItemBudget,
+    cancel: &Cancel,
+    first_attempt: Option<NonZeroU64>,
+) -> Z3CrossCheckResult<Kind> {
     let Some(selection) = selection else {
         return absent_result(Vec::new());
     };
     let mut solver = CheckedSolver::new(SolverTool::Z3, &selection.executable);
-    run_encoded_queries(encoded.iter().cloned(), |bytes| {
+    run_encoded_queries_with_attempt(encoded.iter().cloned(), first_attempt, |bytes| {
         let CheckedSolverRun {
             process,
             status,
@@ -266,13 +277,23 @@ fn termination_signal(process: &ProcessRun) -> Option<i32> {
 }
 
 #[implements("FR-290-AC-21")]
+#[cfg(test)]
 fn run_encoded_queries<Kind: CrossCheckRole>(
     encoded: impl IntoIterator<Item = (Kind, Vec<u8>)>,
+    invoke: impl FnMut(&[u8]) -> Option<Z3Invocation>,
+) -> Z3CrossCheckResult<Kind> {
+    run_encoded_queries_with_attempt(encoded, None, invoke)
+}
+
+#[implements("FR-290-AC-21")]
+fn run_encoded_queries_with_attempt<Kind: CrossCheckRole>(
+    encoded: impl IntoIterator<Item = (Kind, Vec<u8>)>,
+    mut first_attempt: Option<NonZeroU64>,
     mut invoke: impl FnMut(&[u8]) -> Option<Z3Invocation>,
 ) -> Z3CrossCheckResult<Kind> {
     let mut queries = Vec::new();
     for (kind, query_bytes) in encoded {
-        let Ok(attempt) = next_attempt() else {
+        let Ok(attempt) = first_attempt.take().map_or_else(next_attempt, Ok) else {
             return absent_result(queries);
         };
         let Some(invocation) = invoke(&query_bytes) else {

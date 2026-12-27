@@ -295,7 +295,7 @@ pub(super) fn execute_encoded_temporal_queries(
         z3_selection,
         budget,
         cancel,
-        None,
+        (None, None),
     )
 }
 
@@ -307,8 +307,9 @@ pub(super) fn execute_encoded_temporal_queries_with_attempt(
     z3_selection: Option<&Z3SolverSelection>,
     budget: &mut ItemBudget,
     cancel: &Cancel,
-    mut first_attempt: Option<NonZeroU64>,
+    attempts: (Option<NonZeroU64>, Option<NonZeroU64>),
 ) -> TemporalQueryGroup {
+    let (mut first_attempt, alternate_attempt) = attempts;
     let mut queries = Vec::with_capacity(encoded.len());
     let mut solver = CheckedSolver::new(SolverTool::Cvc5, executable);
     let mut failure = None;
@@ -335,8 +336,13 @@ pub(super) fn execute_encoded_temporal_queries_with_attempt(
             }
         }
     }
-    let cross_check =
-        super::z3::run_z3_cross_check_with_budget(encoded, z3_selection, budget, cancel);
+    let cross_check = super::z3::run_z3_cross_check_with_budget_and_attempt(
+        encoded,
+        z3_selection,
+        budget,
+        cancel,
+        alternate_attempt,
+    );
     TemporalQueryGroup {
         queries,
         cross_check,
