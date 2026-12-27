@@ -83,16 +83,26 @@ fn fixture(source: &str) -> Fixture {
     .expect("compile the authored FSL value clause");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) =
-        CheckedPackageV2::read_with_budget_bounded(
-            compiled.package().bytes(),
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            &bounds,
-            &storage,
-        )
-    else {
-        panic!("Contract IR must admit the emitted value clause");
+    let read = CheckedPackageV2::read_with_budget_bounded(
+        compiled.package().bytes(),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &bounds,
+        &storage,
+    );
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = read else {
+        if let Some(root) = std::env::var_os("IR1773_ADMISSION_EVIDENCE_DIR") {
+            let directory = PathBuf::from(root).join("decimal-value-clause");
+            fs::create_dir_all(&directory).expect("retain the Decimal admission case");
+            fs::write(directory.join("value-clause.native"), &authored)
+                .expect("retain original FSL source");
+            fs::write(
+                directory.join("checked-package.json"),
+                compiled.package().bytes(),
+            )
+            .expect("retain original package bytes");
+        }
+        panic!("Contract IR refused the emitted value clause: {read:?}");
     };
     let declaration = package
         .resolved_graph()
