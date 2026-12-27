@@ -332,7 +332,7 @@ pub(super) fn settle_temporal_item(
         &bound,
         outcome.as_ref().map_err(|status| *status),
         cross_check,
-        &CertificateCheckLimits::default(),
+        selection.certificate_limits(),
         output,
         exec,
     ) {
