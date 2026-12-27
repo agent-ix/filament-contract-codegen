@@ -7,6 +7,7 @@ use filament_exact::{
     PopulationId, QuantityCarrier, RationalDomain, Stop, StorageBudget, StorageLease, TextType,
     UnitId, Value, ValueType, VariantId,
 };
+use filament_semantic_value::declaration::{CompositeDeclaration, CompositeShape, TypeEnvironment};
 use ix_trace_rs::implements;
 
 mod codec;
@@ -223,6 +224,11 @@ pub enum Sequence<'a> {
 pub enum Member<'a> {
     /// Structural member identity and original authored spelling.
     Field { key: &'a MemberId, name: &'a str },
+    /// A checked FSL record field identified within its exact declaration.
+    DeclaredField {
+        declaration: &'a NodeKey,
+        name: &'a str,
+    },
     /// Numeric tuple position.
     Position(u32),
 }
@@ -230,7 +236,7 @@ pub enum Member<'a> {
 impl<'a> Member<'a> {
     fn part(self) -> Part<'a> {
         match self {
-            Self::Field { name, .. } => Part::Field(name),
+            Self::Field { name, .. } | Self::DeclaredField { name, .. } => Part::Field(name),
             Self::Position(position) => Part::Position(position),
         }
     }
@@ -347,6 +353,8 @@ pub struct ArmTypes<'a> {
 
 /// The exact declared form of a nominal composite.
 pub enum Composite<'a> {
+    /// The original record, tuple or union stored in the FSL type environment.
+    Checked(&'a CompositeDeclaration),
     /// A record or tuple with its original positional membership.
     Product(&'a [MemberType<'a>]),
     /// A union with its original variants in rank order.
@@ -357,10 +365,14 @@ pub enum Composite<'a> {
 /// Consumers get these from the original selected package and effective bounds.
 pub trait Declarations<'a> {
     /// Look up a nominal product or union by its admitted declaration.
-    fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>>;
+    fn composite(&self, declaration: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>>;
     /// Concrete proper descendants the checked conformance authority allows here.
-    fn conforming_products(&self, _path: &[Part<'_>], _base: &NodeKey) -> &'a [NodeKey] {
-        &[]
+    fn conforming_products(
+        &self,
+        _base: &NodeKey,
+        _visit: &mut dyn FnMut(&'a NodeKey) -> Result<(), Refusal<'a>>,
+    ) -> Result<(), Refusal<'a>> {
+        Ok(())
     }
     /// Look up the population and its capacity for this exact reference use.
     fn reference(
@@ -393,11 +405,58 @@ pub trait Declarations<'a> {
     }
 }
 
+/// Borrow the original FSL type environment for all nominal shape lookup and conformance.
+pub struct CheckedDeclarations<'a, 'b> {
+    types: &'a TypeEnvironment,
+    bounds: &'b Bounds,
+    storage: &'b StorageBudget,
+}
+
+impl<'a, 'b> CheckedDeclarations<'a, 'b> {
+    /// Use the caller's charged read of the existing type environment.
+    pub fn new(types: &'a TypeEnvironment, bounds: &'b Bounds, storage: &'b StorageBudget) -> Self {
+        Self {
+            types,
+            bounds,
+            storage,
+        }
+    }
+}
+
+impl<'a> Declarations<'a> for CheckedDeclarations<'a, '_> {
+    fn composite(&self, declaration: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>> {
+        self.types
+            .composite(declaration, self.bounds, self.storage)
+            .map(|found| found.map(Composite::Checked))
+            .map_err(Refusal::Stopped)
+    }
+
+    fn conforming_products(
+        &self,
+        base: &NodeKey,
+        visit: &mut dyn FnMut(&'a NodeKey) -> Result<(), Refusal<'a>>,
+    ) -> Result<(), Refusal<'a>> {
+        for declaration in self.types.composites() {
+            self.bounds.poll().map_err(Refusal::Stopped)?;
+            let key = declaration.key_ref();
+            if key != base
+                && self
+                    .types
+                    .composite_conforms(key, base, self.bounds, self.storage)
+                    .map_err(Refusal::Stopped)?
+            {
+                visit(key)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Intrinsic;
 
 impl<'a> Declarations<'a> for Intrinsic {
-    fn composite(&self, _: &NodeKey) -> Option<Composite<'a>> {
-        None
+    fn composite(&self, _: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>> {
+        Ok(None)
     }
 }
 
@@ -625,83 +684,167 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
     fn composite(&mut self, declaration: &'a NodeKey) -> Result<Shape<'a>, Refusal<'a>> {
         let composite = self
             .declarations
-            .composite(declaration)
+            .composite(declaration)?
             .ok_or_else(|| self.unsupported("missing-composite-declaration"))?;
         match composite {
-            Composite::Product(members) => {
-                let fields = self.product_fields(members, None)?;
-                let descendants = self
-                    .declarations
-                    .conforming_products(self.path.as_slice(), declaration);
-                u32::try_from(descendants.len()).map_err(|_| self.too_wide())?;
-                let mut conforming = Vec::new();
-                for child in descendants {
-                    self.bounds.poll().map_err(Refusal::Stopped)?;
-                    self.charge(std::mem::size_of::<Product<'a>>())?;
-                    if child == declaration
-                        || conforming
-                            .iter()
-                            .any(|p: &Product<'_>| p.declaration == child)
-                    {
-                        return Err(self.unsupported("duplicate-product-declaration"));
-                    }
-                    let Some(Composite::Product(members)) = self.declarations.composite(child)
-                    else {
-                        return Err(self.unsupported("missing-subtype-declaration"));
-                    };
-                    let fields = self.product_fields(members, Some(Part::Subtype(child)))?;
-                    conforming.push(Product {
-                        declaration: child,
-                        fields,
-                    });
+            Composite::Sum(variants) => self.composite_sum(
+                declaration,
+                variants.iter().map(|arm| (Some(arm.variant), arm.payload)),
+            ),
+            Composite::Checked(checked) => match checked.shape() {
+                CompositeShape::Union(variants) => {
+                    let declaration = variants
+                        .first()
+                        .and_then(|arm| arm.member())
+                        .map_or(checked.key_ref(), |member| member.declaration());
+                    self.composite_sum(
+                        declaration,
+                        variants.iter().map(|arm| {
+                            (arm.member().map(|member| member.variant()), arm.positions())
+                        }),
+                    )
                 }
-                Ok(Shape::Product {
-                    declaration,
-                    fields,
-                    conforming,
-                })
-            }
-            Composite::Sum(variants) => {
-                let mut arms = Vec::new();
-                for (rank, variant) in variants.iter().enumerate() {
-                    let rank = u32::try_from(rank).map_err(|_| self.too_wide())?;
-                    self.charge(std::mem::size_of::<Arm<'a>>())?;
-                    let mut payload = Vec::new();
-                    for (position, value_type) in variant.payload.iter().enumerate() {
-                        let position = u32::try_from(position).map_err(|_| self.too_wide())?;
-                        payload.push(
-                            self.child(two(Part::Arm(rank), Part::Position(position)), value_type)?,
-                        );
-                    }
-                    arms.push(Arm {
-                        variant: Some(variant.variant),
-                        payload,
-                    });
+                CompositeShape::Record(_) | CompositeShape::Tuple(_) => {
+                    self.composite_product(checked.key_ref(), composite)
                 }
-                Ok(Shape::Sum {
-                    kind: Sum::Union(declaration),
-                    arms,
-                })
-            }
+            },
+            Composite::Product(_) => self.composite_product(declaration, composite),
         }
+    }
+
+    fn composite_product(
+        &mut self,
+        declaration: &'a NodeKey,
+        composite: Composite<'a>,
+    ) -> Result<Shape<'a>, Refusal<'a>> {
+        let fields = self.product_fields(composite, None)?;
+        let mut conforming = Vec::new();
+        let declarations = self.declarations;
+        declarations.conforming_products(declaration, &mut |child| {
+            self.bounds.poll().map_err(Refusal::Stopped)?;
+            self.charge(std::mem::size_of::<Product<'a>>())?;
+            u32::try_from(conforming.len() + 1).map_err(|_| self.too_wide())?;
+            if child == declaration
+                || conforming
+                    .iter()
+                    .any(|p: &Product<'_>| p.declaration == child)
+            {
+                return Err(self.unsupported("duplicate-product-declaration"));
+            }
+            let definition = declarations
+                .composite(child)?
+                .ok_or_else(|| self.unsupported("missing-subtype-declaration"))?;
+            let fields = self.product_fields(definition, Some(Part::Subtype(child)))?;
+            conforming.push(Product {
+                declaration: child,
+                fields,
+            });
+            Ok(())
+        })?;
+        Ok(Shape::Product {
+            declaration,
+            fields,
+            conforming,
+        })
+    }
+
+    fn composite_sum(
+        &mut self,
+        declaration: &'a NodeKey,
+        variants: impl Iterator<Item = (Option<&'a VariantId>, &'a [ValueType])>,
+    ) -> Result<Shape<'a>, Refusal<'a>> {
+        let mut arms = Vec::new();
+        for (rank, (variant, types)) in variants.enumerate() {
+            let variant = variant.ok_or_else(|| self.unsupported("missing-variant-identity"))?;
+            let rank = u32::try_from(rank).map_err(|_| self.too_wide())?;
+            self.charge(std::mem::size_of::<Arm<'a>>())?;
+            let mut payload = Vec::new();
+            for (position, value_type) in types.iter().enumerate() {
+                let position = u32::try_from(position).map_err(|_| self.too_wide())?;
+                payload
+                    .push(self.child(two(Part::Arm(rank), Part::Position(position)), value_type)?);
+            }
+            arms.push(Arm {
+                variant: Some(variant),
+                payload,
+            });
+        }
+        Ok(Shape::Sum {
+            kind: Sum::Union(declaration),
+            arms,
+        })
     }
 
     fn product_fields(
         &mut self,
-        members: &'a [MemberType<'a>],
+        composite: Composite<'a>,
         outer: Option<Part<'a>>,
     ) -> Result<Vec<Field<'a>>, Refusal<'a>> {
         let mut fields = Vec::new();
-        for member in members {
-            self.charge(std::mem::size_of::<Field<'a>>())?;
-            let shape = self.child([outer, Some(member.member.part())], member.value_type)?;
-            fields.push(Field {
-                member: member.member,
-                presence: member.presence,
-                shape,
-            });
+        match composite {
+            Composite::Product(members) => {
+                for member in members {
+                    fields.push(self.product_field(
+                        member.member,
+                        member.presence,
+                        member.value_type,
+                        outer,
+                    )?);
+                }
+            }
+            Composite::Checked(checked) => match checked.shape() {
+                CompositeShape::Record(members) => {
+                    for member in members {
+                        let presence = match member.presence() {
+                            filament_exact::Presence::Required => Presence::Required,
+                            filament_exact::Presence::Optional => Presence::OptionalNullable,
+                        };
+                        let identity = Member::DeclaredField {
+                            declaration: checked.key_ref(),
+                            name: member.name(),
+                        };
+                        fields.push(self.product_field(
+                            identity,
+                            presence,
+                            member.value_type(),
+                            outer,
+                        )?);
+                    }
+                }
+                CompositeShape::Tuple(members) => {
+                    for (position, member) in members.iter().enumerate() {
+                        let position = u32::try_from(position).map_err(|_| self.too_wide())?;
+                        fields.push(self.product_field(
+                            Member::Position(position),
+                            Presence::Required,
+                            member,
+                            outer,
+                        )?);
+                    }
+                }
+                CompositeShape::Union(_) => {
+                    return Err(self.unsupported("expected-product-declaration"))
+                }
+            },
+            Composite::Sum(_) => return Err(self.unsupported("expected-product-declaration")),
         }
         Ok(fields)
+    }
+
+    fn product_field(
+        &mut self,
+        member: Member<'a>,
+        presence: Presence,
+        value_type: &'a ValueType,
+        outer: Option<Part<'a>>,
+    ) -> Result<Field<'a>, Refusal<'a>> {
+        self.charge(std::mem::size_of::<Field<'a>>())?;
+        let shape = self.child([outer, Some(member.part())], value_type)?;
+        Ok(Field {
+            member,
+            presence,
+            shape,
+        })
     }
 
     fn rational(&self, domain: &'a RationalDomain) -> Result<Scalar<'a>, Refusal<'a>> {

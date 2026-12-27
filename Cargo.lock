@@ -876,6 +876,7 @@ dependencies = [
  "filament-contract-model",
  "filament-contract-runtime",
  "filament-exact",
+ "filament-semantic-value",
  "fsl-foundation",
  "fsl-model-intake",
  "fsl-package",

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_codegen_core::core::shape::{
-    AdmittedShape, Declarations, IntegerDomain, Refusal as ShapeRefusal, Scalar, Shape,
+    AdmittedShape, CheckedDeclarations, IntegerDomain, Refusal as ShapeRefusal, Scalar, Shape,
 };
 use filament_codegen_user_source::UserSourceSnapshot;
 use filament_contract_model::{
     CheckedAbstractionField, CheckedAbstractionFrame, CheckedAbstractionParameter, CheckedNodeId,
     CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExactTypeProjection,
 };
-use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
+use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease, Value};
 use fsl_package::{
-    BarePackage, ContractProof, OperationBinding, ProofJob, ProofMember, ProofSelectionRefusal,
+    BarePackage, BareWorld, ContractProof, OperationBinding, ProofJob, ProofMember,
+    ProofSelectionRefusal,
 };
 use ix_trace_rs::implements;
 
@@ -45,7 +46,50 @@ pub struct PreparedMember<'a> {
     position: usize,
     invocation: Invocation<'a>,
     sites: Vec<ReadSite<'a>>,
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
     _site_storage: StorageLease,
+}
+
+/// Shared representations for every checked site of one prepared member, in site order.
+pub struct PreparedShapes<'site, 'proof> {
+    member: &'site PreparedMember<'proof>,
+    shapes: Vec<AdmittedShape<'site>>,
+    _storage: StorageLease,
+}
+
+impl<'site, 'proof> PreparedShapes<'site, 'proof> {
+    /// Borrow the already prepared invocation and original checked site identities.
+    pub const fn member(&self) -> &'site PreparedMember<'proof> {
+        self.member
+    }
+
+    /// Borrow the same shapes for emission, outcome construction, or replay.
+    pub fn shapes(&self) -> &[AdmittedShape<'site>] {
+        &self.shapes
+    }
+
+    /// Reconstruct one original site's concrete playback value under its original budget.
+    #[implements("FR-022-AC-46")]
+    pub fn decode_site(
+        &self,
+        position: usize,
+        words: &[i128],
+    ) -> Result<Value, ShapeRefusal<'site>> {
+        let shape = self
+            .shapes
+            .get(position)
+            .ok_or_else(|| ShapeRefusal::Unsupported {
+                path: Vec::new(),
+                kind: "unknown-proof-site",
+            })?;
+        shape.decode(words, self.member.bounds, self.member.storage)
+    }
+
+    /// Check that preparation used the original proof's live storage owner.
+    pub fn uses_original_budget(&self, storage: &StorageBudget) -> bool {
+        std::ptr::eq(self.member.storage, storage)
+    }
 }
 
 /// One original checked input or observation supplied to the common representation.
@@ -80,16 +124,6 @@ impl<'a> ReadSite<'a> {
     pub const fn projection(&self) -> &ExactTypeProjection {
         &self.projection
     }
-
-    /// Admit the Shape of this original site using its declaration and extent authority.
-    pub fn shape<'site>(
-        &'site self,
-        declarations: &impl Declarations<'site>,
-        bounds: &Bounds,
-        storage: &StorageBudget,
-    ) -> Result<AdmittedShape<'site>, ShapeRefusal<'site>> {
-        AdmittedShape::derive(self.projection.value_type(), declarations, bounds, storage)
-    }
 }
 
 impl<'a> PreparedMember<'a> {
@@ -100,8 +134,8 @@ impl<'a> PreparedMember<'a> {
         job: ProofJob<'a>,
         position: usize,
         source: Option<&'a UserSourceSnapshot>,
-        bounds: &Bounds,
-        storage: &StorageBudget,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
     ) -> Result<Self, ResolveError> {
         let member = job
             .member(position)
@@ -125,7 +159,57 @@ impl<'a> PreparedMember<'a> {
             position,
             invocation,
             sites,
+            bounds,
+            storage,
             _site_storage: site_storage,
+        })
+    }
+
+    /// Derive all representations against the original checked world's declaration authority.
+    pub fn admit_shapes<'site>(
+        &'site self,
+        package: &BarePackage<'_>,
+        world: &'site BareWorld,
+    ) -> Result<PreparedShapes<'site, 'a>, ShapeRefusal<'site>> {
+        if !std::ptr::eq(package.package(), self.job.package()) || !world.belongs_to(package) {
+            return Err(ShapeRefusal::Unsupported {
+                path: Vec::new(),
+                kind: "foreign-proof-world",
+            });
+        }
+        let bounds = self.bounds;
+        bounds.poll().map_err(ShapeRefusal::Stopped)?;
+        let count = self.sites.len();
+        let bytes = count
+            .checked_mul(std::mem::size_of::<AdmittedShape<'site>>())
+            .ok_or_else(|| {
+                ShapeRefusal::Stopped(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))
+            })?;
+        let held = self
+            .storage
+            .reserve(bytes as u64)
+            .map_err(ShapeRefusal::Stopped)?;
+        let mut shapes = Vec::new();
+        shapes.try_reserve_exact(count).map_err(|_| {
+            ShapeRefusal::Stopped(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            }))
+        })?;
+        let declarations = CheckedDeclarations::new(world.types(), bounds, self.storage);
+        for site in &self.sites {
+            shapes.push(AdmittedShape::derive(
+                site.projection().value_type(),
+                &declarations,
+                bounds,
+                self.storage,
+            )?);
+        }
+        Ok(PreparedShapes {
+            member: self,
+            shapes,
+            _storage: held,
         })
     }
 

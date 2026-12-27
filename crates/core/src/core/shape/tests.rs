@@ -452,8 +452,8 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
     }
 
     impl<'a> Declarations<'a> for Identities<'a> {
-        fn composite(&self, _: &NodeKey) -> Option<Composite<'a>> {
-            None
+        fn composite(&self, _: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>> {
+            Ok(None)
         }
 
         fn reference(
@@ -680,8 +680,8 @@ fn shared_shape_retains_concrete_declaration_and_presence_through_collections() 
     }
 
     impl<'a> Declarations<'a> for Nominals<'a> {
-        fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>> {
-            if declaration == self.base {
+        fn composite(&self, declaration: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>> {
+            Ok(if declaration == self.base {
                 Some(Composite::Product(self.base_fields))
             } else if declaration == &self.children[0] {
                 Some(Composite::Product(self.child_fields))
@@ -689,15 +689,20 @@ fn shared_shape_retains_concrete_declaration_and_presence_through_collections() 
                 Some(Composite::Sum(self.cases))
             } else {
                 None
-            }
+            })
         }
 
-        fn conforming_products(&self, _: &[Part<'_>], base: &NodeKey) -> &'a [NodeKey] {
+        fn conforming_products(
+            &self,
+            base: &NodeKey,
+            visit: &mut dyn FnMut(&'a NodeKey) -> Result<(), Refusal<'a>>,
+        ) -> Result<(), Refusal<'a>> {
             if base == self.base {
-                self.children
-            } else {
-                &[]
+                for child in self.children {
+                    visit(child)?;
+                }
             }
+            Ok(())
         }
     }
 
@@ -821,37 +826,27 @@ fn shared_shape_retains_concrete_declaration_and_presence_through_collections() 
 #[trace("FR-022-AC-46")]
 fn tuple_uses_the_checked_positions_and_rejects_a_swapped_value() {
     use filament_exact::FieldValue;
-
-    struct Tuple<'a> {
-        key: &'a NodeKey,
-        fields: &'a [MemberType<'a>],
-    }
-
-    impl<'a> Declarations<'a> for Tuple<'a> {
-        fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>> {
-            (declaration == self.key).then_some(Composite::Product(self.fields))
-        }
-    }
+    use filament_semantic_value::declaration::{
+        CompositeDeclaration, CompositeShape, TypeEnvironment, TypeEnvironmentLimits,
+    };
 
     let (bounds, storage) = resources();
     let key = node("Tuple", &bounds, &storage);
     let integer = ValueType::Int(interval(5, 9, &bounds, &storage));
-    let fields = [
-        MemberType {
-            member: Member::Position(0),
-            presence: Presence::Required,
-            value_type: &ValueType::Boolean,
-        },
-        MemberType {
-            member: Member::Position(1),
-            presence: Presence::Required,
-            value_type: &integer,
-        },
-    ];
-    let authority = Tuple {
-        key: &key,
-        fields: &fields,
-    };
+    let declaration = CompositeDeclaration::new(
+        key.clone(),
+        "Tuple",
+        CompositeShape::Tuple(vec![ValueType::Boolean, integer]),
+    );
+    let types = TypeEnvironment::bounded(
+        [declaration],
+        [],
+        TypeEnvironmentLimits::default(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let authority = super::CheckedDeclarations::new(&types, &bounds, &storage);
     let ty = ValueType::Composite(key.clone());
     let shape = AdmittedShape::derive(&ty, &authority, &bounds, &storage).unwrap();
     let tuple = |values: [Value; 2]| {
@@ -895,8 +890,8 @@ fn population_handle_and_nested_reference_keep_their_checked_identity() {
     }
 
     impl<'a> Declarations<'a> for Slots<'a> {
-        fn composite(&self, declaration: &NodeKey) -> Option<Composite<'a>> {
-            (declaration == self.record).then_some(Composite::Product(self.fields))
+        fn composite(&self, declaration: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>> {
+            Ok((declaration == self.record).then_some(Composite::Product(self.fields)))
         }
 
         fn reference(

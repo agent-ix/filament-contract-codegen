@@ -6,7 +6,7 @@
 mod invocation;
 mod source;
 
-pub use invocation::{Invocation, PreparedMember, ReadSite, ReadSiteOrigin};
+pub use invocation::{Invocation, PreparedMember, PreparedShapes, ReadSite, ReadSiteOrigin};
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 

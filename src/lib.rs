@@ -81,7 +81,7 @@ pub use routed::smt;
 /// Confined replay of a linked Rust function on a sealed user-source snapshot.
 pub use filament_codegen_function_runner as function_runner;
 pub use filament_codegen_rule_function::{
-    Invocation, PreparedMember, ReadSite, ReadSiteOrigin,
+    Invocation, PreparedMember, PreparedShapes, ReadSite, ReadSiteOrigin,
     ResolveCode as ProofInvocationRefusalCode, ResolveError as ProofInvocationRefusal,
     ResolvedPreservationFunction as ResolvedProofFunction,
 };
