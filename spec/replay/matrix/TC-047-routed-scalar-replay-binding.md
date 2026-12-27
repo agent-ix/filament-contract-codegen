@@ -215,6 +215,10 @@ is claimed.
     `ScalarObligationIdentity`. Scan `src/replay/scalar_builder.rs` and `src/lib.rs` re-exports
     for `KaniObligationIdentity`, CG's `ReplayPackage` (not `fsl_replay::ReplayPackage`) and a
     `settle` method on `CompletedScalarReplay`; require none.
+15. Compile a checked integer quotient with a law selected outside its source
+    header. Plan the source-backed scalar replay, execute the retained oracle,
+    and settle the genuine FSL report. Check the projection separately with the
+    correct refusal, a different member and independent changes to both endpoints.
 
 ## Expected Results
 
@@ -241,6 +245,7 @@ is claimed.
 | FR-032-AC-23 | Step 12: omitted settlement gives `MissingSettlement` from both entries, also after a converter refusal | Map falsified-with-`None` to `Failed` (fails the omitted-settlement input); drop the report-claim comparison in `settlement` (fails the other-run report, whose `.ok()` result is then `Some` and pairs to a value) |
 | FR-032-AC-24 | Step 13: CG-raised causes on a supported family yield `CgDefect`; unavailable capabilities and binding mismatches yield `None` | Return `None` for `Playback` (fails the four-byte operand input, whose pair result becomes `MissingSettlement`); return `Some(CgDefect)` for `Observation` or for `GeneratedArtifactChanged` (fails the mutated-observation and changed-`harness.rust` inputs); return `Some(CgDefect)` for `Unavailable` (fails the routed `Implies` input, which would write `Failed` for a family with no operator-parity route); read `Authority(Operation)` as `None` (fails the local exhaustive match, the only input that reaches it, and leaves a supported-family run with no terminal record) |
 | FR-032-AC-25 | Step 14: the flow compiles and the scan finds nothing | Add a `KaniObligationIdentity` parameter to `plan` (fails the compile of the step 1 call); reintroduce `settle` (fails the scan) |
+| FR-032-AC-26 | Step 15: the original quotient and law agree with the actual observation. The observation retains the original refusal kind, member and both endpoints for FSL's comparison. | Replace the member or either endpoint while carrying the observation, erase the typed payload or select another law. |
 
 Checks other than the criteria the replay matrix lists as implemented are planned; completed-route observations have the remaining whole-route gate (the driver's E9 run, IR-610) stated in
 [FR-032](../functional/FR-032-routed-scalar-replay-binding.md). Scalar lowering replay never

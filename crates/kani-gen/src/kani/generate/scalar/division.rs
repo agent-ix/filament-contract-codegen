@@ -40,9 +40,9 @@ fn outcome_mapping(
         _ => return Err(UnsupportedObligation::RenderFailed),
     };
     let (carrier, equal) = if native {
-        ("nx::NativeInteger", "value.to_integer() == expected")
+        ("nx::NativeInteger", "&value.to_integer() == expected")
     } else {
-        ("rt::Integer", "*value == expected")
+        ("rt::Integer", "value == expected")
     };
     let limits = crate::kani::abi::scalar_limit_fields(&crate::kani::abi::SCALAR_HARNESS_LIMITS)
         .map(|(name, value)| format!("{name}: {value}_u64"))
@@ -60,10 +60,18 @@ fn outcome_agrees<E>(left: i64, right: i64, outcome: &Result<rt::Outcome<{carrie
     let Ok(interval) = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), &reference_bounds, &reference_storage) else {{ return false }};
     let domain = rt::IntegerDomain::Bounded(interval);
     let reference = {call};
+    // The proof observes this outcome through its final assertion. Destruction
+    // of the reference's retained stop payload is outside that observation.
+    #[cfg(kani)]
+    let reference = core::mem::ManuallyDrop::new(reference);
+    #[cfg(kani)]
+    let reference = &*reference;
+    #[cfg(not(kani))]
+    let reference = &reference;
     match (outcome, reference) {{
         (Ok(rt::Outcome::Completed(value)), rt::Outcome::Completed(expected)) => {equal},
         (Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))), rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Undefined(rt::Undefined::DivisionByZero)))) => true,
-        (Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(actual)))), rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(expected @ (rt::Refusal::DivisionOutOfDomain {{ .. }} | rt::Refusal::ModuloOutOfDomain {{ .. }}))))) => *actual == expected,
+        (Ok(rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(actual)))), rt::Outcome::Stopped(rt::Stop::Semantic(rt::SemanticStop::Refused(expected @ (rt::Refusal::DivisionOutOfDomain {{ .. }} | rt::Refusal::ModuloOutOfDomain {{ .. }}))))) => actual == expected,
         _ => false,
     }}
 }}

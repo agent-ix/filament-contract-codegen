@@ -87,6 +87,18 @@ pub(super) fn replay_fixture_guarded(
     extra: &str,
     guard: Option<(&str, bool)>,
 ) -> ReplayFixture {
+    replay_fixture_with_division_law(operation, parameters, result, expression, extra, guard, None)
+}
+
+pub(super) fn replay_fixture_with_division_law(
+    operation: &str,
+    parameters: &str,
+    result: &str,
+    expression: &str,
+    extra: &str,
+    guard: Option<(&str, bool)>,
+    law: Option<fsl_replay::DefinitionRole>,
+) -> ReplayFixture {
     let bounds = filament_exact::Bounds::new(
         filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
@@ -101,19 +113,26 @@ pub(super) fn replay_fixture_guarded(
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v({parameters}): {result} pure {{ {expression} }}\n{extra}"
     );
+    let division = law.map(|role| {
+        fsl_replay::admit_integer_division(&[role.reference()], None)
+            .expect("the test compiler admits its selected division role")
+    });
     let compiled = compile_package(
-        fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "scalar-playback.native"),
-                package_name: "scalar-playback".to_owned(),
-                path: "scalar-playback.native",
-                bytes: source.as_bytes(),
-            },
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ),
+        fsl_replay::CompileRequest {
+            integer_division: division.as_ref(),
+            ..fsl_replay::CompileRequest::new(
+                fsl_replay::CompileUnit {
+                    source: SourceIdentity::new("test", "scalar-playback.native"),
+                    package_name: "scalar-playback".to_owned(),
+                    path: "scalar-playback.native",
+                    bytes: source.as_bytes(),
+                },
+                &crate::empty_model_packages(),
+                &DependencyInput::default(),
+                StageLimits::default(),
+                ReplayLimits::default(),
+            )
+        },
         &exec,
     )
     .expect("FSL compiles the authored scalar source");
@@ -207,12 +226,13 @@ pub(super) fn replay_fixture_guarded(
             exec.storage().budget(),
         )
         .expect("bounded routed package lowering completes");
-    let admitted = match ContractPackageWireV1::read(
+    let admitted = match ContractPackageWireV1::read_with_source(
         lowered.package.canonical_bytes().unwrap(),
         CheckedPackageReadLimits::bounded(),
         &ContractDependencies::new(),
+        &checked,
     ) {
-        ContractPackageReadResult::Admitted(package) => package,
+        Ok(ContractPackageReadResult::Admitted(package)) => package,
         other => panic!("IR admits routed package: {other:?}"),
     };
     let mut requirement = crate::common::requirements::requirement_for(&checked, &selection)

@@ -37,6 +37,31 @@ relationships:
 
 ## System Boundary
 
+This boundary includes the accepted proof-spine amendment below and the
+legacy generator surfaces whose behavior remains in scope.
+
+### Accepted proof-spine amendment
+
+This document's original boundary describes the earlier admitted-package,
+per-backend Kani pipeline. For the accepted linked Rust proof spine, the
+26 December proof-system handoff is controlling and supersedes the conflicting
+generation, replay and settlement assignments below. FSL constructs one
+borrowed `ProofJob` and negotiates once. Codegen `rule-function` creates one
+checked prepared member from that job and the Driver-retained source snapshot;
+Kani and Verus consume that member. Codegen does not create family-specific
+proof routes, a second request or limits object, or predicted observations.
+It uses `Exact` unless a private constructor validates current agreement
+evidence for the exact operation and law; cost remains separate. The Driver
+owns provider execution and replay invocation, and FSL owns result reading and
+terminal settlement. No direct CG replay call or CG terminal-value map is
+part of this spine.
+
+The older sections remain useful for the legacy oracle, strategy and
+`kani-bounded/1` surfaces where they do not conflict. Their named per-family
+Kani generators, backend-local proof request, execution outcome mapping and
+CG replay invocation cannot be used as acceptance criteria for the shared
+proof job.
+
 The code generator turns an admitted contract package into Rust oracles, property-test harnesses,
 bounded Kani obligations and their evidence, runs one Kani obligation on the installed backend,
 and hands every counterexample to FSL for native replay. It is the Kani backend adapter of the

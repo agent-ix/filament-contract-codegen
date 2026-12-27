@@ -24,7 +24,9 @@ The [retirement record](../functional/FR-041-claimed-module-proof-gate.md#v1-cla
 provides no V2 proof credit. These procedures remain Open until production generated
 modules provide a genuine current-build claim source and installed-Kani controls.
 IR-1047's V2 implication and IR-1049's new V2 Boolean state-transition claim are
-separate obligations, each with its own generated identity.
+separate obligations, each with its own generated identity. No current-run Kani
+proof or mutation evidence exists for the AC-10 transition claim; its evidence and
+tagging slice remains OPEN under IR-1489.
 
 1. Obtain a nonempty set of claims from the current production generated artifact.
    Build the candidate and compare claimed identities with compiled modules. In isolated
@@ -100,10 +102,12 @@ removed or left uncompiled to satisfy these checks.
 ## Status
 
 Open. A genuine current-build claim source and installed-Kani proof and mutation
-controls are still needed for IR-1047. IR-1049's new V2 transition claim follows
-that prerequisite and is not a condition for landing the machinery.
+controls are still needed for IR-1047. IR-1049 owns the planned V2 transition
+producer; its AC-10 Kani evidence and tagging remain OPEN under IR-1489, with no
+current-run proof or mutation evidence. The transition claim follows the IR-1047
+prerequisite and is not a condition for landing the machinery.
 
-## New V2 Boolean field-transition producer (IR-1049, planned)
+## New V2 Boolean field-transition producer (IR-1049; Kani evidence/tagging OPEN under IR-1489)
 
 1. Compile the FSL-owned Switch model/source inputs by reference, adding an
    authored unpointed precondition `flag or self.on` to the current source.
