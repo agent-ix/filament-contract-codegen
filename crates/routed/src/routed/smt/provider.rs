@@ -253,7 +253,7 @@ pub(super) fn settle_temporal_item(
                       cross_check: Vec<CrossCheckRun>,
                       output: &mut OutputAdmission,
                       exec: &mut EvalContext<'_>| {
-        if let Some(cause) = solver.budget.cancellation() {
+        if let Some(cause) = budget.cancellation() {
             return Some(failure(TemporalSmtFailure::Encoding(
                 Stop::Cancelled { cause }.into(),
             )));
