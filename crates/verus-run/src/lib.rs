@@ -24,7 +24,7 @@ use filament_process_runner::version::{
     select_supported_version,
 };
 use fsl_replay_settle::{
-    LinkedMemberLaunch, LinkedMemberReport,
+    LinkedInvocation, LinkedMemberLaunch, LinkedMemberObservation, LinkedMemberReport,
     tool_launch::{
         RegisteredProofTool, recognized_verus_success as recognized_success, run_verus_member,
         versions::parse_verus_versions,
@@ -180,9 +180,33 @@ pub fn run_verus(request: VerusRunRequest<'_>) -> VerusRunResult {
 
 /// Classification and sealed evidence of the original selected Verus member.
 pub struct VerusLinkedRun {
-    pub run: VerusRunResult,
-    pub proof: Option<LinkedMemberReport>,
+    run: VerusRunResult,
+    evidence: LinkedVerusEvidence,
     _capture: filament_exact::StorageLease,
+}
+
+impl VerusLinkedRun {
+    /// Borrow the original verifier outcome for diagnostics and accounting.
+    pub const fn run(&self) -> &VerusRunResult {
+        &self.run
+    }
+
+    /// Borrow a completed verifier report only for its original invocation.
+    pub fn observed_member(&self, invocation: &LinkedInvocation<'_>) -> Option<&VerusRunResult> {
+        let observation = self.evidence.observation.as_ref()?;
+        invocation.observed_member(0, observation).then_some(&self.run)
+    }
+
+    /// Transfer the proof issued from this report to FSL settlement.
+    pub fn into_proof(self) -> Option<LinkedMemberReport> {
+        self.evidence.proof
+    }
+}
+
+#[derive(Default)]
+struct LinkedVerusEvidence {
+    proof: Option<LinkedMemberReport>,
+    observation: Option<LinkedMemberObservation>,
 }
 
 /// Why Verus could not associate positive evidence with the original selected member.
@@ -212,11 +236,11 @@ pub fn run_linked_verus(
     let capture = budget
         .retain(request.limits.output_bytes.get() as u64)
         .map_err(|_| VerusLinkedRefusal::Stopped)?;
-    let (run, proof) = run_verus_with_budget(request, Some(budget), Some(member));
+    let (run, evidence) = run_verus_with_budget(request, Some(budget), Some(member));
     budget.poll().map_err(|_| VerusLinkedRefusal::Stopped)?;
     Ok(VerusLinkedRun {
         run,
-        proof,
+        evidence,
         _capture: capture,
     })
 }
@@ -225,7 +249,7 @@ fn run_verus_with_budget(
     request: VerusRunRequest<'_>,
     budget: Option<&ProofBudget>,
     mut member: Option<LinkedMemberLaunch<'_>>,
-) -> (VerusRunResult, Option<LinkedMemberReport>) {
+) -> (VerusRunResult, LinkedVerusEvidence) {
     let artifact = request.artifact;
     let mut registered = match (member.as_ref(), budget) {
         (Some(_), Some(budget)) => match RegisteredProofTool::verus(&request.executable, budget) {
@@ -236,7 +260,7 @@ fn run_verus_with_budget(
                         record: None,
                         outcome: VerusRunOutcome::MissingTool,
                     },
-                    None,
+                    LinkedVerusEvidence::default(),
                 );
             }
             Err(error) => {
@@ -244,13 +268,13 @@ fn run_verus_with_budget(
                     refused(format!(
                         "selected Verus executable could not be registered: {error}"
                     )),
-                    None,
+                    LinkedVerusEvidence::default(),
                 )
             }
         },
         _ => None,
     };
-    let mut proof = None;
+    let mut evidence = LinkedVerusEvidence::default();
     let run = run_source_with(
         request.executable,
         ArtifactSource {
@@ -272,14 +296,14 @@ fn run_verus_with_budget(
                     .map(|(member, tool)| VerusLaunch::Proof {
                         member,
                         tool,
-                        proof: &mut proof,
+                        evidence: &mut evidence,
                     })
             };
             execute_with_budget(tool, args, limits, cancel, budget, authorized)
         },
         Instant::now,
     );
-    (run, proof)
+    (run, evidence)
 }
 
 #[implements("FR-059-AC-10")]
@@ -2655,7 +2679,7 @@ enum VerusLaunch<'budget, 'member, 'observation> {
     Proof {
         tool: RegisteredProofTool<'budget>,
         member: LinkedMemberLaunch<'member>,
-        proof: &'observation mut Option<LinkedMemberReport>,
+        evidence: &'observation mut LinkedVerusEvidence,
     },
 }
 
@@ -2686,14 +2710,15 @@ fn execute_with_budget(
             VerusLaunch::Proof {
                 tool,
                 member,
-                proof,
+                evidence,
             } => {
                 let result = run_verus_member(member, request, tool).map_err(|error| {
                     VerusRunOutcome::Refused {
                         reason: format!("linked verifier launch failed: {error:?}"),
                     }
                 })?;
-                *proof = result.proof;
+                evidence.proof = result.proof;
+                evidence.observation = result.observation;
                 Ok(result.run)
             }
         }

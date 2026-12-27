@@ -86,9 +86,21 @@ impl<'site, 'proof> PreparedShapes<'site, 'proof> {
         shape.decode(words, self.member.bounds, self.member.storage)
     }
 
-    /// Check that preparation used the original proof's live storage owner.
-    pub fn uses_original_budget(&self, storage: &StorageBudget) -> bool {
-        std::ptr::eq(self.member.storage, storage)
+    /// Check the exact proof-scoped bounds, storage and admitted call snapshot.
+    pub fn belongs_to(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        source: Option<&UserSourceSnapshot>,
+    ) -> bool {
+        std::ptr::eq(self.member.bounds, bounds)
+            && std::ptr::eq(self.member.storage, storage)
+            && match &self.member.invocation {
+                Invocation::Call { source: prepared, .. } => {
+                    source.is_some_and(|original| std::ptr::eq(*prepared, original))
+                }
+                Invocation::InputsOnly | Invocation::Contract(_) => true,
+            }
     }
 }
 

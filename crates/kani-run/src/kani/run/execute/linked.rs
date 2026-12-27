@@ -11,7 +11,7 @@ use std::{
 
 use filament_process_runner::proof::ProofBudget;
 use fsl_replay_settle::{
-    LinkedMemberLaunch, LinkedMemberReport,
+    LinkedInvocation, LinkedMemberLaunch, LinkedMemberObservation, LinkedMemberReport,
     tool_launch::{KaniCapturedReport, KaniLaunchSelection, RegisteredProofTool, run_kani_members},
 };
 use ix_trace_rs::implements;
@@ -39,10 +39,37 @@ pub enum KaniLinkedRefusal {
 
 /// Classified results from the single invocation and any sealed positive member reports.
 pub struct KaniLinkedRun {
-    pub groups: Vec<KaniGroupRun>,
-    /// Empty when the invocation did not establish complete positive evidence.
-    pub proofs: Vec<LinkedMemberReport>,
+    groups: Vec<KaniGroupRun>,
+    proofs: Vec<LinkedMemberReport>,
+    observations: Vec<(usize, LinkedMemberObservation)>,
     _capture: filament_exact::StorageLease,
+}
+
+impl KaniLinkedRun {
+    /// Borrow the original process outcomes for diagnostics and accounting.
+    pub fn groups(&self) -> &[KaniGroupRun] {
+        &self.groups
+    }
+
+    /// Borrow an actual report only for its original invocation and member.
+    pub fn observed_member(
+        &self,
+        invocation: &LinkedInvocation<'_>,
+        position: usize,
+    ) -> Option<&super::KaniExecutionEvidence> {
+        self.observations.iter().find(|(reported, observation)| {
+            *reported == position && invocation.observed_member(position, observation)
+        })?;
+        self.groups.iter().find_map(|group| {
+            let offset = group.members.iter().position(|member| *member == position)?;
+            group.evidence.as_ref().ok()?.get(offset)
+        })
+    }
+
+    /// Transfer positive evidence to the original FSL settlement.
+    pub fn into_proofs(self) -> Vec<LinkedMemberReport> {
+        self.proofs
+    }
 }
 
 /// Run the original selected invocation and bind its classified properties to its selectors.
@@ -84,6 +111,7 @@ pub fn execute_linked_kani_obligations(
     let mut linked = LinkedExecution {
         inputs,
         proofs: Vec::new(),
+        observations: Vec::new(),
     };
     let executed = execute_kani_obligations_with_budget(requests, Some(budget), Some(&mut linked));
     budget.poll().map_err(|_| KaniLinkedRefusal::Stopped)?;
@@ -91,6 +119,7 @@ pub fn execute_linked_kani_obligations(
     let mut run = KaniLinkedRun {
         groups,
         proofs: Vec::new(),
+        observations: linked.observations,
         _capture: capture,
     };
     if joint && run.groups.len() != 1 {
@@ -128,6 +157,7 @@ pub fn execute_linked_kani_obligations(
 pub(super) struct LinkedExecution<'a> {
     inputs: Vec<Option<BoundMember<'a>>>,
     proofs: Vec<(usize, LinkedMemberReport)>,
+    observations: Vec<(usize, LinkedMemberObservation)>,
 }
 
 pub(super) struct AuthorizedGroup<'a, 'member> {
@@ -183,6 +213,9 @@ impl AuthorizedGroup<'_, '_> {
         self.run
             .proofs
             .extend(self.positions.iter().copied().zip(launched.proofs));
+        self.run
+            .observations
+            .extend(self.positions.iter().copied().zip(launched.observations));
         *self.report = Some(launched.report);
         Ok((launched.launch, launched.memory_bytes))
     }
