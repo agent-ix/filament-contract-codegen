@@ -158,7 +158,7 @@ live-solver-test: export FILAMENT_CVC5_BIN := $(FILAMENT_CVC5_BIN)
 live-solver-test: export FILAMENT_Z3_BIN := $(FILAMENT_Z3_BIN)
 live-solver-test:
 	$(CARGO) test $(LOCKED) -j 4 -p filament-codegen-routed --lib -- --ignored --test-threads=4 live_solver_shared_limits_keep_cvc5_resource_stop_distinct_from_z3_sat production_refinement_live_solver_handoff_reaches_fsl_checker
-	$(CARGO) test $(LOCKED) -j 4 --test it -- --ignored --test-threads=4 authored_induction_uses_cvc5_and_core_readback_for_both_input_routes codegen_temporal_smt_proof_is_settled_by_fsl linked_hyper_smt_checks_the_selected_product
+	$(CARGO) test $(LOCKED) -j 4 --test it -- --ignored --test-threads=4 authored_induction_uses_cvc5_and_core_readback_for_both_input_routes codegen_temporal_smt_proof_is_settled_by_fsl linked_hyper_smt_checks_the_selected_product linked_smt_integer_set_universals_prove_and_replay_refutation
 
 .PHONY: kani kani-private kani-bounded-controls kani-measurements verus kani-scope kani-gate
 kani:

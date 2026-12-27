@@ -2,7 +2,8 @@
 
 use std::num::NonZeroU64;
 
-use filament_exact::CancelCause;
+use crate::replay::CrossCheckRun;
+use filament_exact::{CancelCause, Stop};
 use fsl_analyze::provider::{
     BoundHyperSmt, HyperSmtFailure, HyperSmtInvocationEvidence, HyperSmtQuery, HyperSmtSelection,
     ProviderAnswer, ProviderRequest, TemporalSmtAnswerRefusal,
@@ -160,7 +161,13 @@ fn settle_bound_hyper(
             return Ok(answer);
         }
     };
-    let product = match HyperProductIdentity::of(&bound.query_request(), exec) {
+    let product = HyperProductIdentity::of(&bound.query_request(), exec);
+    if let Some(answer) = late_stop_answer(request, index, &solver, &z3.run) {
+        let mut answer = answer?;
+        retain_primary_tool(&mut answer, version.as_ref())?;
+        return Ok(answer);
+    }
+    let product = match product {
         Ok(product) if &product == first.product() => product,
         Ok(_) => return request.hyper_smt_failure(index, HyperSmtFailure::Selection),
         Err(error) => return request.hyper_smt_failure(index, HyperSmtFailure::Encoding(error)),
@@ -186,9 +193,27 @@ fn settle_bound_hyper(
         .iter()
         .map(|run| run as &dyn HyperSmtInvocationEvidence)
         .collect();
-    let mut answer = request.hyper_smt_answer(index, bound, &evidence, outcome, None, z3.run)?;
+    let answer = request.hyper_smt_answer(index, bound, &evidence, outcome, None, z3.run.clone());
+    let mut answer = late_stop_answer(request, index, &solver, &z3.run).unwrap_or(answer)?;
     retain_primary_tool(&mut answer, version.as_ref())?;
     Ok(answer)
+}
+
+fn late_stop_answer(
+    request: &ProviderRequest<'_>,
+    index: RequestIndex,
+    solver: &SolverGroup<'_>,
+    cross_check: &CrossCheckRun,
+) -> Option<Result<ProviderAnswer, TemporalSmtAnswerRefusal>> {
+    let status = solver.limits.shared_stop(solver.cancel)?;
+    let failure = match solver.cancel.cause() {
+        Some(cause) => HyperSmtFailure::Stopped(Stop::Cancelled { cause }),
+        None => HyperSmtFailure::Solver {
+            status,
+            cross_check: cross_check.clone(),
+        },
+    };
+    Some(request.hyper_smt_failure(index, failure))
 }
 
 struct HyperEvidence<'run> {

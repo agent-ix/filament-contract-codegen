@@ -705,4 +705,179 @@ mod tests {
             .tools()
             .all(|(backend, _)| backend.id().as_str() != "z3"));
     }
+
+    #[test]
+    #[trace("FR-058-AC-11", "FSpec-FR-331-AC-102")]
+    fn linked_solver_loss_after_two_version_probes_settles_failed() {
+        use std::{cell::Cell, rc::Rc};
+
+        use filament_exact::{Bounds, Origin, Role, StorageBudget, StorageClass};
+        use filament_semantic_value::{
+            checking::{CheckMode, CheckingLimits},
+            provenance::OccurrenceKey,
+        };
+        use fsl_analyze::analyze::{
+            analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, NegotiatedItem,
+            SourceProvision, SubjectBinding,
+        };
+        use fsl_foundation::SourceIdentity;
+        use fsl_package::CheckedPackage;
+        use fsl_route::{request::ExtentClassification, routing::RouteDisposition};
+
+        let source = b"language \"ix:native\" edition \"1-draft\";\n\
+            profile v = \"filament.value.complete/v1\";\n\
+            function Rule using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0) }";
+        let cancel = Cancel::new();
+        let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, cancel.clone());
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let parsed = fsl_cst::parse(
+            &fsl_cst::ParserContext::new(),
+            SourceIdentity::new("qsl", "linked-loss"),
+            "linked-loss.fsl",
+            source,
+            fsl_cst::SyntaxLimits::default(),
+        )
+        .unwrap();
+        let graph = fsl_semantics::check::PackageDeclarations::assemble(
+            parsed.source().reference().clone(),
+            "linked-loss".to_owned(),
+            fsl_forms::build_unit(&parsed).unwrap(),
+            Default::default(),
+            Vec::new(),
+            &bounds,
+            &storage,
+        )
+        .unwrap()
+        .check(
+            CheckMode::Linked,
+            CheckingLimits::default(),
+            &fsl_eval::value::S6aRewardEvaluator,
+        )
+        .unwrap();
+        let package = CheckedPackage::link(graph);
+        let graph = package.checker_record();
+        let function = graph.checked().functions().callable("Rule").unwrap();
+        let body = graph
+            .semantic_graph()
+            .node(function.identity().clone())
+            .unwrap()
+            .function_body()
+            .unwrap();
+        let origin = ["declaration", "claim"]
+            .into_iter()
+            .map(|role| {
+                Origin::construct(
+                    Role::construct(role.to_owned(), &bounds, &storage).unwrap(),
+                    0,
+                    &bounds,
+                    &storage,
+                )
+                .unwrap()
+            })
+            .find(|origin| {
+                graph
+                    .checked()
+                    .occurrences()
+                    .resolve(&body, origin)
+                    .is_some()
+            })
+            .unwrap();
+        let (descriptor, engine) = linked_smt_engine("/fixture/cvc5".into(), None).unwrap();
+        let mut engines = Engines::fsl().unwrap();
+        engines.with(engine).unwrap();
+        let candidate = Candidate::new(descriptor.id().clone());
+        let index = RequestIndex::new(5);
+        let mut item = ClaimItem::new(
+            &package,
+            index,
+            OccurrenceKey::new(body, origin),
+            Capability::ValueValidity,
+            ExtentClassification::Unbounded {
+                finite_bound_available: false,
+            },
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        item.backend = Some(descriptor.id().clone());
+        item.candidates = vec![candidate.clone()];
+        let models =
+            fsl_model_intake::package_input(std::iter::empty::<&[u8]>(), &bounds, &storage)
+                .unwrap();
+        let request = AnalyzeRequest {
+            binding: SubjectBinding {
+                packages: &models,
+                snapshots: &Default::default(),
+                initial: Vec::new(),
+                universes: Vec::new(),
+                universe_selectors: Vec::new(),
+            },
+            items: vec![NegotiatedItem {
+                item,
+                disposition: RouteDisposition::Supported(candidate),
+                diagnostic: None,
+            }],
+            provision: SourceProvision::single(graph.source(), source),
+            certification: Default::default(),
+            invocation: None,
+        };
+        let calls = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&calls);
+        let outcome = super::super::execution::with_test_launcher(
+            Box::new(move |request, _| {
+                let call = observed.get() + 1;
+                observed.set(call);
+                assert!(
+                    call <= 3,
+                    "the linked scalar item may attempt one query after two probes"
+                );
+                let probe = call < 3;
+                assert_eq!(request.stdin.is_empty(), probe);
+                if !probe {
+                    assert!(request.stdin.ends_with(b"(check-sat)\n"));
+                }
+                Ok(ProcessRun {
+                    executable: request.executable,
+                    arguments: request.arguments,
+                    limits: request.limits,
+                    started: probe,
+                    stdout: probe.then(|| b"cvc5 1.4.2\n".to_vec()),
+                    stderr: None,
+                    memory_enforcement_error: None,
+                    outcome: if probe {
+                        ProcessOutcome::Completed {
+                            success: true,
+                            exit_code: Some(0),
+                            signal: None,
+                        }
+                    } else {
+                        ProcessOutcome::MissingTool
+                    },
+                })
+            }),
+            || {
+                analyze(
+                    &package,
+                    &request,
+                    &engines,
+                    &AnalyzeLimits::published(DeadlineSupply::Unbounded),
+                    &cancel,
+                )
+                .unwrap()
+                .into_value()
+            },
+        );
+        assert_eq!(calls.get(), 3);
+        let [record] = outcome.records.as_slice() else {
+            panic!("one selected terminal")
+        };
+        assert_eq!(record.request_index(), index);
+        assert!(matches!(
+            record.value(),
+            crate::replay::TerminalValue::Failed
+        ));
+        assert!(!record.settled_by_disposition());
+        assert_eq!(record.diagnostic().unwrap().cause(), "tool-unavailable");
+        assert_eq!(record.diagnostic_detail().unwrap()["absent"], "cvc5");
+    }
 }

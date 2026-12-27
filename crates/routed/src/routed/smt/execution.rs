@@ -28,6 +28,36 @@ use super::{
 
 const SMT_MEMORY_CEILING: NonZeroU64 = NonZeroU64::new(16_000_000_000).unwrap();
 
+#[cfg(test)]
+type TestLauncher = Box<dyn FnMut(ProcessRequest, Instant) -> Result<ProcessRun, ProcessError>>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LAUNCHER: std::cell::RefCell<Option<TestLauncher>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_launcher<T>(launcher: TestLauncher, test: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_LAUNCHER.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    TEST_LAUNCHER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        assert!(
+            slot.is_none(),
+            "only one solver launcher may be installed per test thread"
+        );
+        *slot = Some(launcher);
+    });
+    let _reset = Reset;
+    test()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SolverTool {
     Cvc5,
@@ -211,6 +241,12 @@ impl<'a> CheckedSolver<'a> {
         limits: SolverRunLimits,
         cancel: Cancel,
     ) -> Result<CheckedSolverRun, SolverRunError> {
+        #[cfg(test)]
+        if TEST_LAUNCHER.with(|slot| slot.borrow().is_some()) {
+            return self.run_query_with(arguments, query, limits, cancel, |request, deadline| {
+                TEST_LAUNCHER.with(|slot| slot.borrow_mut().as_mut().unwrap()(request, deadline))
+            });
+        }
         self.run_query_with(arguments, query, limits, cancel, run_bounded_process_until)
     }
 

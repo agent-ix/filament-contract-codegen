@@ -445,6 +445,107 @@ fn linked_hyper_smt_checks_the_selected_product() {
     );
 }
 
+#[test]
+#[ignore = "requires installed cvc5 and Z3 with host process-group memory enforcement"]
+#[trace("FR-058-AC-12", "FSpec-FR-346-AC-3", "FR-621-AC-34")]
+fn linked_smt_integer_set_universals_prove_and_replay_refutation() {
+    use fsl_command::command::{self, AnalyzeReadLimits, CommandLimits, RunLimits};
+
+    let directory = super::scratch_crate::TemporaryDirectory::new("codegen-set-universal");
+    std::fs::write(
+        directory.path.join("program.fsl"),
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+function Holding using v(s: Set<Integer>): Boolean pure { forall(x in s: x + 1 > x) }
+function Violated using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0) }
+"#,
+    )
+    .unwrap();
+    let path = directory.path.join("analyze.json");
+    std::fs::write(
+        &path,
+        json!({"format":"native-analyze/1", "request": {
+            "program": {"source": {"file":"program.fsl", "authority":"qsl", "identity":"set-universal", "document":"SetUniversal", "formal_revision":1}},
+            "items": [
+                {"claim":"Holding", "kind":"value-validity", "backend":"smt"},
+                {"claim":"Violated", "kind":"value-validity", "backend":"smt"}
+            ]
+        }}).to_string(),
+    ).unwrap();
+    let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = std::env::var_os("FILAMENT_Z3_BIN").expect("set FILAMENT_Z3_BIN");
+    let (descriptor, engine) = cg::smt::linked_smt_engine(cvc5.into(), Some(z3.into())).unwrap();
+    let mut negotiate = CodegenNegotiator {
+        descriptor: codegen_descriptor(&descriptor),
+        calls: AtomicUsize::new(0),
+    };
+    let limits = AnalyzeReadLimits {
+        bytes: 16_777_216,
+        items: 4,
+        replay_cases: 1_000,
+    };
+    let (fresh, bytes) = command::with_analyze_execution(
+        &path,
+        RunLimits::default(),
+        &CommandLimits::analyze(),
+        &mut negotiate,
+        vec![engine],
+        &Default::default(),
+        &Cancel::new(),
+        |execution| {
+            let (reader, compute) = execution.into_parts();
+            let (fresh, facts) = compute.execute_with_facts().unwrap();
+            assert_eq!(facts.origins, [Some(ProviderOrigin::Linked); 2]);
+            assert!(matches!(
+                facts.records[0].value(),
+                fsl_replay::TerminalValue::Proved {
+                    certification: fsl_replay::Certification::Uncertified,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                facts.records[1].value(),
+                fsl_replay::TerminalValue::Refuted
+            ));
+            let document = fresh.value.as_value();
+            let elements = document["items"][1]["counterexample"]["values"][0]["value"]["elements"]
+                .as_array()
+                .expect("the refutation carries a replayed singleton set");
+            let [element] = elements.as_slice() else {
+                panic!("expected a singleton: {document}")
+            };
+            let number = element["value"].as_str().unwrap().parse::<i64>().unwrap();
+            assert!(
+                number <= 0,
+                "the model must violate the selected predicate: {document}"
+            );
+            let bytes = reader.encode(&fresh, limits).unwrap();
+            (fresh, bytes)
+        },
+    )
+    .unwrap();
+
+    let (_, unavailable) = cg::smt::linked_smt_engine(directory.path.join("absent"), None).unwrap();
+    let replay = command::with_analyze_execution(
+        &path,
+        RunLimits::default(),
+        &CommandLimits::analyze(),
+        &mut negotiate,
+        vec![unavailable],
+        &Default::default(),
+        &Cancel::new(),
+        |execution| {
+            let (reader, compute) = execution.into_parts();
+            let persisted = reader
+                .read(&bytes, limits)
+                .expect("native replay validates the persisted singleton");
+            compute.finish(&reader, persisted).unwrap()
+        },
+    )
+    .unwrap();
+    assert_eq!(replay.value.as_value(), fresh.value.as_value());
+}
+
 fn descriptor() -> BackendDescriptor {
     fsl_route::descriptor_from_manifest(
         Candidate::new(BackendId::new(BACKEND)),
