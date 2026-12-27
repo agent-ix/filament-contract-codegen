@@ -15,7 +15,7 @@ use fsl_replay_base::{bounds::ReplayLimits, result::ReplaySource, target::Reques
 use ix_trace_rs::implements;
 
 use super::{
-    composite_builder::{CompositeBuildError, OriginalReplayContext, origin, wire_node},
+    composite_builder::{origin, wire_node, CompositeBuildError, OriginalReplayContext},
     function::{LockedSource, ReplayInputs},
     scalar::decode_scalar_falsification,
     witness::DecodeFailure,
@@ -137,6 +137,11 @@ impl OriginalScalarContext {
             && !harness.matches_artifact_package(artifacts)
         {
             return Err(refuse(ScalarBuildError::Artifacts));
+        }
+        if available {
+            self.context
+                .authenticate_original()
+                .map_err(|cause| ScalarBuildError::Context(Box::new(cause)))?;
         }
         let parsed = crate::kani::output::playback::parse_assertion_playback(
             playback,
@@ -352,7 +357,7 @@ impl OriginalScalarContext {
                 .map_err(ScalarBuildError::Stopped)
         };
         self.context
-            .recompile_and_check_context(build_wire()?, operation.is_division_family())
+            .check_retained_request(build_wire()?)
             .map_err(context_error)?;
         let wire = build_wire()?;
         let staged_entries = crate::kani::run::scalar::scalar_staged_entries(harness, artifacts)

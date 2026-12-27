@@ -1510,7 +1510,8 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
 #[test]
 fn original_stage_limit_stops_recompile_before_invocation() {
     let package = checked(SOURCE);
-    let (node, occurrence) = application(&package, "f");
+    let (node, mut occurrence) = application(&package, "f");
+    occurrence.ordinal = u64::MAX;
     let mut retained = inputs(SOURCE);
     retained.stage_limits.insert("s1.input_bytes".to_owned(), 1);
     let context = package
@@ -1547,10 +1548,10 @@ fn duplicate_positional_bound_refuses_without_an_obligation() {
     ));
 }
 
-/// An authentic imported root refuses until its original admitted dependencies can be retained.
+/// A retained imported root checks the original dependency and refuses a substituted graph.
 #[trace("FR-033-AC-1", "TC-048")]
 #[test]
-fn original_imported_context_refuses_before_invocation() {
+fn original_imported_context_requires_its_locked_dependency_before_projection() {
     let source = SOURCE.replace("record Q", "import \"test/eq-library\" as d;\nrecord Q");
     let library = |comparison: &str| {
         let bytes = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction big using v(x: Int[0, 9]): Boolean pure {{ {comparison} }}\n").into_bytes();
@@ -1613,16 +1614,56 @@ fn original_imported_context_refuses_before_invocation() {
         .insert_dependency_package(original_library.identity.clone(), original_admitted.checked)
         .expect("retain original equality library");
     let package = checked_with_dependencies(&source, &dependencies, &retained_evidence);
+    let (node, occurrence) = application(&package, "f");
+    let mut missing = inputs(&source);
+    let mut missing_library = original_library.clone();
+    missing_library.source.bytes.clear();
+    missing.dependencies.push(missing_library);
+    assert!(matches!(
+        package.clone().into_context(
+            &inputs(&source).source,
+            missing,
+            "f",
+            CheckedPackageReadLimits::bounded(),
+        ),
+        Err(CompositeBuildError::DependencyBytesMissing(identity))
+            if identity == original_library.identity
+    ));
     let mut retained = inputs(&source);
     retained.dependencies.push(original_library);
-    assert!(matches!(
-        package.into_context(
+    let context = package
+        .clone()
+        .into_context(
             &inputs(&source).source,
             retained,
             "f",
             CheckedPackageReadLimits::bounded(),
-        ),
-        Err(CompositeBuildError::ImportedContextUnsupported)
+        )
+        .unwrap();
+    assert_eq!(
+        context.original_context().stage_limits(),
+        &StageLimits::default()
+    );
+    context
+        .request(&node, &occurrence, EqualityOperator::Equal, &[])
+        .expect("the original imported dependency authorizes a checked request");
+
+    let (changed_library, _) = library("x > 2");
+    let mut changed = inputs(&source);
+    changed.dependencies.push(changed_library);
+    let mutated = package
+        .into_context(
+            &inputs(&source).source,
+            changed,
+            "f",
+            CheckedPackageReadLimits::bounded(),
+        )
+        .unwrap();
+    let mut wrong_occurrence = occurrence;
+    wrong_occurrence.ordinal = u64::MAX;
+    assert!(matches!(
+        mutated.request(&node, &wrong_occurrence, EqualityOperator::Equal, &[],),
+        Err(CompositeBuildError::ContextMismatch)
     ));
 }
 
