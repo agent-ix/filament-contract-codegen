@@ -49,10 +49,15 @@ invariant-satisfying, precondition-admitted state outside the reachable
 state graph, an endpoint in each lane's argument domain, and more than one
 admitted outcome. Check that a valid relation covers every ordered pair and
 that the harness makes one call per lane with no shared state. Mutate the
-relation to fail on a pair including that unreachable state. Replay the
-typed pre-state, arguments, result and post-state for each lane via one E9
-tuple check. Separately swap the executions, alter the artifact identity or
-omit an outcome and verify the existing typed refusal or lost coverage.
+relation to fail on a pair including that unreachable state. Confirm the
+pair through E9 by running each original bound Rust operation once from
+its typed pre-state and arguments under the original proof budget. Check
+the actual results and post-states before evaluating the exact relation on
+the confirmed pair. Mutate a claimed result and, separately, a claimed
+post-state so the supplied tuple still violates the relation while actual
+execution disagrees. Both mutations settle inconclusive with `ReplayParity`.
+Separately swap the executions, alter the artifact identity or omit an
+outcome and verify the existing typed refusal or lost coverage.
 Use an empty joint premise and a distinct undefined-premise case. Expect
 `KaniVacuousProof` only for the empty joint premise. Stop the shared proof
 budget before completion and assert that the original resource stop wins.
@@ -78,10 +83,14 @@ confirmation path.
   the actual timeout operation. Check the typed result and effects at
   equality and just above the declared threshold. Reverse the comparison
   or shift that threshold and confirm the resulting candidate under the
-  original contract. Swap a clock or parameter binding and expect its
-  typed refusal. Provide an elapsed-time or WCET claim and verify the
-  producer supplies no timing obligation. Stop one proof before completion
-  and check that the original FR-255 setting and first cause are retained.
+  original contract. Include a producer-admitted non-postcondition clause
+  relating both timestamps and check that it retains its role, premises
+  and goal. Swap the selected `ClauseId` for a different clause in the
+  same contract and expect a typed refusal. Swap a clock or parameter
+  binding and expect its typed refusal. Provide an elapsed-time or WCET
+  claim and verify the producer supplies no timing obligation. Stop one proof
+  before completion and check that the original FR-255 setting and first
+  cause are retained.
 
 For FR-022-AC-30, pass a canonical plain reader-admitted V1 package containing
 one view-independent integer operation and view-dependent division and

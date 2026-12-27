@@ -121,13 +121,19 @@ artifact leaks. On the FR-330 path, instrument the caller read and assert that
 only its `Admitted` package reaches CG negotiation, without a second read or
 checked-graph fallback; `Refused` and `Incomplete` stop before CG.
 
-Settle envelopes whose items exercise each rule in FR-290's stated order: an
-absent kind; an unknown kind; an absent extent classification; an unknown
+Settle generic envelopes whose items exercise each rule in FR-290's stated
+order: an absent kind; an unknown kind; an inapplicable declaration family;
+an absent extent classification; an unknown
 backend; a candidate absent from the registered descriptors; a candidate not advertising the
 item's kind; an empty candidate set; two candidates with no named backend; and
 exactly one candidate under each row of the advertised-mode table, including an
 unbounded extent against a `bounded`-only advertisement both with and without a
 finite bound available.
+
+For the planned family precedence control, pair an inapplicable kind with
+an absent extent and an invalid candidate. Expect `inapplicable-kind`.
+For a linked implementation item, the FSL-side NG-28 control checks that
+invalid items stop before Codegen dispatch.
 
 Settle the two-candidate item again under the reverse registration order and
 compare the disposition, the cause and the order of the named candidates.

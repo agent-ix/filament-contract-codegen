@@ -21,6 +21,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-specification/FR-838
     type: references
+  - target: ix://agent-ix/filament-specification/FR-841
+    type: references
   - target: ix://agent-ix/filament-spec-language/FR-180
     type: depends_on
   - target: ix://agent-ix/filament-spec-language/ADR-023
@@ -793,12 +795,20 @@ Only a nonvacuous, complete check of the exact finite one-step domain can
 settle `proved` with its `Checks` extent. This result applies to that
 operation contract. A separately requested bounded-depth transition search
 keeps its bounded-refutation outcome. A candidate refutation carries, in
-binding order, each execution's typed pre-state, arguments, actual result
-and post-state. Pass the pair with its original obligation and emitted
-artifact identity to the existing E9 replay. FSL admits both pre-states
-under FR-180 and evaluates the relation once over the pair with its native
-clause evaluator. False reproduces the violation. True retains the existing
-`ReplayParity` inconclusive cause. Replay needs no reachability prefix.
+binding order, each execution's typed pre-state, arguments, reported result
+and post-state. Pass the candidate pair with its original obligation,
+prepared members and emitted artifact identity to the existing E9/FR-841
+confirmation. Admit both pre-states and argument vectors against the original
+scope. Under the same proof budget, execute each original bound Rust operation
+once from its admitted input and retained source snapshot, independently for
+each lane. Authenticate each execution's typed pre-state, arguments, result
+and post-state against the candidate using the actual outcomes and effects.
+Any disagreement in claimed result or post-state retains the existing typed
+`ReplayParity` inconclusive cause. Once both executions agree, FSL's native
+clause evaluator checks the exact FR-180 relation once over the confirmed
+pair. False reproduces the violation. True retains `ReplayParity`.
+Evaluating a supplied model tuple alone supplies no code refutation.
+Replay needs no reachability prefix.
 
 Genuine producer integration and executable renderer coverage are planned
 under IR-1466.
@@ -831,14 +841,16 @@ bindings take the owning typed refusal.
   the admitted rate, including simultaneous endpoints and the burst
   allowance. Preserve the plan's endpoint and ordering rules and compare
   with exact arithmetic.
-- **KG-3** `TimestampContract { contract }` binds at least two named
-  integer timestamp parameters of that checked contract. Under the declared
-  domains and effective precondition, execute the bound Rust function once
-  per single-step execution, retain its actual typed result and effects as
-  applicable, and check the selected postcondition over those observations.
-  For example, the timeout branch must actually be taken when the checked
-  predicate over `now` and `start` requires it. Preserve the function's
-  applicable safety and frame obligations and retain every admitted outcome.
+- **KG-3** `TimestampContract { contract }` uses the exact checked
+  `ClauseId` and at least two named integer timestamp parameters selected
+  for that contract. Preserve the clause's checked role and its domains,
+  relevant premises and goals. When the selected role owes an executable
+  observation, execute the original resolved Rust body once per single-step
+  execution and check the clause against the demanded typed observations.
+  For a selected timeout postcondition, for example, the timeout branch
+  must actually be taken when the checked predicate over `now` and `start`
+  requires it. Preserve applicable safety and frame obligations and retain
+  every admitted outcome.
 
 A completed exact finite agreement theorem applies only to its stated
 domain and horizon. Finite exact one-step arithmetic and timestamp contracts
@@ -905,10 +917,10 @@ planned under IR-1467.
 | FR-022-AC-43 | One job's member identity and ordered inventory are retained through both provider adapters and returned evidence. Before generation publishes an artifact and before either provider launches, FSL independently compares the original obligation's ordered restrictions, expected premises, member inventory and source sites with the emitted-read/site inventory Codegen reports from the checked prepared member. A missing, duplicated, narrowed, reordered or cross-bound member/site, or disagreement in any premise or restriction, refuses before publication and launch. The successful comparison binding is retained with the typed evidence and checked again at settlement. | Test |
 | FR-022-AC-44 | A proof job borrows the same admitted shared `ProofBudget` from Contract IR's runner and the Exact `Cancel` through preparation, emission, provider execution and evidence return. Child limits do not exceed caller or remaining parent allowance; no phase renews the deadline or replaces the first-stop authority. A stop preserves its first cause, terminates and accounts for the run, and cannot be overwritten by late success; the Kani and Verus adapters launch no fallback provider. | Test |
 | FR-022-AC-45 | An adversarial renderer control that drops an endpoint from an ordered domain, reverses argument positions, omits an expected member/site, changes a precondition into an assumption, or filters an error outcome is refused by FSL's pre-publication comparison. In every case no artifact is published, no Kani/Verus process launches, and no result can be settled; the exact renderer output and mismatch locus remain available for diagnosis. An unchanged renderer passes and retains the comparison binding through settlement. | Test |
-| FR-022-AC-46 | PLANNED (IR-1466). A genuine FR-180 finite HP-1 code item covers the full independent invariant-and-effective-precondition product, including admissible unreachable states and nondeterministic outcomes. Complete coverage with a feasible joint premise may prove the one-step code contract. An empty premise settles `KaniVacuousProof`. A relation mutation producing a violation retains the two ordered typed executions and refutes only after native replay reproduces it. The model item retains its separate identity and result. | Test (TC-033) |
+| FR-022-AC-46 | PLANNED (IR-1466). A genuine FR-180 finite HP-1 code item covers the full independent invariant-and-effective-precondition product, including admissible unreachable states and nondeterministic outcomes. Complete coverage with a feasible joint premise may prove the one-step code contract. An empty premise settles `KaniVacuousProof`. A relation mutation refutes only when both actual bound calls confirm the candidate observations and jointly reproduce the violation. A changed claimed result or post-state that disagrees with execution settles `ReplayParity`. The model item retains its separate identity and result. | Test (TC-033) |
 | FR-022-AC-47 | PLANNED (IR-1467, KG-1). A genuine FR-252 monitor agreement item compares every admitted sequence through the named event horizon and each demanded step and close observation to TemporalTrace. A changed demanded step or closing verdict is exposed by the comparison. An open prefix retains its open verdict, and a finite result retains its exact horizon. | Test (TC-033) |
 | FR-022-AC-48 | PLANNED (IR-1467, KG-2). A genuine FR-252 tick arithmetic item checks the exact wrap difference and each buffer capacity under the original rate, gap and burst premises, including simultaneous endpoints. A wrong wrap difference, arithmetic overflow or undersized buffer yields a candidate with the original plan identity and offending observation. | Test (TC-033) |
-| FR-022-AC-49 | PLANNED (IR-1467, KG-3). A genuine FR-252 timestamp contract checks the named parameters against a typed observation of its actual bound function. A timeout threshold mutation is detected at the boundary under the exact contract. Untyped observations and wrong bindings cannot support a verdict. Physical timing claims supply no proof obligation, and a resource stop preserves its actual setting and the first cause. | Test (TC-033) |
+| FR-022-AC-49 | PLANNED (IR-1467, KG-3). A genuine FR-252 timestamp obligation checks the exact selected clause according to its checked role and named timestamp parameters. When that role owes a body observation, it uses the actual bound function. A timeout threshold mutation is detected under the exact contract. Swapped clauses, untyped observations and wrong bindings cannot support a verdict. Physical timing claims supply no proof obligation. A resource stop preserves its actual setting and first cause. | Test (TC-033) |
 
 ## Dependencies
 
