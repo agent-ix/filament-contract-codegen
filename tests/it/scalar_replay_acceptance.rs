@@ -109,7 +109,10 @@ fn operands(operation: &ScalarOperation) -> Vec<&ScalarOperand> {
     match operation {
         ScalarOperation::Add { left, right }
         | ScalarOperation::Subtract { left, right }
-        | ScalarOperation::Multiply { left, right } => vec![left, right],
+        | ScalarOperation::Multiply { left, right }
+        | ScalarOperation::Divide { left, right, .. }
+        | ScalarOperation::Remainder { left, right, .. }
+        | ScalarOperation::Modulo { left, right, .. } => vec![left, right],
         ScalarOperation::Negate { operand } => vec![operand],
     }
 }
