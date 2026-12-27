@@ -6,6 +6,12 @@ use ix_trace_rs::trace;
 
 use super::*;
 
+#[derive(Debug)]
+struct Witness(bool);
+
+#[derive(Debug)]
+struct UnsatEvidence(bool);
+
 #[test]
 fn only_a_native_validated_witness_launches_the_proof() {
     use Feasibility::{Sat, Unknown, Unsat};
@@ -26,29 +32,33 @@ fn only_a_native_validated_witness_launches_the_proof() {
         budget: &budget,
     };
     for (response, expected) in [
-        (Sat(true), Ok(1)),
-        (Sat(false), Err(Inconclusive(InvalidWitness))),
-        (Unsat(true), Err(CoverUnsatisfied(true))),
-        (Unsat(false), Err(Inconclusive(InvalidUnsatEvidence))),
+        (Sat(Witness(true)), Ok(1)),
+        (Sat(Witness(false)), Err(Inconclusive(InvalidWitness))),
+        (Unsat(UnsatEvidence(true)), Err(CoverUnsatisfied(UnsatEvidence(true)))),
+        (Unsat(UnsatEvidence(false)), Err(Inconclusive(InvalidUnsatEvidence))),
         (
             Unknown { witness: None },
             Err(Inconclusive(FeasibilityInconclusive::Unknown)),
         ),
         (
             Unknown {
-                witness: Some(true),
+                witness: Some(Witness(true)),
             },
             Ok(1),
         ),
         (
             Unknown {
-                witness: Some(false),
+                witness: Some(Witness(false)),
             },
             Err(Inconclusive(InvalidWitness)),
         ),
     ] {
         let expected_launches = usize::from(expected.is_ok());
+        let expected_witness_validations = usize::from(matches!(response, Sat(_) | Unknown { witness: Some(_) }));
+        let expected_unsat_validations = usize::from(matches!(response, Unsat(_)));
         let launches = Cell::new(0);
+        let witness_validations = Cell::new(0);
+        let unsat_validations = Cell::new(0);
         let check_request = |seen: &FeasibilityRequest<'_, [&str]>| {
             assert!(std::ptr::eq(seen, &request));
         };
@@ -60,11 +70,13 @@ fn only_a_native_validated_witness_launches_the_proof() {
             },
             |seen, witness| {
                 check_request(seen);
-                Ok(*witness)
+                witness_validations.set(witness_validations.get() + 1);
+                Ok(witness.0)
             },
             |seen, evidence| {
                 check_request(seen);
-                Ok(*evidence)
+                unsat_validations.set(unsat_validations.get() + 1);
+                Ok(evidence.0)
             },
             |seen| {
                 check_request(seen);
@@ -81,10 +93,13 @@ fn only_a_native_validated_witness_launches_the_proof() {
             other => panic!("unexpected feasibility result: {other:?}"),
         }
         assert_eq!(launches.get(), expected_launches);
+        assert_eq!(witness_validations.get(), expected_witness_validations);
+        assert_eq!(unsat_validations.get(), expected_unsat_validations);
     }
 }
 
 #[test]
+#[trace("FSpec-FR-833-AC-28")]
 fn original_stop_wins_before_probe_launch_and_publication() {
     for stage in 0..5 {
         let cancel = Cancel::new();
