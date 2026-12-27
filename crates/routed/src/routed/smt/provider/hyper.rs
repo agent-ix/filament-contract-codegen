@@ -136,7 +136,8 @@ fn settle_bound_hyper(
         .or(non_proof);
     if let Some((
         _,
-        status @ (SolverStatus::StoppedAtInputLimit
+        status @ (SolverStatus::Unknown
+        | SolverStatus::StoppedAtInputLimit
         | SolverStatus::StoppedAtOutputLimit
         | SolverStatus::StoppedAtMemoryLimit),
     )) = non_proof
