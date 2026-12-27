@@ -68,6 +68,36 @@ pub fn multiply_wrong_operand(left: f64, right: f64) -> (actual: f64)
     left * left
 }
 
+pub fn add_two_wrong_operands(left: f64, right: f64) -> (actual: f64)
+    requires left == 1.0f64, right == 2.0f64,
+    ensures actual == left.add_spec(right),
+{
+    broadcast use native_add_defined;
+    broadcast use native_add_agrees;
+    let wrong_left = 3.0f64;
+    let wrong_right = 4.0f64;
+    wrong_left + wrong_right
+}
+
+pub fn multiply_two_wrong_operands(left: f64, right: f64) -> (actual: f64)
+    requires left == 1.0f64, right == 2.0f64,
+    ensures actual == left.mul_spec(right),
+{
+    broadcast use native_mul_defined;
+    broadcast use native_mul_agrees;
+    let wrong_left = 3.0f64;
+    let wrong_right = 4.0f64;
+    wrong_left * wrong_right
+}
+
+pub fn add_outside_guard() -> f64 {
+    add_positive(f64::INFINITY, 2.0f64)
+}
+
+pub fn multiply_outside_guard() -> f64 {
+    multiply_positive(f64::INFINITY, 0.0f64)
+}
+
 fn main() {}
 
 }
