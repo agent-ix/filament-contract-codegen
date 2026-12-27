@@ -100,6 +100,16 @@ The running clause path admits an otherwise supported shape with no
 applicable cost row. The decided scalar wrapper retains its separate
 stale-evidence disposition under FR-056-AC-18.
 
+The existing `TractabilityTable` matches any listed operation in a
+clause at or above the recorded width on the measured integer route.
+Keep that interpretation for legacy data. A measurement of a complete
+prepared job identifies its ordered operations and their admitted
+shapes together. Sharing one operation or bit width is insufficient
+to apply that observation to a different job. Preserve the shape and
+law of non-integer operands even when integer width is absent. A
+measurement of a complete job also retains its tool and configuration,
+resource limit, stopping phase and artifact identity.
+
 ### Retirement inventory
 
 Each deletion requires the shared path to carry the same semantic
@@ -111,6 +121,7 @@ emission binds its own bytes and invocation to the result.
 | `crates/kani-gen/src/kani/generate/corpus/bounded_kani_corpus.rs` and its `src/lib.rs` exports `generate_bounded_kani_corpus_case`, `BoundedCorpusExpectation` and `BoundedCorpusCase::replay_counterexample` | Replace the surviving hand-built graph route. Keep the executable oracle, finite strategy, Kani harness, FSL source and locked dependency, and proof-dependency graph in the common artifact lifecycle. The result comes from the invoked tool and its replay. Preserve reachable, unreachable, identity-collision, malformed-dependency and mutation controls. |
 | `crates/replay/src/replay/function.rs` corpus-only `replay_bounded_corpus_case` and `compile_corpus_fsl_package` | The captured witness reaches the same checked source/function and original FSL dependency bytes through the shared replay, including refusal and stop controls. |
 | `crates/kani-gen/src/kani/generate/scalar.rs` and `collection.rs` domain derivation and operation renderers | Replace only the duplicate routes. Keep checked scalar and linked collection subjects, independent mutation and nonvacuity controls, typed input/result bounds and native package observations. |
+| `crates/kani-gen/src/kani/generate/float_scalar.rs` arithmetic capability table and `arithmetic_detail` | Replace identity-wide cost refusals with measured dispositions for the applicable width, rounding law, subject and proof configuration. Retain the historical 600-second observations. Backend arithmetic disagreement is checked separately from resource exhaustion. |
 | `crates/kani-gen/src/kani/generate/shadow.rs` and `shadow/composite.rs`, `crates/replay/src/replay/composite_shadow_route.rs` and `composite_artifact.rs` | Carry declaration/operand identity, source bytes, actual positive checks and real falsification through the common route. Bind the separately observed native result, refusal or stop to the captured artifact. Keep optional occurrence counts as recorded and preserve FSL FR-358 precedence. |
 | `proofs/agreement/tests/installed.rs` direct Kani invocation and old operator-selector paths | Route the exact matching proofs and independent mutants through the shared resource owner and validated operation row. Retain per-selector verdict, cover checks and scope through teardown. |
 
