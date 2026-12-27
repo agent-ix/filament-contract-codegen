@@ -20,7 +20,7 @@ use fsl_package::{
     CheckedPackage, EmitLimits, EmitRequest, ReadEqualityRows, ReadIdentityRows, V2ReadLimits,
 };
 use fsl_plan::aot::{ContentDigest, Projection, ProjectionError, ReaderInput};
-use fsl_plan::{coverage, lower, Root};
+use fsl_plan::{coverage, lower, CallKind, Root, Terminator};
 use fsl_semantics::check::PackageDeclarations;
 use fsl_semantics::library::bundle::DefinitionCatalog;
 use fsl_semantics::model::intake::ModelPackageInput;
@@ -181,13 +181,26 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
         Err(RenderError::Projection(ProjectionError::Binding))
     ));
 
-    let (tail, _) = lower_entry(&package, "countdown", digest, &wire, &mut meter);
+    let (recursive, _) = lower_entry(&package, "countdown", digest, &wire, &mut meter);
+    let activation = recursive
+        .functions()
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .find_map(|block| match &block.end {
+            Terminator::Call {
+                kind: CallKind::Activation,
+                location,
+                ..
+            } => Some(location),
+            _ => None,
+        })
+        .expect("the guarded checked recursion needs to resume an activation");
     assert!(matches!(
-        render_rust(&tail, &mut meter),
+        render_rust(&recursive, &mut meter),
         Err(RenderError::Projection(ProjectionError::Unsupported {
-            construct: "tail call",
-            ..
-        }))
+            construct: "call requiring a heap activation",
+            location,
+        })) if location.as_ref() == activation
     ));
 }
 
