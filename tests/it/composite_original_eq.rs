@@ -1615,6 +1615,16 @@ fn original_imported_context_requires_its_locked_dependency_before_projection() 
         .expect("retain original equality library");
     let package = checked_with_dependencies(&source, &dependencies, &retained_evidence);
     let (node, occurrence) = application(&package, "f");
+    assert!(matches!(
+        package.clone().into_context(
+            &inputs(&source).source,
+            inputs(&source),
+            "f",
+            CheckedPackageReadLimits::bounded(),
+        ),
+        Err(CompositeBuildError::DependencyBytesMissing(identity))
+            if identity == original_library.identity
+    ));
     let mut missing = inputs(&source);
     let mut missing_library = original_library.clone();
     missing_library.source.bytes.clear();

@@ -916,6 +916,18 @@ impl OriginalReplayContext {
         let stage_limits = StageLimits::decode(inputs.stage_limits.clone(), false)
             .map_err(CompositeBuildError::StageLimits)?;
         let selections = &original.lock().dependency_selections;
+        for selection in selections {
+            inputs.bounds.poll().map_err(CompositeBuildError::Stopped)?;
+            if inputs
+                .dependencies
+                .binary_search_by(|input| input.identity.as_str().cmp(&selection.identity))
+                .is_err()
+            {
+                return Err(CompositeBuildError::DependencyBytesMissing(
+                    selection.identity.to_string(),
+                ));
+            }
+        }
         if selections.len() != inputs.dependencies.len()
             || selections
                 .iter()
