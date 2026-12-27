@@ -21,7 +21,7 @@ help:
 	@echo "Available targets:"
 	@echo "  make figures          - Regenerate docs/images from docs/images/figures.json (ixd build)"
 	@echo "  make figures-check    - Fail when docs/images are stale; writes nothing"
-	@echo "  make live-solver-test - Opt-in: real-cvc5 refinement test (needs FILAMENT_CVC5_BIN)"
+	@echo "  make live-solver-test - Opt-in: needs FILAMENT_CVC5_BIN and FILAMENT_Z3_BIN"
 	@echo "  make fmt              - Format with rustfmt"
 	@echo "  make fmt-check        - Verify formatting (CI gate)"
 	@echo "  make lint             - Clippy with -D warnings"
@@ -152,14 +152,13 @@ KANI_BOUNDED_TEST := $(CARGO) test $(LOCKED) -j 4 --test it --target-dir target-
 KANI_MEASUREMENT_FILTERS := ir1526_probe_wide_integer_multiply_under_installed_kani ir1526_probe_native_route_under_installed_kani ir1530_probe_general_route_four_bit_subtraction ir1530_probe_general_route_two_bit_add general_route_constant_divisor_8_bit_floor_div_times_out general_route_symbolic_divisor_4_bit_floor_div_times_out general_route_symbolic_divisor_4_bit_euclidean_rem_times_out general_route_symbolic_divisor_4_bit_euclidean_mod_times_out general_route_zero_completing_mutant_times_out generated_i128_div generated_variable8_emitted_crate
 KANI_MEASUREMENTS_TEST := $(CARGO) test $(LOCKED) -j 4 --test it --target-dir target-codex-backends -- --ignored --test-threads=1 $(KANI_MEASUREMENT_FILTERS)
 
-# Opt-in live-solver lane (TC-059, FR-045-AC-4/5): real cvc5 proofs through the refinement
-# adapter. The test is #[ignore]d because it needs a cvc5 binary; run it with
-#   make live-solver-test FILAMENT_CVC5_BIN=/path/to/cvc5
-# It is not part of `make test` or `make ci`.
+# Opt-in solver qualification with host-enforced process-group memory.
 .PHONY: live-solver-test
+live-solver-test: export FILAMENT_CVC5_BIN := $(FILAMENT_CVC5_BIN)
+live-solver-test: export FILAMENT_Z3_BIN := $(FILAMENT_Z3_BIN)
 live-solver-test:
-	@test -n "$(FILAMENT_CVC5_BIN)" || { echo 'FILAMENT_CVC5_BIN must name a cvc5 binary' >&2; exit 2; }
-	FILAMENT_CVC5_BIN="$(FILAMENT_CVC5_BIN)" $(CARGO) test $(LOCKED) --lib -- --ignored --test-threads=1 production_refinement_live_solver_handoff_reaches_fsl_checker
+	$(CARGO) test $(LOCKED) -j 4 -p filament-codegen-routed --lib -- --ignored --test-threads=4 live_solver_shared_limits_keep_cvc5_resource_stop_distinct_from_z3_sat production_refinement_live_solver_handoff_reaches_fsl_checker
+	$(CARGO) test $(LOCKED) -j 4 --test it -- --ignored --test-threads=4 authored_induction_uses_cvc5_and_core_readback_for_both_input_routes codegen_temporal_smt_proof_is_settled_by_fsl linked_hyper_smt_checks_the_selected_product linked_smt_integer_set_universals_prove_and_replay_refutation
 
 .PHONY: kani kani-private kani-bounded-controls kani-measurements verus kani-scope kani-gate
 kani:
