@@ -9,8 +9,10 @@ use filament_exact::Cancel;
 #[cfg(test)]
 use filament_process_runner::process::{ProcessError, ProcessFailurePhase};
 use filament_process_runner::version::ToolVersionSet;
+use fsl_analyze::analyze::BackendTool;
 use fsl_analyze::provider::InductionQueryPart;
 use fsl_replay_base::limits::SmtRunLimits;
+use fsl_replay_base::outcome::accounting::AccountingError;
 use ix_trace_rs::implements;
 
 use super::execution::{CheckedSolver, CheckedSolverRun, ItemBudget, SolverRunLimits, SolverTool};
@@ -20,6 +22,8 @@ use super::{
 };
 #[cfg(test)]
 use super::{run_query_bytes_with, ProcessRequest};
+
+const Z3_TOOL: &str = "z3";
 
 /// A Z3 invocation's kind, exact FSL query, and interpreted status.
 #[derive(Debug)]
@@ -51,6 +55,40 @@ pub struct Z3CrossCheckResult<Kind = SmtQueryKind> {
     /// without a query process record. A completed or stopped query retains its
     /// bounded process record.
     pub queries: Vec<Z3QueryResult<Kind>>,
+}
+
+impl<Kind> Z3CrossCheckResult<Kind> {
+    pub(super) fn checked_tool(&self) -> Result<Option<BackendTool>, AccountingError> {
+        checked_z3_tool(
+            self.queries
+                .iter()
+                .map(|query| (query.process.as_ref(), query.checked_version.as_ref())),
+        )
+    }
+}
+
+/// Project the single checked identity shared by the item's started Z3 queries.
+#[implements("FR-058-AC-11")]
+pub(super) fn checked_z3_tool<'a>(
+    runs: impl IntoIterator<Item = (Option<&'a ProcessRun>, Option<&'a ToolVersionSet>)>,
+) -> Result<Option<BackendTool>, AccountingError> {
+    let mut checked = None;
+    for (process, version) in runs {
+        if !process.is_some_and(|process| process.started) {
+            continue;
+        }
+        let Some([version]) = version.map(ToolVersionSet::versions) else {
+            return Err(AccountingError::Identity);
+        };
+        if version.component() != Z3_TOOL || checked.is_some_and(|prior| prior != version) {
+            return Err(AccountingError::Identity);
+        }
+        checked = Some(version);
+    }
+    checked
+        .map(|version| BackendTool::new(version.component(), version.release()))
+        .transpose()
+        .map_err(|_| AccountingError::Identity)
 }
 
 struct Z3Invocation {
@@ -305,7 +343,7 @@ fn ran_result<Kind>(
 }
 
 fn cross_check_run(verdict: Option<CrossCheckVerdict>) -> CrossCheckRun {
-    let tool = "z3".to_owned();
+    let tool = Z3_TOOL.to_owned();
     match verdict {
         Some(verdict) => CrossCheckRun::Ran(CrossCheck { tool, verdict }),
         None => CrossCheckRun::Absent { tool },
@@ -393,6 +431,58 @@ mod tests {
         match &result.run {
             CrossCheckRun::Ran(check) => Some(check.verdict),
             CrossCheckRun::Absent { .. } => None,
+        }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-11", "FSpec-FR-331-AC-104")]
+    fn checked_tool_requires_a_started_query_with_one_consistent_version() {
+        use filament_process_runner::version::{ToolVersion, ToolVersionSet};
+        use fsl_replay_base::outcome::accounting::AccountingError;
+
+        let process = |started| ProcessRun {
+            executable: "/fixture/z3".into(),
+            arguments: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::MIN,
+                wall_clock: Duration::from_secs(1),
+                output_bytes: NonZeroUsize::MIN,
+                memory_bytes: None,
+            },
+            started,
+            stdout: None,
+            stderr: None,
+            memory_enforcement_error: None,
+            outcome: if started {
+                ProcessOutcome::TimedOut
+            } else {
+                ProcessOutcome::MissingTool
+            },
+        };
+        let stopped = process(true);
+        let never_started = process(false);
+        let z3 = ToolVersionSet::new([ToolVersion::new("z3", "4.16.0")]);
+        let different = ToolVersionSet::new([ToolVersion::new("z3", "4.15.0")]);
+        let wrong_tool = ToolVersionSet::new([ToolVersion::new("cvc5", "1.4.2")]);
+        let ambiguous = ToolVersionSet::new([
+            ToolVersion::new("z3", "4.16.0"),
+            ToolVersion::new("z3", "4.15.0"),
+        ]);
+        let only_unstarted = [(None, Some(&z3)), (Some(&never_started), Some(&z3))];
+        assert_eq!(super::checked_z3_tool(only_unstarted), Ok(None));
+        let tool = super::checked_z3_tool([
+            (Some(&stopped), Some(&z3)),
+            (Some(&never_started), Some(&different)),
+            (Some(&stopped), Some(&z3)),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!((tool.name(), tool.version()), ("z3", "4.16.0"));
+        for other in [None, Some(&different), Some(&wrong_tool), Some(&ambiguous)] {
+            assert_eq!(
+                super::checked_z3_tool([(Some(&stopped), Some(&z3)), (Some(&stopped), other)]),
+                Err(AccountingError::Identity)
+            );
         }
     }
 

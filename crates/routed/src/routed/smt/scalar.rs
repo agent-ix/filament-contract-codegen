@@ -22,7 +22,7 @@ use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::RequestIndex;
 use fsl_replay_base::limits::SmtRunLimits;
-use fsl_replay_base::outcome::accounting::AccountingError;
+use fsl_replay_base::outcome::accounting::{AccountingError, BackendTool};
 use ix_trace_rs::implements;
 
 use super::execution::{CheckedSolver, CheckedSolverRun, ItemBudget, SolverRunLimits, SolverTool};
@@ -30,7 +30,7 @@ use super::provider::{
     primary_tool_unavailable, retain_primary_tool, settle_hyper_item, settle_refinement_item,
     settle_temporal_item, SolverGroup,
 };
-use super::z3::{single_cross_check, Z3SolverSelection};
+use super::z3::{checked_z3_tool, single_cross_check, Z3SolverSelection};
 use super::{
     captured_alethe_proof, cvc5_proof_dump_selected, next_attempt, ProcessLimits, ProcessRun,
     SolverRunError, SolverStatus,
@@ -189,7 +189,8 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         "FR-058-AC-3",
         "FR-058-AC-5",
         "FR-058-AC-6",
-        "FR-058-AC-9"
+        "FR-058-AC-9",
+        "FR-058-AC-11"
     )]
     fn settle(
         &self,
@@ -207,6 +208,26 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
             let index = item.index();
+            let mut cross_check_tool = None;
+            let publish = |answers: &mut Vec<_>,
+                           answer: Result<ProviderAnswer, TemporalSmtAnswerRefusal>,
+                           tool: Option<BackendTool>| {
+                match answer.and_then(|mut answer| {
+                    if let Some(tool) = tool {
+                        request.attach_smt_cross_check_tool(index, &mut answer, tool)?;
+                    }
+                    Ok(answer)
+                }) {
+                    Ok(answer) => {
+                        answers.push(answer);
+                        Ok(true)
+                    }
+                    Err(TemporalSmtAnswerRefusal::Accounting(
+                        AccountingError::OutputAdmission(failure),
+                    )) => Err(failure),
+                    Err(_) => Ok(false),
+                }
+            };
             let query_limits = request
                 .smt_run_limits(index)
                 .expect("each selected provider item has an admitted SMT limit pair");
@@ -219,6 +240,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 primary: &self.primary,
                 z3: self.z3.as_ref(),
                 budget: &mut budget,
+                cross_check_tool: &mut cross_check_tool,
                 cancel,
             };
             let native_answer = match request.targets().get(index.get()) {
@@ -239,12 +261,8 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                 _ => None,
             };
             if let Some(answer) = native_answer {
-                match answer {
-                    Ok(answer) => answers.push(answer),
-                    Err(TemporalSmtAnswerRefusal::Accounting(
-                        AccountingError::OutputAdmission(failure),
-                    )) => return Err(failure),
-                    Err(_) => return Ok(answers),
+                if !publish(&mut answers, answer, cross_check_tool)? {
+                    return Ok(answers);
                 }
                 continue;
             }
@@ -253,15 +271,22 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                     match super::induction::settle(
                         request,
                         &selection,
-                        &self.primary,
-                        self.z3.as_ref(),
-                        budget,
+                        SolverGroup {
+                            primary: &self.primary,
+                            z3: self.z3.as_ref(),
+                            budget: &mut budget,
+                            cross_check_tool: &mut cross_check_tool,
+                            cancel: caller.bounds().cancel(),
+                        },
                         &self.encoding_limits,
-                        caller.bounds().cancel(),
                         output_admission,
                         &mut exec,
                     )? {
-                        Some(answer) => answers.push(answer),
+                        Some(answer) => {
+                            if !publish(&mut answers, Ok(answer), cross_check_tool)? {
+                                return Ok(answers);
+                            }
+                        }
                         None => return Ok(answers),
                     }
                     continue;
@@ -365,6 +390,11 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                         ) && !run.process().is_some_and(|process| process.started))
                 })
             });
+            let Ok(cross_check_tool) =
+                checked_z3_tool(z3.iter().map(|run| (run.process(), run.checked_version())))
+            else {
+                return Ok(answers);
+            };
             if let Some(stop) = budget.shared_stop(cancel) {
                 primary.status = stop;
             }
@@ -376,7 +406,9 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             ) {
                 let comparison = single_cross_check(z3.as_ref().map(ScalarSmtExecution::status));
                 if let Ok(answer) = request.smt_tool_unavailable(index, cause, Some(comparison)) {
-                    answers.push(answer);
+                    if !publish(&mut answers, Ok(answer), cross_check_tool)? {
+                        return Ok(answers);
+                    }
                     continue;
                 }
             }
@@ -407,7 +439,9 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             {
                 return Ok(answers);
             }
-            answers.push(answer);
+            if !publish(&mut answers, Ok(answer), cross_check_tool)? {
+                return Ok(answers);
+            }
         }
         Ok(answers)
     }

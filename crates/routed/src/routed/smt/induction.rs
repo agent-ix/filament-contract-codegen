@@ -15,10 +15,12 @@ use fsl_foundation::budget::{OutputAdmission, OutputAdmissionFailure};
 use ix_trace_rs::implements;
 
 use super::execution::{CheckedSolver, CheckedSolverRun, ItemBudget, SolverTool};
-use super::provider::{primary_tool_unavailable, retain_primary_tool, tool_availability_answer};
+use super::provider::{
+    primary_tool_unavailable, retain_primary_tool, tool_availability_answer, SolverGroup,
+};
 use super::scalar::ScalarSmtSolverSelection;
 use super::z3::{
-    run_z3_cross_check_with_budget, single_cross_check, Z3QueryResult, Z3SolverSelection,
+    run_z3_cross_check_with_budget, single_cross_check, Z3CrossCheckResult, Z3QueryResult,
 };
 use super::{captured_alethe_proof, next_attempt, SolverRunError, SolverStatus};
 
@@ -56,7 +58,7 @@ impl InductionInvocationEvidence for Execution<'_, '_> {
 }
 
 /// Execute one already-associated query. FSL owns the grouping and accepts the artifacts.
-#[implements("FR-058-AC-9", "FR-058-AC-10")]
+#[implements("FR-058-AC-9", "FR-058-AC-10", "FR-058-AC-11")]
 fn run<'s, 'r>(
     solver: &mut CheckedSolver<'_>,
     invocation: InductionInvocation<'s, 'r>,
@@ -78,14 +80,18 @@ fn run<'s, 'r>(
 pub(super) fn settle(
     request: &ProviderRequest<'_>,
     selection: &InductionSelection<'_, '_>,
-    solver: &ScalarSmtSolverSelection,
-    z3: Option<&Z3SolverSelection>,
-    mut budget: ItemBudget,
+    group: SolverGroup<'_>,
     encoding_limits: &crate::replay::SmtEncodingLimits,
-    cancel: &Cancel,
     output_admission: &mut OutputAdmission,
     exec: &mut EvalContext<'_>,
 ) -> Result<Option<ProviderAnswer>, OutputAdmissionFailure> {
+    let SolverGroup {
+        primary: solver,
+        z3,
+        budget,
+        cancel,
+        cross_check_tool,
+    } = group;
     if let Err(status) = budget.check_time(cancel) {
         return Ok(solver_answer(selection, status, cancel));
     }
@@ -102,7 +108,7 @@ pub(super) fn settle(
         selection,
         solver,
         &queries,
-        &mut budget,
+        budget,
         cancel,
         output_admission,
         exec,
@@ -116,13 +122,18 @@ pub(super) fn settle(
     {
         (single_cross_check(None), None)
     } else {
+        let encoded = [InductionQueryPart::Base, InductionQueryPart::Step]
+            .map(|part| (part, queries.bytes(part).to_vec()));
+        let comparison = run_z3_cross_check_with_budget(&encoded, z3, budget, cancel);
+        match comparison.checked_tool() {
+            Ok(tool) => *cross_check_tool = tool,
+            Err(error) => return settle_evidence(selection, Err(error.into()), exec),
+        }
         match attach_comparison(
             selection,
             &mut answer,
             &queries,
-            z3,
-            &mut budget,
-            cancel,
+            comparison,
             &primary.attempts,
         ) {
             Ok(comparison) => comparison,
@@ -262,14 +273,9 @@ fn attach_comparison(
     selection: &InductionSelection<'_, '_>,
     answer: &mut ProviderAnswer,
     queries: &InductionQueries,
-    z3: Option<&Z3SolverSelection>,
-    budget: &mut ItemBudget,
-    cancel: &Cancel,
+    comparison: Z3CrossCheckResult<InductionQueryPart>,
     primary_attempts: &[NonZeroU64],
 ) -> Result<(crate::replay::CrossCheckRun, Option<SolverStatus>), InductionEvidenceRefusal> {
-    let encoded = [InductionQueryPart::Base, InductionQueryPart::Step]
-        .map(|part| (part, queries.bytes(part).to_vec()));
-    let comparison = run_z3_cross_check_with_budget(&encoded, z3, budget, cancel);
     if let Some(status) = comparison.queries.iter().find_map(|run| {
         if matches!(run.process_error.as_ref(), Some(SolverRunError::Version(_))) {
             None

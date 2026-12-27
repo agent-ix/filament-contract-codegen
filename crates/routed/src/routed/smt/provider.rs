@@ -117,6 +117,7 @@ pub(super) struct SolverGroup<'a> {
     pub(super) primary: &'a ScalarSmtSolverSelection,
     pub(super) z3: Option<&'a Z3SolverSelection>,
     pub(super) budget: &'a mut ItemBudget,
+    pub(super) cross_check_tool: &'a mut Option<BackendTool>,
     pub(super) cancel: &'a Cancel,
 }
 
@@ -232,7 +233,7 @@ fn observed_release(version: &ToolVersionSet) -> Option<String> {
     }
 }
 
-#[implements("FR-058-AC-12")]
+#[implements("FR-058-AC-11", "FR-058-AC-12")]
 pub(super) fn settle_temporal_item(
     request: &ProviderRequest<'_>,
     index: RequestIndex,
@@ -287,6 +288,7 @@ pub(super) fn settle_temporal_item(
             cross_check: z3,
             failure: process_failure,
         }) => {
+            *solver.cross_check_tool = z3.checked_tool()?;
             let version = queries
                 .iter()
                 .filter(|query| query.process().started)
@@ -417,7 +419,7 @@ pub(super) fn settle_temporal_item(
     Ok(answer)
 }
 
-#[implements("FR-058-AC-12")]
+#[implements("FR-058-AC-11", "FR-058-AC-12")]
 pub(super) fn settle_refinement_item(
     request: &ProviderRequest<'_>,
     index: RequestIndex,
@@ -469,8 +471,11 @@ pub(super) fn settle_refinement_item(
             .filter(|query| query.process().started)
             .find_map(|query| query.checked_version().cloned())
     };
-    let cross_check = |budget| {
-        run_z3_cross_check_with_budget(&cross_queries, solver.z3, budget, solver.cancel).run
+    let cross_check = |budget, tool: &mut Option<BackendTool>| {
+        let comparison =
+            run_z3_cross_check_with_budget(&cross_queries, solver.z3, budget, solver.cancel);
+        *tool = comparison.checked_tool()?;
+        Ok::<_, AccountingError>(comparison.run)
     };
     let executed = match executed {
         Ok(executed) => executed,
@@ -482,7 +487,7 @@ pub(super) fn settle_refinement_item(
             error,
             completed,
         }) => {
-            let cross_check = cross_check(solver.budget);
+            let cross_check = cross_check(solver.budget, solver.cross_check_tool)?;
             let stopped_attempt = (role, error.query_status());
             let (role, status) = if let Some(status) = solver.budget.shared_stop(solver.cancel) {
                 (role, status)
@@ -525,7 +530,7 @@ pub(super) fn settle_refinement_item(
             return Ok(answer);
         }
     };
-    let z3 = cross_check(solver.budget);
+    let z3 = cross_check(solver.budget, solver.cross_check_tool)?;
     let version = records_version(executed.records());
     if let Some(cause) = solver.cancel.cause() {
         let mut answer = failure(RefinementSmtFailure::Encoding(
@@ -726,16 +731,41 @@ mod tests {
     #[test]
     #[trace("FR-058-AC-11", "FSpec-FR-331-AC-102")]
     fn linked_solver_loss_after_two_version_probes_settles_failed() {
-        check_linked_scalar_settlement(false);
+        check_linked_scalar_settlement(ScalarExecution::PrimaryLost);
     }
 
     #[test]
     #[trace("FR-058-AC-10", "FR-058-AC-11")]
     fn linked_scalar_capture_depletion_prevents_the_z3_probe_and_preserves_the_primary_step_stop() {
-        check_linked_scalar_settlement(true);
+        check_linked_scalar_settlement(ScalarExecution::PrimaryStepLimit);
     }
 
-    fn check_linked_scalar_settlement(step_stop: bool) {
+    #[test]
+    #[trace("FR-058-AC-11", "FSpec-FR-331-AC-104")]
+    fn linked_scalar_attributes_only_started_alternate_queries() {
+        for execution in [
+            ScalarExecution::AlternateProbeRefused,
+            ScalarExecution::AlternateLost,
+            ScalarExecution::AlternateStopped,
+            ScalarExecution::Disagreement,
+            ScalarExecution::PrimaryLostWithAlternate,
+        ] {
+            check_linked_scalar_settlement(execution);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum ScalarExecution {
+        PrimaryLost,
+        PrimaryStepLimit,
+        AlternateProbeRefused,
+        AlternateLost,
+        AlternateStopped,
+        Disagreement,
+        PrimaryLostWithAlternate,
+    }
+
+    fn check_linked_scalar_settlement(execution: ScalarExecution) {
         use std::{cell::Cell, rc::Rc};
 
         use filament_exact::{Bounds, Origin, Role, StorageBudget, StorageClass};
@@ -751,8 +781,16 @@ mod tests {
         use fsl_package::CheckedPackage;
         use fsl_route::{request::ExtentClassification, routing::RouteDisposition};
 
-        const VERSION: &[u8] = b"cvc5 1.4.2\n";
+        use ScalarExecution::*;
+        const PRIMARY_VERSION: &[u8] = b"cvc5 1.4.2\n";
+        const ALTERNATE_VERSION: &[u8] = b"Z3 version 4.16.0\n";
         const STEP_STOP: &[u8] = b"(incomplete RESOURCEOUT)\nunknown\n";
+        let step_stop = execution == PrimaryStepLimit;
+        let primary_lost = matches!(execution, PrimaryLost | PrimaryLostWithAlternate);
+        let alternate_started = matches!(
+            execution,
+            AlternateStopped | Disagreement | PrimaryLostWithAlternate
+        );
         let source = b"language \"ix:native\" edition \"1-draft\";\n\
             profile v = \"filament.value.complete/v1\";\n\
             function Rule using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0) }";
@@ -813,7 +851,14 @@ mod tests {
             .unwrap();
         let (descriptor, unpaired_engine) =
             linked_smt_engine("/fixture/cvc5".into(), None).unwrap();
-        let engine = if step_stop {
+        let engine = if execution == PrimaryLost {
+            unpaired_engine
+        } else {
+            let capture = if step_stop {
+                2 * PRIMARY_VERSION.len() + STEP_STOP.len()
+            } else {
+                4096
+            };
             let provider = ScalarSmtProvider::new(
                 ScalarSmtSolverSelection {
                     executable: "/fixture/cvc5".into(),
@@ -825,7 +870,7 @@ mod tests {
                 }),
                 ProcessLimits {
                     input_bytes: NonZeroUsize::new(1 << 20).unwrap(),
-                    output_bytes: NonZeroUsize::new(2 * VERSION.len() + STEP_STOP.len()).unwrap(),
+                    output_bytes: NonZeroUsize::new(capture).unwrap(),
                     wall_clock: Duration::from_secs(30),
                     memory_bytes: None,
                 },
@@ -834,8 +879,6 @@ mod tests {
             let adapter =
                 BackendTool::new("filament-contract-codegen", env!("CARGO_PKG_VERSION")).unwrap();
             Engine::external(descriptor.clone(), adapter, Box::new(provider)).unwrap()
-        } else {
-            unpaired_engine
         };
         let mut engines = Engines::fsl().unwrap();
         engines.with(engine).unwrap();
@@ -877,13 +920,69 @@ mod tests {
         };
         let calls = Rc::new(Cell::new(0));
         let observed = Rc::clone(&calls);
-        let outcome = super::super::execution::with_test_launcher(
+        let complete = || ProcessOutcome::Completed {
+            success: true,
+            exit_code: Some(0),
+            signal: None,
+        };
+        let mut invocations = Vec::from([
+            (false, true, true, Some(PRIMARY_VERSION), complete()),
+            (false, true, true, Some(PRIMARY_VERSION), complete()),
+            if primary_lost {
+                (false, false, false, None, ProcessOutcome::MissingTool)
+            } else {
+                (
+                    false,
+                    false,
+                    true,
+                    Some(if step_stop { STEP_STOP } else { b"unsat\n" }),
+                    complete(),
+                )
+            },
+        ]);
+        match execution {
+            PrimaryLost | PrimaryStepLimit => {}
+            AlternateProbeRefused => {
+                invocations.push((true, true, true, Some(b"Z3 version 0.0.0\n"), complete()))
+            }
+            _ => {
+                invocations.extend([
+                    (true, true, true, Some(ALTERNATE_VERSION), complete()),
+                    (true, true, true, Some(ALTERNATE_VERSION), complete()),
+                ]);
+                invocations.push(match execution {
+                    AlternateLost => (true, false, false, None, ProcessOutcome::MissingTool),
+                    AlternateStopped => (
+                        true,
+                        false,
+                        true,
+                        None,
+                        ProcessOutcome::OutputOverLimit {
+                            stream: filament_process_runner::launch::CaptureStream::Stdout,
+                        },
+                    ),
+                    Disagreement | PrimaryLostWithAlternate => {
+                        (true, false, true, Some(b"sat\n"), complete())
+                    }
+                    _ => unreachable!(),
+                });
+            }
+        }
+        let expected_calls = invocations.len();
+        let mut invocations = invocations.into_iter();
+        let mut outcome = super::super::execution::with_test_launcher(
             Box::new(move |request, _| {
-                let call = observed.get() + 1;
-                observed.set(call);
-                assert_eq!(request.executable, PathBuf::from("/fixture/cvc5"));
-                assert!(call <= 3, "only the primary probes and query are funded");
-                let probe = call < 3;
+                observed.set(observed.get() + 1);
+                let (alternate, probe, started, stdout, outcome) =
+                    invocations.next().expect("unexpected solver launch");
+                assert_eq!(
+                    request.executable,
+                    PathBuf::from(if alternate {
+                        "/fixture/z3"
+                    } else {
+                        "/fixture/cvc5"
+                    })
+                );
                 assert_eq!(request.stdin.is_empty(), probe);
                 if !probe {
                     assert!(request.stdin.ends_with(b"(check-sat)\n"));
@@ -895,23 +994,11 @@ mod tests {
                     executable: request.executable,
                     arguments: request.arguments,
                     limits: request.limits,
-                    started: probe || step_stop,
-                    stdout: if probe {
-                        Some(VERSION.to_vec())
-                    } else {
-                        step_stop.then(|| STEP_STOP.to_vec())
-                    },
+                    started,
+                    stdout: stdout.map(<[u8]>::to_vec),
                     stderr: None,
                     memory_enforcement_error: None,
-                    outcome: if probe || step_stop {
-                        ProcessOutcome::Completed {
-                            success: true,
-                            exit_code: Some(0),
-                            signal: None,
-                        }
-                    } else {
-                        ProcessOutcome::MissingTool
-                    },
+                    outcome,
                 })
             }),
             || {
@@ -926,7 +1013,7 @@ mod tests {
                 .into_value()
             },
         );
-        assert_eq!(calls.get(), 3);
+        assert_eq!(calls.get(), expected_calls, "{execution:?}");
         let [record] = outcome.records.as_slice() else {
             panic!("one selected terminal")
         };
@@ -938,13 +1025,33 @@ mod tests {
                 crate::replay::TerminalValue::Incomplete(crate::replay::IncompleteCause::Stopped { stop })
                     if stop.setting == Some("smt.max_solver_steps") && stop.needed.is_none()
             ));
-            return;
+        } else if primary_lost {
+            assert!(matches!(
+                record.value(),
+                crate::replay::TerminalValue::Failed
+            ));
+            assert_eq!(record.diagnostic().unwrap().cause(), "tool-unavailable");
+            assert_eq!(record.diagnostic_detail().unwrap()["absent"], "cvc5");
+        } else if execution == Disagreement {
+            assert!(matches!(
+                record.value(),
+                crate::replay::TerminalValue::Inconclusive(_)
+            ));
         }
-        assert!(matches!(
-            record.value(),
-            crate::replay::TerminalValue::Failed
-        ));
-        assert_eq!(record.diagnostic().unwrap().cause(), "tool-unavailable");
-        assert_eq!(record.diagnostic_detail().unwrap()["absent"], "cvc5");
+        let document = outcome.document().unwrap();
+        let accounting = document.items()[0].accounting().unwrap().unwrap();
+        if alternate_started {
+            let tool = accounting.cross_check_tool().expect("a started alternate");
+            assert_eq!(
+                (tool.name(), tool.version()),
+                ("z3", "4.16.0"),
+                "{execution:?}"
+            );
+        } else {
+            assert!(accounting.cross_check_tool().is_none(), "{execution:?}");
+        }
+        if primary_lost {
+            assert!(accounting.tool().is_none(), "{execution:?}");
+        }
     }
 }

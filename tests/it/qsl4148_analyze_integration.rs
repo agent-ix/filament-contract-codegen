@@ -240,9 +240,9 @@ fn single_cell_initial() -> (
     (snapshots, initial, universe)
 }
 
-#[trace("FR-290-AC-21", "FR-045-AC-3", "FR-621-AC-29")]
+#[trace("FR-290-AC-21", "FR-045-AC-3", "FR-058-AC-11", "FR-621-AC-29")]
 #[test]
-#[ignore = "requires qualified cvc5 and hard process-group memory enforcement"]
+#[ignore = "requires qualified cvc5 and Z3 and hard process-group memory enforcement"]
 fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     use std::{ffi::OsString, num::NonZeroUsize, path::Path, time::Duration};
 
@@ -318,12 +318,18 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
             .expect("the source subject fits the evaluation owner")
             .expect("the Codegen solver run binds to the exact FSL claim");
     let executable = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let z3 = cg::smt::z3::Z3SolverSelection {
+        executable: std::env::var_os("FILAMENT_Z3_BIN")
+            .expect("set FILAMENT_Z3_BIN")
+            .into(),
+        arguments: ["-in".into(), "-smt2".into()].into(),
+    };
     let settled = cg::smt::temporal::run_and_settle_temporal_smt_proof(
         bound.certificate_request(),
         SmtProofBasis::BoundedComplete { depth: 0 },
         Path::new(&executable),
         &[OsString::from("--lang=smt2")],
-        None,
+        Some(&z3),
         cg::smt::ProcessLimits {
             input_bytes: NonZeroUsize::new(1 << 20).expect("positive input limit"),
             wall_clock: Duration::from_secs(60),
@@ -357,11 +363,14 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
         .queries
         .iter()
         .all(|query| query.checked_version().is_some()));
+    assert!(settlement.cross_check.queries.iter().any(|query| {
+        query.process.as_ref().is_some_and(|run| run.started) && query.checked_version.is_some()
+    }));
 }
 
 #[test]
 #[ignore = "requires qualified cvc5 and Z3 and hard process-group memory enforcement"]
-#[trace("FR-058-AC-12")]
+#[trace("FR-058-AC-11", "FR-058-AC-12", "FSpec-FR-331-AC-104")]
 fn linked_hyper_smt_checks_the_selected_product() {
     use filament_checked::model::capability::Capability;
     use fsl_analyze::analyze::{
@@ -406,7 +415,7 @@ fn linked_hyper_smt_checks_the_selected_product() {
     item.backend = Some(descriptor.id().clone());
     item.candidates = vec![candidate.clone()];
     item.form = Some(ItemForm::Temporal(TemporalItem::default()));
-    let result = analyze(
+    let mut result = analyze(
         &package,
         &AnalyzeRequest {
             binding: SubjectBinding {
@@ -443,11 +452,25 @@ fn linked_hyper_smt_checks_the_selected_product() {
         "{:?}",
         result.records[0].value()
     );
+    let document = result.document().unwrap();
+    let tool = document.items()[0]
+        .accounting()
+        .unwrap()
+        .unwrap()
+        .cross_check_tool()
+        .unwrap();
+    assert_eq!((tool.name(), tool.version()), ("z3", "4.16.0"));
 }
 
 #[test]
 #[ignore = "requires installed cvc5 and Z3 with host process-group memory enforcement"]
-#[trace("FR-058-AC-12", "FSpec-FR-346-AC-3", "FR-621-AC-34")]
+#[trace(
+    "FR-058-AC-11",
+    "FR-058-AC-12",
+    "FSpec-FR-331-AC-104",
+    "FSpec-FR-346-AC-3",
+    "FR-621-AC-34"
+)]
 fn linked_smt_integer_set_universals_prove_and_replay_refutation() {
     use fsl_command::command::{self, AnalyzeReadLimits, CommandLimits, RunLimits};
 
@@ -508,6 +531,16 @@ function Violated using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0)
                 fsl_replay::TerminalValue::Refuted
             ));
             let document = fresh.value.as_value();
+            for item in document["items"].as_array().unwrap() {
+                assert_eq!(
+                    item["accounting"]["tool"],
+                    json!({"name":"cvc5","version":"1.4.2"})
+                );
+                assert_eq!(
+                    item["accounting"]["cross_check_tool"],
+                    json!({"name":"z3","version":"4.16.0"})
+                );
+            }
             let elements = document["items"][1]["counterexample"]["values"][0]["value"]["elements"]
                 .as_array()
                 .expect("the refutation carries a replayed singleton set");
@@ -951,12 +984,14 @@ impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {
 #[trace(
     "FR-058-AC-9",
     "FR-058-AC-10",
+    "FR-058-AC-11",
+    "FSpec-FR-331-AC-104",
     "FSpec-FR-347-AC-3",
     "FSpec-FR-347-AC-5",
     "FSpec-FR-347-AC-6"
 )]
 #[test]
-#[ignore = "requires installed cvc5 with Alethe support and host process-group memory enforcement"]
+#[ignore = "requires installed cvc5 with Alethe support, Z3 and host process-group memory enforcement"]
 fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
     use cg::smt::scalar::{ScalarSmtProvider, ScalarSmtSolverSelection};
     use fsl_analyze::analyze::{AnalyzeRefusal, BackendTool};
@@ -990,6 +1025,12 @@ fn authored_induction_uses_cvc5_and_core_readback_for_both_input_routes() {
 
     let executable = std::env::var_os("FILAMENT_CVC5_BIN")
         .expect("FILAMENT_CVC5_BIN must name the installed cvc5 executable");
+    let z3 = cg::smt::z3::Z3SolverSelection {
+        executable: std::env::var_os("FILAMENT_Z3_BIN")
+            .expect("set FILAMENT_Z3_BIN")
+            .into(),
+        arguments: ["-in".into(), "-smt2".into()].into(),
+    };
     let directory = super::scratch_crate::TemporaryDirectory::new("codegen-authored-induction");
     let write_json = |name: &str, value: serde_json::Value| {
         let path = directory.path.join(name);
@@ -1058,7 +1099,7 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
                 executable,
                 arguments: Vec::new(),
             },
-            None,
+            Some(z3.clone()),
             cg::smt::ProcessLimits {
                 input_bytes: NonZeroUsize::new(input_bytes).unwrap(),
                 output_bytes: NonZeroUsize::new(1 << 20).unwrap(),
@@ -1109,6 +1150,11 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         assert_eq!(items[0]["record"]["backend"], SMT_BACKEND, "{document}");
         assert_eq!(items[0]["record"]["result"], "proved", "{document}");
         assert_eq!(
+            items[0]["accounting"]["cross_check_tool"],
+            json!({"name":"z3","version":"4.16.0"}),
+            "{document}"
+        );
+        assert_eq!(
             items[0]["record"]["certification"], "certified",
             "{document}"
         );
@@ -1119,6 +1165,10 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         );
         assert_eq!(items[1]["claim_name"], "Nonlinear", "{document}");
         assert_eq!(items[1]["record"]["result"], "unsupported", "{document}");
+        assert!(
+            items[1]["accounting"].get("cross_check_tool").is_none(),
+            "{document}"
+        );
         assert_eq!(
             items[1]["record"]["diagnostic"]["detail"]["form"], "induction-expression",
             "{document}"

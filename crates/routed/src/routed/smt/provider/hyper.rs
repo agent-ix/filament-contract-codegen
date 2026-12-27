@@ -42,6 +42,7 @@ pub(in crate::routed::smt) fn settle_hyper_item(
     }
 }
 
+#[implements("FR-058-AC-11")]
 fn settle_bound_hyper(
     request: &ProviderRequest<'_>,
     index: RequestIndex,
@@ -126,6 +127,7 @@ fn settle_bound_hyper(
         .collect();
     let z3 =
         run_z3_cross_check_with_budget(&exact_queries, solver.z3, solver.budget, solver.cancel);
+    *solver.cross_check_tool = z3.checked_tool()?;
     let shared_stop = solver.budget.shared_stop(solver.cancel);
     if shared_stop.is_none() {
         if let Some(cause) = unavailable {
