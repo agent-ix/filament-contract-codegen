@@ -1100,6 +1100,9 @@ struct ScalarSettlementProbe {
     captured: Arc<Mutex<Vec<CapturedQuery>>>,
 }
 
+#[path = "scalar_smt_qualification.rs"]
+mod qualification;
+
 struct ScalarSettlementEvidence<'selection, 'request> {
     primary: cg::smt::scalar::ScalarSmtExecution<'selection, 'request>,
     z3: Option<cg::smt::scalar::ScalarSmtExecution<'selection, 'request>>,
@@ -1157,6 +1160,14 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSettlementProbe {
         .expect("the bounded settlement probe solver completes");
         if let Some(error) = primary.process_error() {
             eprintln!("primary process evidence: {error:?}");
+        }
+        if self
+            .primary
+            .arguments
+            .iter()
+            .any(|arg| arg == "--dump-proofs")
+        {
+            qualification::capture_division_proof(&primary);
         }
         let z3 = self.z3_stdout.as_ref().map(|stdout| {
             let executable = fixture_solver("settlement-probe-z3", stdout, &self.captured);

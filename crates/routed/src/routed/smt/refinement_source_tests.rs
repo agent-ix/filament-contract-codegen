@@ -594,27 +594,82 @@ fn production_refinement_live_solver_handoff_reaches_fsl_checker() {
         let checked = request
             .check_smt_proof(&certificate, &limits, eval)
             .expect("FSL native proof reader completes on real emitted Alethe");
-        assert!(matches!(
-            checked,
-            crate::replay::SmtProofCheck::Unverifiable {
-                part: crate::replay::QueryPart::Step { row: Some(0) },
-                step: 13,
-            }
-        ), "cvc5 1.4.2 refinement must remain uncertified at Step[0] command 13: {checked:?}");
+        assert!(
+            matches!(
+                checked,
+                crate::replay::SmtProofCheck::Unverifiable {
+                    part: crate::replay::QueryPart::Step { row: Some(0) },
+                    step: 13,
+                }
+            ),
+            "cvc5 1.4.2 refinement must remain uncertified at Step[0] command 13: {checked:?}"
+        );
+        assert_eq!(
+            refinement_rule_sequence(&certificate.base.proof),
+            ["assume", "assume", "resolution"]
+        );
+        let step_rules = [
+            "assume",
+            "and",
+            "symm",
+            "and",
+            "symm",
+            "and",
+            "symm",
+            "and",
+            "symm",
+            "and",
+            "symm",
+            "and",
+            "symm",
+            "and_intro",
+            "equiv_pos2",
+            "hole",
+            "hole",
+            "hole",
+            "hole",
+            "hole",
+            "hole",
+            "cong",
+            "cong",
+            "and",
+            "resolution",
+            "resolution",
+        ];
         for (row, part) in certificate.steps.iter().enumerate() {
-            // This solver output uses one command per nonempty line with no anchors.
-            let proof = std::str::from_utf8(&part.proof).unwrap();
-            let commands: Vec<_> = proof.lines().filter(|line| !line.trim().is_empty()).collect();
-            assert!(commands[13].contains(" :rule and_intro "), "step row {row}");
-            let holes: Vec<_> = commands.iter().enumerate()
-                .filter(|(_, command)| command.contains(" :rule hole "))
-                .map(|(index, command)| {
-                    assert!(command.contains(":args (\"untranslated rewrite\")"), "{command}");
-                    index
-                }).collect();
-            assert_eq!(holes, [15, 16, 17, 18, 19, 20], "step row {row}");
+            assert_eq!(
+                refinement_rule_sequence(&part.proof),
+                step_rules,
+                "step row {row}"
+            );
         }
     });
+}
+
+fn refinement_rule_sequence(proof: &[u8]) -> Vec<&str> {
+    // This particular solver output uses one command per nonempty line with no anchors.
+    std::str::from_utf8(proof)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            if line.starts_with("(assume ") {
+                return "assume";
+            }
+            assert!(line.starts_with("(step "), "{line}");
+            let (_, tail) = line
+                .split_once(" :rule ")
+                .expect("the emitted step names a rule");
+            let rule = tail
+                .split(|c: char| c.is_whitespace() || c == ')')
+                .next()
+                .unwrap();
+            if rule == "hole" {
+                assert!(line.contains(":args (\"untranslated rewrite\")"), "{line}");
+            }
+            rule
+        })
+        .collect()
 }
 
 /// The production Base-only case retains unavailable execution as non-proof evidence.
