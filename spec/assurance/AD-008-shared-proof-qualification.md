@@ -82,17 +82,22 @@ Historical data sources are [IR-844](https://linear.app/agent-ix/issue/IR-844),
 ### IR-1436 comparison by proof tuple
 
 The four architecture gates are closed under their recorded dispositions.
-Each prediction below comes from ADR-005 and applies to its replacement
-tuple. The observed historical cases use different inputs, encodings or
-measurement scopes. A measured error against the prediction requires a
-current matching proof and the same aggregate peak definition.
+The replacement tuples carry the ADR-005 targets and the phase estimates
+above. The observed historical cases use different inputs, encodings or
+measurement scopes. A comparison against a prediction requires the
+matching tuple, phase and peak definition.
 
 | Tuple and encoding change | Predicted peak for the replacement | Retained observations | Same-tuple prediction check |
 | --- | ---: | --- | --- |
 | IR-844 full-i64 three-charge schedule. Use checked bounded scalar work in the current Bounds and StorageBudget owner with the first typed stop preserved. | 4 GB scalar planning target | The monolithic solver reached 42 GB uncapped and died in propositional reduction under the 40 GiB scope. The later u64 units transition and occurrence/saturation proofs measured 1.18 GB and 0.69 GB under a 24 GiB scope. The split units proofs and adapter lemma carry the closed gate. | Unmeasured for the replacement schedule. |
 | IR-241 bounded composite equality over the admitted declaration and operands. Admit the identity once and preserve the actual equality and stop observations. | 12 GB aggregate composite planning target | The fixed opaque-key candidate compiled in 26.68 s with 3.75 GiB max process RSS. The older full attempt failed a fixture initialization unwind check, and the fixed-key run produced no solver verdict. The bounded shadow and native refinement carry the closed gate. | Unmeasured for the production composite proof. |
-| IR-1022 full `Int[0,1000]` postcondition, with a lossless width transformation and exact-999 playback. | 14 GB aggregate engineering target, including up to 11.8 GB solver work for adverse inputs | The original 16 GiB healthy run exhausted memory. The #800 thinner harness verified healthy in 44.6 s at 2.78 GB, with failing mutant playback at 999, 999 and 1000. The #805 two-phase run measured 2.80 GB healthy and up to 11.64 GB for the retained mutants under the historical 24 GiB envelope. | Unmeasured at the current matching envelope and emitted source. |
-| IR-1244 prepared-function compile without the symbolic retained reader. Preserve checked projection, result membership and typed refusal. | 4–10 GB compile planning range | The full Factory and retained-reader-plus-result-guard diagnostics both hit 17,179,869,184 B before the backend. S1's pre-decoded compile diagnostic reported 4.6 GB and 90 s. Terra `r2572` later compiled in 355.424 s at 3,131,715,584 B peak PSS. A separate solver attempt, Terra `r2661`, timed out at 1,801.741 s and 7,335,997,440 B sampled PSS. | The compile observations use historical scopes and the solver attempt is a different phase. Current matching peak unmeasured. |
+| IR-1022 full `Int[0,1000]` postcondition, with a lossless width transformation and exact-999 playback. | 14 GB aggregate engineering target, with about 3 GB healthy and up to 12 GB solver work for adverse inputs | The original 16 GiB healthy run exhausted memory. The #800 thinner harness verified healthy in 44.6 s at 2.78 GB, with failing mutant playback at 999, 999 and 1000. The #805 two-phase run measured 2.80 GB healthy and up to 11.64 GB for the retained mutants. Both later records use 24 GiB cgroup leases. #800 includes Cargo compilation and #805 excludes compilation of the outer integration test binary. | Unmeasured at the current matching envelope and emitted source. |
+| IR-1244 prepared-function compile without the symbolic retained reader. Preserve checked projection, result membership and typed refusal. | 4–10 GB compile planning range | The full Factory and retained-reader-plus-result-guard diagnostics both hit 17,179,869,184 B before the backend. S1's pre-decoded compile diagnostic reported `4.6G` and 90 s. Terra `r2572` later compiled in 355.424 s at 3,131,715,584 B peak PSS. A separate solver attempt, Terra `r2661`, timed out at 1,801.741 s and 7,335,997,440 B sampled PSS. | The compile observations use historical scopes and the solver attempt is a different phase. Current matching peak unmeasured. |
+
+IR-1244 closed when the checked-rule route displaced the earlier
+retained-reader Factory as the active proof entry. Its historical
+compile and timeout observations remain relevant to reachability and
+scope comparisons. [IR-1244 closure](https://linear.app/agent-ix/issue/IR-1244#comment-5981bdc6)
 
 The IR-1436 research and subsequent #1041 delivery provide a separate
 paired result for IR-948. The final reviewed head `902df5aa` verified
