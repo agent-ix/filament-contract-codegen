@@ -193,8 +193,11 @@ fn settle_bound_hyper(
         .iter()
         .map(|run| run as &dyn HyperSmtInvocationEvidence)
         .collect();
-    let answer = request.hyper_smt_answer(index, bound, &evidence, outcome, None, z3.run.clone());
-    let mut answer = late_stop_answer(request, index, &solver, &z3.run).unwrap_or(answer)?;
+    let mut answer =
+        request.hyper_smt_answer(index, bound, &evidence, outcome, None, z3.run.clone())?;
+    if let Some(stopped) = late_stop_answer(request, index, &solver, &z3.run) {
+        answer = stopped?;
+    }
     retain_primary_tool(&mut answer, version.as_ref())?;
     Ok(answer)
 }
