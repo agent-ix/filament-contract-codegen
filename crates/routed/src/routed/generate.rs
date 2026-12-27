@@ -6,14 +6,11 @@
 //! [`BackendKind`] with no catch-all. It takes no manifest, candidate set, extent or capability
 //! kind, so it cannot settle, select or route again, and it builds no FR-019 disposition.
 //!
-//! The Kani arm derives each item's FR-014 claim from its admitted FR-330
-//! closure, generates the package-backed oracles, and calls
-//! [`negotiate_kani_obligations`] once over the routed Kani items in ascending
-//! request index. The oracle crate FR-014 generated is returned beside the claim map. Each harness
-//! embeds its own oracle's source, which uses `filament_contract_runtime`, so the driver writes the
-//! returned `Cargo.toml` and the harness's own source as `src/lib.rs`, and not the returned
-//! `src/lib.rs`. That generator numbers its records by position; this module maps every position
-//! back to the driver's request index and pairs each harness with its record by `harness_symbol`.
+//! The Kani arm derives package-backed oracles for scalar claims and binds checked value
+//! clauses to their source occurrences. It calls [`negotiate_kani_obligations`] once over the
+//! routed Kani items in ascending request index. The driver writes the returned `Cargo.toml`
+//! with the scalar harness's source as `src/lib.rs`. Checked value-clause harnesses are
+//! self-contained. This module maps negotiation positions back to the driver's request index.
 
 use std::{
     collections::{btree_map::Entry, BTreeMap, BTreeSet},
@@ -22,6 +19,7 @@ use std::{
 
 use filament_contract_model::{CheckedNodeId, CheckedTerm, ContractPackageV1, ContractSourceV1};
 use filament_exact::Stop;
+use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -36,13 +34,20 @@ use crate::{
     core::requirement::{
         RequirementOccurrence, RequirementRecordMismatch, RequirementRecords, RoutedRequirement,
     },
-    kani::generate::context::GenerationContext,
     kani::generate::negotiate::{negotiate_kani_native_obligations, negotiate_kani_obligations},
     kani::generate::outcome::{
         InvalidObligationItem, KaniObligationError, KaniObligationOutcome, KaniObligationRequest,
         ObligationDisposition, ObligationItem, ObligationRecord,
     },
-    kani::identity::KaniScalarObligationHarness,
+    kani::generate::{
+        checked_rule::{
+            CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
+        },
+        context::GenerationContext,
+    },
+    kani::identity::{
+        KaniScalarObligationHarness, KaniV2ClauseObligationHarness, V2ClauseObligationIdentity,
+    },
     oracle::claim::ClaimMap,
     oracle::scalar::{
         generate_contract_scalar_oracles, ContractScalarError, ExactScalarClaim, ExactScalarOracles,
@@ -69,6 +74,8 @@ pub struct RoutedGenerationItem {
     kind: BackendKind,
     /// The selection authenticated during scalar capability preflight.
     scalar_selection: Option<(ContractSourceV1, ContractDriverResultSelection)>,
+    /// The callable and FSL obligation selected for a checked value clause.
+    checked_value_clause: Option<(CheckedNodeId, ObligationIdentity)>,
     /// The FSL requirement item's projection at this request index.
     requirement: Option<RoutedRequirement>,
 }
@@ -115,6 +122,7 @@ impl RoutedGenerationItem {
             backend,
             kind,
             scalar_selection: None,
+            checked_value_clause: None,
             requirement: None,
         })
     }
@@ -127,6 +135,18 @@ impl RoutedGenerationItem {
         selection: ContractDriverResultSelection,
     ) -> Self {
         self.scalar_selection = Some((package.wire().package.source.clone(), selection));
+        self
+    }
+
+    /// Bind the checked value clause selected for this item. Supply its source occurrence
+    /// through [Self::with_requirement].
+    #[must_use]
+    pub fn with_checked_value_clause(
+        mut self,
+        declaration: CheckedNodeId,
+        obligation: ObligationIdentity,
+    ) -> Self {
+        self.checked_value_clause = Some((declaration, obligation));
         self
     }
 
@@ -176,11 +196,12 @@ impl GenerationContexts<'_> {
 pub enum KindOutput {
     /// The admitted package refused this position before backend generation.
     PackageRefused,
-    /// The Kani arm's record and, when the item lowered, its harness.
+    /// The Kani arm's record and any emitted scalar harness.
     Kani {
         /// FR-015's record, with every index the driver's request index.
         record: Box<ObligationRecord>,
-        /// The item's harness, when one was emitted.
+        /// The scalar harness. Borrow a checked value-clause harness from
+        /// [RoutedGeneration::value_clause_harness].
         harness: Option<Box<KaniScalarObligationHarness>>,
     },
     /// Process execution and its terminal record belong to the driver's plugin host.
@@ -211,15 +232,17 @@ pub struct RoutedGeneration {
     pub items: Vec<RoutedItemOutput>,
     /// The kinds whose arm rejected its whole group, in built-in order.
     pub rejected: Vec<BackendKind>,
-    /// The FR-014 claim map the Kani arm derived for its group, ascending by node id: the
+    /// The FR-014 claim map the Kani arm derived for its scalar positions, ascending by node id: the
     /// generated claims of the derivable nodes and a `NoDerivableClaim` claim for each other.
-    /// `None` when no Kani group ran.
+    /// `None` when no scalar positions reached Kani generation.
     pub claim_map: Option<ClaimMap<ExactScalarClaim>>,
     /// The FR-014 oracle crate the Kani arm generated for its group: `Cargo.toml`, `src/lib.rs`
     /// and `claim-map.json`, generated from the group's admitted package roots. Every `Generated`
     /// claim's oracle symbol is defined in its
-    /// `src/lib.rs`. `None` when no Kani group ran.
+    /// `src/lib.rs`. `None` when no scalar positions reached Kani generation.
     pub oracle_artifacts: Option<Vec<Artifact>>,
+    /// Sealed checked value-clause harnesses by the original driver request index.
+    value_clause_harnesses: BTreeMap<usize, KaniV2ClauseObligationHarness>,
     /// The source identity admitted when this generation was built. It scopes persistence reads;
     /// JSON alone cannot create this owner-side context.
     source: Option<ContractSourceV1>,
@@ -295,7 +318,10 @@ impl Serialize for RoutedGeneration {
     where
         S: Serializer,
     {
-        let mut state = serializer.serialize_struct("RoutedGeneration", 9)?;
+        let mut state = serializer.serialize_struct(
+            "RoutedGeneration",
+            9 + usize::from(!self.value_clause_harnesses.is_empty()),
+        )?;
         state.serialize_field("schemaVersion", &"filament.routed-generation/v1")?;
         state.serialize_field("source", &self.source)?;
         state.serialize_field("items", &self.items)?;
@@ -305,11 +331,44 @@ impl Serialize for RoutedGeneration {
         state.serialize_field("kaniSubjectPath", &Option::<String>::None)?;
         state.serialize_field("kaniUnwind", &self.kani_unwind)?;
         state.serialize_field("kaniCeilings", &self.kani_ceilings)?;
+        if !self.value_clause_harnesses.is_empty() {
+            let harnesses: BTreeMap<_, _> = self
+                .value_clause_harnesses
+                .iter()
+                .map(|(index, harness)| {
+                    (
+                        *index,
+                        ValueClauseHarnessRecord {
+                            identity: &harness.identity,
+                            rust: &harness.rust,
+                            record: &harness.record,
+                        },
+                    )
+                })
+                .collect();
+            state.serialize_field("valueClauseHarnesses", &harnesses)?;
+        }
         state.end()
     }
 }
 
+#[derive(Serialize)]
+struct ValueClauseHarnessRecord<'a> {
+    identity: &'a V2ClauseObligationIdentity,
+    rust: &'a Artifact,
+    record: &'a Artifact,
+}
+
 impl RoutedGeneration {
+    /// Borrow the sealed checked value-clause harness emitted for this driver request index.
+    #[must_use]
+    pub fn value_clause_harness(
+        &self,
+        request_index: usize,
+    ) -> Option<&KaniV2ClauseObligationHarness> {
+        self.value_clause_harnesses.get(&request_index)
+    }
+
     /// Encode this generated result using its canonical owner serialization.
     ///
     /// The record contains result data only. The private harness package, replay body and scalar
@@ -448,6 +507,10 @@ impl RoutedGeneration {
                 add_artifact(&harness.record)?;
             }
         }
+        for harness in self.value_clause_harnesses.values() {
+            add_artifact(&harness.rust)?;
+            add_artifact(&harness.record)?;
+        }
         if let Some(output) = &self.oracle_artifacts {
             for artifact in output {
                 add_artifact(artifact)?;
@@ -471,6 +534,13 @@ impl RoutedGeneration {
                     return Err(RoutedGenerationReadError::AuthorityUnavailable);
                 }
             }
+        }
+        if self
+            .value_clause_harnesses
+            .values()
+            .any(|harness| !harness.has_valid_provenance())
+        {
+            return Err(RoutedGenerationReadError::AuthorityUnavailable);
         }
         Ok(())
     }
@@ -693,6 +763,12 @@ struct ArmOutput {
     rejected: bool,
 }
 
+struct KaniArmOutput {
+    arm: ArmOutput,
+    scalar_oracles: Option<ExactScalarOracles>,
+    value_clause_harnesses: BTreeMap<usize, KaniV2ClauseObligationHarness>,
+}
+
 /// Backend output before the one admitted accounting envelope is attached.
 struct ArmItemOutput {
     request_index: usize,
@@ -805,6 +881,16 @@ fn generate_routed_with_integer_policy(
     for item in &ordered {
         if item.kind == BackendKind::Kani {
             let selected = package_items.result_selection(item.request_index);
+            if item.checked_value_clause.is_some() {
+                if selected != Some(&ContractDriverResultSelection::NotApplicable)
+                    || item.scalar_selection.is_some()
+                {
+                    return Err(RoutedGenerationError::ScalarSelectionMismatch {
+                        request_index: item.request_index,
+                    });
+                }
+                continue;
+            }
             if selected
                 != item
                     .scalar_selection
@@ -833,7 +919,10 @@ fn generate_routed_with_integer_policy(
     }
 
     if let Some(records) = contexts.kani.as_ref().map(|kani| kani.requirement_records) {
-        for item in ordered.iter().filter(|item| item.kind == BackendKind::Kani) {
+        for item in ordered
+            .iter()
+            .filter(|item| item.kind == BackendKind::Kani && item.checked_value_clause.is_none())
+        {
             check_requirement_record(item, records, package, &package_items)?;
         }
     }
@@ -847,33 +936,21 @@ fn generate_routed_with_integer_policy(
             .map_err(RoutedGenerationError::Package)?;
         admitted_by_index.insert(item.request_index, admitted.accounting());
         match admitted {
-            PackageItem::Lowered { closure, .. } => {
+            PackageItem::Lowered {
+                closure,
+                occurrences,
+                ..
+            } => {
                 if item.kind == BackendKind::Kani {
-                    for reached in &closure.nodes {
-                        let node_id = &reached.node.node_id;
-                        let Some(CheckedTerm::Application { operation, .. }) =
-                            package.term(node_id)
-                        else {
-                            continue;
-                        };
-                        let needs_view = match operation.identity() {
-                            Some("filament.op.state.clause" | "filament.op.record.project") => true,
-                            Some(identity) => {
-                                crate::oracle::scalar::derive::needs_authenticated_operation_view(
-                                    identity,
-                                )
-                            }
-                            None => false,
-                        };
-                        if !needs_view {
-                            continue;
-                        }
-                        operation.mode().map_err(|_| {
-                            RoutedGenerationError::UnauthenticatedOperationView {
-                                request_index: item.request_index,
-                                node_id: node_id.clone(),
-                            }
-                        })?;
+                    if let Some((_, obligation)) = &item.checked_value_clause {
+                        check_value_clause_occurrence(
+                            item,
+                            obligation,
+                            occurrences,
+                            &package_items,
+                        )?;
+                    } else {
+                        check_scalar_operation_views(item, package, &closure)?;
                     }
                 }
                 lowered.push(item);
@@ -888,6 +965,7 @@ fn generate_routed_with_integer_policy(
     let mut rejected = Vec::new();
     let mut claim_map = None;
     let mut oracle_artifacts = None;
+    let mut value_clause_harnesses = BTreeMap::new();
     let kinds = lowered
         .iter()
         .map(|item| item.kind.clone())
@@ -903,7 +981,7 @@ fn generate_routed_with_integer_policy(
         }
         let arm = match &kind {
             BackendKind::Kani => {
-                let (arm, kani_claim_map, kani_artifacts) = generate_kani(
+                let generated = generate_kani(
                     generation,
                     source,
                     package,
@@ -913,9 +991,12 @@ fn generate_routed_with_integer_policy(
                     native,
                     admitted_context,
                 )?;
-                claim_map = Some(kani_claim_map);
-                oracle_artifacts = Some(kani_artifacts);
-                arm
+                if let Some(oracles) = generated.scalar_oracles {
+                    claim_map = Some(oracles.claim_map);
+                    oracle_artifacts = Some(oracles.artifacts);
+                }
+                value_clause_harnesses = generated.value_clause_harnesses;
+                generated.arm
             }
             BackendKind::Process(_) => ArmOutput {
                 outputs: group
@@ -956,6 +1037,7 @@ fn generate_routed_with_integer_policy(
         rejected,
         claim_map,
         oracle_artifacts,
+        value_clause_harnesses,
         source: Some(package.wire().package.source.clone()),
         package_context: package_context_digest(package),
         origin_digest: None,
@@ -964,6 +1046,72 @@ fn generate_routed_with_integer_policy(
     };
     generation.seal_generated_result();
     Ok(generation)
+}
+
+fn check_value_clause_occurrence(
+    item: &RoutedGenerationItem,
+    obligation: &ObligationIdentity,
+    occurrences: &[filament_contract_model::CheckedSourceMapEntry],
+    package_items: &PackageItems<'_>,
+) -> Result<(), RoutedGenerationError> {
+    let occurrence = value_clause_occurrence(item)?;
+    if package_items.same_source_node(&item.node_id, &occurrence.node_id)
+        && occurrences
+            .iter()
+            .any(|entry| entry.role == occurrence.role && entry.ordinal == occurrence.ordinal)
+        && u64::from(obligation.ordinal()) == occurrence.ordinal
+        && obligation.occurrence_role().is_none()
+    {
+        return Ok(());
+    }
+    Err(RoutedGenerationError::RequirementRecord {
+        request_index: item.request_index,
+        occurrence: Some(occurrence.clone()),
+        mismatch: Box::new(RequirementRecordMismatch::OccurrenceNotSelected),
+    })
+}
+
+fn value_clause_occurrence(
+    item: &RoutedGenerationItem,
+) -> Result<&RequirementOccurrence, RoutedGenerationError> {
+    item.requirement
+        .as_ref()
+        .map(|requirement| &requirement.occurrence)
+        .ok_or_else(|| RoutedGenerationError::RequirementRecord {
+            request_index: item.request_index,
+            occurrence: None,
+            mismatch: Box::new(RequirementRecordMismatch::RequirementMissing),
+        })
+}
+
+fn check_scalar_operation_views(
+    item: &RoutedGenerationItem,
+    package: &ContractPackageV1,
+    closure: &filament_contract_model::ContractReachedClosureV1<'_>,
+) -> Result<(), RoutedGenerationError> {
+    for reached in &closure.nodes {
+        let node_id = &reached.node.node_id;
+        let Some(CheckedTerm::Application { operation, .. }) = package.term(node_id) else {
+            continue;
+        };
+        let needs_view = match operation.identity() {
+            Some("filament.op.state.clause" | "filament.op.record.project") => true,
+            Some(identity) => {
+                crate::oracle::scalar::derive::needs_authenticated_operation_view(identity)
+            }
+            None => false,
+        };
+        if !needs_view {
+            continue;
+        }
+        operation
+            .mode()
+            .map_err(|_| RoutedGenerationError::UnauthenticatedOperationView {
+                request_index: item.request_index,
+                node_id: node_id.clone(),
+            })?;
+    }
+    Ok(())
 }
 
 /// Checks one routed Kani item's requirement and its keyed record against the authenticated
@@ -1132,7 +1280,7 @@ fn refuse_inconsistent_routing(
     Ok(())
 }
 
-/// The Kani arm, and the claim map and oracle crate it derived: one `negotiate_kani_obligations` call over `group`, in ascending request index.
+/// Negotiate all routed Kani positions as one ascending request group.
 fn generate_kani(
     generation: &mut GenerationContext,
     source: &filament_contract_model::CheckedPackageV2,
@@ -1142,61 +1290,65 @@ fn generate_kani(
     contexts: &GenerationContexts<'_>,
     native: bool,
     admitted_context: Option<&crate::replay::AdmittedContext>,
-) -> Result<(ArmOutput, ClaimMap<ExactScalarClaim>, Vec<Artifact>), RoutedGenerationError> {
+) -> Result<KaniArmOutput, RoutedGenerationError> {
     let Some(context) = contexts.kani else {
         return Err(RoutedGenerationError::MissingKindContext {
             kind: BackendKind::Kani,
         });
     };
-    let (
-        ExactScalarOracles {
-            mut claim_map,
-            mut artifacts,
-        },
-        claim_indexes,
-    ) = generate_contract_scalar_oracles(
-        source,
-        package,
-        positions,
-        &group
-            .iter()
-            .map(|item| item.request_index)
-            .collect::<Vec<_>>(),
-        generation.bounds(),
-        generation.storage(),
-    )
-    .map_err(|error| RoutedGenerationError::ContractScalar(Box::new(error)))?;
-    let driver_selections = positions
+    let scalar_positions = group
         .iter()
-        .filter_map(|position| match position {
-            ContractRequestPosition::DriverItem {
-                result_selection, ..
-            } => Some(Some(result_selection)),
-            ContractRequestPosition::Excluded { .. } => Some(None),
-            ContractRequestPosition::ContextRoot { .. } => None,
-        })
+        .filter(|item| item.checked_value_clause.is_none())
+        .map(|item| item.request_index)
         .collect::<Vec<_>>();
+    let (mut scalar_oracles, claim_indexes) = if scalar_positions.is_empty() {
+        (None, Vec::new())
+    } else {
+        let (oracles, indexes) = generate_contract_scalar_oracles(
+            source,
+            package,
+            positions,
+            &scalar_positions,
+            generation.bounds(),
+            generation.storage(),
+        )
+        .map_err(|error| RoutedGenerationError::ContractScalar(Box::new(error)))?;
+        (Some(oracles), indexes)
+    };
+    let mut claim_indexes = claim_indexes.into_iter();
+    let declarations = value_clause_declaration_names(source, group);
     let items = group
         .iter()
-        .zip(&claim_indexes)
-        .map(|(item, claim_index)| {
-            let result_selection = driver_selections
-                .get(item.request_index)
-                .copied()
-                .flatten()
-                .ok_or_else(|| {
-                    RoutedGenerationError::ContractScalar(Box::new(ContractScalarError::Request(
-                        PackageRequestError::Position {
-                            request_index: item.request_index,
-                        },
-                    )))
-                })?;
+        .map(|item| {
+            if let Some((declaration, obligation)) = &item.checked_value_clause {
+                let rule = SelectedCheckedRule {
+                    package: source,
+                    occurrence: value_clause_occurrence(item)?,
+                    name: declarations.get(declaration).copied().unwrap_or_default(),
+                    kind: CheckedRuleKind::ValueClause,
+                };
+                return Ok(rule.with_inputs(CheckedRuleInputs::ValueClause {
+                    declaration,
+                    obligation,
+                }));
+            }
+            let (Some((_, result_selection)), Some(oracles), Some(claim_index)) = (
+                &item.scalar_selection,
+                &scalar_oracles,
+                claim_indexes.next(),
+            ) else {
+                return Err(RoutedGenerationError::ContractScalar(Box::new(
+                    ContractScalarError::Request(PackageRequestError::Position {
+                        request_index: item.request_index,
+                    }),
+                )));
+            };
             Ok(ObligationItem::ScalarClaim {
                 source,
                 package,
-                claim_map: &claim_map,
+                claim_map: &oracles.claim_map,
                 node_id: &item.node_id,
-                claim_index: *claim_index,
+                claim_index,
                 result_selection,
                 path_condition: item
                     .requirement
@@ -1222,6 +1374,21 @@ fn generate_kani(
         negotiate_kani_obligations(generation, &request)
     }
     .map_err(RoutedGenerationError::Kani)?;
+
+    // Clause proofs in different modules can share a harness symbol. The checked-rule
+    // outcome associates them with the original Kani request position.
+    let value_clause_harnesses = group
+        .iter()
+        .enumerate()
+        .filter_map(
+            |(position, item)| match outcome.checked_rule_harness(position) {
+                Some(CheckedRuleHarness::ValueClause(harness)) => {
+                    Some((item.request_index, harness.clone()))
+                }
+                _ => None,
+            },
+        )
+        .collect();
 
     // FR-015 reports exactly one record per item, numbered by position in `group` (the loop index
     // in `negotiate_kani_obligations`), and a `DuplicateItem`'s `first_index` is an earlier
@@ -1255,11 +1422,10 @@ fn generate_kani(
             }
             if native {
                 let mut selections = BTreeMap::new();
-                for ((record, claim_index), item) in records.iter().zip(&claim_indexes).zip(&items)
-                {
-                    if !matches!(item, ObligationItem::ScalarClaim { .. }) {
+                for (record, item) in records.iter().zip(&items) {
+                    let ObligationItem::ScalarClaim { claim_index, .. } = item else {
                         continue;
-                    }
+                    };
                     let ObligationDisposition::Supported { harness_symbol } = &record.disposition
                     else {
                         continue;
@@ -1272,26 +1438,57 @@ fn generate_kani(
                         selections.insert(*claim_index, selection);
                     }
                 }
-                crate::oracle::scalar::render::publish_native_scalar_artifacts(
-                    &mut claim_map,
-                    &mut artifacts,
-                    &selections,
-                )
-                .map_err(|error| {
-                    RoutedGenerationError::ContractScalar(Box::new(ContractScalarError::Oracle(
-                        error,
-                    )))
-                })?;
+                if let Some(oracles) = &mut scalar_oracles {
+                    crate::oracle::scalar::render::publish_native_scalar_artifacts(
+                        &mut oracles.claim_map,
+                        &mut oracles.artifacts,
+                        &selections,
+                    )
+                    .map_err(|error| {
+                        RoutedGenerationError::ContractScalar(Box::new(
+                            ContractScalarError::Oracle(error),
+                        ))
+                    })?;
+                }
             }
             (records, index_harnesses(scalar_harnesses)?, false)
         }
         KaniObligationOutcome::Rejected { records } => (records, BTreeMap::new(), true),
     };
-    for harness in harnesses.values_mut() {
-        harness.bind_artifact_package(&artifacts);
+    if let Some(oracles) = &scalar_oracles {
+        for harness in harnesses.values_mut() {
+            harness.bind_artifact_package(&oracles.artifacts);
+        }
     }
     let outputs = route_records(records, group, &mut harnesses)?;
-    Ok((ArmOutput { outputs, rejected }, claim_map, artifacts))
+    Ok(KaniArmOutput {
+        arm: ArmOutput { outputs, rejected },
+        scalar_oracles,
+        value_clause_harnesses,
+    })
+}
+
+fn value_clause_declaration_names<'a>(
+    source: &'a filament_contract_model::CheckedPackageV2,
+    group: &[&RoutedGenerationItem],
+) -> BTreeMap<&'a CheckedNodeId, &'a str> {
+    let declarations = group
+        .iter()
+        .filter_map(|item| item.checked_value_clause.as_ref().map(|(node, _)| node))
+        .collect::<BTreeSet<_>>();
+    if declarations.is_empty() {
+        return BTreeMap::new();
+    }
+    source
+        .resolved_graph()
+        .nodes
+        .iter()
+        .filter(|node| declarations.contains(&node.node_id))
+        .filter_map(|node| {
+            let name = node.declaration.as_ref()?.qualified_name.last()?;
+            Some((&node.node_id, name.as_ref()))
+        })
+        .collect()
 }
 
 /// Replaces the `OperationNotRendered` record of each float comparison and arithmetic item with its
@@ -1316,6 +1513,9 @@ fn settle_float_items(
     };
     let mut ordinal = 0;
     for (record, item) in records.iter_mut().zip(group) {
+        if item.checked_value_clause.is_some() {
+            continue;
+        }
         let ObligationDisposition::Unsupported {
             reason:
                 UnsupportedObligation::OperationNotRendered {
@@ -1378,6 +1578,9 @@ fn settle_enum_items(
     };
     let mut ordinal = 0;
     for (record, item) in records.iter_mut().zip(group) {
+        if item.checked_value_clause.is_some() {
+            continue;
+        }
         let ObligationDisposition::Unsupported {
             reason:
                 UnsupportedObligation::OperationNotRendered {
@@ -1438,10 +1641,13 @@ fn route_records(
             record.request_index = item.request_index;
             rewrite_duplicate_position(&mut record, group)?;
             let harness = match &record.disposition {
-                ObligationDisposition::Supported { harness_symbol } => {
+                ObligationDisposition::Supported { harness_symbol }
+                    if item.checked_value_clause.is_none() =>
+                {
                     harnesses.remove(harness_symbol)
                 }
-                ObligationDisposition::SupportedInvariant { .. }
+                ObligationDisposition::Supported { .. }
+                | ObligationDisposition::SupportedInvariant { .. }
                 | ObligationDisposition::RequiresBound { .. }
                 | ObligationDisposition::Unsupported { .. }
                 | ObligationDisposition::InvalidRequest { .. } => None,
@@ -1543,6 +1749,7 @@ mod tests {
             backend: Candidate::new(fsl_foundation::BackendId::new("kani")),
             kind: BackendKind::Kani,
             scalar_selection: None,
+            checked_value_clause: None,
             requirement: None,
         }
     }
