@@ -111,6 +111,9 @@ pub fn generate_value_function(
     limits: &WireLimits<'_>,
     meter: &mut PrepareSteps<'_>,
 ) -> Result<CrateArchive, RenderError> {
+    if inputs.package != input.package.package().name() {
+        return Err(ProjectionError::Binding.into());
+    }
     let plan = lower_reader_function(input, preparation, limits, meter)?;
     assemble_crate(&plan, inputs, limits, meter)
 }
@@ -128,7 +131,14 @@ pub fn assemble_crate(
     limits: &WireLimits<'_>,
     meter: &mut PrepareSteps<'_>,
 ) -> Result<CrateArchive, RenderError> {
-    projection.check_embedded_function()?;
+    let entry = projection.check_embedded_function()?;
+    if projection.function_identity(entry, limits)?.is_none() {
+        return Err(ProjectionError::Unsupported {
+            construct: "state clause execution",
+            location: Box::new(projection.functions()[entry.0].location.clone()),
+        }
+        .into());
+    }
     let plan = projection.encode(inputs.plan_bytes)?;
     let package_digest = ContentDigest::package(inputs.package_bytes);
     let plan_digest = ContentDigest::plan(&plan);
