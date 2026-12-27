@@ -1,6 +1,8 @@
 //! Production rendering over real checked value functions.
 
-use filament_contract_codegen::aot::{render_rust, RenderError};
+use filament_contract_codegen::aot::{
+    assemble_crate, render_rust, ArchiveRegion, CrateInputs, RenderError,
+};
 use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass};
 use filament_semantic_value::checking::{CheckMode, CheckingLimits};
 use filament_semantic_value::provenance::OccurrenceKey;
@@ -58,7 +60,7 @@ fn lower_entry(
     digest: ContentDigest,
     wire: &WireLimits<'_>,
     meter: &mut PrepareSteps<'_>,
-) -> Projection {
+) -> (Projection, OccurrenceKey) {
     let graph = package.checker_record();
     let state = graph
         .checked()
@@ -86,13 +88,10 @@ fn lower_entry(
     let lowered =
         lower(graph, &[Root::Function(index)], coverage(), meter).expect("lower checked entry");
     let selected = *lowered.roots[0].as_ref().expect("covered shared plan");
-    Projection::freeze(
-        lowered.plan,
-        &[(&OccurrenceKey::new(node, origin), selected)],
-        digest,
-        wire,
-    )
-    .expect("freeze checked projection")
+    let occurrence = OccurrenceKey::new(node, origin);
+    let projection = Projection::freeze(lowered.plan, &[(&occurrence, selected)], digest, wire)
+        .expect("freeze checked projection");
+    (projection, occurrence)
 }
 
 #[test]
@@ -110,7 +109,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     let digest = ContentDigest::package(emitted.package().bytes());
     let limits = PrepareLimits::default();
     let mut meter = PrepareSteps::new(&limits, &cancel);
-    let projection = lower_entry(&package, "choose", digest, &wire, &mut meter);
+    let (projection, occurrence) = lower_entry(&package, "choose", digest, &wire, &mut meter);
     let rust = render_rust(&projection, &mut meter).expect("render selected checked entry");
     syn::parse_file(&rust.source).expect("generated body parses as Rust");
     assert!(rust.source.contains("runtime.invoke_function("));
@@ -129,7 +128,99 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
         .expect("repeat rendering");
     assert_eq!(rust.source, deterministic.source);
 
-    let tail = lower_entry(&package, "countdown", digest, &wire, &mut meter);
+    // These linker inputs exercise archive identity and layout. Child execution
+    // is qualified separately with the FSL-supplied entry and runtime lock.
+    let inputs = CrateInputs {
+        cargo_manifest:
+            b"[package]\nname = \"aot-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+        cargo_lock: b"version = 4\n",
+        child_main: b"mod body;\nfn main() {}\n",
+        package: "test:aot-rust",
+        package_bytes: emitted.package().bytes(),
+        occurrences: &[&occurrence],
+        identity_witness: b"[]",
+        equality_witness: Some(b"[]"),
+        executor_interface: "filament.aot-call/v1",
+        dependencies: &[],
+        plan_bytes: 1 << 20,
+    };
+    let archive = assemble_crate(&projection, &inputs, &wire, &mut meter).expect("crate archive");
+    let mut members = Vec::new();
+    let mut offset = 0;
+    loop {
+        let header = &archive.bytes[offset..offset + 512];
+        if header.iter().all(|&byte| byte == 0) {
+            assert_eq!(&archive.bytes[offset..], &[0; 1024]);
+            break;
+        }
+        let end = header[..100]
+            .iter()
+            .position(|&byte| byte == 0)
+            .expect("short member name");
+        let path = std::str::from_utf8(&header[..end]).expect("portable path");
+        assert_eq!(&header[100..108], b"0000644\0");
+        assert_eq!(&header[136..148], b"00000000000\0");
+        assert_eq!(&header[257..265], b"ustar\x0000");
+        let number =
+            |text: &[u8]| usize::from_str_radix(std::str::from_utf8(text).unwrap(), 8).unwrap();
+        let size = number(&header[124..135]);
+        let checksum = header
+            .iter()
+            .enumerate()
+            .map(|(at, &byte)| {
+                if (148..156).contains(&at) {
+                    usize::from(b' ')
+                } else {
+                    usize::from(byte)
+                }
+            })
+            .sum::<usize>();
+        assert_eq!(number(&header[148..154]), checksum);
+        let start = offset + 512;
+        let end = start + size;
+        offset = end.div_ceil(512) * 512;
+        assert!(archive.bytes[end..offset].iter().all(|&byte| byte == 0));
+        members.push((path, start..end));
+    }
+    assert_eq!(
+        members.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        [
+            "Cargo.lock",
+            "Cargo.toml",
+            "aot.json",
+            "equality.json",
+            "identities.json",
+            "package.qpkg",
+            "plan.json",
+            "src/body.rs",
+            "src/main.rs",
+        ]
+    );
+    assert_eq!(&archive.bytes[members[5].1.clone()], inputs.package_bytes);
+    assert_eq!(&archive.bytes[members[7].1.clone()], rust.source.as_bytes());
+    assert!(
+        matches!(&archive.regions[0], ArchiveRegion::Plan { bytes, .. } if bytes == &members[6].1)
+    );
+    assert!(archive.regions.iter().any(|region| match region {
+        ArchiveRegion::Rust { bytes, .. } => std::str::from_utf8(&archive.bytes[bytes.clone()])
+            .unwrap()
+            .contains(".wrapping_add("),
+        ArchiveRegion::Plan { .. } => false,
+    }));
+    let repeat =
+        assemble_crate(&projection, &inputs, &wire, &mut meter).expect("deterministic archive");
+    assert_eq!(archive.bytes, repeat.bytes);
+    assert_eq!(archive.digest, repeat.digest);
+    let wrong = CrateInputs {
+        package_bytes: b"different package",
+        ..inputs
+    };
+    assert!(matches!(
+        assemble_crate(&projection, &wrong, &wire, &mut meter),
+        Err(RenderError::Projection(ProjectionError::Binding))
+    ));
+
+    let (tail, _) = lower_entry(&package, "countdown", digest, &wire, &mut meter);
     assert!(matches!(
         render_rust(&tail, &mut meter),
         Err(RenderError::Projection(ProjectionError::Unsupported {

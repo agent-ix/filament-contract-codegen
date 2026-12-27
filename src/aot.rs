@@ -1,5 +1,7 @@
 //! Emit native Rust control flow over the FSL-owned checked-plan executor.
 
+mod archive;
+
 use std::fmt;
 use std::ops::Range;
 
@@ -8,6 +10,8 @@ use fsl_eval::execution::{PrepareFailure, PrepareSteps};
 use fsl_plan::aot::{Projection, ProjectionError};
 use fsl_plan::{CallKind, Edge, Function, Instr, Machine, SlotId, Terminator};
 use ix_trace_rs::implements;
+
+pub use archive::{assemble_crate, ArchiveRegion, CrateArchive, CrateInputs, DependencyIdentity};
 
 /// A contiguous span of generated Rust associated with a checked location.
 pub struct RustRegion {
@@ -37,6 +41,12 @@ pub enum RenderError {
     /// The validated projection and emitter disagree on an invariant.
     #[error("invalid AOT Rust rendering input: {0}")]
     Invariant(&'static str),
+    /// The deterministic archive cannot be represented or retained.
+    #[error("AOT archive exceeds its representable capacity")]
+    ArchiveCapacity,
+    /// The checked crate descriptor could not be encoded.
+    #[error("AOT crate descriptor could not be canonically encoded")]
+    DescriptorEncoding,
 }
 
 /// Render the admitted plan with one statically compiled Rust arm per block.
