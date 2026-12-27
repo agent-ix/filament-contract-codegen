@@ -34,7 +34,7 @@ filament-codegen-user-source = { path = "../user-source" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "3cdcd0c948e016e38dfb6c3a13772bb85bcff5d2" }
 filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "9b908674bed2d6d76dbbea038951f554a1c40b32" }
 thiserror = "2"
-filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
+filament-process-runner = { workspace = true, features = ["unix-launch"] }
 
 [dev-dependencies]
 filament-codegen-core = { workspace = true, features = ["test-support"] }

@@ -4,8 +4,6 @@
 //! them, so they live below both: a harness is run from its identity and its source text, and
 //! no reader imports a generator.
 
-use std::{num::NonZeroU64, time::Duration};
-
 use filament_canonical::FixedShape;
 use filament_contract_model::{
     CheckedNodeId, CheckedOccurrence, ClauseRef, ContractSourceV1, DependencyIdentity, SourceSpan,
@@ -13,6 +11,7 @@ use filament_contract_model::{
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
+pub use filament_process_runner::proof::ProofCeilings;
 use fsl_package::ObligationIdentity;
 
 use crate::{
@@ -25,16 +24,6 @@ use crate::{
 
 /// Contract IR's admitted identity for Boolean implication.
 pub const BOOLEAN_IMPLIES_IDENTITY: &str = "filament.op.boolean.implies";
-
-/// Resource ceilings bound into a proof identity (FR-028).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProofCeilings {
-    /// Maximum aggregate resident memory of the backend tree, in bytes.
-    pub memory_bytes: NonZeroU64,
-    /// Maximum duration of one harness run.
-    pub wall_clock: Duration,
-}
 
 /// The inclusive domain of one symbolic argument, recorded in execution evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

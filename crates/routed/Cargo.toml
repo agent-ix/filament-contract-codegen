@@ -37,7 +37,7 @@ filament-codegen-strategy = { path = "../strategy" }
 filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-kani-run = { path = "../kani-run" }
 filament-codegen-replay = { path = "../replay" }
-filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
+filament-process-runner = { workspace = true, features = ["unix-launch"] }
 
 [dev-dependencies]
 filament-checked = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "9b908674bed2d6d76dbbea038951f554a1c40b32" }

@@ -714,6 +714,7 @@ pub use replay::witness::{
 };
 pub use strategy::diagnostic::{StrategyDiagnostic, StrategyErrorCode};
 
+pub use filament_process_runner::proof::{ProofBudget, ProofDeadlineOwner};
 /// Resource ceilings bound into each generated proof identity.
 pub use kani::identity::{ProofCeilings, SymbolicArgumentBounds, SymbolicBounds};
 

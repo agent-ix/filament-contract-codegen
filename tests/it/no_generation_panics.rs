@@ -58,11 +58,10 @@ fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every Rust file of the root facade, the process runner and each workspace crate.
+/// Every Rust file of the root facade and each workspace crate.
 fn implementation_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
-    rust_files(&root.join("process-runner/src"), &mut files);
     let mut crates: Vec<PathBuf> = fs::read_dir(root.join("crates"))
         .expect("read the crates directory")
         .map(|entry| entry.expect("read a crate entry").path())

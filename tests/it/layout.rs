@@ -394,8 +394,6 @@ pub(crate) fn source_files() -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let facade = root.join("src");
     walk(&facade, "src/", &facade, &mut files);
-    let runner = root.join("process-runner/src");
-    walk(&runner, "process-runner/src/", &runner, &mut files);
     for crate_name in [
         "core",
         "oracle",
@@ -701,11 +699,10 @@ fn skip_alias(text: &[char], cursor: &mut usize) {
 /// The implementation workspace has the requested packages, and the root crate is a facade.
 #[trace("TC-035", "FR-024-AC-10")]
 #[test]
-fn l_1_workspace_has_the_eight_compiler_held_packages() {
+fn l_1_workspace_has_the_compiler_held_packages() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let members = workspace_members(root);
     let expected = BTreeSet::from([
-        "process-runner",
         "crates/core",
         "crates/oracle",
         "crates/kani-gen",
@@ -766,17 +763,24 @@ fn l_2_workspace_edges_follow_the_layered_ownership_graph() {
                 name("replay"),
                 name("routed"),
                 name("function-runner"),
+                name("rule-function"),
+                name("user-source"),
+                name("verus-run"),
             ],
         ),
-        ("filament-process-runner".to_owned(), vec![]),
         (name("core"), vec![]),
         (name("oracle"), vec![name("core")]),
         (name("strategy"), vec![name("core"), name("oracle")]),
         (
             name("kani-gen"),
-            vec![name("core"), name("oracle"), name("rule-function")],
+            vec![
+                name("core"),
+                name("oracle"),
+                name("rule-function"),
+                "filament-process-runner".to_owned(),
+            ],
         ),
-        (name("rule-function"), vec![name("core")]),
+        (name("rule-function"), vec![name("core"), name("user-source")]),
         (name("user-source"), vec![]),
         (
             name("function-runner"),
@@ -894,8 +898,8 @@ fn workspace_path_dependencies() -> BTreeMap<String, BTreeSet<String>> {
                     .map(|name| name.trim_matches('"').to_owned())
             })
             .expect("package name");
-        // Production and build edges, declared by path or inherited from the workspace. Dev
-        // dependencies are left out: they may point back up the layers to share test support.
+        // Production and build edges between Codegen crates and to the shared runner.
+        // Dev dependencies may point back up the layers to share test support.
         let mut dependencies = BTreeSet::new();
         let mut section = "";
         for line in text.lines() {

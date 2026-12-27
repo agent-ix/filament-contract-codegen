@@ -200,6 +200,8 @@ pub enum ResolveCode {
     UnsupportedParameterAbi,
     /// The ABI cannot carry the operation's result.
     UnsupportedResultAbi,
+    /// This renderer cannot construct the exact checked callee contract obligation.
+    UnsupportedContractObligation,
     /// A bound field did not resolve to a supported signed integer field.
     InvalidField,
     /// The link does not belong to the requested clause or operation.

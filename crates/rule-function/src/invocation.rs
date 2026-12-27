@@ -5,8 +5,8 @@ use filament_codegen_core::core::shape::{
 };
 use filament_codegen_user_source::UserSourceSnapshot;
 use filament_contract_model::{
-    CheckedAbstractionField, CheckedAbstractionParameter, CheckedNodeId, CheckedNodeKind,
-    CheckedTerm, CheckedValueView, CompositeTypeForm, ExactTypeProjection,
+    CheckedAbstractionField, CheckedAbstractionFrame, CheckedAbstractionParameter, CheckedNodeId,
+    CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExactTypeProjection,
 };
 use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
 use fsl_package::{BarePackage, OperationBinding, ProofJob, ProofMember, ProofSelectionRefusal};
@@ -54,7 +54,7 @@ pub enum ReadSiteOrigin<'a> {
     /// The original Rust argument mapping, in the resolved function's argument order.
     Parameter(&'a CheckedAbstractionParameter),
     /// The original checked success-result view.
-    Result(&'a CheckedValueView),
+    Result(&'a CheckedAbstractionFrame),
 }
 
 /// A site and its Exact type projected through the same admitted package.
@@ -102,6 +102,12 @@ impl<'a> PreparedMember<'a> {
             .ok_or_else(|| source::error(ResolveCode::WrongSelection, "checked proof member"))?;
         let invocation = match member {
             ProofMember::Inputs => Invocation::InputsOnly,
+            ProofMember::Contract(contract) => {
+                return Err(source::error(
+                    ResolveCode::UnsupportedContractObligation,
+                    contract.proof_harness(),
+                ));
+            }
             ProofMember::Call(call) => {
                 let source = source.ok_or_else(|| {
                     source::error(
@@ -324,7 +330,7 @@ fn read_sites<'a>(
             }
             if let Some(result) = &binding.frame().result_view {
                 push(
-                    ReadSiteOrigin::Result(result),
+                    ReadSiteOrigin::Result(binding.frame()),
                     &result.type_id,
                     None,
                     "result",
