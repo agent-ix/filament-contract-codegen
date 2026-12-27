@@ -252,10 +252,21 @@ fn read_sites<'a>(
             requested_bytes: bytes,
         }))
     })?;
-    let mut push = |origin, node| -> Result<(), ResolveError> {
+    let mut push = |origin, node, width, name| -> Result<(), ResolveError> {
         let projection = job
             .type_projection(node, bounds, storage)
             .map_err(selection_error)?;
+        if let Some(width) = width {
+            if matches!(projection.value_type(), filament_exact::ValueType::Int(_)) {
+                let shape =
+                    AdmittedShape::derive_intrinsic(projection.value_type(), bounds, storage)
+                        .map_err(|refusal| shape_error(refusal, name))?;
+                if !matches!(shape.shape(), Shape::Scalar(Scalar::Integer(domain)) if domain.fits_signed_rust(width))
+                {
+                    return Err(source::error(ResolveCode::InvalidDomain, name));
+                }
+            }
+        }
         sites.push(ReadSite { origin, projection });
         Ok(())
     };
@@ -268,14 +279,29 @@ fn read_sites<'a>(
                         "checked input parameter",
                     ));
                 };
-                push(ReadSiteOrigin::Input(target), target)?;
+                push(
+                    ReadSiteOrigin::Input(target),
+                    target,
+                    None,
+                    "checked input parameter",
+                )?;
             }
         }
         Invocation::Call {
             binding, resolved, ..
         } => {
-            for field in &binding.receiver().fields {
-                push(ReadSiteOrigin::Receiver(field), &field.view.type_id)?;
+            for (field, resolved) in binding
+                .receiver()
+                .fields
+                .iter()
+                .zip(&resolved.function.fields)
+            {
+                push(
+                    ReadSiteOrigin::Receiver(field),
+                    &field.view.type_id,
+                    resolved.rust_width,
+                    field.name.as_ref(),
+                )?;
             }
             for parameter in &resolved.function.parameters {
                 let mapping = binding
@@ -289,10 +315,20 @@ fn read_sites<'a>(
                     .ok_or_else(|| {
                         source::error(ResolveCode::WrongSelection, &parameter.model_name)
                     })?;
-                push(ReadSiteOrigin::Parameter(mapping), &mapping.view.type_id)?;
+                push(
+                    ReadSiteOrigin::Parameter(mapping),
+                    &mapping.view.type_id,
+                    parameter.rust_width,
+                    mapping.name.as_ref(),
+                )?;
             }
             if let Some(result) = &binding.frame().result_view {
-                push(ReadSiteOrigin::Result(result), &result.type_id)?;
+                push(
+                    ReadSiteOrigin::Result(result),
+                    &result.type_id,
+                    None,
+                    "result",
+                )?;
             }
         }
     }
@@ -311,6 +347,17 @@ fn stopped_site(stop: Stop) -> ResolveError {
         code: ResolveCode::Stopped,
         element: "checked read site".to_owned(),
         stop: Some(stop),
+    }
+}
+
+fn shape_error(refusal: ShapeRefusal<'_>, name: &str) -> ResolveError {
+    match refusal {
+        ShapeRefusal::Stopped(stop) => ResolveError {
+            code: ResolveCode::Stopped,
+            element: name.to_owned(),
+            stop: Some(stop),
+        },
+        _ => source::error(ResolveCode::InvalidDomain, name),
     }
 }
 
@@ -334,31 +381,15 @@ fn checked_ranges(
         let Some(domain) = domain else {
             return Ok(None);
         };
-        let shape =
-            AdmittedShape::derive_intrinsic(&domain, bounds, storage).map_err(
-                |error| match error {
-                    ShapeRefusal::Stopped(stop) => ResolveError {
-                        code: ResolveCode::Stopped,
-                        element: name.to_owned(),
-                        stop: Some(stop),
-                    },
-                    _ => source::error(ResolveCode::InvalidDomain, name),
-                },
-            )?;
-        let range = match shape.shape() {
-            Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(range))) => range,
-            Shape::Scalar(Scalar::Integer(IntegerDomain::Exact { .. })) => {
-                return Err(source::error(ResolveCode::InvalidDomain, name));
-            }
-            _ => return Ok(None),
+        let shape = AdmittedShape::derive_intrinsic(&domain, bounds, storage)
+            .map_err(|refusal| shape_error(refusal, name))?;
+        let Shape::Scalar(Scalar::Integer(IntegerDomain::Inline(range))) = shape.shape() else {
+            return Ok(None);
         };
-        let endpoint = |value| {
-            i64::try_from(value).map_err(|_| source::error(ResolveCode::InvalidDomain, name))
-        };
-        Ok(Some(IntegerRange {
-            lower: endpoint(range.lower)?,
-            upper: endpoint(range.upper)?,
-        }))
+        Ok(i64::try_from(range.lower)
+            .ok()
+            .zip(i64::try_from(range.upper).ok())
+            .map(|(lower, upper)| IntegerRange { lower, upper }))
     };
     let mut facts = RangeFacts::default();
     for field in &call.receiver().fields {
