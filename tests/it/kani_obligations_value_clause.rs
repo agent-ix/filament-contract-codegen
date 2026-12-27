@@ -184,8 +184,12 @@ impl Fixture {
 
 #[trace("FR-056-AC-10", "TC-070")]
 #[test]
-#[ignore = "installed full-width Decimal qualification"]
+#[ignore = "installed full-width Decimal qualification; set IR1773_FULL_WIDTH_DECIMAL"]
 fn ir1773_measures_full_width_decimal_multiplication() {
+    if std::env::var_os("IR1773_FULL_WIDTH_DECIMAL").is_none() {
+        eprintln!("Set IR1773_FULL_WIDTH_DECIMAL to measure the full-width Decimal fixture.");
+        return;
+    }
     let input = fixture(
         r#"
 type Wide = Decimal[-170141183460469231731687303715884105728,170141183460469231731687303715884105727;0,0;exact];

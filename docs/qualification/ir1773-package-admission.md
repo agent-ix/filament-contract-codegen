@@ -58,7 +58,8 @@ checked term before measuring its backend cost. The captured package
 SHA-256 is
 `bc2b5598dd70abc29939ad09ee3fd93f591921dd2831a249ac0141fb755e6480`.
 
-The retained qualification test uses the admitted `let` form. The
+The retained qualification test uses the admitted `let` form. Set
+`IR1773_FULL_WIDTH_DECIMAL` when selecting that ignored test. The
 archived `r44891` fixture contains the inline source for reproducing its
 separate admission defect. The admission tests retain the original
 source and package bytes in `IR1773_ADMISSION_EVIDENCE_DIR` when

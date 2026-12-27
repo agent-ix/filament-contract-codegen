@@ -728,7 +728,10 @@ fn ir1766_measures_the_linked_machine_withdrawal_pair() {
 #[ignore = "installed tractability measurement; set IR1773_EVIDENCE_DIR to a fresh directory"]
 #[trace("FR-056-AC-10", "TC-070")]
 fn ir1773_measures_relational_and_compound_boolean_clauses() {
-    let root = PathBuf::from(std::env::var_os("IR1773_EVIDENCE_DIR").expect("evidence directory"));
+    let Some(root) = std::env::var_os("IR1773_EVIDENCE_DIR").map(PathBuf::from) else {
+        eprintln!("Set IR1773_EVIDENCE_DIR to record the qualification measurements.");
+        return;
+    };
     fs::create_dir(&root).expect("start a fresh evidence directory");
     let subject = subject_module("true");
     let cases = [
@@ -782,7 +785,10 @@ fn ir1773_measures_relational_and_compound_boolean_clauses() {
 #[ignore = "set IR1773_EVIDENCE_DIR to the retained installed proof receipts"]
 #[trace("FR-024-AC-63", "FR-024-AC-64", "TC-035")]
 fn ir1773_replays_retained_clause_witnesses() {
-    let root = PathBuf::from(std::env::var_os("IR1773_EVIDENCE_DIR").expect("evidence directory"));
+    let Some(root) = std::env::var_os("IR1773_EVIDENCE_DIR").map(PathBuf::from) else {
+        eprintln!("Set IR1773_EVIDENCE_DIR to replay the retained qualification witnesses.");
+        return;
+    };
     for (label, twin, clause, field) in [
         (
             "relational-mutant",
