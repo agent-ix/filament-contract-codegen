@@ -293,12 +293,14 @@ fn result_range(harness: &KaniScalarObligationHarness) -> (i64, i64) {
     (division.result_minimum, division.result_maximum)
 }
 
+const KANI_MODULE_MARKER: &str = "#[cfg(kani)]\nmod ";
+
 /// The part of a generated harness a host crate can compile: the oracle, the expected side and
 /// the outcome mapping, without the `cfg(kani)` module.
 fn host_prefix(harness: &KaniScalarObligationHarness) -> &str {
     let text = harness.rust.contents.as_str();
     &text[..text
-        .find("#[cfg(kani)]")
+        .find(KANI_MODULE_MARKER)
         .expect("the Kani module follows the support")]
 }
 
@@ -993,7 +995,7 @@ fn the_harness_draws_each_operand_over_its_range_with_one_assertion_and_one_last
         let generation = routed_node(&package, &division_node(&package, name), 12);
         let (_, harness) = parts(&generation, 0);
         let text = &harness.unwrap().rust.contents;
-        let kani_module = &text[text.find("#[cfg(kani)]").unwrap()..];
+        let kani_module = &text[text.find(KANI_MODULE_MARKER).unwrap()..];
         assert_eq!(kani_module.matches("kani::any()").count(), 2, "{operation}");
         assert_eq!(
             kani_module.matches("kani::assume(").count(),
