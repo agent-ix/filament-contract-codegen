@@ -1,0 +1,120 @@
+---
+id: AD-008
+title: "Resource and agreement evidence for the shared proof route"
+type: ArchitectureDescription
+status: proposed
+owner: filament-contract-codegen-maintainer
+system: "Codegen agreement, proof preparation, tractability and retirement"
+relationships:
+  - target: ix://agent-ix/filament-contract-codegen/AD-003
+    type: references
+  - target: ix://agent-ix/filament-contract-codegen/AD-006
+    type: references
+  - target: ix://agent-ix/filament-contract-codegen/AD-007
+    type: references
+  - target: ix://agent-ix/filament-contract-codegen/FR-028
+    type: references
+  - target: ix://agent-ix/filament-contract-codegen/FR-056
+    type: references
+---
+# AD-008 Resource and agreement evidence for the shared proof route
+
+## System Boundary
+
+Qualification starts with a strictly admitted checked occurrence and ends
+with evidence about the operation and its production definition under the
+selected representation. The same shared job, lowering and run path serves
+every rule kind and shape. Codegen owns the link from the admitted operation
+to its emitted fragment. Exact owns the production value semantics,
+including intermediate results, definedness and applicable typed stops.
+The runner owns the aggregate budget of 300 seconds and 16,000,000,000
+bytes through child shutdown and any replay required for the verdict.
+
+## Views
+
+Agreement binds the emitted operator to its Exact definition.
+Tractability binds observed resource use to the proof that produced it.
+
+### Operation agreement
+
+Each checked operation has one identity in the pinned catalog. Its
+agreement record binds the applicable law or mode, ordered operands,
+their complete domains, intermediate domains, representation, result
+interval, typed refusal conditions, production definition and emitted
+fragment. A row that admits plain machine code also binds checked
+dependencies, revisions and negative controls. Qualification at a
+primitive is combined with checked ingress and continuation evidence before
+a caller uses the row. Public stop and observation behavior remains part
+of the comparison where the operation exposes it.
+
+At Codegen `47652cb2` the pinned Verification Contracts catalog
+`e0ce4ffc` contains 198 operation identities, including 44 with explicit
+law entries. The old table supplies 18 selectors, all identified in
+that catalog. Its multiplication row admits i64 operands with an i64
+product. The signed widening proof, ingress and continuation still need
+one matching receipt before a caller can use a wider interval. The
+guarded binary64 addition and multiplication experiments measured a
+separate Verus bridge under explicit assumptions about native operators.
+The production rows still require the Exact and emitted-fragment links.
+See [binary64 receipts](../../docs/qualification/ir1773-verus-binary64.md).
+
+### Resource observations and predictions
+
+Compilation, symbolic execution, solver work, replay and teardown have
+different costs. A memory observation refers to an exact artifact,
+recipe, phase and scope. A timeout below the memory limit and a
+compile-time memory kill keep distinct verdicts. Report a separate peak
+for the whole child tree and retain its source.
+
+| Case | Observed historical peak or stop | Encoding change and planning estimate |
+| --- | --- | --- |
+| IR-844, Meter charge schedule | The historical full-i64 symbolic schedule reached 42 GB in an uncapped solver run. Split shapes were killed around 16.1 GB and 12.7 million variables. | The current kernel uses Bounds and caller-owned StorageBudget. Qualify the actual owning body and first typed stop without reviving arbitrary-size charge accounting. Start with the shared 4 GB scalar target. This is a planning estimate for the new path. |
+| IR-241, composite equality | Fixed admitted fixture identity removed a fixture SHA unwind failure. The changed fixture compiled at 3.75 GiB max process RSS, with the solver phase still unmeasured. | Admit the exact declaration and operands once, retain the real equality observation, and use a checked native occurrence count only for a qualified bounded domain. Use 12 GB as the aggregate composite target and retain the compile receipt as historical component evidence. |
+| IR-1022, full `Int[0,1000]` checked clause | The original healthy run hit 16 GiB. A scratch variant reduced symbolic steps from about 1.97 million to 676 thousand, with 2.78 GB healthy and up to 11.8 GB on mutants under a different scope. | Preserve the full authored domain, sealed encoding and the independent compiled subject, including exact 999 playback. Use a qualified lossless width transformation at its checked boundary. Plan for about 3 GB healthy and 12 GB for solver work on adverse inputs, with up to 14 GB aggregate as the engineering target. The linked generated case still needs current observations. |
+| IR-1244, retained reader and result guard | Both the full Factory and the reader-plus-result-guard diagnostic reached 17,179,869,184 B in compilation. Pretty-name maps were about 308 MB and 301 MB. No backend ran. | Perform strict admission and source binding once in preparation. Pass the admitted projection into the compiled proof with the real body, result membership and typed failure checks. Use 4–10 GB as the initial compile planning range. Measure a cold compile separately to locate remaining cost. |
+
+Historical data sources are [IR-844](https://linear.app/agent-ix/issue/IR-844),
+[IR-241](https://linear.app/agent-ix/issue/IR-241),
+[IR-1022](https://linear.app/agent-ix/issue/IR-1022) and
+[IR-1244](https://linear.app/agent-ix/issue/IR-1244).
+
+## Decisions
+
+Keep semantic agreement independent of measured cost. Use Exact for a
+call outside a qualified machine row's complete domain, or return the
+applicable named refusal when there is no lawful route for the request.
+Kani checks finite Rust executions. Verus checks implementation
+obligations that need deduction or cannot finish with bounded
+execution. Lean continues to check exported model evidence.
+
+Keep the measured tractability table as data. Match receipts to their
+actual shape, route, law, input and intermediate bounds, selected
+occurrence, dependency closure and tool configuration. Keep negative
+controls, covers and typed stops. Preserve FR-056's old
+generator/kernel-version matching behavior for historical readers.
+A new row requires fresh evidence against the applicable current recipe.
+The running clause path admits an otherwise supported shape with no
+applicable cost row. The decided scalar wrapper retains its separate
+stale-evidence disposition under FR-056-AC-18.
+
+Retire the public hand-built graph corpus generator and expectation,
+duplicated scalar and collection producers, composite shadow
+settlement glue and direct launcher selectors when the shared route
+carries their actual source, witness, independent checks and observed
+outcomes. Preserve artifact identities and dependency census through
+that transition. The production report carries the replayed artifact's
+own result and any count it observed.
+
+## Risks
+
+- Reusing a proof over an interval that contains only the final
+  result can omit an invalid intermediate. Verify ordered domain
+  inclusion in the shared agreement record and preserve a failing
+  boundary control.
+- A qualified operator can still exceed the budget when compiled and
+  composed with its consumer. Measure healthy and adverse cases through
+  the actual route, and label engineering estimates separately.
+- Retiring a generator before its replacement preserves the observed
+  witness or the actual caller-owned stop loses evidence. Run the same
+  positive and adverse subjects and authenticate the native observation
+  against the shared artifact before deleting the old entry.

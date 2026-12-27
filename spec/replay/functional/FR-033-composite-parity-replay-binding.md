@@ -43,12 +43,12 @@ until CG retains admitted dependency packages from the original compile.
 
 When the driver submits a composite equality `bounded_shadow` item for settlement, CG shall
 construct a FSL-owned node-selected equality-parity claim over the original proving package. The
-proposition remains the independent equality verdict and admitted occurrence-pair count owned by
+proposition remains the independent equality verdict owned by
 [FR-015](../../kani/functional/FR-015-bounded-kani-obligations.md) AC-71 and the native refinement
 comparison owned by [FR-028](../../kani/functional/FR-028-bounded-proof-ceilings.md) AC-15. Equality
-and inequality preserve the claimed operation; an inequality verdict is the negation of equality
-with the same pair count. This is parity evidence about generated code, never a source-predicate
-violation.
+and inequality preserve the claimed operation. An inequality verdict is the negation of equality.
+Occurrence-pair counts a producer actually records remain diagnostic data under FSL FR-358.
+This is parity evidence about generated code.
 
 IR-666 delivers the public CG report converters and direct FSL facade tests of F-1 to F-7 and
 V-1 to V-5. IR-635's verified constructor accepts Equal for admitted graph-child
@@ -86,9 +86,10 @@ generated-family verification/falsification controls before CODE delivery.
   from the same proving context; harness bounds and retained original execution limits.
 - The falsified run's selected assertion playback, or the verified run's SUCCESS count and
   independent native-refinement evidence. The retained shadow comparison outcome includes its
-  equality/inequality result and occurrence-pair count.
+  equality/inequality result and any observed occurrence-pair count.
 - For falsified parity replay, the driver's actual typed native observation of the same proved
-  generated artifact over the reconstructed operands and original limits, with its pair count.
+  generated artifact over the reconstructed operands and original limits, with its pair count
+  when that artifact recorded one.
   Verified settlement takes no native-observation field; it retains actual refinement evidence,
   including explicit absence for `not_run`, without an extra native probe or invented observation. A
   refusal, incomplete outcome or execution fault remains that observation, rather than a fabricated
@@ -110,7 +111,7 @@ generated-family verification/falsification controls before CODE delivery.
   duplicate keys within that argument refuse. Repetition across positional arguments is preserved.
 - The full CG harness identity/evidence record owned by FR-015 AC-76, retaining its abstractions,
   size budget, static closure pair-node count and unexercised behaviours outside the checked parity claim. This record
-  count is distinct from the runtime occurrence-pair count compared in F-7.
+  count describes the static closure. Runtime occurrence counts, when present, are diagnostic.
 - The retained original generated artifact and execution context tying the native observation to
   the actual proved artifact and original limits. CG authenticates that relationship independently
   before invoking FSL; structural node identity and a matching report do not establish it.
@@ -183,7 +184,7 @@ Encoded-key ordering example: path `[0,0]` precedes `[0]`, and `[10]` precedes `
   byte/count/work exhaustion with its typed resource reason, without an arbitrary nesting-depth cap.
   FR-017's stream capture ceiling is not this public-input guard.
 - For falsified replay, the binding shall require the driver's measured native observation of the
-  same proved artifact and the retained shadow result/count, tied to the node, operands, original
+  same proved artifact and the retained shadow result with any recorded count, tied to the node, operands, original
   limits and retained original artifact. Playback alone and a freshly regenerated correct
   artifact supply no native observation of mutated proved content. This required observation for
   replay continuing beyond Disagreed does not mask retained same-valid-claim disagreement; the
@@ -195,7 +196,7 @@ Encoded-key ordering example: path `[0,0]` precedes `[0]`, and `[10]` precedes `
   `CompositeIdentity::new(obligation, &claim, evidence)` over exactly what CG sent: obligation
   identity; node; occurrence; operator; obligation kind; harness bounds; exact-evaluation limits;
   and the full observation. Falsified observation includes both
-  operands, retained shadow verdict and pair count, actual native observation and cause, and
+  operands, retained shadow verdict and any recorded pair count, actual native observation and cause, and
   refinement. Verified observation includes SUCCESS count and refinement. A missing report or a
   change to any one member yields a typed CG refusal with no terminal value. CG's own failed
   source/package, harness, playback or same-artifact prechecks likewise return no report or terminal
@@ -282,11 +283,11 @@ bound results; IR-806's original-artifact builder and production invocation rema
 | F-4 | request accounting limit reached during operand admission | `Incomplete { stage: Admission }`/Incomplete(ResourceExhausted), retaining the counter, configured limit and count reached; FSL owns the no-exact-evaluation ordering |
 | F-5 | FSL exact evaluation reaches its accounting limit | `Incomplete { stage: ExactEvaluation }`/Incomplete(ResourceExhausted), retaining FSL's counter, configured limit and count reached |
 | F-6 | `Refinement::CeilingReached` | `Incomplete { stage: RefinementCeiling }`/Incomplete(ResourceExhausted), retaining actual refinement ceiling evidence |
-| F-7 | otherwise, exact versus retained shadow equality/inequality result and pair count | divergence Failed/CgDefect; agreement Inconclusive(ScalarAgrees) retaining the CompositeEquality claim and outcome; never Refuted |
+| F-7 | otherwise, exact versus retained shadow equality/inequality verdict | divergence Failed/CgDefect; agreement Inconclusive(ScalarAgrees) retaining the CompositeEquality claim and outcome |
 
 A native `Completed` or `Refused` observation remains measured same-artifact evidence but is not the
 settlement oracle: the exact-versus-shadow comparison owns F-7. `Equal` and `NotEqual` preserve the
-actual claimed operator and the same admitted pair count. A retained independent refinement
+actual claimed operator. FSL retains each producer's observed count as diagnostic data. A retained independent refinement
 disagreement cannot disappear merely because the replayed case agrees. The common identity refusal
 is earlier because a mismatched request is not the same claim; FR-029 AC-24 remains intact for the
 admitted claim.
@@ -363,7 +364,7 @@ and FR-029 resource terminal; it cannot become completed NotExhausted evidence o
 | FR-033-AC-4 | PARTIAL (IR-806 PR-2; refs `tc_048_the_encoded_byte_and_value_limits_admit_the_limit_and_refuse_one_over` and `tc_048_a_100000_link_value_clones_compares_formats_and_drops_on_a_512_kib_stack` of `tests/it/composite_playback_decode.rs`). Covered: a playback exactly at the configured encoded-byte limit is admitted and one byte over refuses before parsing, in the reader and in the decoder; value-count exhaustion refuses with the limit named; a 100,000-link nested value built through FSL's public value type clones, compares, formats a redacted Debug rendering (asserted to hold none of the value's leaf content) and drops on a 512 KiB native stack. Not covered: decoding a 100,000-deep value through FSL's canonical reader, which no test here runs (the production route, IR-806 PR-3); the recursive value is not an admitted recursive declaration, because the composite shadow refuses a declaration that reaches itself with `RequiresBound`, so no CG-built operand is recursive and the stack test pins FSL's value type only; the one-byte-too-small budget for such a value and occurrence/work exhaustion of FSL's replay limits belong to the production route (IR-806 PR-3). | Test |
 | FR-033-AC-5 | PARTIAL (IR-806 PR-2; refs `tc_048_literal_operands_keep_their_pinned_identity_and_are_never_drawn`, `tc_048_absent_null_and_present_slots_rebuild_as_distinct_values`, `tc_048_a_playback_that_does_not_fit_the_leaf_schema_refuses_at_its_typed_boundary` and the installed-backend `tc_048_installed_kani_playback_of_a_falsified_mutant_decodes_and_rebuilds_both_operands`). The actual assertion playback reconstructs both operands through the FR-025 original-node/leaf bindings (`reconstruct_composite_operands`): a parameter operand from the leaves of its node (two positions naming one node get equal operands), a literal operand from its pinned singleton value, absent, null and present states distinct. A swapped, missing, extra or wrongly typed playback leaf, another harness's playback and a changed or removed leaf binding refuse or change the rebuilt operand instead of decoding another one. A real falsified Kani mutant (field `b` left out of the comparison) was decoded and rebuilt: the operands agree on `a` and `c`, differ on `b` and are unequal as values. Not covered: refusal ordering after same-claim Disagreed precedence (retained Disagreed stays Failed/CgDefect) needs the production route (IR-806 PR-3). | Test |
 | FR-033-AC-6 | ~~Retired content-identity claim criterion.~~ FR-033-AC-19 carries forward actual same-artifact native observation, original limits, mutation-preserving authentication and Disagreed precedence as an independent CG pre-invocation check. The removed `CompositeParityClaim.content_identity` is not replaced by another digest or claim member. | Inspection |
-| FR-033-AC-7 | PARTIAL (IR-666 direct public F-7 converter controls; IR-806 original-artifact path planned). For an identity-valid claim reaching row F-7, actual FSL exact equality/count divergence from a falsified shadow maps to CG-defect `Failed`; an assertion-only mutation with otherwise agreeing equality/count maps to `Inconclusive(ScalarAgrees)` retaining the CompositeEquality claim/outcome. Neither maps to `Refuted`. Independently mutating equality result and occurrence-pair count is detected, including no early exit after an unequal pair. | Test |
+| FR-033-AC-7 | PARTIAL (IR-666 direct public F-7 converter controls; IR-806 original-artifact path planned). For an identity-valid claim reaching row F-7, actual FSL exact verdict divergence from a falsified shadow maps to CG-defect `Failed`; an assertion-only mutation with otherwise agreeing equality/count maps to `Inconclusive(ScalarAgrees)` retaining the CompositeEquality claim/outcome. Neither maps to `Refuted`. Independently mutating equality result and occurrence-pair count is detected, including no early exit after an unequal pair. | Test |
 | FR-033-AC-8 | PARTIAL (IR-806 PR-3). CG submits the original claim's operand declarations and literal singleton domains and consumes FSL-derived bound keys without a CG-authored declared-bound list. Omitting a bounded position or using an empty list with declared/unbounded/recursive keys leaves it uncovered; unknown/duplicate/kind-mismatched keys refuse. Exact declared coverage and a wider legal harness range cover; a tightened range/cardinality/depth does not silently cover under ADR-021 TX3. Enum Variants bounds cover only when every source-declared variant is included; a Variants bound naming an undeclared variant and a request DeclaredDomain over an enum position each preserve FSL's typed refusal naming the key; text/rational/decimal/IEEE/quantity/reference positions remain uncovered/Tested until an authoritative whole-domain bound kind exists, rather than promoting one dimension as full coverage. CG cannot supply an invented declared-bound list to promote the result. Composite literal graph children have empty Bounds and no free position; this cannot remove declared/drawn bounds of a parameter position or promote source-unbounded derivation-only coverage. Covered: CG submits no declared-bound list; the harness bounds are the harness identity's drawn integer ranges keyed by FSL's position paths (an option payload is child 0, a record or tuple member its declaration index) and FSL decides coverage: the exact drawn range is `Proved`, a tightened drawn range is `Tested` (`tc_048_a_tightened_drawn_range_does_not_cover_the_declared_one`, `tc_048_a_verified_shadow_settles_through_fsl_by_refinement_and_coverage` of `tests/it/composite_shadow_route.rs`). PLANNED (IR-1567): a wider legal range, an omitted position, an empty list with declared keys, unknown, duplicate and kind-mismatched keys, enum Variants and DeclaredDomain refusals and the whole-domain families have no route-level test; the shadow generator draws only Boolean and bounded-integer leaves. | Test |
 | FR-033-AC-9 | ~~Retired content-identity report-binding criterion.~~ FR-033-AC-20 carries forward full actual-sent FSL claim/report binding, every remaining claim and evidence member, refusal mapping and outcome precedence. FR-033-AC-19 separately carries the same-artifact check; the retired field is not reused. | Inspection |
 | FR-033-AC-10 | PARTIAL (IR-806 PR-3). Each lawful generated family exercised by the completed route has a real verify and falsify control with retained backend evidence and mutation-killed same-artifact replay; all canonical families have the AC-2/3 decode checks. Families awaiting shadow generation or upstream admission remain explicitly unsupported/gated and are reported as gaps, rather than counted as passing end-to-end coverage. Open real Text-profile, nested set/bag performance and source-unbounded coverage limitations remain explicit; API presence or rational substitution supplies no generated-family acceptance. Covered for the Boolean, bounded-integer and optional-slot record family only (`Flags`): a real installed-Kani verified control and a real falsified mutant (field `b` left out), each settled through the production route (`tc_048_installed_kani_runs_settle_through_the_production_route`, ignored kani lane). The other lawful families (tuple, option, nested option) have generation and decode tests but no route-level real-Kani control; union, text, rational, decimal, IEEE, enum, quantity and collection families stay unsupported, reported gaps. | Test |
