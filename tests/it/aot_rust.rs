@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use filament_contract_codegen::aot::{
     assemble_crate, generate_value_function, render_rust, ArchiveRegion, CrateInputs, RenderError,
@@ -306,6 +306,12 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
     let fixture =
         PathBuf::from(std::env::var_os("CG_AOT_FSL_FIXTURE").expect("FSL qualification fixture"));
     let output = PathBuf::from(std::env::var_os("CG_AOT_SMOKE_CRATE").expect("fresh output path"));
+    let profile = PathBuf::from(
+        std::env::var_os("CG_AOT_RUNTIME_PROFILE")
+            .expect("resolved standalone runtime manifest and lock"),
+    );
+    let revision = std::env::var("CG_AOT_RUNTIME_REVISION").expect("exact selected FSL revision");
+    let (cargo_manifest, cargo_lock) = qualification_runtime_profile(&profile, &revision);
     let read = |path: &str| fs::read(fixture.join(path)).expect("independent FSL fixture member");
     let main = read("src/main.rs");
     assert!(std::str::from_utf8(&main)
@@ -388,8 +394,8 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
         &request,
         &mut preparation,
         &CrateInputs {
-            cargo_manifest: &read("Cargo.toml"),
-            cargo_lock: &read("Cargo.lock"),
+            cargo_manifest: &cargo_manifest,
+            cargo_lock: &cargo_lock,
             child_main: &main,
             package: admitted.name(),
             package_bytes: &package_bytes,
@@ -425,4 +431,45 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
     syn::parse_file(&body).expect("valid Rust from the production body renderer");
     assert!(body.contains("pub fn compiled_body("));
     assert_ne!(body.as_bytes(), read("src/body.rs"));
+}
+
+fn qualification_runtime_profile(directory: &Path, revision: &str) -> (Vec<u8>, Vec<u8>) {
+    assert_eq!(
+        revision.len(),
+        40,
+        "the profile requires a full Git commit ID"
+    );
+    assert!(revision
+        .bytes()
+        .all(|digit| digit.is_ascii_digit() || (b'a'..=b'f').contains(&digit)));
+    let manifest = fs::read(directory.join("Cargo.toml")).expect("standalone runtime manifest");
+    let lock = fs::read(directory.join("Cargo.lock")).expect("resolved standalone runtime lock");
+    let source = format!(
+        "source = \"git+https://github.com/agent-ix/filament-spec-language?rev={revision}#{revision}\""
+    );
+    let lock_text = std::str::from_utf8(&lock).expect("Cargo lock UTF-8");
+    let mut locked = std::collections::BTreeSet::new();
+    for package in lock_text.split("[[package]]").skip(1) {
+        let name = package
+            .lines()
+            .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+            .expect("locked package name");
+        if name.starts_with("fsl-") {
+            assert!(
+                package.lines().any(|line| line == source),
+                "wrong FSL source for {name}"
+            );
+            assert!(locked.insert(name), "multiple locked identities for {name}");
+        }
+    }
+    assert!([
+        "fsl-eval",
+        "fsl-foundation",
+        "fsl-package",
+        "fsl-plan",
+        "fsl-semantics"
+    ]
+    .into_iter()
+    .all(|name| locked.contains(name)));
+    (manifest, lock)
 }
