@@ -405,6 +405,7 @@ mod admitted_enum_equality;
 #[path = "../admitted_enum_support/fixture.rs"]
 mod admitted_enum_fixture;
 mod admitted_quantity_units;
+mod aot_rust;
 mod bound_census;
 mod bound_populations;
 mod bounded_kani_corpus;
