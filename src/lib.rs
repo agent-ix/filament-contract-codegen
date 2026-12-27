@@ -5,6 +5,8 @@
 
 use ix_trace_rs::implements;
 
+pub mod aot;
+
 // Integration fixture modules name this crate as an external dependency.
 #[cfg(any(test, feature = "test-support"))]
 extern crate self as filament_contract_codegen;
