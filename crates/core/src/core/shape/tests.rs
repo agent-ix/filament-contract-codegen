@@ -363,6 +363,134 @@ fn deep_shape_round_trips_and_checks_the_original_bounds() {
 }
 
 #[test]
+#[trace("FR-022-AC-46", "TC-985")]
+fn recursive_optional_field_keeps_one_nominal_shape_and_round_trips() {
+    use filament_exact::FieldValue;
+    use filament_semantic_value::declaration::{
+        CompositeDeclaration, CompositeShape, FieldDeclaration, TypeEnvironment,
+        TypeEnvironmentLimits,
+    };
+
+    let (bounds, storage) = resources();
+    let declaration = node("Node", &bounds, &storage);
+    let ty = ValueType::Composite(declaration.clone());
+    let record = CompositeDeclaration::new(
+        declaration.clone(),
+        "Node",
+        CompositeShape::Record(vec![FieldDeclaration::new(
+            "next",
+            ty.checked_copy(&bounds, &storage).unwrap(),
+            filament_exact::Presence::Optional,
+        )]),
+    );
+    let types = TypeEnvironment::bounded(
+        [record],
+        [],
+        TypeEnvironmentLimits::default(),
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let declarations = super::CheckedDeclarations::new(&types, &bounds, &storage);
+    let shape = AdmittedShape::derive(&ty, &declarations, &bounds, &storage).unwrap();
+    let Shape::Product { fields, .. } = shape.shape() else {
+        panic!("the original Node is a product");
+    };
+    assert!(std::ptr::eq(
+        shape.at(fields[0].shape).unwrap(),
+        shape.shape()
+    ));
+    assert!(matches!(
+        shape.admit_finite(&bounds, &storage),
+        Err(Refusal::RequiresBound { path }) if path == [Part::Field("next")]
+    ));
+    let wrap = |field| {
+        complete(filament_exact::from_admitted_slots(
+            declaration.clone(),
+            Box::new([field]),
+            &bounds,
+            &storage,
+        ))
+        .unwrap()
+    };
+    let mut value = wrap(FieldValue::Absent);
+    for _ in 0..6 {
+        value = wrap(FieldValue::Present(value));
+    }
+    let words = shape.encode(&value, &bounds, &storage).unwrap();
+    assert_eq!(words.values(), [0, 0, 0, 0, 0, 0, 1]);
+    let decoded = shape.decode(words.values(), &bounds, &storage).unwrap();
+    assert_eq!(
+        shape.encode(&decoded, &bounds, &storage).unwrap().values(),
+        words.values()
+    );
+    assert!(shape.decode(&[0, 0, 0], &bounds, &storage).is_err());
+}
+
+#[test]
+#[trace("FR-022-AC-46", "TC-817")]
+fn recursive_sum_uses_its_checked_escape_arm_in_the_same_codec() {
+    use filament_exact::{UnionMember, UnionValue};
+
+    struct Union<'a> {
+        key: &'a NodeKey,
+        arms: &'a [ArmTypes<'a>],
+    }
+
+    impl<'a> Declarations<'a> for Union<'a> {
+        fn composite(&self, declaration: &NodeKey) -> Result<Option<Composite<'a>>, Refusal<'a>> {
+            Ok((declaration == self.key).then_some(Composite::Sum(self.arms)))
+        }
+    }
+
+    let (bounds, storage) = resources();
+    let key = node("List", &bounds, &storage);
+    let end = UnionMember::construct(key.clone(), "End".to_owned(), &bounds, &storage).unwrap();
+    let next = UnionMember::construct(key.clone(), "Next".to_owned(), &bounds, &storage).unwrap();
+    let payload = [ValueType::Composite(key.clone())];
+    let arms = [
+        ArmTypes {
+            variant: end.variant(),
+            payload: &[],
+        },
+        ArmTypes {
+            variant: next.variant(),
+            payload: &payload,
+        },
+    ];
+    let declarations = Union {
+        key: &key,
+        arms: &arms,
+    };
+    let shape = AdmittedShape::derive(&payload[0], &declarations, &bounds, &storage).unwrap();
+    let value = complete(UnionValue::construct_admitted(
+        end.clone(),
+        Vec::new(),
+        &bounds,
+        &storage,
+    ))
+    .unwrap();
+    let value = complete(UnionValue::construct_admitted(
+        next.clone(),
+        vec![value],
+        &bounds,
+        &storage,
+    ))
+    .unwrap();
+    let words = shape.encode(&value, &bounds, &storage).unwrap();
+    assert_eq!(words.values(), [1, 0]);
+    let decoded = shape.decode(words.values(), &bounds, &storage).unwrap();
+    assert_eq!(
+        shape.encode(&decoded, &bounds, &storage).unwrap().values(),
+        words.values()
+    );
+    assert!(matches!(
+        shape.admit_finite(&bounds, &storage),
+        Err(Refusal::RequiresBound { path }) if path == [Part::Arm(1), Part::Position(0)]
+    ));
+}
+
+#[test]
 #[trace("FR-022-AC-46")]
 fn deep_shape_json_preserves_the_exact_reader_boundary() {
     use filament_exact::{JsonObjectError, SemanticStop, Stop};
@@ -547,8 +675,9 @@ fn reference_and_clock_transport_keep_complete_admitted_identities() {
         panic!("the shared Shape must retain the existing clock-place domain");
     };
     assert!(Arc::ptr_eq(&clocks, held));
+    let original = clocks[0].checked_copy(&bounds, &storage).unwrap();
     let encoded = shape
-        .encode(&Value::ClockReference(clocks[0].clone()), &bounds, &storage)
+        .encode(&Value::ClockReference(original), &bounds, &storage)
         .unwrap();
     let Value::ClockReference(decoded) = shape.decode(encoded.values(), &bounds, &storage).unwrap()
     else {

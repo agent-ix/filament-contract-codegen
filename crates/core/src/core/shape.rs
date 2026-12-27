@@ -508,6 +508,8 @@ impl<'a> AdmittedShape<'a> {
             nodes: WorkStack::new(storage).map_err(Refusal::Stopped)?,
             pending: WorkStack::new(storage).map_err(Refusal::Stopped)?,
             path: WorkStack::new(storage).map_err(Refusal::Stopped)?,
+            nominal_ancestors: WorkStack::new(storage).map_err(Refusal::Stopped)?,
+            ancestor_marks: WorkStack::new(storage).map_err(Refusal::Stopped)?,
         };
         derivation.child(root(), value_type)?;
         derivation.project()?;
@@ -540,6 +542,8 @@ struct Derive<'a, 'b, D> {
     nodes: WorkStack<Shape<'a>>,
     pending: WorkStack<Action<'a, &'a ValueType>>,
     path: WorkStack<Part<'a>>,
+    nominal_ancestors: WorkStack<(&'a NodeKey, Site)>,
+    ancestor_marks: WorkStack<usize>,
 }
 
 impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
@@ -549,6 +553,14 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             match action {
                 Action::Enter { site, item, edge } => {
                     let length = enter(&mut self.path, edge)?;
+                    self.ancestor_marks
+                        .push(self.nominal_ancestors.len())
+                        .map_err(Refusal::Stopped)?;
+                    if let ValueType::Composite(declaration) = item {
+                        self.nominal_ancestors
+                            .push((declaration, site))
+                            .map_err(Refusal::Stopped)?;
+                    }
                     self.pending
                         .push(Action::Leave(length))
                         .map_err(Refusal::Stopped)?;
@@ -557,7 +569,14 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                     self.pending.as_mut_slice()[start..].reverse();
                     self.nodes.as_mut_slice()[site.0] = shape;
                 }
-                Action::Leave(length) => self.path.truncate(length),
+                Action::Leave(length) => {
+                    self.path.truncate(length);
+                    let mark = self
+                        .ancestor_marks
+                        .pop()
+                        .ok_or_else(|| self.unsupported("shape-traversal"))?;
+                    self.nominal_ancestors.truncate(mark);
+                }
             }
         }
         Ok(())
@@ -926,6 +945,14 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
     }
 
     fn child(&mut self, edge: Edge<'a>, value_type: &'a ValueType) -> Result<Site, Refusal<'a>> {
+        if let ValueType::Composite(declaration) = value_type {
+            for (ancestor, site) in self.nominal_ancestors.as_slice().iter().rev() {
+                self.bounds.poll().map_err(Refusal::Stopped)?;
+                if *ancestor == declaration {
+                    return Ok(*site);
+                }
+            }
+        }
         let site = self.add_node(Shape::Bool)?;
         self.pending
             .push(Action::Enter {
@@ -1047,8 +1074,19 @@ impl<'a> AdmittedShape<'a> {
         storage: &StorageBudget,
         visitor: &mut impl FnMut(&[Part<'a>], &Shape<'a>) -> Result<(), Refusal<'a>>,
     ) -> Result<(), Refusal<'a>> {
+        self.walk(bounds, storage, visitor, &mut |_| Ok(()))
+    }
+
+    fn walk(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        visitor: &mut impl FnMut(&[Part<'a>], &Shape<'a>) -> Result<(), Refusal<'a>>,
+        cycle: &mut impl FnMut(&[Part<'a>]) -> Result<(), Refusal<'a>>,
+    ) -> Result<(), Refusal<'a>> {
         let mut path = WorkStack::new(storage).map_err(Refusal::Stopped)?;
         let mut pending = WorkStack::new(storage).map_err(Refusal::Stopped)?;
+        let mut ancestors = WorkStack::new(storage).map_err(Refusal::Stopped)?;
         pending
             .push(Action::Enter {
                 site: Site(0),
@@ -1061,6 +1099,12 @@ impl<'a> AdmittedShape<'a> {
             match action {
                 Action::Enter { site, edge, .. } => {
                     let begin = enter(&mut path, edge)?;
+                    if ancestors.as_slice().contains(&site) {
+                        cycle(path.as_slice())?;
+                        path.truncate(begin);
+                        continue;
+                    }
+                    ancestors.push(site).map_err(Refusal::Stopped)?;
                     let shape = self.node(site);
                     visitor(path.as_slice(), shape)?;
                     pending
@@ -1079,7 +1123,10 @@ impl<'a> AdmittedShape<'a> {
                     })?;
                     pending.as_mut_slice()[start..].reverse();
                 }
-                Action::Leave(begin) => path.truncate(begin),
+                Action::Leave(begin) => {
+                    path.truncate(begin);
+                    let _previous = ancestors.pop();
+                }
             }
         }
         Ok(())
@@ -1092,32 +1139,41 @@ impl<'a> AdmittedShape<'a> {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<(), Refusal<'a>> {
-        self.visit(bounds, storage, &mut |path, shape| match shape {
-            Shape::Scalar(Scalar::Integer(IntegerDomain::Unbounded))
-            | Shape::Scalar(Scalar::Quantity { carrier: None, .. })
-            | Shape::Seq {
-                len: Extent::Unbounded,
-                ..
-            }
-            | Shape::Map {
-                len: Extent::Unbounded,
-                ..
-            }
-            | Shape::Sum {
-                kind: Sum::Json(Extent::Unbounded),
-                ..
-            } => Err(Refusal::RequiresBound {
-                path: path.to_vec(),
-            }),
-            Shape::Bool
-            | Shape::Scalar(_)
-            | Shape::Tag(_)
-            | Shape::Product { .. }
-            | Shape::Sum { .. }
-            | Shape::Seq { .. }
-            | Shape::Map { .. }
-            | Shape::Ref { .. } => Ok(()),
-        })
+        self.walk(
+            bounds,
+            storage,
+            &mut |path, shape| match shape {
+                Shape::Scalar(Scalar::Integer(IntegerDomain::Unbounded))
+                | Shape::Scalar(Scalar::Quantity { carrier: None, .. })
+                | Shape::Seq {
+                    len: Extent::Unbounded,
+                    ..
+                }
+                | Shape::Map {
+                    len: Extent::Unbounded,
+                    ..
+                }
+                | Shape::Sum {
+                    kind: Sum::Json(Extent::Unbounded),
+                    ..
+                } => Err(Refusal::RequiresBound {
+                    path: path.to_vec(),
+                }),
+                Shape::Bool
+                | Shape::Scalar(_)
+                | Shape::Tag(_)
+                | Shape::Product { .. }
+                | Shape::Sum { .. }
+                | Shape::Seq { .. }
+                | Shape::Map { .. }
+                | Shape::Ref { .. } => Ok(()),
+            },
+            &mut |path| {
+                Err(Refusal::RequiresBound {
+                    path: path.to_vec(),
+                })
+            },
+        )
     }
 }
 
