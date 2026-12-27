@@ -4,6 +4,7 @@
 //! The capability settlement point and the generation arm that runs a routed backend kind live
 //! here.
 
+pub mod feasibility;
 pub mod live_coverage;
 
 // The value types settlement is written in; below both arms.
