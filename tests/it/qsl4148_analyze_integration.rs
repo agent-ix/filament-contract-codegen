@@ -176,7 +176,7 @@ fn solver_model_package(source: &str) -> (CheckedPackage, fsl_model_intake::Mode
     checked_solver_model(source, &model_document)
 }
 
-fn checked_solver_model(
+pub(super) fn checked_solver_model(
     source: &str,
     model_document: &[u8],
 ) -> (CheckedPackage, fsl_model_intake::ModelPackageInput) {
@@ -219,7 +219,7 @@ fn checked_solver_model(
     (CheckedPackage::link(graph), model_input)
 }
 
-fn framed_slot_model() -> Vec<u8> {
+pub(super) fn framed_slot_model() -> Vec<u8> {
     let model_id = "ir33/slots";
     let slot = "ix://ir33/slots/Slot";
     let level = "ix://ir33/slots/Level";
@@ -1202,6 +1202,15 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
 struct CodegenNegotiator {
     descriptor: cg::NegotiationDescriptor,
     calls: AtomicUsize,
+}
+
+pub(super) fn temporal_negotiator(
+    descriptor: &BackendDescriptor,
+) -> impl fsl_analyze::analyze::document::Negotiate {
+    CodegenNegotiator {
+        descriptor: codegen_descriptor(descriptor),
+        calls: AtomicUsize::new(0),
+    }
 }
 
 impl fsl_analyze::analyze::document::Negotiate for CodegenNegotiator {

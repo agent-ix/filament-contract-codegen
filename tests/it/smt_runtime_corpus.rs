@@ -31,6 +31,8 @@ use fsl_route::{BackendDescriptor, ObligationForm};
 use fsl_semantics::model::observation::DocumentRef;
 use ix_trace_rs::trace;
 
+mod bounded_exact_model;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Member {
     DivisionHolds,
@@ -90,6 +92,11 @@ pub(super) enum BoundedDomain {
         initials: Vec<DocumentRef>,
         keys: Vec<String>,
     },
+    TemporalUnrolling {
+        initials: Vec<DocumentRef>,
+        keys: Vec<String>,
+        depth: u64,
+    },
 }
 
 impl BoundedDomain {
@@ -103,7 +110,7 @@ impl BoundedDomain {
             Self::IntegerPowerSet { lower, upper } => {
                 1_usize.checked_shl(u32::try_from(upper.checked_sub(*lower)?.checked_add(1)?).ok()?)
             }
-            Self::FramedPopulation { .. } => None,
+            Self::FramedPopulation { .. } | Self::TemporalUnrolling { .. } => None,
         }
     }
 }
@@ -118,10 +125,10 @@ pub(super) enum NativeObservation {
 }
 
 #[derive(Debug)]
-pub(super) struct Observation<Smt = AnalysisSettlement> {
-    pub(super) member: Member,
+pub(super) struct Observation<Smt = AnalysisSettlement, Case = Member, Form = ObligationForm> {
+    pub(super) member: Case,
     pub(super) claim: OccurrenceKey,
-    pub(super) form: ObligationForm,
+    pub(super) form: Form,
     pub(super) domain: BoundedDomain,
     pub(super) smt: Smt,
     pub(super) native: NativeObservation,
@@ -181,8 +188,14 @@ fn native_disposition(native: &NativeObservation, domain: &BoundedDomain) -> Opt
             }
         }
         NativeObservation::Exhaustion { value, .. } => {
-            let BoundedDomain::FramedPopulation { initials, keys } = domain else {
-                return None;
+            let (initials, keys, required_depth) = match domain {
+                BoundedDomain::FramedPopulation { initials, keys } => (initials, keys, None),
+                BoundedDomain::TemporalUnrolling {
+                    initials,
+                    keys,
+                    depth,
+                } => (initials, keys, Some(*depth)),
+                _ => return None,
             };
             if initials.is_empty() || keys.is_empty() {
                 return None;
@@ -191,6 +204,12 @@ fn native_disposition(native: &NativeObservation, domain: &BoundedDomain) -> Opt
                 TerminalValue::Refuted => Some(Disposition::Refuted),
                 _ if value.inconclusive_cause().is_some() => Some(Disposition::Inconclusive),
                 _ if value.proof_basis() == Some(&ProofBasis::Exhaustive) => {
+                    Some(Disposition::Proved)
+                }
+                _ if matches!((required_depth, value.proof_basis()),
+                    (Some(required), Some(ProofBasis::BoundedComplete { depth })) if *depth >= required
+                ) =>
+                {
                     Some(Disposition::Proved)
                 }
                 _ => None,
@@ -213,12 +232,14 @@ fn compare(smt: &AnalysisSettlement, native: &NativeObservation, domain: &Bounde
 }
 
 #[derive(Debug)]
-struct Row<Smt> {
-    observation: Observation<Smt>,
+struct Row<Smt, Case = Member, Form = ObligationForm> {
+    observation: Observation<Smt, Case, Form>,
     parity: Parity,
 }
 
-impl<Smt: Borrow<AnalysisSettlement>> Row<Smt> {
+impl<Smt: Borrow<AnalysisSettlement>, Case: std::fmt::Debug, Form: std::fmt::Debug>
+    Row<Smt, Case, Form>
+{
     fn report(&self) {
         let item = &self.observation;
         let smt = match item.smt.borrow() {
@@ -239,13 +260,13 @@ impl<Smt: Borrow<AnalysisSettlement>> Row<Smt> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum CorpusRefusal {
+enum CorpusRefusal<Case = Member> {
     Empty,
     Uncovered(ObligationForm),
-    Duplicate(Member),
-    Missing(Member),
-    Unexpected(Member),
-    WrongForm(Member),
+    Duplicate(Case),
+    Missing(Case),
+    Unexpected(Case),
+    WrongForm(Case),
 }
 
 fn check_manifest(
@@ -272,13 +293,21 @@ fn account<Smt: Borrow<AnalysisSettlement>>(
     members: &[Member],
     observations: Vec<Observation<Smt>>,
 ) -> Result<Vec<Row<Smt>>, CorpusRefusal> {
+    account_cases(members, observations, Member::form)
+}
+
+fn account_cases<Smt: Borrow<AnalysisSettlement>, Case: Copy + Ord, Form: Eq>(
+    members: &[Case],
+    observations: Vec<Observation<Smt, Case, Form>>,
+    expected_form: impl Fn(Case) -> Form,
+) -> Result<Vec<Row<Smt, Case, Form>>, CorpusRefusal<Case>> {
     let mut by_member = BTreeMap::new();
     for observation in observations {
         let member = observation.member;
         if !members.contains(&member) {
             return Err(CorpusRefusal::Unexpected(member));
         }
-        if observation.form != member.form() {
+        if observation.form != expected_form(member) {
             return Err(CorpusRefusal::WrongForm(member));
         }
         if by_member.insert(member, observation).is_some() {
