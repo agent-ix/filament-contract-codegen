@@ -43,6 +43,55 @@ the FR-015 generator returns for the same items.
 
 ## Test Procedure
 
+For planned FR-022-AC-46, obtain both the code item and its model sibling
+from a genuine FR-180 producer. Use a finite fixture with at least one
+invariant-satisfying, precondition-admitted state outside the reachable
+state graph, an endpoint in each lane's argument domain, and more than one
+admitted outcome. Check that a valid relation covers every ordered pair and
+that the harness makes one call per lane with no shared state. Mutate the
+relation to fail on a pair including that unreachable state. Confirm the
+pair through E9 by running each original bound Rust operation once from
+its typed pre-state and arguments under the original proof budget. Check
+the actual results and post-states before evaluating the exact relation on
+the confirmed pair. Mutate a claimed result and, separately, a claimed
+post-state so the supplied tuple still violates the relation while actual
+execution disagrees. Both mutations settle inconclusive with `ReplayParity`.
+Separately swap the executions, alter the artifact identity or omit an
+outcome and verify the existing typed refusal or lost coverage.
+Use an empty joint premise and a distinct undefined-premise case. Expect
+`KaniVacuousProof` only for the empty joint premise. Stop the shared proof
+budget before completion and assert that the original resource stop wins.
+In each case compare the code and model identities and keep their results
+independent.
+
+For planned FR-022-AC-47 to AC-49, use each existing variant from a genuine
+FR-252 producer. Keep the checked plan or contract binding and native
+confirmation path.
+
+- For `MonitorAgreement`, cover the empty trace, a shorter prefix and the
+  stated event horizon using admitted symbolic timestamps. Compare the
+  healthy monitor's step and close observations against TemporalTrace.
+  Mutate a demanded step and a closing verdict separately. Include an
+  unresolved open prefix so a forced close fails the control. Verify the
+  recorded horizon is the producer's `events` value.
+- For `TickArithmetic`, include a valid wrap at the allowed gap boundary
+  and a buffer with coincident endpoints at the admitted rate and burst.
+  Mutate the modular difference and the available capacity separately.
+  Include an overflowing computation under the admitted premises and
+  require the original plan and exact failing observation.
+- For `TimestampContract`, bind the named `now` and `start` parameters to
+  the actual timeout operation. Check the typed result and effects at
+  equality and just above the declared threshold. Reverse the comparison
+  or shift that threshold and confirm the resulting candidate under the
+  original contract. Include a producer-admitted non-postcondition clause
+  relating both timestamps and check that it retains its role, premises
+  and goal. Swap the selected `ClauseId` for a different clause in the
+  same contract and expect a typed refusal. Swap a clock or parameter
+  binding and expect its typed refusal. Provide an elapsed-time or WCET
+  claim and verify the producer supplies no timing obligation. Stop one proof
+  before completion and check that the original FR-255 setting and first
+  cause are retained.
+
 For FR-022-AC-30, pass a canonical plain reader-admitted V1 package containing
 one view-independent integer operation and view-dependent division and
 quantity-conversion operations to `generate_routed`. The integer-only request

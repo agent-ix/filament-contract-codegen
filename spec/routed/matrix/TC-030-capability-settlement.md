@@ -41,6 +41,37 @@ own row, including whole-envelope refusal for a repeated backend identity.
 
 ## Test Procedure
 
+For planned FR-019-AC-58, route admitted TP-1 through TP-4, weak and strong
+fairness, and SG-1 through SG-3 code fixtures through the shared bounded
+product. Check a replayed initial or transition prefix violation, a real
+closing lasso, a closed target-free trap and a distinguishing first-hit
+path pair. Record the property class and observation profile independently.
+Use an open prefix at `k`, a genuine positive path and a single
+first-hit path as `BoundReached` controls. Omit an eligible outgoing
+alternative, alter a retained edge or continuation state, and remove a
+required fairness observation. A mutated closure or loop cannot sustain
+the original refutation. Substitute an unrelated model witness or a solver
+report for the original native code observation and verify that neither
+establishes a code refutation. Admit a genuinely closed finite trace alongside
+the open prefix. Remove the required bound or supply a disallowed
+property/profile pairing and check refusal before generation. Stop one run
+under a caller limit and confirm the original stop. In the same suite,
+qualify the independent finite HP-1 operation contract and verify that
+its exact proof result and identity survive the one-step wrapper.
+
+For planned FR-019-AC-57, consume two FSL-selected positive cases from
+TC-271 NG-28, one finite inductive item selecting Kani where both methods
+qualify exhaustively over the same domain, and one eligible Verus-only
+inductive item. For each singleton candidate, assert `supported`
+from its ordinary Codegen arm while preserving the
+backend, original extent, occurrence and request index. A consumer that
+changes the candidate, narrows the extent or substitutes an occurrence fails
+the control. Retain the generic TC-271 NG-02 ambiguous-backend case when
+several candidates remain. Keep the explicit `VersionAdvances` control of
+FR-019-AC-56. The zero dispatch for an explicit Kani selection on a Verus-only
+item and the single dispatch for each positive case are checked by the FSL
+and Driver NG-28 control.
+
 For FR-014-AC-55, use a plain strict V1 read containing a represented
 quantity-conversion operation. A routed request that reaches its unauthenticated
 member or mode view returns the whole-call
@@ -90,13 +121,19 @@ artifact leaks. On the FR-330 path, instrument the caller read and assert that
 only its `Admitted` package reaches CG negotiation, without a second read or
 checked-graph fallback; `Refused` and `Incomplete` stop before CG.
 
-Settle envelopes whose items exercise each rule in FR-290's stated order: an
-absent kind; an unknown kind; an absent extent classification; an unknown
+Settle generic envelopes whose items exercise each rule in FR-290's stated
+order: an absent kind; an unknown kind; an inapplicable declaration family;
+an absent extent classification; an unknown
 backend; a candidate absent from the registered descriptors; a candidate not advertising the
 item's kind; an empty candidate set; two candidates with no named backend; and
 exactly one candidate under each row of the advertised-mode table, including an
 unbounded extent against a `bounded`-only advertisement both with and without a
 finite bound available.
+
+For the planned family precedence control, pair an inapplicable kind with
+an absent extent and an invalid candidate. Expect `inapplicable-kind`.
+For a linked implementation item, the FSL-side NG-28 control checks that
+invalid items stop before Codegen dispatch.
 
 Settle the two-candidate item again under the reverse registration order and
 compare the disposition, the cause and the order of the named candidates.

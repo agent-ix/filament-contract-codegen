@@ -19,6 +19,20 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-contract-codegen/FR-032
     type: references
+  - target: ix://agent-ix/filament-specification/FR-838
+    type: references
+  - target: ix://agent-ix/filament-specification/FR-841
+    type: references
+  - target: ix://agent-ix/filament-spec-language/FR-180
+    type: depends_on
+  - target: ix://agent-ix/filament-spec-language/ADR-023
+    type: references
+  - target: ix://agent-ix/filament-spec-language/ADR-026
+    type: references
+  - target: ix://agent-ix/filament-spec-language/FR-252
+    type: depends_on
+  - target: ix://agent-ix/filament-spec-language/FR-255
+    type: references
 ---
 # FR-022: Generate for routed items per backend kind without re-negotiating
 
@@ -747,6 +761,113 @@ The arm SHALL preserve the route's request index and backend with the artifact
 or the typed refusal. Generation produces no verifier verdict or new
 disposition.
 
+### HP-1 two-call Kani operation contract
+
+For a routed finite HP-1 code item, Codegen SHALL consume the genuine FR-180
+checked step-relation occurrence and its two ordered execution bindings.
+Preserve the original source snapshot, obligation and occurrence identities,
+per-lane representations and domains, and declared finite scope through
+emission and evidence binding. The model `temporal-satisfaction` obligation
+and code `operation-contract` obligation have distinct identities and each
+settles on its own evidence. Use the shared prepared-member and AD-004
+`HarnessSpec` renderer.
+
+Draw the full Cartesian product of the two lanes' declared pre-state types
+and argument domains. For each lane, check that each demanded premise is
+defined under its preceding premises before filtering on truth. Apply all
+declared model invariants and the effective precondition. Reachability does
+not restrict this domain. Check feasibility of the joint premise separately
+with a cover after the premises and before the calls. An empty joint premise
+settles `inconclusive` with `KaniVacuousProof`. An undefined demanded premise
+retains its own violation and locus.
+
+Execute each original bound Rust body once from its own admitted state and
+arguments, with disjoint state and independent choices. Include every admitted
+outcome, including nondeterministic and error outcomes. Assert that the checked
+relation is defined and true on the ordered pair of actual observations.
+The implementation's claimed posts and frames cannot filter an actual
+outcome. Retain the declared domain and finite unwind bounds. Preserve the
+first stop and all caller bounds through preparation, execution, confirmation
+and teardown in one proof budget, with maxima of 300 seconds and
+16,000,000,000 bytes under FSpec ADR-005 §9.
+
+Only a nonvacuous, complete check of the exact finite one-step domain can
+settle `proved` with its `Checks` extent. This result applies to that
+operation contract. A separately requested bounded-depth transition search
+keeps its bounded-refutation outcome. A candidate refutation carries, in
+binding order, each execution's typed pre-state, arguments, reported result
+and post-state. Pass the candidate pair with its original obligation,
+prepared members and emitted artifact identity to the existing E9/FR-841
+confirmation. Admit both pre-states and argument vectors against the original
+scope. Under the same proof budget, execute each original bound Rust operation
+once from its admitted input and retained source snapshot, independently for
+each lane. Authenticate each execution's typed pre-state, arguments, result
+and post-state against the candidate using the actual outcomes and effects.
+Any disagreement in claimed result or post-state retains the existing typed
+`ReplayParity` inconclusive cause. Once both executions agree, FSL's native
+clause evaluator checks the exact FR-180 relation once over the confirmed
+pair. False reproduces the violation. True retains `ReplayParity`.
+Evaluating a supplied model tuple alone supplies no code refutation.
+Replay needs no reachability prefix.
+
+Genuine producer integration and executable renderer coverage are planned
+under IR-1466.
+
+### Timing agreement obligations
+
+For a routed timing obligation, Codegen SHALL consume the exact
+`TimingObligation` variant that FSL supplies under FR-252. Resolve plan and
+contract identities, clock, epoch, interval, rate and observation identities
+from the checked plan or contract and its existing bindings. Keep the original
+occurrence, domain, source and selected tool through the shared proof program,
+renderer, evidence and replay boundaries. Missing or mismatched checked
+bindings take the owning typed refusal.
+
+- **KG-1** `MonitorAgreement { plan, events }` checks every admitted
+  observation sequence of length zero through `events`, retaining symbolic
+  integer timestamps and the plan's declared domains. Execute the production
+  monitor and compare the typed observation for every prefix and every
+  authorized closing operation against the independent layer-5 TemporalTrace
+  reference. Include demanded faults and unresolved positions. An open prefix
+  remains open when its event horizon is reached. The producer's default
+  agreement horizon is eight events. This horizon is distinct from the
+  transition-product bound `k`.
+- **KG-2** `TickArithmetic { plan, width_bits, buffers, rate }` checks
+  the selected production arithmetic over the plan's exact admitted tick,
+  width, epoch, rate, interval and maximum reading-gap premises. Check that
+  demanded computations are defined and avoid panic and unintended overflow.
+  Compare modular differences, including wrap, against exact elapsed ticks
+  under the declared maximum gap. Check each declared buffer capacity under
+  the admitted rate, including simultaneous endpoints and the burst
+  allowance. Preserve the plan's endpoint and ordering rules and compare
+  with exact arithmetic.
+- **KG-3** `TimestampContract { contract }` uses the exact checked
+  `ClauseId` and at least two named integer timestamp parameters selected
+  for that contract. Preserve the clause's checked role and its domains,
+  relevant premises and goals. When the selected role owes an executable
+  observation, execute the original resolved Rust body once per single-step
+  execution and check the clause against the demanded typed observations.
+  For a selected timeout postcondition, for example, the timeout branch
+  must actually be taken when the checked predicate over `now` and `start`
+  requires it. Preserve applicable safety and frame obligations and retain
+  every admitted outcome.
+
+A completed exact finite agreement theorem applies only to its stated
+domain and horizon. Finite exact one-step arithmetic and timestamp contracts
+retain their operation-contract result semantics. Multi-step searches use
+the existing bounded transition product and its bounded-refutation outcomes.
+Disagreement supplies a typed candidate for the existing native confirmation
+path, with the original plan or contract and observation identity. The same
+proof budget covers all phases, with maxima of 300 seconds and
+16,000,000,000 bytes. A reached limit retains the original FR-255 stop and
+setting instead of a completed result.
+
+KG-4 is the boundary for physical elapsed time and worst-case execution
+time. Those claims require measured evidence and FSL supplies no code proof
+obligation for them. Schedulability remains with FSL's scheduling engine and
+measured premises. Production timing generation and qualification remain
+planned under IR-1467.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -796,6 +917,10 @@ disposition.
 | FR-022-AC-43 | One job's member identity and ordered inventory are retained through both provider adapters and returned evidence. Before generation publishes an artifact and before either provider launches, FSL independently compares the original obligation's ordered restrictions, expected premises, member inventory and source sites with the emitted-read/site inventory Codegen reports from the checked prepared member. A missing, duplicated, narrowed, reordered or cross-bound member/site, or disagreement in any premise or restriction, refuses before publication and launch. The successful comparison binding is retained with the typed evidence and checked again at settlement. | Test |
 | FR-022-AC-44 | A proof job borrows the same admitted shared `ProofBudget` from Contract IR's runner and the Exact `Cancel` through preparation, emission, provider execution and evidence return. Child limits do not exceed caller or remaining parent allowance; no phase renews the deadline or replaces the first-stop authority. A stop preserves its first cause, terminates and accounts for the run, and cannot be overwritten by late success; the Kani and Verus adapters launch no fallback provider. | Test |
 | FR-022-AC-45 | An adversarial renderer control that drops an endpoint from an ordered domain, reverses argument positions, omits an expected member/site, changes a precondition into an assumption, or filters an error outcome is refused by FSL's pre-publication comparison. In every case no artifact is published, no Kani/Verus process launches, and no result can be settled; the exact renderer output and mismatch locus remain available for diagnosis. An unchanged renderer passes and retains the comparison binding through settlement. | Test |
+| FR-022-AC-46 | PLANNED (IR-1466). A genuine FR-180 finite HP-1 code item covers the full independent invariant-and-effective-precondition product, including admissible unreachable states and nondeterministic outcomes. Complete coverage with a feasible joint premise may prove the one-step code contract. An empty premise settles `KaniVacuousProof`. A relation mutation refutes only when both actual bound calls confirm the candidate observations and jointly reproduce the violation. A changed claimed result or post-state that disagrees with execution settles `ReplayParity`. The model item retains its separate identity and result. | Test (TC-033) |
+| FR-022-AC-47 | PLANNED (IR-1467, KG-1). A genuine FR-252 monitor agreement item compares every admitted sequence through the named event horizon and each demanded step and close observation to TemporalTrace. A changed demanded step or closing verdict is exposed by the comparison. An open prefix retains its open verdict, and a finite result retains its exact horizon. | Test (TC-033) |
+| FR-022-AC-48 | PLANNED (IR-1467, KG-2). A genuine FR-252 tick arithmetic item checks the exact wrap difference and each buffer capacity under the original rate, gap and burst premises, including simultaneous endpoints. A wrong wrap difference, arithmetic overflow or undersized buffer yields a candidate with the original plan identity and offending observation. | Test (TC-033) |
+| FR-022-AC-49 | PLANNED (IR-1467, KG-3). A genuine FR-252 timestamp obligation checks the exact selected clause according to its checked role and named timestamp parameters. When that role owes a body observation, it uses the actual bound function. A timeout threshold mutation is detected under the exact contract. Swapped clauses, untyped observations and wrong bindings cannot support a verdict. Physical timing claims supply no proof obligation. A resource stop preserves its actual setting and first cause. | Test (TC-033) |
 
 ## Dependencies
 

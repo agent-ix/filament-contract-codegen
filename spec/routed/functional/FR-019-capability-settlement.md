@@ -9,6 +9,10 @@ relationships:
     type: depends_on
   - target: ix://agent-ix/filament-specification/FR-290
     type: references
+  - target: ix://agent-ix/filament-specification/FR-838
+    type: references
+  - target: ix://agent-ix/filament-specification/FR-776
+    type: references
   - target: ix://agent-ix/filament-specification/FR-272
     type: references
   - target: ix://agent-ix/filament-specification/FR-331
@@ -27,6 +31,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-spec-language/ADR-018
     type: references
+  - target: ix://agent-ix/filament-spec-language/ADR-019
+    type: references
   - target: ix://agent-ix/filament-spec-language/ADR-020
     type: references
   - target: ix://agent-ix/filament-spec-language/ADR-021
@@ -37,7 +43,11 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-spec-language/ADR-025
     type: references
+  - target: ix://agent-ix/filament-spec-language/ADR-026
+    type: references
   - target: ix://agent-ix/filament-spec-language/ADR-027
+    type: references
+  - target: ix://agent-ix/filament-contract-codegen/ADR-008
     type: references
 ---
 # FR-019: Settle every capability claim at one negotiation point
@@ -63,8 +73,10 @@ match the admitted checked source; the selected occurrences shall be in its
 source correspondence. This selection is the same one FR-022 later passes to
 FR-049 result-context generation, not a package-wide search for a bound.
 
-AD-016 places the single negotiation point here so that language admission
-stays language-only and the IR stays target-neutral. That boundary holds only
+AD-016 places generic capability negotiation here. The linked implementation
+path consumes the FSL validation and selection described below, with
+Codegen checking the selected candidate's advertised domains and mode.
+The closed dispatch boundary holds only
 when adding a backend kind is a compile error everywhere the new kind must be
 handled; an open set of negotiate functions gives the same behavior at run time
 and none of the enforcement, because a new kind simply has no settlement and
@@ -157,9 +169,9 @@ that precondition; CG's typed refusal defends it rather than establishing it.
   adjacency. The generator shall check contract version and capability
   vocabulary before detecting repeats, so a bad vocabulary retains
   `EnvelopeRefusal::InvalidCapability` and no kind is read.
-- The generator shall settle an item on every admitted registration through the
-  generic arm of FSpec FR-711, then, for a backend whose IR forms need their own
-  check, through that backend's specific arm, dispatched through one `negotiate_*`
+- For items reaching Codegen, the generator SHALL apply the selected
+  registration's generic domain and mode checks under FSpec FR-711, then the
+  backend-specific check where needed, dispatched through one `negotiate_*`
   arm per variant of a closed enum with no catch-all arm. A specific arm with no
   dispatch shall fail to compile. The public item entry `negotiate_item(manifest,
   item)` settles one item; the item carries a backend-specific form only when
@@ -176,10 +188,13 @@ that precondition; CG's typed refusal defends it rather than establishing it.
 - The generator shall refuse an envelope whose `capability_vocabulary` is not
   exactly `filament.capability-kind/v1`, or is absent, as
   `invalid_capability`/`unsupported-version`, and shall read none of its kinds.
-- The generator shall evaluate each item's rules in FR-290's stated order, and
-  the first rule that matches shall settle the item: an absent or unknown kind;
-  an absent extent classification; then the candidate table, top row first.
-- If an item names an unregistered backend, then the generator shall settle it `invalid-request`
+- For generic negotiation, the generator SHALL apply FR-290's rules in order.
+  Check for an absent or unknown kind, then its applicability to the checked
+  declaration family, then an absent extent classification. Apply the
+  candidate table top row first. The first matching rule settles the item.
+  The linked implementation path uses the FSL validation and selection below.
+- In the generic candidate table, if an item names an unregistered backend,
+  the generator shall settle it `invalid-request`
   with `invalid_capability`/`unknown-backend`, naming the backend.
 - If an item's candidates include one absent from the registered descriptors, one that does
   not advertise the item's kind, or a set disagreeing with the named backend,
@@ -542,12 +557,33 @@ of their arms):
 Every criterion below that needs the new variant, FR-019-AC-11 to AC-13 and AC-16 to AC-23, remains IR-629 work and
 requires its exhaustive arms to compile. FR-019-AC-14 is a property of the return type.
 
-### Linked Verus operation-contract items
+### Linked implementation items
 
-FSpec FR-290 admits linked `verus` only for an explicit `backend: "verus"`
-item selection in the first delivery. Codegen SHALL preserve that selection
-and the upstream candidate set. The `crate` and `toolchain` options do not
-name a candidate.
+FSL applies FSpec FR-290 and FR-838 once before dispatch for a linked
+implementation obligation. FSL checks kind admission, checked declaration-family
+applicability and extent classification in that order before candidate
+selection. Automatic selection prefers Kani for a
+qualified exhaustive finite check within its admitted envelope, including
+an inductive control for which both methods cover the same finite domain.
+FSL selects an eligible Verus candidate for a Verus-only universal or
+inductive obligation. A machine-range check cannot discharge the original
+universal obligation.
+Codegen SHALL consume the selected candidate FSL supplies and preserve the
+backend, checked occurrence, claim extent and request index. Codegen checks
+that candidate's advertised domains and mode and applies its typed
+backend-specific scope. The
+`crate` and `toolchain` options do not select a candidate. FR-776 still governs
+narrowing by a producer's published claim-form rule. The generic FR-290 table
+still governs generic items, including TC-271 NG-02 for an unnamed item with
+several candidates.
+
+TC-271 NG-28's explicit Kani selection for a Verus-only obligation stops in
+FSL before Codegen dispatch. FSL owns the `unsupported` disposition with
+`unsupported_projection`/`unsupported-requested-capability`, `backend: kani`
+and `required_backend: verus`. The Codegen consumer does not substitute a
+provider or turn a finite search into proof of the original universal claim.
+The automatic finite and inductive handoffs remain planned until those routes
+are qualified. The explicit `VersionAdvances` control remains available.
 
 When the negotiated registration is linked Verus, the closed-kind arm SHALL
 apply the typed item scope of [FR-059](FR-059-linked-verus-operation-contract.md)
@@ -562,14 +598,30 @@ premises and supplies no substitute for an FR-331 proof bound. Negotiation
 preserves an existing typed binding or option refusal on its own item and
 produces no artifact or run evidence.
 
+### Planned bounded code refutation (IR-1462)
+
+For an admitted Kani code item requiring bounded temporal, fairness or
+state-graph search, preserve the checked subject, property class, observation
+profile, declared bounds and the supplied positive transition bound. The
+Kani arm SHALL use the existing typed disposition for an ineligible
+combination or missing required bound. An eligible item routes to
+[ADR-008](../../decisions/ADR-008-one-bounded-code-transition-product.md)'s
+one FR-839 product. FSL ADR-018, ADR-019, ADR-022 and ADR-026 govern
+temporal, fairness, graph and timing observations.
+
+A supported disposition admits generation. A completed search may return
+a replayed `Falsified` or `BoundReached`. Exact finite one-step
+operation-contract items keep their separate coverage and proof semantics.
+Universal model theorem and transfer results remain with their owning paths.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-019-AC-1 | Settlement runs the generic arm on every admitted registration, linked, process or Kani, and dispatches each backend-specific arm after it through one `negotiate_*` arm per variant of a closed enum; a registered backend never settles `unknown-backend`. | Test (TC-030) |
+| FR-019-AC-1 | At the Codegen boundary, settlement runs the selected registration's shared domain and mode checks and dispatches each backend-specific check after them through one `negotiate_*` arm per variant of a closed enum. A registered backend never settles `unknown-backend`. FSL has already validated and selected the linked implementation item before this boundary. | Test (TC-030) |
 | FR-019-AC-2 | Every requested item receives exactly one of `supported`, `requires-bound`, `unsupported` and `invalid-request`, settled from its `candidates` and extent classification, and `candidates` is read from the request rather than computed here. | Test (TC-030) |
 | FR-019-AC-3 | On the Kani arm, an unbounded extent against a `bounded`-only advertisement settles `requires-bound` when a finite bound is available, rather than `unsupported`; with no finite bound available it settles `unsupported`, warned, with `unsupported_projection`/`unbounded-extent`; and it never settles `supported`. | Test (TC-030) |
-| FR-019-AC-4 | An item with more than one candidate and no named backend settles `invalid-request` with `invalid_capability`/`ambiguous-backend`, naming every candidate in candidate order, identically under every registration order. | Test (TC-030) |
+| FR-019-AC-4 | A generic item with more than one candidate and no named backend settles `invalid-request` with `invalid_capability`/`ambiguous-backend`, naming every candidate in candidate order, identically under every registration order. | Test (TC-030) |
 | FR-019-AC-10 | Only an item settled `supported` routes. | Analysis (filament-driver FR-001-AC-3, Test TC-003, calls `route` only after negotiation and only for `supported` items; FSL FR-057-AC-6, Test TC-155, routes only the `supported` item from mixed settled dispositions; CG has no `fsl-route` dependency under FR-019's Rust input boundary paragraph, which cites FR-022 "Where the input type lives", and `generate_routed` accepts routed items, not settlements) |
 | FR-019-AC-45 | A manifest with a second descriptor of one backend identity causes a whole-envelope `EnvelopeRefusal::ManifestRepeatsBackendIdentity { identity: String }`, whether the descriptors are identical, differ in `ProviderOrigin` alone, or differ in any other CG descriptor field, and whether adjacent or non-adjacent. The call returns no item settlements. The variant has no string cause, manifest or digest payload; `negotiate_backend_provider` keeps its return signature. | Test (TC-030) |
 | FR-019-AC-46 | With several repeated identities, the refusal names the bytewise-first repeated identity independent of manifest order; identities differing only in case are distinct. An invalid contract version or capability vocabulary is refused as `EnvelopeRefusal::InvalidCapability` before repeat detection or any kind read. | Test (TC-030) |
@@ -581,9 +633,11 @@ produces no artifact or run evidence.
 | FR-019-AC-53 | Given an admitted package with bound driver items at driver indexes 0 and 2 around an excluded accounting-only position at index 1 whose accounting is `lowered` with a Kani-supported form, an FR-331 envelope with exactly two items settles the bound items without an `EnvelopeItemCount` refusal. Both `ContractItemSettlement.request_index` and its nested `ItemSettlement.request_index` equal 0 and 2 respectively, not envelope indexes 0 and 1. The excluded position produces no settlement or claim, and its own classifier-call and Kani-preflight-read counts are both zero. An envelope with fewer or more than two items returns the typed `EnvelopeItemCount` refusal. A context-only root changes neither count nor driver indexes. | Test (TC-030) |
 | FR-019-AC-54 | A `Refused(refusal)` outcome from the Kani oracle-function preflight reader produces `Err(EnvelopeRefusal::ContractPackageReadRefused { refusal: ContractPackageRefusalProjection })` for the whole request, copying the reader's `code`, nonempty ordered typed `loci` including paths and source regions, `cause`, `locus`, `contract_version`, `document_pointer`, `extension_detail` and `protocol_detail` without loss or reinterpretation. The obsolete `path`, `expected` and `actual` projection members are absent. No item settlement or artifact is returned. Distinct extension and protocol refusals retain their exact detail payloads. | Test (TC-030) |
 | FR-019-AC-55 | Over the checked package of `function Small using v(n: Int[0, 9]): Boolean pure { n <= 9 }` under the routed lowering profile, a `V2ValueClause` item for the function's body root at its `claim` or `declaration` occurrence settles `supported` for bounded Kani; the same node as a `V2ScalarClaim` item keeps its scalar-form `invalid-request` refusal, and as a `V2ValueClause` at its `expression` occurrence, or at a `claim`/`declaration` ordinal the node does not carry, settles `invalid-request` `ValueClauseOccurrenceMismatch`. A node absent from the package settles `invalid-request` `UnknownNode`, a node that is not an `expression` node (a function declaration, for one) settles `ValueClauseNotExpression`, and a function whose body root is not Boolean settles `invalid-request` `ValueClauseNotBoolean`. | Test (TC-030) |
-| FR-019-AC-56 | The exact admitted FR-485 `VersionAdvances` `clause`/`postcondition` item explicitly selecting `backend: "verus"` with its linked descriptor settles `supported`, preserves its unbounded extent, occurrence and request index, and produces no artifact or run. An unnamed item with the same options retains its existing candidates. The built-in lookup maps `verus` to `Verus`, while the descriptor conversion independently maps process-origin `verus` to `Process("verus")`. The category order is Kani, Verus, Process for either registration order. | Test |
+| FR-019-AC-56 | The exact admitted FR-485 `VersionAdvances` `clause`/`postcondition` item explicitly selecting `backend: "verus"` with its linked descriptor settles `supported`, preserves its unbounded extent, occurrence and request index, and produces no artifact or run. For an unnamed item with a candidate set already supplied by FSL, Codegen retains that set when only `crate` or `toolchain` changes. The built-in lookup maps `verus` to `Verus`, while the descriptor conversion independently maps process-origin `verus` to `Process("verus")`. The category order is Kani, Verus, Process for either registration order. | Test |
+| FR-019-AC-57 | PLANNED (IR-1691, TC-271 NG-28 consumer). From FSL-selected singleton candidates, a qualified exhaustive finite implementation item keeps its Kani identity and bounded extent, and an eligible Verus-only inductive implementation item keeps its Verus identity and original extent. Each item settles `supported` through its ordinary backend arm with its original occurrence and request index. Codegen neither reranks candidates nor narrows the extent. FSL/Driver owns the zero dispatch refusal and the one dispatch per positive item through its combined route. | Test (TC-030) |
+| FR-019-AC-58 | PLANNED (IR-1462). Admitted TP-1 through TP-4, fairness and SG-1 through SG-3 Kani code searches carry their checked identities and extent to the same product. A missing required bound settles `requires-bound` and a disallowed property/profile pairing refuses before generation. A decisive replayed violation settles `Falsified`. An open prefix, loop or graph frontier without a decisive violation settles `BoundReached`. A replay disagreement, resource stop or cancellation retains its typed outcome. The exact finite one-step HP-1 proof control retains the FR-838-AC-11 result. | Test (TC-030) |
 | FR-019-AC-7 | An envelope whose `capability_vocabulary` is not exactly `filament.capability-kind/v1`, or is absent, is refused as `invalid_capability`/`unsupported-version` with none of its kinds read. | Test (TC-030) |
-| FR-019-AC-8 | An item with an absent extent classification settles `invalid-request` with `invalid_capability`/`absent-extent`, and an absent or unknown kind settles before the candidate table is consulted. | Test (TC-030) |
+| FR-019-AC-8 | A generic item with an absent extent classification settles `invalid-request` with `invalid_capability`/`absent-extent` after kind and declaration-family validation. An absent or unknown kind precedes the applicability check, and an inapplicable kind settles before the absent-extent check or candidate table. FSL applies that ordering before linked candidate selection. | Test (TC-030) |
 | FR-019-AC-9 | A backend kind added without a negotiation arm does not compile: the dispatch is an exhaustive `match` over the closed kind with no catch-all arm. | Analysis |
 | FR-019-AC-11 | PLANNED (IR-629). `BackendKind` has `Process(id)` beside `Kani`; `ALL` lists finite built-in kinds only, while CG enumerates process candidates from descriptors. CG's descriptor-to-kind conversion returns `Process(id)` exactly when a descriptor has process origin, including identity text `kani`. A named, registered process backend reaches that arm and receives one disposition; no process item disappears for being absent from `ALL`. | Test (TC-046) |
 | FR-019-AC-12 | PLANNED (IR-629; non-empty bounded rows depend on QSL-654's producer and admit-side enforcement). A bounded process item with an uncovered `extent.bounds[].kind` settles `unsupported`, warned, with `unsupported_projection`/`unsupported-requested-capability` naming the offending domain kind and candidate (FSpec FR-290-AC-13). An item that passes the domain check, including one with empty `bounds`, settles `supported` exactly when its descriptor advertises `bounded` for its kind; otherwise it settles `unsupported`, warned, with `unsupported_projection`/`unsupported-requested-capability`. | Test (TC-046) |

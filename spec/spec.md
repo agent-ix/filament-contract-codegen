@@ -59,6 +59,8 @@ ADR-005 records the original guardian-gate analysis and is superseded by ADR-007
 run ownership decision (process group, wall-clock timeout, environment-owned memory cap).
 ADR-006 proposes the distinct caller Text-admission route and scopes ADR-001's checked-package
 input decision to expression and contract claims.
+[ADR-008](decisions/ADR-008-one-bounded-code-transition-product.md) assigns
+temporal, fairness and graph code refutation to one checked Kani product.
 The planned direct-owner migration in
 [FR-018](oracle/functional/FR-018-composite-equality-oracles.md) and
 [interface-001](core/functional/interface-001-codegen-api.md) binds equality

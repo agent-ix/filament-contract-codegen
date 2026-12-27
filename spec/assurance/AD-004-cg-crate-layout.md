@@ -46,6 +46,14 @@ settlement. The controlling owner and qualification boundaries are in AD-001's
 accepted proof-spine amendment and FR-022. The layout's existing modules may
 be reused behind the shared prepared-member boundary.
 
+The planned HP-1 two-call family (FR-022) lowers the genuine FR-180 checked
+occurrence through that shared boundary and the existing `HarnessSpec` and
+renderer. The family supplies two ordered independent lane bindings and the
+relation goal. The shared renderer retains the feasibility cover after the
+ordered premises and before either actual call. The family reuses the
+existing E9 tuple replay and its original obligation binding. The proof
+artifact and end-to-end producer integration remain IR-1466 work.
+
 ## System Boundary
 
 In scope: every file under `src/`, the import edges between them, the public entry points that
