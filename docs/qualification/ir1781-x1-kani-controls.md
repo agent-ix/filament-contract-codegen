@@ -38,12 +38,14 @@ The installed Kani compiler pins `nightly-2026-08-21-x86_64-unknown-linux-gnu`,
 with target `x86_64-unknown-linux-gnu` and build mode `release`. The solver identifies itself
 as CaDiCaL 3.0.0 in the retained Kani console output.
 
-The shared outer ix-build scope uses a 16,000,000,000-byte hard limit. The nested process runner
-disables swap and confirms the same cap for each verifier tree before launch. Each trial budgets
-300 seconds including fixture copy, report parsing and native observation. The launcher stops
-at 290 seconds to reserve time for teardown. Per-case peak in the test record is the existing
-runner's observed process-group RSS sample. The outer ix-build receipt supplies a separate
-aggregate peak for the entire invocation, including the test executable and its retained data.
+The test verifies an enclosing cgroup-v2 memory limit of at most 16,000,000,000 bytes with swap
+disabled before launching any tools. The test executable and verifier remain in that scope.
+Each trial budgets 300 seconds including fixture copy, report parsing and native observation.
+The launcher stops at 290 seconds to reserve time for teardown. Each trial records the scope's
+aggregate peak from its own open `memory.peak` measurement, including the host test executable,
+the verifier and cache charged to that scope. The summary also records the enclosing cgroup's
+lifetime peak at completion. The test records each selected harness's reported verification
+duration along with launcher and postprocessing wall times.
 
 ## Controls
 
@@ -69,7 +71,7 @@ The first integrated attempt, `r45583`, retained all 32 dispositions. Four playb
 exited 2 before creating a report because the pinned CLI requires `-Z concrete-playback` with
 `--concrete-playback print`. The other 28 controls passed in that attempt. The corrected command
 enables the feature for the two playback cases and keeps the same handwritten subject and bounds.
-The corrected Titan request `r45599` was cancelled before launch while waiting for memory
-admission. The corrected run was submitted to central admission and placed on Terra as `4723`.
-The installed Kani driver and CBMC hashes agree across both hosts. The launcher hashes differ
-and are recorded separately above.
+The subsequent Titan request `r45599` and Terra request `4723` were both cancelled before
+launch. The qualification test now keeps the verifier in the test host's enclosing cgroup so
+the memory limit covers their combined usage. The installed Kani driver and CBMC hashes agree
+across both hosts. The launcher hashes differ and are recorded separately above.

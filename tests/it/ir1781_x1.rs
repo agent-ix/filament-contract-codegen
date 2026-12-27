@@ -3,8 +3,8 @@
 
 use std::{
     env, fs,
-    io::Read,
-    num::{NonZeroU64, NonZeroUsize},
+    io::{Read, Seek, SeekFrom, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -12,13 +12,17 @@ use std::{
 
 use filament_contract_codegen::kani::output::{
     playback::{parse_assertion_playback, playback_blocks, Playback},
-    report::{members_in_request_order, KaniHarnessReport, KaniHarnessStatus},
+    report::{
+        members_in_request_order, KaniCheckClass, KaniCheckResult, KaniCheckStatus,
+        KaniHarnessReport, KaniHarnessStatus, KaniMemberReport,
+    },
 };
 use filament_exact::Cancel;
 use filament_process_runner::{
-    launch::{run_bounded_launcher_with_memory_limit, BoundedLaunch, LaunchOutcome},
+    launch::{run_bounded_launcher, BoundedLaunch, LaunchOutcome},
     owners::LaunchOwners,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -28,7 +32,7 @@ mod subject;
 
 const SOURCE: &str = include_str!("../fixtures/ir1781_x1.rs");
 const SOURCE_NAME: &str = "ir1781_x1.rs";
-const MAX_MEMORY: NonZeroU64 = NonZeroU64::new(16_000_000_000).unwrap();
+const MAX_MEMORY: u64 = 16_000_000_000;
 const TRIAL_LIMIT: Duration = Duration::from_secs(300);
 // Leave the existing scope owner time to kill, drain, and reap before the overall deadline.
 const LAUNCH_LIMIT: Duration = Duration::from_secs(290);
@@ -41,7 +45,7 @@ enum Expected {
     ZeroBoundary,
     UnreachedCover,
     MissingCover,
-    PropertyFailure(&'static str),
+    PropertyFailure,
     Mutant,
     TwoFailures,
 }
@@ -177,7 +181,7 @@ const CASES: &[Case] = &[
         "wrong-stub",
         &["x1::mutated_stub"],
         "5",
-        Expected::PropertyFailure("x1 stub equivalence"),
+        Expected::PropertyFailure,
     )
     .with_stub(),
     Case::single(
@@ -196,7 +200,7 @@ const CASES: &[Case] = &[
         "panic",
         &["x1::panic_control"],
         "5",
-        Expected::PropertyFailure("x1 observed panic"),
+        Expected::PropertyFailure,
     ),
     Case::single(
         "healthy-assertion",
@@ -217,15 +221,40 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn cgroup_setting(scope: &Path, name: &str) -> Option<u64> {
+    fs::read_to_string(scope.join(name))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn hard_scope() -> (PathBuf, u64) {
+    let cgroups = fs::read_to_string("/proc/self/cgroup").unwrap();
+    let path = cgroups
+        .lines()
+        .find_map(|line| line.strip_prefix("0::/"))
+        .expect("X1 requires cgroup v2");
+    let root = Path::new("/sys/fs/cgroup");
+    root.join(path)
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(root))
+        .find_map(|ancestor| {
+            let bytes = cgroup_setting(ancestor, "memory.max")?;
+            (bytes <= MAX_MEMORY && cgroup_setting(ancestor, "memory.swap.max") == Some(0))
+                .then(|| (ancestor.to_path_buf(), bytes))
+        })
+        .expect("run X1 in an ix-build memory scope with swap disabled")
+}
+
 fn bounded(command: Command, start: Instant, members: usize) -> BoundedLaunch {
-    run_bounded_launcher_with_memory_limit(
+    run_bounded_launcher(
         command,
         LAUNCH_LIMIT.saturating_sub(start.elapsed()),
         NonZeroUsize::new(members).unwrap(),
         Some(start + LAUNCH_LIMIT),
         &Cancel::new(),
         &LaunchOwners::real(),
-        Some(MAX_MEMORY),
     )
     .expect("start the existing bounded process runner")
 }
@@ -324,27 +353,144 @@ fn assertion_replay(console: &str, harness: &str) -> Result<Value, String> {
     Ok(observation)
 }
 
+// The production report reader owns harness/check status. The X1 fixture also needs the
+// tool's literal descriptions and per-harness timings, which the public view omits.
+#[derive(Deserialize)]
+struct X1Report {
+    verification_results: X1Results,
+}
+
+#[derive(Deserialize)]
+struct X1Results {
+    results: Vec<X1Member>,
+}
+
+#[derive(Deserialize)]
+struct X1Member {
+    harness_id: String,
+    duration_ms: u64,
+    checks: Vec<X1Check>,
+}
+
+#[derive(Deserialize)]
+struct X1Check {
+    id: u64,
+    description: String,
+}
+
+fn authored_descriptions(harness: &str) -> (&'static str, Option<&'static str>) {
+    match harness {
+        "x1::loop_zero" | "x1::loop_one" | "x1::loop_four" => {
+            (r#""x1 loop count""#, Some("x1 loop reached exit"))
+        }
+        "x1::false_guard" => (
+            r#""x1 unreachable assertion""#,
+            Some("x1 false guard cover"),
+        ),
+        "x1::missing_cover" => (r#""x1 property without mandatory cover""#, None),
+        "x1::healthy_stub" | "x1::mutated_stub" => {
+            (r#""x1 stub equivalence""#, Some("x1 callee return reached"))
+        }
+        "x1::recursion" => (
+            r#""x1 recursive count""#,
+            Some("x1 deepest recursive input"),
+        ),
+        "x1::panic_control" => ("x1 observed panic", Some("x1 panic input")),
+        "x1::healthy_assertion" => (r#""x1 healthy threshold""#, Some("x1 edge input")),
+        "x1::assertion_mutant" => (r#""x1 wrong threshold""#, Some("x1 edge input")),
+        "x1::second_failure" => (
+            r#""x1 second assertion failed""#,
+            Some("x1 second assertion reached"),
+        ),
+        _ => unreachable!("all X1 members are authored in the standalone subject"),
+    }
+}
+
+fn authored_check<'a>(
+    selected: &X1Member,
+    member: &'a KaniMemberReport,
+    description: &str,
+    class: &KaniCheckClass,
+) -> Option<&'a KaniCheckResult> {
+    if selected.harness_id != member.harness_id {
+        return None;
+    }
+    let mut matches = selected
+        .checks
+        .iter()
+        .filter(|check| check.description == description);
+    let id = matches.next()?.id;
+    if matches.next().is_some() {
+        return None;
+    }
+    let mut checks = member.report.checks.iter().filter(|check| check.id == id);
+    let check = checks.next()?;
+    (checks.next().is_none()
+        && check.class == *class
+        && Path::new(&check.location.file)
+            .file_name()
+            .is_some_and(|file| file == SOURCE_NAME))
+    .then_some(check)
+}
+
+struct AuthoredStatuses {
+    assertion: Option<KaniCheckStatus>,
+    cover: Option<KaniCheckStatus>,
+}
+
+fn authored_statuses(raw: &X1Member, member: &KaniMemberReport) -> AuthoredStatuses {
+    let (assertion, cover) = authored_descriptions(&member.harness_id);
+    let assertion_class = KaniCheckClass::from("assertion".to_owned());
+    AuthoredStatuses {
+        assertion: authored_check(raw, member, assertion, &assertion_class)
+            .map(|check| check.status),
+        cover: cover
+            .and_then(|description| {
+                authored_check(raw, member, description, &KaniCheckClass::Cover)
+            })
+            .map(|check| check.status),
+    }
+}
+
 fn inspect_report(
     case: Case,
-    path: &Path,
+    report: &[u8],
     stdout: &[u8],
     exit: Option<i32>,
 ) -> Result<Value, String> {
-    let report = report_bytes(path)?;
+    use KaniCheckStatus::{Failure, Satisfied, Success, Unreachable};
+
     let requested: Vec<_> = case
         .harnesses
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
-    let members = KaniHarnessReport::parse_batch(&report).map_err(|error| error.to_string())?;
+    let members = KaniHarnessReport::parse_batch(report).map_err(|error| error.to_string())?;
     let ordered =
         members_in_request_order(&requested, &members).map_err(|error| error.to_string())?;
-    let checks: Vec<_> = ordered
+    let raw: X1Report = serde_json::from_slice(report).map_err(|error| error.to_string())?;
+    let selected: Vec<_> = ordered
         .iter()
         .map(|member| {
+            let raw = raw
+                .verification_results
+                .results
+                .iter()
+                .find(|raw| raw.harness_id == member.harness_id)
+                .ok_or_else(|| format!("no measurements for {}", member.harness_id))?;
+            Ok((raw.duration_ms, authored_statuses(raw, member)))
+        })
+        .collect::<Result<_, String>>()?;
+    let checks: Vec<_> = ordered
+        .iter()
+        .zip(&selected)
+        .map(|(member, (duration_ms, authored))| {
             json!({
                 "harness": member.harness_id,
                 "status": format!("{:?}", member.report.status),
+                "duration_ms": duration_ms,
+                "authored_assertion_status": authored.assertion,
+                "authored_cover_status": authored.cover,
                 "property_successes": member.report.property_successes(),
                 "covers_total": member.report.covers_total(),
                 "covers_satisfied": member.report.covers_satisfied(),
@@ -358,13 +504,14 @@ fn inspect_report(
     let member = &ordered[0].report;
     let complete_covered = exit == Some(0)
         && member.status == KaniHarnessStatus::Success
-        && member.covers_satisfied() > 0
         && member.covers_total() == member.covers_satisfied()
-        && member.property_successes() > 0;
+        && selected[0].1.assertion == Some(Success)
+        && selected[0].1.cover == Some(Satisfied);
     let property_failed = exit == Some(1)
-        && ordered.iter().all(|entry| {
+        && ordered.iter().zip(&selected).all(|(entry, (_, authored))| {
             entry.report.status == KaniHarnessStatus::Failure
-                && entry.report.failed_property()
+                && authored.assertion == Some(Failure)
+                && authored.cover == Some(Satisfied)
                 && !entry.report.failed_unwinding()
         });
     let console = || std::str::from_utf8(stdout).map_err(|error| error.to_string());
@@ -377,26 +524,23 @@ fn inspect_report(
         }
         Expected::ZeroBoundary if complete_covered => ("zero_has_no_iterations", Value::Null),
         Expected::UnreachedCover
-            if member.covers_total() > 0
-                && member.covers_satisfied() == 0
-                && !member.failed_property()
-                && !member.failed_unwinding() =>
+            if exit == Some(0)
+                && member.status == KaniHarnessStatus::Success
+                && selected[0].1.assertion == Some(Unreachable)
+                && selected[0].1.cover == Some(Unreachable)
+                && member.covers_satisfied() == 0 =>
         {
             ("refused_unreached_cover", Value::Null)
         }
         Expected::MissingCover
-            if member.covers_total() == 0 && member.property_successes() > 0 && exit == Some(0) =>
+            if exit == Some(0)
+                && member.status == KaniHarnessStatus::Success
+                && selected[0].1.assertion == Some(Success)
+                && member.covers_total() == 0 =>
         {
             ("refused_missing_cover", Value::Null)
         }
-        Expected::PropertyFailure(marker)
-            if property_failed
-                && report
-                    .windows(marker.len())
-                    .any(|window| window == marker.as_bytes()) =>
-        {
-            ("property_failure", Value::Null)
-        }
+        Expected::PropertyFailure if property_failed => ("property_failure", Value::Null),
         Expected::Mutant if property_failed => (
             "native_confirmed_failure",
             assertion_replay(console()?, case.harnesses[0])?,
@@ -427,12 +571,80 @@ fn inspect_report(
         .lines()
         .find_map(|line| line.strip_prefix("Solving with "));
     Ok(
-        json!({"observed":observed,"report_sha256":digest(&report),"members":checks,"replay":replay,"reported_solver":solver}),
+        json!({"observed":observed,"report_sha256":digest(report),"members":checks,"replay":replay,"reported_solver":solver}),
     )
 }
 
-fn run_trial(kani: &Path, root: &Path, round: &str, case: Case) -> Value {
+#[test]
+fn ir1781_x1_requires_the_authored_check_and_its_status() {
+    let check = |id, category: &str, status: &str, description: &str| {
+        json!({
+            "id": id,
+            "category": category,
+            "status": status,
+            "description": description,
+            "location": {"file": SOURCE_NAME, "line": "1"},
+        })
+    };
+    let report = |harness: &str, status: &str, checks: Vec<Value>| {
+        serde_json::to_vec(&json!({
+            "metadata": {"version": "1.0"},
+            "verification_results": {"results": [{
+                "harness_id": harness, "status": status, "duration_ms": 4, "checks": checks,
+            }]},
+        }))
+        .unwrap()
+    };
+    let positive = CASES
+        .iter()
+        .copied()
+        .find(|case| case.name == "healthy-stub")
+        .unwrap();
+    let negative = CASES
+        .iter()
+        .copied()
+        .find(|case| case.name == "wrong-stub")
+        .unwrap();
+    let incidental = check(1, "overflow", "Success", "compiler check");
+    let cover = check(2, "cover", "Satisfied", "x1 callee return reached");
+    let named = check(3, "assertion", "Success", r#""x1 stub equivalence""#);
+    let failed = check(4, "assertion", "Failure", "different failed assertion");
+    let no_authored = report(
+        positive.harnesses[0],
+        "Success",
+        vec![incidental.clone(), cover.clone()],
+    );
+    assert!(inspect_report(positive, &no_authored, b"", Some(0)).is_err());
+
+    let unrelated_cover = check(2, "cover", "Satisfied", "different cover");
+    let wrong_cover = report(
+        positive.harnesses[0],
+        "Success",
+        vec![incidental, unrelated_cover, named.clone()],
+    );
+    assert!(inspect_report(positive, &wrong_cover, b"", Some(0)).is_err());
+
+    let wrong_failure = report(
+        negative.harnesses[0],
+        "Failure",
+        vec![cover.clone(), named.clone(), failed],
+    );
+    assert!(inspect_report(negative, &wrong_failure, b"", Some(1)).is_err());
+
+    let accepted = report(positive.harnesses[0], "Success", vec![cover, named]);
+    let evidence = inspect_report(positive, &accepted, b"", Some(0)).unwrap();
+    assert_eq!(evidence["members"][0]["duration_ms"], 4);
+}
+
+fn run_trial(kani: &Path, root: &Path, scope: &Path, limit: u64, round: &str, case: Case) -> Value {
     let start = Instant::now();
+    let mut peak = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(scope.join("memory.peak"))
+        .expect("open ix-build memory.peak for per-trial measurement");
+    // The reset affects this file description only. Its reading includes the host and verifier.
+    peak.write_all(b"0\n").expect("reset the per-trial peak");
     let name = format!("{round}-{}", case.name);
     let output = root.join(&name);
     fs::create_dir(&output).unwrap();
@@ -440,9 +652,9 @@ fn run_trial(kani: &Path, root: &Path, round: &str, case: Case) -> Value {
     let mut command = Command::new(kani);
     let args = case.args();
     command.current_dir(&output).args(&args);
+    let launch_start = start.elapsed();
     let launch = bounded(command, start, case.harnesses.len());
-    let launcher_ms = start.elapsed().as_millis();
-    let memory = serde_json::to_value(launch.memory).unwrap();
+    let launched = start.elapsed();
     let examined = match launch.outcome {
         LaunchOutcome::Completed {
             exit_code, streams, ..
@@ -459,12 +671,8 @@ fn run_trial(kani: &Path, root: &Path, round: &str, case: Case) -> Value {
                 }) {
                 Ok(json!({"observed":"tool_refused_zero_unwind"}))
             } else {
-                inspect_report(
-                    case,
-                    &output.join("report.json"),
-                    &streams.stdout,
-                    exit_code,
-                )
+                report_bytes(&output.join("report.json"))
+                    .and_then(|report| inspect_report(case, &report, &streams.stdout, exit_code))
             };
             match checked {
                 Ok(observation) => json!({"observation":observation,"exit_code":exit_code}),
@@ -473,16 +681,29 @@ fn run_trial(kani: &Path, root: &Path, round: &str, case: Case) -> Value {
         }
         outcome => json!({"error":format!("runner did not complete: {outcome:?}")}),
     };
+    let mut peak_bytes = String::new();
+    peak.seek(SeekFrom::Start(0))
+        .expect("rewind per-trial peak");
+    peak.read_to_string(&mut peak_bytes)
+        .expect("read per-trial peak");
+    let peak_bytes: u64 = peak_bytes.trim().parse().expect("numeric per-trial peak");
     let elapsed = start.elapsed();
     let complete = elapsed <= TRIAL_LIMIT
-        && memory["peakResidentBytes"].as_u64().is_some()
-        && memory["enforcementError"].is_null()
+        && peak_bytes > 0
+        && peak_bytes <= limit
+        && cgroup_setting(scope, "memory.max") == Some(limit)
+        && cgroup_setting(scope, "memory.swap.max") == Some(0)
         && examined["error"].is_null();
     json!({
         "case":case.name,"round":round,"directory":name,"args":args,
-        "launcher_ms":launcher_ms,"wall_ms":elapsed.as_millis(),
+        "launcher_ms":(launched - launch_start).as_millis(),"wall_ms":elapsed.as_millis(),
+        "postprocess_ms":(elapsed - launched).as_millis(),
         "wall_limit_ms":TRIAL_LIMIT.as_millis(),"launch_limit_ms":LAUNCH_LIMIT.as_millis(),
-        "memory_limit_bytes":MAX_MEMORY.get(),"memory":memory,"valid":complete,"result":examined,
+        "memory":{
+            "source":"enclosing_cgroup_v2_memory.peak_per_open",
+            "peak_bytes":peak_bytes,"effective_limit_bytes":limit,"effective_swap_limit_bytes":0,
+        },
+        "valid":complete,"result":examined,
     })
 }
 
@@ -497,6 +718,7 @@ fn ir1781_x1_pinned_standalone_controls() {
     let out = PathBuf::from(env::var_os("IR1781_EVIDENCE_DIR").expect("set IR1781_EVIDENCE_DIR"));
     let kani = PathBuf::from(env::var_os("IR1781_KANI_BIN").expect("set IR1781_KANI_BIN"));
     assert!(out.is_absolute() && kani.is_absolute());
+    let (scope, limit) = hard_scope();
     fs::create_dir(&out).expect("evidence output must be a new directory");
     let start = Instant::now();
     let mut version = Command::new(&kani);
@@ -527,7 +749,7 @@ fn ir1781_x1_pinned_standalone_controls() {
     let mut rows = Vec::new();
     for round in rounds {
         for &case in cases {
-            let row = run_trial(&kani, &out, round, case);
+            let row = run_trial(&kani, &out, &scope, limit, round, case);
             fs::write(
                 out.join(format!("{round}-{}.json", case.name)),
                 serde_json::to_vec_pretty(&row).unwrap(),
@@ -543,6 +765,10 @@ fn ir1781_x1_pinned_standalone_controls() {
             "tool_versions": version.trim(),
             "launcher_sha256": digest(&fs::read(kani).unwrap()),
             "source_sha256": digest(SOURCE.as_bytes()),
+            "enclosing_memory_limit_bytes": limit,
+            "enclosing_swap_limit_bytes": 0,
+            "enclosing_lifetime_peak_at_record_bytes": cgroup_setting(&scope, "memory.peak")
+                .expect("read the enclosing lifetime peak"),
             "cache_condition": "Each run uses a fresh scratch directory. Cold and warm denote first and repeated control sets; OS and installed-tool caches are not reset.",
             "runs": rows,
         }))
