@@ -399,11 +399,11 @@ fn scalar_codegen_descriptor(mode: cg::Mode) -> cg::NegotiationDescriptor {
         identity: SCALAR_BACKEND.to_owned(),
         advertised: vec![(cg::CapabilityKind::ValueValidity, mode)],
         origin: cg::ProviderOrigin::Linked,
+        profile: Default::default(),
         domains: Some(std::collections::BTreeSet::from([
             fsl_replay::DomainKind::Integer,
         ])),
         bounds: None,
-        profile: Default::default(),
     }
 }
 
