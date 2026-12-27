@@ -68,8 +68,8 @@ const RATIONAL_OPERATIONS: &str = concat!(
     "and (let q: Rational[-13,12;1,13] = s.held / s.held in q = rational(1,1)) ",
     "and (let n: Rational[-3,2;1,4] = -s.held in ",
     "if s.held = rational(1,2) then n = rational(-1,2) else n = rational(-3,2)) ",
-    "and (s.flag implies 1 / 2 = rational(1,2)) ",
-    "and (s.flag or 1 / 1 = rational(1,1))",
+    "and (s.flag implies (let q: Rational[-4,4;1,4] = 1 / 2 in q = rational(1,2))) ",
+    "and (s.flag or (let q: Rational[-4,4;1,4] = 1 / 1 in q = rational(1,1)))",
 );
 
 const DECIMAL_OPERATIONS: &str = concat!(
