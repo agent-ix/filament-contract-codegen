@@ -25,7 +25,7 @@ use fsl_eval::context::EvalContext;
 use fsl_foundation::budget::{OutputAdmission, OutputAdmissionLimits};
 use fsl_replay::{
     value_check::{ReproducedViolation, UndefinedAt, ValueCheckVerdict, ValueTarget, Violation},
-    Certification, InconclusiveCause, ProofBasis, TerminalValue,
+    Certification, InconclusiveCause, ProofBasis, TerminalRecord, TerminalValue,
 };
 use fsl_route::{BackendDescriptor, ObligationForm};
 use fsl_semantics::model::observation::DocumentRef;
@@ -122,6 +122,7 @@ pub(super) enum NativeObservation {
         value: TerminalValue,
         exploration: Option<fsl_replay::RunStats>,
     },
+    SemanticRefusal(Box<TerminalRecord>),
 }
 
 #[derive(Debug)]
@@ -140,6 +141,15 @@ enum Disposition {
     Proved,
     Refuted,
     Inconclusive,
+    DecimalOutOfDomain,
+}
+
+fn semantic_refusal(record: &TerminalRecord) -> Option<Disposition> {
+    use fsl_foundation::diagnostic::CatalogCode;
+
+    (matches!(record.value().native_value(), TerminalValue::Failed)
+        && record.diagnostic() == Some(CatalogCode::new("decimal_out_of_domain", "outside-domain")))
+    .then_some(Disposition::DecimalOutOfDomain)
 }
 
 fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {
@@ -149,6 +159,7 @@ fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {
     let value = record.value();
     match value.native_value() {
         TerminalValue::Refuted => Some(Disposition::Refuted),
+        TerminalValue::Failed => semantic_refusal(record),
         TerminalValue::Inconclusive(
             InconclusiveCause::CertificateRejected { .. }
             | InconclusiveCause::ReplayParity(_)
@@ -164,6 +175,7 @@ fn smt_disposition(settlement: &AnalysisSettlement) -> Option<Disposition> {
 
 fn native_disposition(native: &NativeObservation, domain: &BoundedDomain) -> Option<Disposition> {
     match native {
+        NativeObservation::SemanticRefusal(record) => semantic_refusal(record),
         NativeObservation::Assignments(cases) => {
             if cases.is_empty() || domain.assignment_count() != Some(cases.len()) {
                 return None;
@@ -243,7 +255,9 @@ impl<Smt: Borrow<AnalysisSettlement>, Case: std::fmt::Debug, Form: std::fmt::Deb
     fn report(&self) {
         let item = &self.observation;
         let smt = match item.smt.borrow() {
-            AnalysisSettlement::Terminal(record) => format!("{:?}", record.value()),
+            AnalysisSettlement::Terminal(record) => {
+                format!("{:?}, diagnostic={:?}", record.value(), record.diagnostic())
+            }
             AnalysisSettlement::Disposed(value) => format!("{value:?}"),
         };
         eprintln!(

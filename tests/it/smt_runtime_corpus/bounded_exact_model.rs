@@ -45,19 +45,21 @@ enum Expected {
     Holds,
     Refutes,
     OperationHolds,
+    DecimalCoefficientRefusal,
     HelperRefusal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Member(Family, Expected);
 
-const MEMBERS: [Member; 6] = [
+const MEMBERS: [Member; 7] = [
     Member(Family::Rational, Expected::Holds),
     Member(Family::Rational, Expected::Refutes),
     Member(Family::Rational, Expected::OperationHolds),
     Member(Family::Decimal, Expected::Holds),
     Member(Family::Decimal, Expected::Refutes),
     Member(Family::Decimal, Expected::OperationHolds),
+    Member(Family::Decimal, Expected::DecimalCoefficientRefusal),
 ];
 
 const RATIONAL_OPERATIONS: &str = concat!(
@@ -137,10 +139,15 @@ fn source(member: Member) -> String {
             "s.flag and s.held + s.held <= decimal(200,2)"
         }
         Member(Family::Decimal, Expected::OperationHolds) => DECIMAL_OPERATIONS,
+        Member(_, Expected::DecimalCoefficientRefusal) => {
+            "if s.flag then s.held * decimal(702,2) <= decimal(999,2) else true"
+        }
     };
-    // The composite rows demand the atom at the initial state and after the
-    // flip. The following end letter is outside this always formula's cover.
-    let formula = if member.1 == Expected::OperationHolds {
+    // These rows reach the flip successor before the always cover closes.
+    let formula = if matches!(
+        member.1,
+        Expected::OperationHolds | Expected::DecimalCoefficientRefusal
+    ) {
         format!("always[0,1] holds({body})")
     } else {
         format!("eventually[0,{HORIZON}] holds({body})")
@@ -193,6 +200,7 @@ struct Leg {
     bound: bool,
     solver_ran: bool,
     replayed: bool,
+    has_counterexamples: bool,
 }
 
 fn run_member(
@@ -298,6 +306,7 @@ fn run_member(
         Leg {
             bound: selected && record.request_index() == index && record.backend() == Some(backend),
             solver_ran: tool == Some("cvc5"),
+            has_counterexamples: !outcome.counterexamples.is_empty(),
             replayed: outcome.counterexamples.iter().any(|witness| {
                 if witness.request_index != index || &witness.backend != backend {
                     return false;
@@ -378,7 +387,25 @@ fn run_member(
         assert!(!smt.solver_ran);
         assert!(native.record.value().proof_basis().is_some());
     }
-    let replay_matches = member.1 != Expected::Refutes || (native.replayed && smt.replayed);
+    let replay_matches = match member.1 {
+        Expected::Refutes => native.replayed && smt.replayed,
+        Expected::DecimalCoefficientRefusal => {
+            !native.has_counterexamples
+                && !smt.has_counterexamples
+                && native.record.replay_result().is_none()
+                && smt.record.replay_result().is_none()
+        }
+        _ => true,
+    };
+    let authenticated = native.bound && smt.bound && smt.solver_ran && replay_matches;
+    let native = if member.1 == Expected::DecimalCoefficientRefusal {
+        NativeObservation::SemanticRefusal(Box::new(native.record))
+    } else {
+        NativeObservation::Exhaustion {
+            value: native.record.into_parts().1,
+            exploration: native.exploration,
+        }
+    };
     Observation {
         member,
         claim,
@@ -389,11 +416,8 @@ fn run_member(
             depth: HORIZON,
         },
         smt: AnalysisSettlement::Terminal(Box::new(smt.record)),
-        native: NativeObservation::Exhaustion {
-            value: native.record.into_parts().1,
-            exploration: native.exploration,
-        },
-        authenticated: native.bound && smt.bound && smt.solver_ran && replay_matches,
+        native,
+        authenticated,
     }
 }
 
@@ -427,6 +451,7 @@ fn generic_provider(cvc5: PathBuf) -> ScalarSmtProvider {
     "FSpec-FR-355-AC-2",
     "FSpec-FR-355-AC-3",
     "FSpec-FR-355-AC-4",
+    "FSpec-FR-837-AC-2",
     "FSpec-FR-837-AC-5"
 )]
 fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
@@ -467,6 +492,7 @@ fn real_cvc5_registered_bounded_exact_model_parity_corpus() {
         let expected = match member.1 {
             Expected::Holds | Expected::OperationHolds => Disposition::Proved,
             Expected::Refutes => Disposition::Refuted,
+            Expected::DecimalCoefficientRefusal => Disposition::DecimalOutOfDomain,
             Expected::HelperRefusal => unreachable!("helpers are outside the admitted corpus"),
         };
         assert_eq!(row.parity, Parity::Agreement(expected), "{member:?}");
