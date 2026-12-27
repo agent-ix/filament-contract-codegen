@@ -11,8 +11,8 @@ use fsl_foundation::identity_text::WireLimits;
 use ix_trace_rs::trace;
 
 use super::{
-    codec::complete, AdmittedShape, ArmTypes, Composite, Declarations, Member, MemberType, Part,
-    Presence, Refusal,
+    codec::complete, AdmittedShape, ArmTypes, Composite, Declarations, JsonArm, Member, MemberType,
+    Part, Presence, Refusal, Sequence, Shape, Sum,
 };
 
 fn resources() -> (Bounds, StorageBudget) {
@@ -361,6 +361,50 @@ fn deep_shape_json_preserves_the_exact_reader_boundary() {
 
     let ty = ValueType::JsonObject;
     let shape = AdmittedShape::derive_intrinsic(&ty, &bounds, &storage).unwrap();
+    let Shape::Sum {
+        kind: Sum::Json(_),
+        arms,
+    } = shape.shape()
+    else {
+        panic!("expected JSON alternatives");
+    };
+    let array = arms[JsonArm::Array.rank()].payload[0];
+    let Some(Shape::Seq {
+        elem,
+        kind: Sequence::JsonArray,
+        ..
+    }) = shape.at(array)
+    else {
+        panic!("expected a recursive array");
+    };
+    assert!(std::ptr::eq(shape.at(*elem).unwrap(), shape.shape()));
+    let object = arms[JsonArm::Object.rank()].payload[0];
+    let Some(Shape::Map {
+        key,
+        value,
+        declared: None,
+        ..
+    }) = shape.at(object)
+    else {
+        panic!("expected a recursive object");
+    };
+    assert!(matches!(
+        shape.at(*key),
+        Some(Shape::Seq {
+            kind: Sequence::String,
+            ..
+        })
+    ));
+    assert!(std::ptr::eq(shape.at(*value).unwrap(), shape.shape()));
+    let mut visits = 0;
+    shape
+        .visit(&bounds, &storage, &mut |_, _| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visits, 8);
+
     for depth in [128, 320] {
         assert!(matches!(
             JsonObject::from_json_text(&nested(depth), &bounds, &storage),
@@ -368,8 +412,8 @@ fn deep_shape_json_preserves_the_exact_reader_boundary() {
                 JsonObjectError::InvalidJson
             )))
         ));
-        let mut words = [5, 1].repeat(depth);
-        words.push(2);
+        let mut words = [JsonArm::Array.rank() as i128, 1].repeat(depth);
+        words.push(JsonArm::True.rank() as i128);
         assert!(matches!(
             shape.decode(&words, &bounds, &storage),
             Err(Refusal::Stopped(Stop::Semantic(SemanticStop::JsonObject(

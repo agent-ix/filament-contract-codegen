@@ -3,7 +3,9 @@
 use filament_exact::{FieldValue, Value};
 
 use crate::core::shape::traversal::{enter, one, root, two, Edge, WorkStack};
-use crate::core::shape::{AdmittedShape, Field, Part, Presence, Refusal, Sequence, Shape, Site};
+use crate::core::shape::{
+    AdmittedShape, Field, Part, Presence, Refusal, Sequence, Shape, Site, Sum,
+};
 
 use super::Codec;
 
@@ -148,14 +150,14 @@ impl<'s> Codec<'s, '_> {
             }
             (
                 Shape::Sum {
-                    declaration,
-                    option_payload,
-                    arms,
+                    kind: Sum::Json(len),
+                    ..
                 },
-                value,
-            ) => {
-                let (rank, payload) = match (declaration, option_payload, value) {
-                    (None, Some(declared), Value::Option(value))
+                Value::JsonObject(value),
+            ) => self.encode_json(Self::playback_length(*len), value.canonical_text()),
+            (Shape::Sum { kind, arms }, value) => {
+                let (rank, payload) = match (kind, value) {
+                    (Sum::Option(declared), Value::Option(value))
                         if value.payload_type() == *declared =>
                     {
                         (
@@ -166,7 +168,7 @@ impl<'s> Codec<'s, '_> {
                                 .unwrap_or_default(),
                         )
                     }
-                    (Some(declared), None, Value::Union(value))
+                    (Sum::Union(declared), Value::Union(value))
                         if value.declaration() == *declared =>
                     {
                         let rank = arms
@@ -219,7 +221,7 @@ impl<'s> Codec<'s, '_> {
                     key,
                     value: result,
                     len,
-                    declared,
+                    declared: Some(declared),
                 },
                 Value::Map(value),
             ) => {

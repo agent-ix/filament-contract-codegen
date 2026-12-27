@@ -80,6 +80,7 @@ impl<'s> Codec<'s, '_> {
                 | Scalar::Rational { .. }
                 | Scalar::Decimal { .. }
                 | Scalar::Float(_)
+                | Scalar::JsonNumber
                 | Scalar::Timestamp
                 | Scalar::Uuid
                 | Scalar::Quantity { .. }
@@ -128,6 +129,7 @@ impl<'s> Codec<'s, '_> {
                 .map(Value::Float)
                 .map_err(|_| self.invalid("float-width"))
             }
+            Scalar::JsonNumber => Err(self.invalid("json-number-layout")),
             Scalar::Timestamp => {
                 let word = self.take()?;
                 Timestamp::from_canonical_text(&word.to_string(), self.bounds, self.storage)
@@ -216,6 +218,7 @@ impl<'s> Codec<'s, '_> {
             }
             Scalar::Integer(_)
             | Scalar::Float(_)
+            | Scalar::JsonNumber
             | Scalar::Quantity { .. }
             | Scalar::Timestamp
             | Scalar::Uuid

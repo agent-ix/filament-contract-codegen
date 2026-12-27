@@ -4,7 +4,7 @@
 use filament_exact::{length_amount, CardinalityBound, JsonObject, LimitKind, Value};
 
 use crate::core::shape::traversal::{enter, one, root, Edge, WorkStack};
-use crate::core::shape::{Part, Refusal};
+use crate::core::shape::{JsonArm, Part, Refusal};
 
 use super::Codec;
 
@@ -51,7 +51,12 @@ enum Decode<'a> {
 }
 
 impl<'s> Codec<'s, '_> {
-    pub(super) fn encode_json(&mut self, source: &str) -> Result<(), Refusal<'s>> {
+    pub(super) fn encode_json(
+        &mut self,
+        len: CardinalityBound,
+        source: &str,
+    ) -> Result<(), Refusal<'s>> {
+        self.check_json_transport(len, source.len())?;
         let mut pending = WorkStack::new(self.storage).map_err(Refusal::Stopped)?;
         pending
             .push(Encode::Value(root()))
@@ -78,7 +83,7 @@ impl<'s> Codec<'s, '_> {
                     if matches!(kind, Container::Object) {
                         self.at(Part::Key, |ctx| {
                             let key = ctx.json_string(source, &mut cursor)?;
-                            ctx.encode_octets(key.as_bytes())
+                            ctx.encode_scalars(&key)
                         })?;
                         self.json_prefix(source, &mut cursor, ":")?;
                     }
@@ -102,15 +107,15 @@ impl<'s> Codec<'s, '_> {
                     match source.as_bytes().get(cursor).copied() {
                         Some(b'n') => {
                             self.json_prefix(source, &mut cursor, "null")?;
-                            self.push(0)?;
+                            self.push(JsonArm::Null.rank() as i128)?;
                         }
                         Some(b'f') => {
                             self.json_prefix(source, &mut cursor, "false")?;
-                            self.push(1)?;
+                            self.push(JsonArm::False.rank() as i128)?;
                         }
                         Some(b't') => {
                             self.json_prefix(source, &mut cursor, "true")?;
-                            self.push(2)?;
+                            self.push(JsonArm::True.rank() as i128)?;
                         }
                         Some(b'-' | b'0'..=b'9') => {
                             let begin = cursor;
@@ -120,22 +125,22 @@ impl<'s> Codec<'s, '_> {
                                 self.bounds.poll().map_err(Refusal::Stopped)?;
                                 cursor += 1;
                             }
-                            self.push(3)?;
+                            self.push(JsonArm::Number.rank() as i128)?;
                             self.encode_octets(&source.as_bytes()[begin..cursor])?;
                         }
                         Some(b'"') => {
                             let text = self.json_string(source, &mut cursor)?;
-                            self.push(4)?;
-                            self.encode_octets(text.as_bytes())?;
+                            self.push(JsonArm::String.rank() as i128)?;
+                            self.encode_scalars(&text)?;
                         }
                         Some(open @ (b'[' | b'{')) => {
                             cursor += 1;
                             let (tag, kind) = if open == b'[' {
-                                (5, Container::Array)
+                                (JsonArm::Array, Container::Array)
                             } else {
-                                (6, Container::Object)
+                                (JsonArm::Object, Container::Object)
                             };
-                            self.push(tag)?;
+                            self.push(tag.rank() as i128)?;
                             let count_word = self.output.len();
                             self.push(0)?;
                             pending
@@ -202,11 +207,11 @@ impl<'s> Codec<'s, '_> {
                         .push(Decode::Leave(begin))
                         .map_err(Refusal::Stopped)?;
                     self.json_node(&mut nodes)?;
-                    match self.take()? {
-                        0 => self.json_output(&mut text, b"null")?,
-                        1 => self.json_output(&mut text, b"false")?,
-                        2 => self.json_output(&mut text, b"true")?,
-                        3 => {
+                    match JsonArm::ALL[self.index(JsonArm::ALL.len())?] {
+                        JsonArm::Null => self.json_output(&mut text, b"null")?,
+                        JsonArm::False => self.json_output(&mut text, b"false")?,
+                        JsonArm::True => self.json_output(&mut text, b"true")?,
+                        JsonArm::Number => {
                             let number = self.decode_text_bytes(len.maximum())?;
                             let canonical =
                                 JsonObject::from_json_text(&number, self.bounds, self.storage)
@@ -218,10 +223,10 @@ impl<'s> Codec<'s, '_> {
                             }
                             self.json_output(&mut text, number.as_bytes())?;
                         }
-                        4 => self.json_quoted(&mut text, len.maximum())?,
-                        tag @ (5 | 6) => {
+                        JsonArm::String => self.json_quoted(&mut text, len.maximum())?,
+                        tag @ (JsonArm::Array | JsonArm::Object) => {
                             let count = self.length(CardinalityBound::at_most(len.maximum()))?;
-                            let (open, kind) = if tag == 5 {
+                            let (open, kind) = if tag == JsonArm::Array {
                                 (b'[', Container::Array)
                             } else {
                                 (b'{', Container::Object)
@@ -235,7 +240,6 @@ impl<'s> Codec<'s, '_> {
                                 })
                                 .map_err(Refusal::Stopped)?;
                         }
-                        _ => return Err(self.invalid("json-tag")),
                     }
                 }
             }
@@ -243,8 +247,21 @@ impl<'s> Codec<'s, '_> {
         let text = std::str::from_utf8(text.as_slice()).map_err(|_| self.invalid("utf8"))?;
         let value = JsonObject::from_json_text(text, self.bounds, self.storage)
             .map_err(Refusal::Stopped)?;
-        self.check_length(len, value.canonical_text().len())?;
+        if value.canonical_text() != text {
+            return Err(self.invalid("json-canonical-value"));
+        }
+        self.check_json_transport(len, value.canonical_text().len())?;
         Ok(Value::JsonObject(value))
+    }
+
+    fn check_json_transport(&self, len: CardinalityBound, bytes: usize) -> Result<(), Refusal<'s>> {
+        let amount = length_amount(bytes);
+        if !(len.minimum()..=len.maximum()).contains(&amount) {
+            return Err(self.invalid("json-transport-length"));
+        }
+        self.bounds
+            .check(LimitKind::TextInputBytes, amount)
+            .map_err(Refusal::Stopped)
     }
 
     fn json_prefix(
@@ -281,7 +298,13 @@ impl<'s> Codec<'s, '_> {
     }
 
     fn json_quoted(&mut self, text: &mut WorkStack<u8>, maximum: u64) -> Result<(), Refusal<'s>> {
-        let decoded = self.decode_text_bytes(maximum)?;
+        let decoded = self.decode_scalars(CardinalityBound::at_most(maximum))?;
+        let capacity = decoded
+            .len()
+            .checked_mul(6)
+            .and_then(|bytes| bytes.checked_add(2))
+            .ok_or_else(|| self.invalid("json-string-capacity"))?;
+        self.reserve::<u8>(capacity)?;
         let quoted = serde_json::to_string(&decoded).map_err(|_| self.invalid("json-string"))?;
         self.json_output(text, quoted.as_bytes())
     }

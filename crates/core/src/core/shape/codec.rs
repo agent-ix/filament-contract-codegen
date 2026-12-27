@@ -13,6 +13,7 @@ use super::{
 
 mod decode;
 mod encode;
+mod json;
 mod scalar;
 mod sequence;
 
@@ -100,9 +101,14 @@ impl<'a> AdmittedShape<'a> {
                 },
                 Value::Collection(values),
             ) => compare(*elem, &mut values.elements().iter()),
-            (Shape::Map { key, .. }, Value::Map(values)) => {
-                compare(*key, &mut values.entries().iter().map(|(key, _)| key))
-            }
+            (
+                Shape::Map {
+                    key,
+                    declared: Some(_),
+                    ..
+                },
+                Value::Map(values),
+            ) => compare(*key, &mut values.entries().iter().map(|(key, _)| key)),
             (
                 Shape::Bool
                 | Shape::Scalar(_)

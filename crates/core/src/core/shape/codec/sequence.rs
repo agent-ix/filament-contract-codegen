@@ -4,8 +4,6 @@ use filament_exact::{CardinalityBound, LimitKind, TextProfile, Value};
 
 use super::{complete, Codec, Refusal, Sequence};
 
-mod json;
-
 impl<'s> Codec<'s, '_> {
     pub(super) fn encode_sequence(
         &mut self,
@@ -35,11 +33,6 @@ impl<'s> Codec<'s, '_> {
                 self.check_length(len, value.as_slice().len())?;
                 self.encode_octets(value.as_slice())
             }
-            (Sequence::Json, Value::JsonObject(value)) => {
-                let text = value.canonical_text();
-                self.check_length(len, text.len())?;
-                self.encode_json(text)
-            }
             (Sequence::Population(population), Value::Population(value))
                 if *population == value =>
             {
@@ -51,7 +44,7 @@ impl<'s> Codec<'s, '_> {
                 | Sequence::Text(_)
                 | Sequence::String
                 | Sequence::Bytes
-                | Sequence::Json
+                | Sequence::JsonArray
                 | Sequence::Population(_),
                 _,
             ) => Err(self.invalid("sequence-shape")),
@@ -96,7 +89,7 @@ impl<'s> Codec<'s, '_> {
                 self.check_length(len, bytes.len())?;
                 Value::bytes(&bytes, self.bounds, self.storage).map_err(Refusal::Stopped)
             }
-            Sequence::Json => self.decode_json(len),
+            Sequence::JsonArray => Err(self.invalid("json-array-layout")),
             Sequence::Population(population) => {
                 self.index(1)?;
                 Ok(Value::Population((*population).clone()))
@@ -104,7 +97,7 @@ impl<'s> Codec<'s, '_> {
         }
     }
 
-    fn encode_scalars(&mut self, text: &str) -> Result<(), Refusal<'s>> {
+    pub(super) fn encode_scalars(&mut self, text: &str) -> Result<(), Refusal<'s>> {
         self.push(text.chars().count() as i128)?;
         for ch in text.chars() {
             self.bounds.poll().map_err(Refusal::Stopped)?;
@@ -113,7 +106,10 @@ impl<'s> Codec<'s, '_> {
         Ok(())
     }
 
-    fn decode_scalars(&mut self, bound: CardinalityBound) -> Result<String, Refusal<'s>> {
+    pub(super) fn decode_scalars(
+        &mut self,
+        bound: CardinalityBound,
+    ) -> Result<String, Refusal<'s>> {
         let count = self.length(bound)?;
         if count > self.input.len() {
             return Err(self.invalid("missing-text-scalars"));
@@ -160,7 +156,7 @@ impl<'s> Codec<'s, '_> {
         Ok(bytes)
     }
 
-    fn decode_text_bytes(&mut self, maximum: u64) -> Result<String, Refusal<'s>> {
+    pub(super) fn decode_text_bytes(&mut self, maximum: u64) -> Result<String, Refusal<'s>> {
         String::from_utf8(self.decode_octets(maximum)?).map_err(|_| self.invalid("utf8"))
     }
 }

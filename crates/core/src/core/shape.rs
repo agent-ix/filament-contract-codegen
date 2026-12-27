@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The finite checked value representation shared by proof renderers and playback.
+//! Checked value domains shared by proof renderers and playback.
 
 use filament_exact::{
     Bounds, CardinalityBound, CollectionKind, CollectionType, DecimalType, EffectiveId, EnumShape,
@@ -56,7 +56,7 @@ pub enum Refusal<'a> {
     Stopped(Stop),
 }
 
-/// A finite value of the admitted proof subject.
+/// An admitted proof subject's checked value domain.
 #[derive(Debug)]
 pub enum Shape<'a> {
     /// The two Boolean values.
@@ -71,12 +71,8 @@ pub enum Shape<'a> {
         fields: Vec<Field<'a>>,
         conforming: Vec<Product<'a>>,
     },
-    /// A union or an Exact option.
-    Sum {
-        declaration: Option<&'a NodeKey>,
-        option_payload: Option<&'a ValueType>,
-        arms: Vec<Arm<'a>>,
-    },
+    /// A union, an Exact option, or the alternatives of a JSON value.
+    Sum { kind: Sum<'a>, arms: Vec<Arm<'a>> },
     /// A finite sequence, set, bag, ordered set, text, or population.
     Seq {
         elem: Site,
@@ -89,9 +85,9 @@ pub enum Shape<'a> {
         key: Site,
         value: Site,
         len: Extent,
-        declared: &'a MapType,
+        declared: Option<&'a MapType>,
     },
-    /// A live slot in the specifically admitted population.
+    /// A full object identity in the specifically admitted population.
     Ref {
         population: &'a PopulationId,
         capacity: u32,
@@ -120,6 +116,8 @@ pub enum Scalar<'a> {
     },
     /// The IEEE width and rounding, retaining the IEEE comparison laws.
     Float(FloatType),
+    /// A finite binary64 JSON number in Exact's canonical numeric domain.
+    JsonNumber,
     /// A quantity with a fixed unit and an independently admitted carrier, when present.
     Quantity {
         unit: &'a UnitId,
@@ -214,8 +212,8 @@ pub enum Sequence<'a> {
     String,
     /// Uninterpreted bytes.
     Bytes,
-    /// A strictly canonical JSON byte sequence.
-    Json,
+    /// Ordered elements under the original JSON value's recursive domain.
+    JsonArray,
     /// The object slots of an admitted population.
     Population(&'a PopulationId),
 }
@@ -278,6 +276,55 @@ pub struct Arm<'a> {
     pub variant: Option<&'a VariantId>,
     /// The original payload positions.
     pub payload: Vec<Site>,
+}
+
+/// The original meaning of a sum's tag and payload.
+#[derive(Debug)]
+pub enum Sum<'a> {
+    /// An option retains the original payload type even when absent.
+    Option(&'a ValueType),
+    /// A nominal union retains its original declaration identity.
+    Union(&'a NodeKey),
+    /// JSON alternatives share one recursive shape and a bound on canonical transport.
+    Json(Extent),
+}
+
+/// Semantic JSON alternatives in the shared playback order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum JsonArm {
+    /// JSON null.
+    Null,
+    /// JSON Boolean false.
+    False,
+    /// JSON Boolean true.
+    True,
+    /// An Exact canonical JSON number.
+    Number,
+    /// A sequence of Unicode scalar values.
+    String,
+    /// An ordered sequence of JSON values.
+    Array,
+    /// A map from Unicode strings to JSON values.
+    Object,
+}
+
+impl JsonArm {
+    /// Every alternative in the order used by the common words.
+    pub const ALL: [Self; 7] = [
+        Self::Null,
+        Self::False,
+        Self::True,
+        Self::Number,
+        Self::String,
+        Self::Array,
+        Self::Object,
+    ];
+
+    /// Tag of this alternative in the common words.
+    pub const fn rank(self) -> usize {
+        self as usize
+    }
 }
 
 /// A declaration-owned child input to shape derivation.
@@ -433,7 +480,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                         .push(Action::Leave(length))
                         .map_err(Refusal::Stopped)?;
                     let start = self.pending.len();
-                    let shape = self.shape(item)?;
+                    let shape = self.shape(site, item)?;
                     self.pending.as_mut_slice()[start..].reverse();
                     self.nodes.as_mut_slice()[site.0] = shape;
                 }
@@ -456,7 +503,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
         Ok(Site(site))
     }
 
-    fn shape(&mut self, value_type: &'a ValueType) -> Result<Shape<'a>, Refusal<'a>> {
+    fn shape(&mut self, site: Site, value_type: &'a ValueType) -> Result<Shape<'a>, Refusal<'a>> {
         let shape = match value_type {
             ValueType::Boolean => Shape::Bool,
             ValueType::Int(domain) => Shape::Scalar(Scalar::Integer(self.interval(domain)?)),
@@ -509,7 +556,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                 self.text_sequence(self.extent(None), Sequence::String, 0x10ffff)?
             }
             ValueType::Bytes => self.text_sequence(self.extent(None), Sequence::Bytes, 255)?,
-            ValueType::JsonObject => self.text_sequence(self.extent(None), Sequence::Json, 255)?,
+            ValueType::JsonObject => self.json(site)?,
             ValueType::Enum(shape) => {
                 u32::try_from(shape.variants().count()).map_err(|_| self.too_wide())?;
                 Shape::Tag(shape)
@@ -518,8 +565,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                 self.charge(2 * std::mem::size_of::<Arm<'a>>())?;
                 let payload = self.child(two(Part::Arm(1), Part::Position(0)), option.payload())?;
                 Shape::Sum {
-                    declaration: None,
-                    option_payload: Some(option.payload()),
+                    kind: Sum::Option(option.payload()),
                     arms: vec![
                         Arm {
                             variant: None,
@@ -543,7 +589,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                 key: self.child(one(Part::Key), map.key())?,
                 value: self.child(one(Part::Value), map.values())?,
                 len: self.extent(map.bound()),
-                declared: map,
+                declared: Some(map),
             },
             ValueType::Reference(object) => {
                 let (population, capacity, slots) = self
@@ -633,8 +679,7 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
                     });
                 }
                 Ok(Shape::Sum {
-                    declaration: Some(declaration),
-                    option_payload: None,
+                    kind: Sum::Union(declaration),
                     arms,
                 })
             }
@@ -741,6 +786,49 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
             .map_or(Extent::Unbounded, Extent::Bounded)
     }
 
+    fn json(&mut self, site: Site) -> Result<Shape<'a>, Refusal<'a>> {
+        let len = self.extent(None);
+        let child_len = match len {
+            Extent::Bounded(bound) => Extent::Bounded(CardinalityBound::at_most(bound.maximum())),
+            Extent::Unbounded => Extent::Unbounded,
+        };
+        let number = self.add_node(Shape::Scalar(Scalar::JsonNumber))?;
+        let string = self.text_sequence(child_len, Sequence::String, 0x10ffff)?;
+        let string = self.add_node(string)?;
+        let array = self.add_node(Shape::Seq {
+            elem: site,
+            len: child_len,
+            order: Order::Sequence,
+            kind: Sequence::JsonArray,
+        })?;
+        let object = self.add_node(Shape::Map {
+            key: string,
+            value: site,
+            len: child_len,
+            declared: None,
+        })?;
+        self.charge(7 * std::mem::size_of::<Arm<'a>>() + 4 * std::mem::size_of::<Site>())?;
+        Ok(Shape::Sum {
+            kind: Sum::Json(len),
+            arms: JsonArm::ALL
+                .into_iter()
+                .map(|kind| {
+                    let site = match kind {
+                        JsonArm::Null | JsonArm::False | JsonArm::True => None,
+                        JsonArm::Number => Some(number),
+                        JsonArm::String => Some(string),
+                        JsonArm::Array => Some(array),
+                        JsonArm::Object => Some(object),
+                    };
+                    Arm {
+                        variant: None,
+                        payload: site.into_iter().collect(),
+                    }
+                })
+                .collect(),
+        })
+    }
+
     fn text_sequence(
         &mut self,
         len: Extent,
@@ -793,8 +881,8 @@ impl<'a, D: Declarations<'a>> Derive<'a, '_, D> {
 
 impl<'a> AdmittedShape<'a> {
     /// Visit the original scalar and structural sites in encoding order.
-    /// Collection children are visited once as layout templates. A renderer
-    /// uses the associated extent and emits the applicable repeated sites.
+    /// Collection children and recursive JSON values share layout templates.
+    /// Recursive edges refer back to the already visited JSON template.
     #[implements("FR-022-AC-46")]
     pub fn visit(
         &self,
@@ -857,6 +945,10 @@ impl<'a> AdmittedShape<'a> {
             | Shape::Map {
                 len: Extent::Unbounded,
                 ..
+            }
+            | Shape::Sum {
+                kind: Sum::Json(Extent::Unbounded),
+                ..
             } => Err(Refusal::RequiresBound {
                 path: path.to_vec(),
             }),
@@ -904,10 +996,21 @@ impl<'a> Shape<'a> {
                     }
                 }
             }
+            Self::Seq {
+                kind: Sequence::JsonArray,
+                ..
+            } => {}
             Self::Seq { elem, .. } => child(*elem, one(Part::Element))?,
-            Self::Map { key, value, .. } => {
+            Self::Map {
+                key,
+                value,
+                declared,
+                ..
+            } => {
                 child(*key, one(Part::Key))?;
-                child(*value, one(Part::Value))?;
+                if declared.is_some() {
+                    child(*value, one(Part::Value))?;
+                }
             }
         }
         Ok(())

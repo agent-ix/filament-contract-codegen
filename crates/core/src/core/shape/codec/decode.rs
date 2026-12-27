@@ -6,7 +6,7 @@ use filament_exact::{
 };
 
 use crate::core::shape::traversal::{enter, one, root, two, Edge, WorkStack};
-use crate::core::shape::{AdmittedShape, Part, Presence, Refusal, Sequence, Shape, Site};
+use crate::core::shape::{AdmittedShape, Part, Presence, Refusal, Sequence, Shape, Site, Sum};
 
 use super::{complete, Codec};
 
@@ -276,18 +276,18 @@ impl<'s> Codec<'s, '_> {
                 return Ok(None);
             }
             Shape::Sum {
-                declaration,
-                option_payload,
-                arms,
-            } => {
+                kind: Sum::Json(len),
+                ..
+            } => self.decode_json(Self::playback_length(*len))?,
+            Shape::Sum { kind, arms } => {
                 let rank = self.index(arms.len())?;
                 let arm = &arms[rank];
-                match (declaration, option_payload, arm.variant) {
-                    (None, Some(declared), None) => push(Pending::Option {
+                match (kind, arm.variant) {
+                    (Sum::Option(declared), None) => push(Pending::Option {
                         declared,
                         present: rank != 0,
                     })?,
-                    (Some(declaration), None, Some(variant)) => push(Pending::Union {
+                    (Sum::Union(declaration), Some(variant)) => push(Pending::Union {
                         declaration,
                         variant,
                         count: arm.payload.len(),
@@ -327,7 +327,7 @@ impl<'s> Codec<'s, '_> {
                 key,
                 value,
                 len,
-                declared,
+                declared: Some(declared),
             } => {
                 let count = self.length(Self::playback_length(*len))?;
                 push(Pending::Map { declared, count })?;
@@ -344,6 +344,7 @@ impl<'s> Codec<'s, '_> {
                 }
                 return Ok(None);
             }
+            Shape::Map { declared: None, .. } => return Err(self.invalid("json-object-layout")),
             Shape::Ref { slots, .. } => {
                 let rank = self.index(slots.len())?;
                 let slot = &slots[rank];
