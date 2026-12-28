@@ -472,6 +472,7 @@ mod qsl4148_analyze_integration;
 mod replay_clocks;
 mod replay_clocks_paths;
 mod requirement_records;
+mod routed_smt_temporal;
 mod routed_generation;
 mod scalar_literal_operands;
 mod scalar_playback;
