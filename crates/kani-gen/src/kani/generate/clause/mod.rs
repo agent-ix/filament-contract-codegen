@@ -4925,14 +4925,14 @@ fn render_state_postcondition(
                         base: "execution_owner".to_owned(),
                         index: 0,
                     }
-                    .render(),
+                    .to_string(),
                 );
                 call_arguments.push(
                     Argument::BorrowTupleField {
                         base: "execution_owner".to_owned(),
                         index: 1,
                     }
-                    .render(),
+                    .to_string(),
                 );
                 let outcome = format!("requires_{index}_outcome");
                 body.push(binding(
