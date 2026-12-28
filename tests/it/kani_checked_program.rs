@@ -22,7 +22,8 @@ use filament_contract_codegen::{
         parse_assertion_playback, Playback, RenderedValue, WitnessDecodeLimits,
     },
     replay::witness::decode_v2_clause_falsification,
-    KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
+    KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
+    KaniV2ClauseObligationHarness,
 };
 use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole, RequirementRecord};
 use filament_exact::{Bounds as ExecutionBounds, StorageBudget};
@@ -661,6 +662,7 @@ fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
                 for (texts, equal) in [
                     (["", ""], true),
                     (["", "\0"], false),
+                    (["a", "b"], false),
                     (["é€𐀀", "é€𐀀"], true),
                     (["é€𐀀", "é€𐀁"], false),
                     (["é", "e\u{301}"], false),
@@ -785,11 +787,149 @@ fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
 }
 
 #[test]
-#[trace("FR-015-AC-193", "TC-025")]
+#[trace("FR-015-AC-191", "FR-015-AC-193", "TC-025")]
 #[ignore = "requires the installed Kani backend"]
 fn checked_program_runs_both_original_proof_roles_serially() {
     checked_false_value_control(RuleKind::Function, true);
     checked_false_value_control(RuleKind::Value, true);
+    checked_string_runs_original_equality_and_mutant();
+}
+
+fn run_installed_checked_harness(
+    executable: &KaniV2ClauseObligationHarness,
+    bounds: &ExecutionBounds,
+) -> KaniExecutionEvidence {
+    let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
+    let directory = &scratch.path;
+    fs::create_dir(directory.join("src")).unwrap();
+    fs::write(
+        directory.join("Cargo.toml"),
+        concat!(
+            "[package]\nname = \"checked-proof-program\"\nversion = \"0.0.0\"\n",
+            "edition = \"2021\"\n[workspace]\n",
+        ),
+    )
+    .unwrap();
+    fs::write(directory.join("src/lib.rs"), &executable.rust.contents).unwrap();
+    let installation = KaniInstallation::discover().expect("installed Kani");
+    execute_kani_obligation(&KaniExecutionRequest {
+        cancel: bounds.cancel(),
+        installation: &installation,
+        harness: executable.into(),
+        crate_directory: directory,
+        target_directory: &directory.join("target"),
+        home_directory: None,
+    })
+    .unwrap()
+}
+
+fn checked_string_runs_original_equality_and_mutant() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function healthy using proof_value(left: String, right: String): Boolean pure {
+            (left = right) = not (right != left)
+        }
+        function mutant using proof_value(left: String, right: String): Boolean pure {
+            (left = right) = (right != left)
+        }"#,
+        1 << 26,
+        |bare, _, _, original_bounds, storage| {
+            let mut limits = *original_bounds.limits();
+            limits.text_input_bytes = 64;
+            limits.text_scalars = 3;
+            let bounds = ExecutionBounds::new(limits, original_bounds.cancel().clone());
+            let exec = Exec::route_root(
+                &bounds,
+                StorageOwner::new(storage.clone(), "test.checked_string_execution"),
+            );
+            for (name, should_verify) in [("healthy", true), ("mutant", false)] {
+                let rule = RuleKind::Value;
+                let (original, job, obligation) =
+                    checked_function_job(bare, name, rule, &bounds, storage);
+                let declarations = OriginalTypes(bare.identities().unwrap());
+                let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+                let invocation = Invocation::<(), ()>::InputsOnly;
+                let types = SourceReadTypes::project(
+                    SourceSelection {
+                        origin: MemberOrigin::Function(original),
+                        original,
+                        rule,
+                        scope: &scope,
+                        invocation: &invocation,
+                    },
+                    &declarations,
+                    &bounds,
+                    storage,
+                )
+                .unwrap();
+                let member = types.member().unwrap();
+                let prepared = prepare(&member, &bounds, storage).unwrap();
+                let material = KaniMaterial::admit(&prepared).unwrap();
+                let goal = material.program().goals().next().unwrap();
+                let mut emitter = KaniProgramEmitter::new(
+                    goal.evidence(),
+                    harness_path(),
+                    KaniUnwind::Explicit(1),
+                    KaniSolver::Cadical,
+                );
+                let executable = emitter
+                    .emit_harness(
+                        &material,
+                        &job,
+                        obligation,
+                        ProofCeilings {
+                            memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                            wall_clock: Duration::from_secs(120),
+                        },
+                    )
+                    .unwrap();
+                let evidence = run_installed_checked_harness(&executable, &bounds);
+                if should_verify {
+                    assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+                    continue;
+                }
+                let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
+                    panic!("the authored String mutant must fail: {evidence:?}");
+                };
+                let limits = WitnessDecodeLimits {
+                    bytes: 8192,
+                    values: material.plan().draw_count(),
+                };
+                let playback = parse_assertion_playback(
+                    counterexample,
+                    executable.identity.harness_symbol.as_str(),
+                    executable.identity.module_symbol.as_str(),
+                    limits.bytes,
+                    limits.values,
+                )
+                .unwrap();
+                let values =
+                    decode_v2_clause_falsification(&executable, &playback, limits, &exec).unwrap();
+                let words: Vec<_> = values
+                    .into_iter()
+                    .map(|(_, value)| {
+                        let WitnessValue::Integer(raw) = value else {
+                            panic!("the checked String encoding draws only raw i64s");
+                        };
+                        Word::I64(i64::try_from(raw).unwrap())
+                    })
+                    .collect();
+                let candidate = material.plan().validate_playback(&words).unwrap();
+                let native = goal.evaluate(|site, _| {
+                    let value = material
+                        .plan()
+                        .reify_draw(material.program(), site, candidate)
+                        .expect("the original admitted String input");
+                    Eval::Val(value, ())
+                });
+                assert!(matches!(
+                    native.unwrap(),
+                    Eval::Val(GoalValue::Truth(false), ())
+                ));
+            }
+        },
+    );
 }
 
 fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
@@ -933,28 +1073,7 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
                 "cg_witness_assertion_mismatch",
             );
             if run_backend {
-                let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
-                let directory = &scratch.path;
-                fs::create_dir(directory.join("src")).unwrap();
-                fs::write(
-                    directory.join("Cargo.toml"),
-                    concat!(
-                        "[package]\nname = \"checked-proof-program\"\nversion = \"0.0.0\"\n",
-                        "edition = \"2021\"\n[workspace]\n",
-                    ),
-                )
-                .unwrap();
-                fs::write(directory.join("src/lib.rs"), &executable.rust.contents).unwrap();
-                let installation = KaniInstallation::discover().expect("installed Kani");
-                let evidence = execute_kani_obligation(&KaniExecutionRequest {
-                    cancel: bounds.cancel(),
-                    installation: &installation,
-                    harness: (&executable).into(),
-                    crate_directory: directory,
-                    target_directory: &directory.join("target"),
-                    home_directory: None,
-                })
-                .unwrap();
+                let evidence = run_installed_checked_harness(&executable, bounds);
                 match goal_kind {
                     GoalKind::Definedness => {
                         assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
