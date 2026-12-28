@@ -160,6 +160,19 @@ fn checked_population_replay_preserves_the_changed_field_and_qualified_link() {
         let members = environment
             .population_members(&PopulationKey::decode(POPULATION.into()))
             .unwrap();
+        let original_members = observation
+            .original()
+            .environment()
+            .population_members(&PopulationKey::decode(POPULATION.into()))
+            .unwrap();
+        let retired = &original_members[1];
+        let replacement = &members[1];
+        assert_eq!(retired.object().as_str(), "b");
+        assert_eq!(replacement.object().as_str(), "c");
+        assert_eq!(retired.universe(), replacement.universe());
+        assert_eq!(retired.object_type(), replacement.object_type());
+        assert!(environment.objects().object(retired).is_none());
+        assert!(environment.objects().object(replacement).is_some());
         let object = members
             .iter()
             .find(|member| member.object().as_str() == "a")
@@ -179,7 +192,7 @@ fn checked_population_replay_preserves_the_changed_field_and_qualified_link() {
             .unwrap()
             .unwrap();
         let actual = extent.links().next().unwrap();
-        let expected = link();
+        let expected = link("c");
         assert_eq!(actual.authored, expected.ends);
         assert_eq!(
             [actual.positions.source, actual.positions.target],
@@ -271,7 +284,7 @@ fn initial_snapshot() -> BTreeMap<DocumentRef, Vec<u8>> {
     BTreeMap::from([(identity, serde_json::to_vec(&document).unwrap())])
 }
 
-fn population(score: &str) -> EnvironmentPopulation {
+fn population(score: &str, target: &str) -> EnvironmentPopulation {
     let object = |key: &str, score: &str| EnvironmentObject {
         key: key.into(),
         type_identity: filament_checked::key::DeclarationKey {
@@ -283,13 +296,13 @@ fn population(score: &str) -> EnvironmentPopulation {
     EnvironmentPopulation {
         population: PopulationKey::decode(POPULATION.into()),
         complete: true,
-        objects: vec![object("a", score), object("b", "0")],
+        objects: vec![object("a", score), object(target, "0")],
     }
 }
 
-fn link() -> EnvironmentRelationshipInstance<'static> {
+fn link(target: &str) -> EnvironmentRelationshipInstance<'_> {
     EnvironmentRelationshipInstance {
-        ends: ["a", "b"].map(|key| EnvironmentRelationshipEnd {
+        ends: ["a", target].map(|key| EnvironmentRelationshipEnd {
             population: POPULATION,
             key,
         }),
@@ -297,9 +310,9 @@ fn link() -> EnvironmentRelationshipInstance<'static> {
     }
 }
 
-fn relationship(
-    instances: &[EnvironmentRelationshipInstance<'static>],
-) -> EnvironmentRelationship<'_> {
+fn relationship<'a>(
+    instances: &'a [EnvironmentRelationshipInstance<'a>],
+) -> EnvironmentRelationship<'a> {
     EnvironmentRelationship {
         relationship: RELATIONSHIP,
         complete: true,
@@ -411,13 +424,13 @@ fn with_proof_observation(
     let native = bare
         .proof_observation(&model, native.authority().unwrap())
         .unwrap();
-    let instances = [link()];
+    let instances = [link("b")];
     let relationships = [relationship(&instances)];
     let first = bare
         .admit_proof_snapshot(
             native,
             ProofSnapshotCandidate {
-                populations: &[population("1")],
+                populations: &[population("1", "b")],
                 relationships: &relationships,
             },
             limits,
@@ -428,11 +441,13 @@ fn with_proof_observation(
     let original = bare
         .proof_observation(&model, first.authority().unwrap())
         .unwrap();
+    let instances = [link("c")];
+    let relationships = [relationship(&instances)];
     let changed = bare
         .admit_proof_snapshot(
             original,
             ProofSnapshotCandidate {
-                populations: &[population("2")],
+                populations: &[population("2", "c")],
                 relationships: &relationships,
             },
             limits,
