@@ -214,24 +214,34 @@ pub fn decode_v2_clause_falsification(
     let drawn = identity
         .state_fields
         .iter()
-        .map(|field| (&field.identifier, field.minimum, field.maximum))
-        .chain(
-            identity
-                .arguments
-                .iter()
-                .map(|argument| (&argument.identifier, argument.minimum, argument.maximum)),
-        )
-        .collect::<Vec<_>>();
-    let bindings = drawn
-        .iter()
-        .map(|(identifier, _, _)| ObligationBinding {
-            identifier: (*identifier).clone(),
-            role: KaniBindingRole::Argument,
-            primitive_type: if identity.boolean_draws.contains(*identifier) {
+        .map(|field| {
+            (
+                &field.identifier,
+                field.minimum,
+                field.maximum,
+                field.primitive_type,
+            )
+        })
+        .chain(identity.arguments.iter().map(|argument| {
+            let primitive = if identity.boolean_draws.contains(&argument.identifier) {
                 KaniPrimitiveType::Boolean
             } else {
                 KaniPrimitiveType::I64
-            },
+            };
+            (
+                &argument.identifier,
+                argument.minimum,
+                argument.maximum,
+                primitive,
+            )
+        }))
+        .collect::<Vec<_>>();
+    let bindings = drawn
+        .iter()
+        .map(|(identifier, _, _, primitive)| ObligationBinding {
+            identifier: (*identifier).clone(),
+            role: KaniBindingRole::Argument,
+            primitive_type: *primitive,
             integer_bounds: None,
             dependencies: Vec::new(),
         })
@@ -243,8 +253,8 @@ pub fn decode_v2_clause_falsification(
         playback,
         limits,
     )?;
-    for ((name, value), (_, minimum, maximum)) in decoded.iter().zip(&drawn) {
-        if matches!(value, WitnessValue::Boolean(_)) && identity.boolean_draws.contains(name) {
+    for ((name, value), (_, minimum, maximum, primitive)) in decoded.iter().zip(&drawn) {
+        if matches!(value, WitnessValue::Boolean(_)) && *primitive == KaniPrimitiveType::Boolean {
             continue;
         }
         let WitnessValue::Integer(value) = value else {

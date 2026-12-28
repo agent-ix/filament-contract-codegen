@@ -892,10 +892,35 @@ pub struct V2ClauseStateField {
     pub field_name: String,
     /// Generated symbolic identifier passed to the clause oracle.
     pub identifier: String,
+    /// The draw's primitive. The historical integer field needs no extra identity member.
+    #[serde(skip_serializing_if = "is_i64_draw")]
+    pub primitive_type: KaniPrimitiveType,
     /// Inclusive checked minimum.
     pub minimum: i64,
     /// Inclusive checked maximum.
     pub maximum: i64,
+}
+
+fn is_i64_draw(primitive: &KaniPrimitiveType) -> bool {
+    *primitive == KaniPrimitiveType::I64
+}
+
+impl V2ClauseStateField {
+    /// The physical lane recorded by this generated state field.
+    pub fn lane(&self) -> filament_codegen_core::core::physical_layout::Lane {
+        use filament_codegen_core::core::physical_layout::{Activity, Domain, Lane};
+        let domain = match self.primitive_type {
+            KaniPrimitiveType::Boolean => Domain::Boolean,
+            KaniPrimitiveType::I64 => Domain::Signed {
+                minimum: self.minimum,
+                maximum: self.maximum,
+            },
+        };
+        Lane {
+            domain,
+            activity: Activity::Always,
+        }
+    }
 }
 
 /// Exact IR source and range used for one recursively inferred scalar operand.

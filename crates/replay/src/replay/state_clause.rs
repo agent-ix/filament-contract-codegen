@@ -1292,18 +1292,18 @@ pub struct IntegerValue {
 }
 
 #[derive(Deserialize, Serialize, FixedShape)]
-pub struct SnapshotObject {
+pub struct SnapshotObject<Value = IntegerValue> {
     pub key: String,
     #[serde(rename = "type")]
     object_type: String,
-    pub fields: BTreeMap<String, IntegerValue>,
+    pub fields: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize, Serialize, FixedShape)]
-pub struct SnapshotPopulation {
+pub struct SnapshotPopulation<Value = IntegerValue> {
     pub population: String,
     complete: bool,
-    pub objects: Vec<SnapshotObject>,
+    pub objects: Vec<SnapshotObject<Value>>,
 }
 
 #[derive(Serialize, FixedShape)]
@@ -1369,23 +1369,33 @@ impl Snapshot {
 
 /// The one `complete` population holding `object`, every declared field an integer.
 fn populations(object: &StateObjectAddress, values: &[(String, i64)]) -> Vec<SnapshotPopulation> {
+    population_with_fields(
+        object,
+        values
+            .iter()
+            .map(|(field, value)| {
+                (
+                    field.clone(),
+                    IntegerValue {
+                        integer: value.to_string(),
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+fn population_with_fields<Value>(
+    object: &StateObjectAddress,
+    fields: BTreeMap<String, Value>,
+) -> Vec<SnapshotPopulation<Value>> {
     vec![SnapshotPopulation {
         population: object.population.clone(),
         complete: true,
         objects: vec![SnapshotObject {
             key: object.key.clone(),
             object_type: object.object_type.clone(),
-            fields: values
-                .iter()
-                .map(|(field, value)| {
-                    (
-                        field.clone(),
-                        IntegerValue {
-                            integer: value.to_string(),
-                        },
-                    )
-                })
-                .collect(),
+            fields,
         }],
     }]
 }
@@ -1467,6 +1477,7 @@ fn model_header(
 struct StateField {
     name: String,
     range: Option<(i64, i64)>,
+    boolean: bool,
 }
 
 /// Which supplied values are being bound.
@@ -1494,17 +1505,21 @@ fn state_fields(
         })?;
     let mut resolved = Vec::with_capacity(requested.len());
     for name in requested {
-        if fields.field(name).is_none() {
-            return Err(StateClauseReplayError::ModelFields {
+        let member = fields
+            .field(name)
+            .ok_or_else(|| StateClauseReplayError::ModelFields {
                 object: object.clone(),
                 cause: StateClauseModelFieldsCause::Absent {
                     field: name.clone(),
                 },
-            });
-        }
+            })?;
         resolved.push(StateField {
             name: name.clone(),
             range: replay_range(graph, object, name)?,
+            boolean: matches!(
+                member.member_type(),
+                Some(filament_contract_model::CheckedMemberType::Boolean)
+            ),
         });
     }
     Ok(resolved)
@@ -1545,6 +1560,19 @@ fn bind(
     values: &[(String, i64)],
     side: Side,
 ) -> Result<Vec<(String, i64)>, StateClauseReplayError> {
+    bind_values(fields, values, |field, value| {
+        if let (Side::Playback, Some((minimum, maximum))) = (side, field.range) {
+            return (minimum..=maximum).contains(&value);
+        }
+        true
+    })
+}
+
+fn bind_values<Value: Copy>(
+    fields: &[StateField],
+    values: &[(String, Value)],
+    admits: impl Fn(&StateField, Value) -> bool,
+) -> Result<Vec<(String, Value)>, StateClauseReplayError> {
     for (position, (name, _)) in values.iter().enumerate() {
         if !fields.iter().any(|field| field.name == *name) {
             return Err(StateClauseReplayError::UndeclaredField {
@@ -1566,12 +1594,10 @@ fn bind(
                 .ok_or_else(|| StateClauseReplayError::MissingField {
                     field: field.name.clone(),
                 })?;
-            if let (Side::Playback, Some((minimum, maximum))) = (side, field.range) {
-                if !(minimum..=maximum).contains(value) {
-                    return Err(StateClauseReplayError::OutOfDomain {
-                        field: field.name.clone(),
-                    });
-                }
+            if !admits(field, *value) {
+                return Err(StateClauseReplayError::OutOfDomain {
+                    field: field.name.clone(),
+                });
             }
             Ok((field.name.clone(), *value))
         })

@@ -3893,6 +3893,11 @@ pub(in crate::kani::generate) fn render_clause(
                 declaring_node_id: field.declaring_node_id.clone(),
                 field_name: field.field_name.clone(),
                 identifier: input.name.clone(),
+                primitive_type: if input.boolean {
+                    KaniPrimitiveType::Boolean
+                } else {
+                    KaniPrimitiveType::I64
+                },
                 minimum,
                 maximum,
             });

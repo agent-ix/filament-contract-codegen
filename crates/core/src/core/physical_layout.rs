@@ -204,20 +204,31 @@ impl PhysicalSlots {
     /// Validate all lanes before reconstructing any semantic value or calling the subject.
     #[implements("FR-025-AC-24")]
     pub fn validate(&self, words: &[Word], bounds: &Bounds) -> Result<(), LayoutError> {
+        self.validate_indexed(words.len(), |position| words[position], bounds)
+    }
+
+    /// Read an existing typed playback record by position.
+    pub fn validate_indexed(
+        &self,
+        count: usize,
+        word_at: impl Fn(usize) -> Word,
+        bounds: &Bounds,
+    ) -> Result<(), LayoutError> {
         bounds.poll()?;
-        if words.len() != self.lanes.len() {
+        if count != self.lanes.len() {
             return Err(LayoutError::Arity {
                 expected: self.lanes.len(),
-                provided: words.len(),
+                provided: count,
             });
         }
-        for (position, (lane, word)) in self.lanes.iter().zip(words).enumerate() {
+        for (position, lane) in self.lanes.iter().enumerate() {
             bounds.poll()?;
+            let word = word_at(position);
             if word.primitive() != lane.domain.primitive() {
                 return Err(LayoutError::Primitive { position });
             }
-            if self.active(position, words, bounds)? {
-                if !lane.domain.admits(*word) {
+            if self.active(position, &word_at, bounds)? {
+                if !lane.domain.admits(word) {
                     return Err(LayoutError::Domain { position });
                 }
             } else if !word.is_zero() {
@@ -227,7 +238,12 @@ impl PhysicalSlots {
         Ok(())
     }
 
-    fn active(&self, mut position: usize, words: &[Word], bounds: &Bounds) -> Result<bool, Stop> {
+    fn active(
+        &self,
+        mut position: usize,
+        word_at: &impl Fn(usize) -> Word,
+        bounds: &Bounds,
+    ) -> Result<bool, Stop> {
         while let Activity::When {
             controller,
             minimum,
@@ -235,7 +251,7 @@ impl PhysicalSlots {
         } = self.lanes[position].activity
         {
             bounds.poll()?;
-            let selector = self.lanes[controller].domain.selector(words[controller]);
+            let selector = self.lanes[controller].domain.selector(word_at(controller));
             if !selector.is_some_and(|value| (minimum..=maximum).contains(&value)) {
                 return Ok(false);
             }

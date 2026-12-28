@@ -695,7 +695,9 @@ pub use replay::scalar::{
     EnumWitness, FloatWitness, SCALAR_PLAYBACK_BYTES,
 };
 pub use replay::state_clause::graph::{GraphReplayAddress, GraphReplayInputs, GraphWitness};
-pub use replay::state_clause::invariant::{InvariantReplayInputs, StateClauseHarness};
+pub use replay::state_clause::invariant::{
+    InvariantFieldValue, InvariantReplayInputs, StateClauseHarness,
+};
 pub use replay::state_clause::{
     DocumentError, DocumentLabel, ModelError, OperationDeclaration, StateClauseHarnessMember,
     StateClauseModelFieldsCause, StateClauseReplay, StateClauseReplayError,
