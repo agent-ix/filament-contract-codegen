@@ -395,11 +395,30 @@ pub struct ValueClauseScope {
     pub occurrence: RequirementOccurrence,
     /// Symbolic ranges in the callable's declaration order.
     pub parameters: Vec<SymbolicArgumentBounds>,
+    /// Decimal domains with their complete ordered physical draw bindings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decimal_parameters: Vec<ValueClauseDecimalParameter>,
     /// Nullary union parameter names and the members corresponding to their integer indices.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub union_members: std::collections::BTreeMap<String, Vec<String>>,
     /// What the proof covers.
     pub meaning: &'static str,
+}
+
+/// The authored fixed-scale Decimal parameter and its signed coefficient draw.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValueClauseDecimalParameter {
+    /// Original callable parameter occurrence.
+    pub parameter: CheckedNodeId,
+    /// Inclusive minimum coefficient, in exact decimal notation.
+    pub coefficient_min: String,
+    /// Inclusive maximum coefficient, in exact decimal notation.
+    pub coefficient_max: String,
+    /// Retained scale of all admitted draws.
+    pub scale: u32,
+    /// Generated symbolic bindings in low and high word order.
+    pub coefficient_words: [String; 2],
 }
 
 /// The source-backed collection field and assertion that make a precondition proof nonvacuous.

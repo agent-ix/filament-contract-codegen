@@ -43,6 +43,13 @@ const LIMITS: ProofCeilings = ProofCeilings {
 };
 const TRUE: &str = "function Growth using v(n: Int[0, 255]): Boolean pure { n + 1 > n }";
 const BROKEN: &str = "function Growth using v(n: Int[0, 255]): Boolean pure { n + 1 < 256 }";
+const FULL_WIDTH_DECIMAL: &str = r#"
+type Wide = Decimal[-170141183460469231731687303715884105728,170141183460469231731687303715884105727;0,0;exact];
+function Growth using v(left: Wide, right: Wide): Boolean pure {
+    let product: Wide = convert<Wide>(left * right) in
+    (product = 0.0) implies ((left = 0.0) or (right = 0.0))
+}
+"#;
 
 struct Fixture {
     package: CheckedPackageV2,
@@ -135,6 +142,14 @@ fn fixture(source: &str) -> Fixture {
 
 impl Fixture {
     fn generate(&self, declaration: &CheckedNodeId) -> KaniObligationOutcome {
+        self.generate_with_ceilings(declaration, LIMITS)
+    }
+
+    fn generate_with_ceilings(
+        &self,
+        declaration: &CheckedNodeId,
+        ceilings: ProofCeilings,
+    ) -> KaniObligationOutcome {
         let rule = SelectedCheckedRule {
             package: &self.package,
             occurrence: &self.occurrence,
@@ -149,7 +164,7 @@ impl Fixture {
                     obligation: &self.obligation,
                 })],
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
-                ceilings: LIMITS,
+                ceilings,
             },
         )
         .expect("negotiate the typed Codegen request")
@@ -162,6 +177,104 @@ impl Fixture {
         };
         harness.clone()
     }
+}
+
+fn full_width_decimal_harness(input: &Fixture) -> KaniV2ClauseObligationHarness {
+    let outcome = input.generate_with_ceilings(
+        &input.declaration,
+        ProofCeilings {
+            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+            wall_clock: Duration::from_secs(300),
+        },
+    );
+    let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
+        panic!(
+            "checked Decimal let did not render: {:?}",
+            outcome.records()
+        );
+    };
+    let scope = harness
+        .identity
+        .value_clause
+        .as_ref()
+        .expect("checked scope");
+    assert_eq!(scope.declaration, input.declaration);
+    assert_eq!(scope.occurrence, input.occurrence);
+    assert_eq!(scope.decimal_parameters.len(), 2);
+    for (decimal, draws) in scope
+        .decimal_parameters
+        .iter()
+        .zip(harness.identity.arguments.chunks_exact(2))
+    {
+        assert_eq!(decimal.coefficient_min, i128::MIN.to_string());
+        assert_eq!(decimal.coefficient_max, i128::MAX.to_string());
+        assert_eq!(decimal.scale, 0);
+        assert_eq!(
+            decimal.coefficient_words.as_slice(),
+            &[draws[0].identifier.clone(), draws[1].identifier.clone()]
+        );
+    }
+    assert_eq!(harness.identity.arguments.len(), 4);
+    assert!(harness
+        .rust
+        .contents
+        .contains("rt::DecimalOperation::Multiply"));
+    assert!(harness.rust.contents.contains("rt::planned_equality"));
+    assert!(harness.rust.contents.contains("let bound_0 ="));
+    harness.clone()
+}
+
+#[trace("FR-060-AC-7")]
+#[test]
+fn full_width_decimal_let_uses_all_coefficient_words() {
+    let input = fixture(FULL_WIDTH_DECIMAL);
+    let harness = full_width_decimal_harness(&input);
+    let probe = r#"
+    #[test]
+    fn decimal_coefficient_controls() {
+        let bounds = rt::Bounds::new(rt::ValueLimits {
+            integer_bits: 1024, decimal_digits: 1024, scale_expansion: 1024,
+            text_input_bytes: 1024, text_scalars: 1024, normalized_scalars: 1024,
+            unit_edges: 1024, value_occurrences: 1024,
+        }, rt::Cancel::new());
+        let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, 1024 * 1024);
+        let draw = |word| nx::NativeInteger::new(word);
+        let call = |left_low, left_high, right_low, right_high| oracle_clause(
+            &draw(left_low), &draw(left_high), &draw(right_low), &draw(right_high),
+            &bounds, &storage,
+        );
+        assert!(matches!(call(0, i128::from(i64::MIN), 1, 0), Ok(true)));
+        assert!(matches!(call(-1, i128::from(i64::MAX), 0, 0), Ok(true)));
+    }
+"#;
+    let generated = append_inside_module(&harness.rust.contents, probe);
+    let lib = format!("{}\n{HOST_KANI}", host_source(&generated));
+    let scratch = ScratchCrate::new("checked-decimal-width-host", &lib, None);
+    let (passed, output) = scratch.host_test("decimal_coefficient_controls");
+    assert!(passed && output.contains("1 passed"), "{output}");
+}
+
+#[trace("FR-060-AC-7")]
+#[test]
+#[ignore = "kani lane: full-width Decimal on installed Kani"]
+fn installed_kani_runs_the_checked_full_width_decimal_let() {
+    let input = fixture(FULL_WIDTH_DECIMAL);
+    let harness = full_width_decimal_harness(&input);
+    let scratch = ScratchCrate::new("checked-decimal-width-kani", &harness.rust.contents, None);
+    let run = run_installed(&scratch, &harness);
+    assert!(
+        matches!(
+            run.evidence.outcome,
+            KaniRunOutcome::Verified
+                | KaniRunOutcome::Falsified { .. }
+                | KaniRunOutcome::Inconclusive {
+                    reason: filament_contract_codegen::KaniInconclusiveReason::TimedOut
+                        | filament_contract_codegen::KaniInconclusiveReason::MemoryExhausted,
+                }
+        ),
+        "expected an executed Decimal verdict or a measured stop, got {:?}",
+        run.evidence.outcome
+    );
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
