@@ -592,8 +592,8 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
     };
     let mut playback = parse_assertion_playback(
         transcript,
-        &broken.identity.harness_symbol,
-        &broken.identity.module_symbol,
+        broken.identity.harness_symbol.as_str(),
+        broken.identity.module_symbol.as_str(),
         limits.bytes,
         limits.values,
     )
