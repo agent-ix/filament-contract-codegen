@@ -114,13 +114,26 @@ pub(crate) fn seed_lock(directory: &Path) {
 /// Adapt the seeded lock to the scratch package offline, retaining the root's Git sources.
 /// The following build or test can then require `--locked --offline`.
 pub(crate) fn resolve_seeded_lock(directory: &Path) -> serde_json::Value {
+    resolve_seeded_lock_with_git_source(directory, None)
+}
+
+/// Resolve a scratch crate with one explicitly admitted immutable source outside the root lock.
+/// Only an explicit additional source permits Cargo to fetch dependencies.
+pub(crate) fn resolve_seeded_lock_with_git_source(
+    directory: &Path,
+    additional_source: Option<&str>,
+) -> serde_json::Value {
     seed_lock(directory);
-    let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--offline", "--format-version", "1"])
+    let mut command = Command::new(env!("CARGO"));
+    command.args(["metadata", "--format-version", "1"]);
+    if additional_source.is_none() {
+        command.arg("--offline");
+    }
+    let output = command
         .env("CARGO_TARGET_DIR", directory.join("target"))
         .current_dir(directory)
         .output()
-        .expect("adapt the seeded scratch lock offline");
+        .expect("adapt the seeded scratch lock");
     assert!(
         output.status.success(),
         "seeded scratch metadata failed: {}",
@@ -142,7 +155,7 @@ pub(crate) fn resolve_seeded_lock(directory: &Path) -> serde_json::Value {
         {
             let source = source.replace("%2F", "/");
             assert!(
-                locked_sources.contains(&source),
+                locked_sources.contains(&source) || additional_source == Some(source.as_str()),
                 "scratch package {} changed the root Git source: {source}",
                 package["name"]
             );

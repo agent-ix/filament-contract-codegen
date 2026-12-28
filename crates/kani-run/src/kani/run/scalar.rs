@@ -2146,6 +2146,8 @@ mod tests {
             memory: MemoryObservation::default(),
             symbolic_arguments: Vec::new(),
             value_clause: None,
+            caller_text: None,
+            selected_harness_path: None,
             kind: None,
             harness_path: "table-only".into(),
             launcher_path: "not-invoked".into(),

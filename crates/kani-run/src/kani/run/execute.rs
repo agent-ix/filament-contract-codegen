@@ -43,12 +43,13 @@ use crate::kani::{
     classify::{
         classify_kani_run, classify_member, ClassifiedRun, KaniInconclusiveReason, KaniRunOutcome,
     },
+    generate::caller_text::{CallerTextIdentity, CALLER_TEXT_ASSERTION, CALLER_TEXT_DRAWS},
     identity::ObligationKind,
     output::{
         diagnostics::{KaniNoVerdictDiagnostics, KnownDirectories, ProcessOutput},
         playback::{
-            counterexample_from_blocks, playback_blocks, preservation_counterexample,
-            select_counterexample,
+            counterexample_from_blocks, named_assertion_counterexample, parse_assertion_playback,
+            playback_blocks, select_counterexample,
         },
         report::{
             members_in_request_order, KaniCheckClass, KaniCheckLocation, KaniCheckResult,
@@ -506,8 +507,13 @@ pub struct KaniExecutionEvidence {
     /// Selected checked expression and exhaustive parameter scope for a value-clause proof.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_clause: Option<crate::kani::identity::ValueClauseScope>,
-    /// Contract role of a contract harness; `None` for an exact-scalar harness, whose claim
-    /// has no contract role.
+    /// Original typed identity of a caller Text-admission proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caller_text: Option<CallerTextIdentity>,
+    /// Qualified name selected by the launcher for a caller Text-admission proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_harness_path: Option<String>,
+    /// Contract role when the harness proves a contract obligation.
     pub kind: Option<ObligationKind>,
     /// Generated harness path.
     pub harness_path: String,
@@ -572,6 +578,10 @@ pub struct KaniExecutionEvidence {
 struct ReportedExecution {
     symbolic_arguments: Vec<crate::kani::identity::SymbolicArgumentBounds>,
     value_clause: Option<crate::kani::identity::ValueClauseScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_text: Option<CallerTextIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_harness_path: Option<String>,
     kind: Option<ObligationKind>,
     harness_path: String,
     launcher_path: String,
@@ -603,6 +613,8 @@ impl ReportedExecution {
             ceilings: applied,
             symbolic_arguments: self.symbolic_arguments,
             value_clause: self.value_clause,
+            caller_text: self.caller_text,
+            selected_harness_path: self.selected_harness_path,
             kind: self.kind,
             harness_path: self.harness_path,
             launcher_path: self.launcher_path,
@@ -909,6 +921,17 @@ fn require_in_crate(
     Ok(BoundCheckSites {
         totality: totality_line,
         postcondition,
+        caller_text: request
+            .harness
+            .caller_text_identity()
+            .map(|_| {
+                bound_caller_text_checks(&library, &harness.rust.contents).ok_or_else(|| {
+                    KaniExecutionRefusal::HarnessProvenanceMismatch {
+                        harness_path: harness.rust.path.clone(),
+                    }
+                })
+            })
+            .transpose()?,
         preservation_return: {
             use crate::kani::generate::clause::{
                 FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER,
@@ -997,6 +1020,32 @@ struct BoundCheckSites {
     totality: Option<u32>,
     postcondition: Option<PostconditionChecks>,
     preservation_return: Option<PreservationReturnChecks>,
+    caller_text: Option<CallerTextChecks>,
+}
+
+#[derive(Clone, Copy)]
+struct CallerTextChecks {
+    assertion: u32,
+    cover: u32,
+}
+
+fn bound_caller_text_checks(library: &str, source: &str) -> Option<CallerTextChecks> {
+    let assertion = format!("assert!(agrees, {CALLER_TEXT_ASSERTION:?});");
+    let assertion_index = source.lines().position(|line| line.trim() == assertion)?;
+    let mut covers = source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with("kani::cover!("));
+    let (cover_index, _) = covers.next()?;
+    if covers.next().is_some() || assertion_index >= cover_index {
+        return None;
+    }
+    let bind =
+        |index| bind_artifact_line(library, source, u32::try_from(index).ok()?.checked_add(1)?);
+    Some(CallerTextChecks {
+        assertion: bind(assertion_index)?,
+        cover: bind(cover_index)?,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1438,9 +1487,15 @@ fn evidence_of(
     if let Some(sites) = &check_sites.preservation_return {
         settle_preservation_return(&mut run, sites);
     }
+    let caller_text = request.harness.caller_text_identity();
+    if let Some(sites) = check_sites.caller_text {
+        settle_caller_text(&mut run, sites, &harness.selection);
+    }
     ReportedExecution {
         symbolic_arguments: request.harness.symbolic_arguments(),
         value_clause: request.harness.value_clause_scope().cloned(),
+        caller_text: caller_text.cloned(),
+        selected_harness_path: caller_text.map(|_| harness.selection.clone()),
         kind: harness.kind,
         harness_path: harness.rust.path.clone(),
         launcher_path: request.installation.launcher.display().to_string(),
@@ -1482,6 +1537,82 @@ fn cover_status(checks: &[KaniCheckResult], line: u32) -> Option<KaniCheckStatus
     });
     let check = matches.next()?;
     matches.next().is_none().then_some(check.status)
+}
+
+#[implements("FR-017-AC-26")]
+fn settle_caller_text(run: &mut ClassifiedRun, sites: CallerTextChecks, selection: &str) {
+    use KaniCheckStatus::{Failure, Satisfied, Success, Unreachable, Unsatisfiable};
+    use KaniInconclusiveReason::{FailedWithoutCounterexample, MissingCoverSummary, VacuousProof};
+
+    let cover = cover_status(&run.checks, sites.cover).filter(|_| {
+        run.checks
+            .iter()
+            .filter(|check| check.class == KaniCheckClass::Cover)
+            .count()
+            == 1
+    });
+    let mut assertions = run.checks.iter().filter(|check| {
+        matches!(&check.class, KaniCheckClass::Other(class) if class.as_str() == "assertion")
+            && check.location.file == "src/lib.rs"
+            && check.location.line == Some(sites.assertion)
+    });
+    let assertion = assertions
+        .next()
+        .filter(|_| assertions.next().is_none())
+        .map(|check| check.status);
+    let reason = match &run.outcome {
+        KaniRunOutcome::Verified if cover.is_none() => MissingCoverSummary,
+        KaniRunOutcome::Verified if cover != Some(Satisfied) || assertion != Some(Success) => {
+            VacuousProof
+        }
+        KaniRunOutcome::CoverUnsatisfied { .. }
+            if !matches!(cover, Some(Unsatisfiable | Unreachable)) =>
+        {
+            MissingCoverSummary
+        }
+        KaniRunOutcome::Falsified { .. } if assertion != Some(Failure) => VacuousProof,
+        KaniRunOutcome::Falsified { .. }
+        | KaniRunOutcome::Inconclusive {
+            reason: FailedWithoutCounterexample,
+        } if assertion == Some(Failure) && cover.is_none() => MissingCoverSummary,
+        KaniRunOutcome::Falsified { counterexample }
+            if !caller_text_playback_matches(counterexample, selection) =>
+        {
+            FailedWithoutCounterexample
+        }
+        KaniRunOutcome::Inconclusive {
+            reason: FailedWithoutCounterexample,
+        } if assertion != Some(Failure) && !failed_properties(&run.checks).is_empty() => {
+            VacuousProof
+        }
+        _ => return,
+    };
+    run.outcome = KaniRunOutcome::Inconclusive { reason };
+}
+
+fn caller_text_playback_matches(counterexample: &str, selection: &str) -> bool {
+    parse_assertion_playback(
+        counterexample,
+        selection,
+        "caller Text",
+        counterexample.len(),
+        CALLER_TEXT_DRAWS.len(),
+    )
+    .is_ok_and(|playback| {
+        playback.harness == selection
+            && playback.matches_generated_assertion_message(CALLER_TEXT_ASSERTION)
+            && playback.invokes_decoded_harness(counterexample)
+            && playback.entries.len() == CALLER_TEXT_DRAWS.len()
+            && playback.entries.iter().zip(CALLER_TEXT_DRAWS).all(
+                |((rendered, bytes), (_, maximum))| {
+                    let Ok(bytes) = <[u8; 8]>::try_from(bytes.as_slice()) else {
+                        return false;
+                    };
+                    let value = i64::from_ne_bytes(bytes);
+                    rendered.integer == Some(value) && (0..=maximum).contains(&value)
+                },
+            )
+    })
 }
 
 #[implements("FR-015-AC-179")]
@@ -1752,7 +1883,7 @@ fn finish_single(
         harness.kind,
         request
             .harness
-            .preservation_assertion()
+            .playback_assertion()
             .map(|assertion| (harness.selection.as_str(), assertion)),
     )?;
     finish_reported_single(
@@ -1787,7 +1918,9 @@ fn check_report_members(
     check_sites: &BoundCheckSites,
 ) -> Result<(), KaniExecutionRefusal> {
     if let Some(bytes) = report.filter(|_| {
-        check_sites.postcondition.is_some() || check_sites.preservation_return.is_some()
+        check_sites.postcondition.is_some()
+            || check_sites.preservation_return.is_some()
+            || check_sites.caller_text.is_some()
     }) {
         members_in_request_order(
             std::slice::from_ref(&harness.selection),
@@ -2986,9 +3119,12 @@ fn run_group(
                 .iter()
                 .zip(&views)
                 .map(|((_, request), view)| {
+                    let caller_text = request.harness.caller_text_identity();
                     ReportedExecution {
                         symbolic_arguments: request.harness.symbolic_arguments(),
                         value_clause: request.harness.value_clause_scope().cloned(),
+                        caller_text: caller_text.cloned(),
+                        selected_harness_path: caller_text.map(|_| view.selection.clone()),
                         kind: view.kind,
                         harness_path: view.rust.path.clone(),
                         launcher_path: request.installation.launcher.display().to_string(),
@@ -3211,12 +3347,22 @@ fn finish_group(
     Ok(evidence(
         members
             .iter()
-            .zip(&views)
-            .map(|(member, view)| {
+            .zip(group.iter().zip(&views))
+            .map(|(member, ((_, request), view))| {
                 let run = classify_member(
                     process_succeeded,
                     member,
-                    || counterexample_from_blocks(&blocks, Some(&view.selection)),
+                    || {
+                        if request.harness.caller_text_identity().is_some() {
+                            named_assertion_counterexample(
+                                &blocks,
+                                &view.selection,
+                                CALLER_TEXT_ASSERTION,
+                            )
+                        } else {
+                            counterexample_from_blocks(&blocks, Some(&view.selection))
+                        }
+                    },
                     view.kind,
                 );
                 (run, member.report.exit_status.as_deref())
@@ -3459,7 +3605,7 @@ fn classify_single_completion(
     );
     let playback = match preservation {
         Some((harness, assertion)) => {
-            preservation_counterexample(&playback_blocks(&text), harness, assertion)
+            named_assertion_counterexample(&playback_blocks(&text), harness, assertion)
         }
         None => select_counterexample(&text, None),
     };

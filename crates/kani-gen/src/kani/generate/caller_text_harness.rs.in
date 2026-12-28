@@ -1,0 +1,70 @@
+fn scalar_bytes(index: usize) -> ([u8; 4], usize) {
+    match index {
+        0 => ([b'e', 0, 0, 0], 1),
+        1 => ([0xcc, 0x81, 0, 0], 2),
+        2 => ([0xc3, 0xa9, 0, 0], 2),
+        3 => ([0xf0, 0x9f, 0x98, 0x80], 4),
+        _ => unreachable!(),
+    }
+}
+
+fn caller_text_payload(length: i64, first: i64, second: i64) -> ([u8; 8], usize) {
+    let mut utf8 = [0_u8; 8];
+    let mut used = 0;
+    for (position, index) in [first, second].into_iter().enumerate() {
+        if position < length as usize {
+            let (codepoint, size) = scalar_bytes(index as usize);
+            for octet in &codepoint[..size] {
+                utf8[used] = *octet;
+                used += 1;
+            }
+        }
+    }
+    (utf8, used)
+}
+
+fn caller_text_agrees(utf8: &[u8]) -> bool {
+    let limits = rt::ValueLimits {
+        integer_bits: 64,
+        decimal_digits: 64,
+        scale_expansion: 64,
+        text_input_bytes: 8,
+        text_scalars: 2,
+        normalized_scalars: 8,
+        unit_edges: 8,
+        value_occurrences: 8,
+    };
+    let bounds = rt::Bounds::new(limits, rt::Cancel::new());
+    let storage = || rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
+    let input_storage = storage();
+    let Ok(payload) = rt::TextPayload::from_utf8(utf8, &bounds, &input_storage) else {
+        panic!("finite caller Text input constructs");
+    };
+    let text_type = rt::TextType::new(__MIN__, __MAX__, rt::TextProfile::__PROFILE__)
+        .expect("generated Text type");
+    let actual = admit_caller_text(&payload, &text_type, &bounds, &storage());
+    let expected = rt::admit_text(&payload, &text_type, &bounds, &storage());
+    match (&actual, &expected) {
+        (rt::Outcome::Completed(actual), rt::Outcome::Completed(expected)) => {
+            actual.text_type() == expected.text_type()
+                && actual.retained() == expected.retained()
+                && actual.payload() == expected.payload()
+        }
+        (rt::Outcome::Stopped(actual), rt::Outcome::Stopped(expected)) => actual == expected,
+        _ => false,
+    }
+}
+
+#[kani::proof]
+pub fn __HARNESS__() {
+    let length: i64 = kani::any();
+    let first: i64 = kani::any();
+    let second: i64 = kani::any();
+    kani::assume((0..=__LENGTH_MAX__).contains(&length));
+    kani::assume((0..=__FIRST_MAX__).contains(&first));
+    kani::assume((0..=__SECOND_MAX__).contains(&second));
+    let (utf8, used) = caller_text_payload(length, first, second);
+    let agrees = caller_text_agrees(&utf8[..used]);
+    assert!(agrees, __ASSERTION__);
+    kani::cover!(true, "a constructed member of the finite caller Text class is reached");
+}

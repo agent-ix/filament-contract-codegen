@@ -391,7 +391,7 @@ fn proof_phase(
             harness.kind,
             request
                 .harness
-                .preservation_assertion()
+                .playback_assertion()
                 .map(|assertion| (harness.selection.as_str(), assertion)),
         )?;
         let reported = finish_reported_single(

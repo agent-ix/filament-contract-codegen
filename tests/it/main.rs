@@ -408,6 +408,7 @@ mod admitted_quantity_units;
 mod bound_census;
 mod bound_populations;
 mod bounded_kani_corpus;
+mod caller_text_admission;
 mod capability_settlement;
 mod composite_artifact_binding;
 mod composite_equality_agreement;
