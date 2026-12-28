@@ -28,6 +28,13 @@ jobs:
           repository: agent-ix/filament-specification
           path: filament-specification
 
+      - name: Check out the pinned FSL runtime and fixture producer
+        uses: actions/checkout@v4
+        with:
+          repository: agent-ix/filament-spec-language
+          ref: 186b689677df6ef48bf270dc318235ce04247e56
+          path: filament-spec-language
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
         with:
@@ -43,3 +50,23 @@ jobs:
         run: cargo test --locked -j 4 --test it aot_rust:: -- --test-threads=4
         env:
           FSPEC_DIR: ${{ github.workspace }}/filament-specification
+
+      - name: Generate the independent FSL package and interpreter result
+        working-directory: filament-spec-language
+        run: cargo test --locked -j 4 -p fsl-jit --test it aot_projection::aot_reader_executes_a_bound_function_without_source_authority -- --test-threads=4
+        env:
+          FSL_AOT_SMOKE_CRATE: ${{ runner.temp }}/fsl-aot-smoke
+
+      - name: Materialize the Codegen AOT crate from the FSL fixture
+        run: cargo test --locked -j 4 --test it aot_rust::materializes_renderer_archive_for_the_independent_child_check -- --ignored --test-threads=4
+        env:
+          CG_AOT_FSL_FIXTURE: ${{ runner.temp }}/fsl-aot-smoke
+          CG_AOT_SMOKE_CRATE: ${{ runner.temp }}/cg-aot-smoke
+          CG_AOT_RUNTIME_PROFILE: ${{ runner.temp }}/fsl-aot-smoke
+          CG_AOT_RUNTIME_REVISION: 186b689677df6ef48bf270dc318235ce04247e56
+
+      - name: Format the emitted crate
+        run: cargo fmt --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --all -- --check
+
+      - name: Build offline and compare the generated child with the interpreter
+        run: cargo run --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --locked --offline -j 4 -- --verify
