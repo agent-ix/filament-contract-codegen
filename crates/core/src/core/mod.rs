@@ -26,6 +26,8 @@ pub mod ir;
 pub mod naming;
 // Selected native integer capacity and interval decisions.
 pub mod native_integer;
+// The indexed physical lanes shared by proof emission and playback.
+pub mod physical_layout;
 // The version profile: the emitted oracle crate manifest, written once.
 pub mod profile;
 // Header identity for each generated Rust artifact.

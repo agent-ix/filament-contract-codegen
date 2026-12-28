@@ -167,10 +167,21 @@ typed reason and emit no harness. Reconstruction and canonical admission are own
 [FR-033](../../replay/functional/FR-033-composite-parity-replay-binding.md). This binding contract
 adds no unsupported-family machine ABI or implicit integer narrowing.
 
+### Shared proof program physical slots (IR-1451)
+
+For a proof item prepared through the shared proof program, Codegen shall bind the original
+sites to their selected physical representations. One indexed manifest shall fix the primitive
+draw type, valid active values and activation condition at each position. Emission and playback
+shall use these same positions. An inactive slot shall be zero or false and shall bypass its
+active domain. An activation condition shall refer to an earlier slot in the same representation
+and shall require that its controller is active. A finite material capacity shall be checked before
+allocating slots. It shall apply only to finite executable coverage.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
+| FR-025-AC-24 | The shared physical manifest records each slot's primitive type, active domain and activity in draw order. Playback refuses a missing or additional slot, the wrong primitive, an out-of-domain active value, a nonzero inactive value, or a controller outside the earlier slots of its representation. Finite sizing overflow and denied allocation refuse before any material or draw is published. | Test |
 | FR-025-AC-1 | For every harness kind, emitted `kani::any()` bindings in source order equal the persisted physical schema obtained by row-specific expansion of the identity's logical `arguments`, which ascend by parameter identifier. Existing Boolean/integer one-binding expansion is unchanged; the planned Rational row expands each original parameter as numerator then denominator. | Test |
 | FR-025-AC-2 | Every argument binding in a persisted identity names its original parameter node id and declared domain. Each planned Rational component also retains its role, position and own original bounds within that one parameter's complete Rational domain. | Test |
 | FR-025-AC-3 | A Boolean argument is a `bool` that reaches the oracle unchanged, and a bounded-integer argument is an `i64` that reaches the oracle as `rt::Integer::from` of that value. The values `i64::MIN`, `-1`, `0`, `1` and `i64::MAX` each reach the oracle equal to their mathematical value. | Test (TC-036) |

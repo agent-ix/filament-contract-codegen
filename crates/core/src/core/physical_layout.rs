@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Physical positions in a finite executable proof. Semantic values remain owner projections.
+
+use std::mem::size_of;
+
+use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
+use ix_trace_rs::implements;
+
+/// A primitive in the existing symbolic and concrete-playback ABI.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Primitive {
+    Boolean,
+    I64,
+}
+
+/// One primitive supplied at an indexed physical position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Word {
+    Boolean(bool),
+    I64(i64),
+}
+
+impl Word {
+    pub const fn primitive(self) -> Primitive {
+        match self {
+            Self::Boolean(_) => Primitive::Boolean,
+            Self::I64(_) => Primitive::I64,
+        }
+    }
+
+    const fn is_zero(self) -> bool {
+        matches!(self, Self::Boolean(false) | Self::I64(0))
+    }
+}
+
+/// The active values of a lane, including unused bit patterns of bounded words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Domain {
+    Boolean,
+    Signed { minimum: i64, maximum: i64 },
+    Unsigned { minimum: u64, maximum: u64 },
+}
+
+impl Domain {
+    pub const fn primitive(self) -> Primitive {
+        match self {
+            Self::Boolean => Primitive::Boolean,
+            Self::Signed { .. } | Self::Unsigned { .. } => Primitive::I64,
+        }
+    }
+
+    fn is_valid(self) -> bool {
+        match self {
+            Self::Boolean => true,
+            Self::Signed { minimum, maximum } => minimum <= maximum,
+            Self::Unsigned { minimum, maximum } => minimum <= maximum,
+        }
+    }
+
+    fn admits(self, word: Word) -> bool {
+        match (self, word) {
+            (Self::Boolean, Word::Boolean(_)) => true,
+            (Self::Signed { minimum, maximum }, Word::I64(value)) => {
+                (minimum..=maximum).contains(&value)
+            }
+            (Self::Unsigned { minimum, maximum }, Word::I64(value)) => {
+                (minimum..=maximum).contains(&value.cast_unsigned())
+            }
+            _ => false,
+        }
+    }
+
+    /// The unsigned code of a Boolean, tag, length or other activity selector.
+    fn selector(self, word: Word) -> Option<u64> {
+        match (self, word) {
+            (Self::Boolean, Word::Boolean(value)) => Some(u64::from(value)),
+            (Self::Unsigned { .. }, Word::I64(value)) => Some(value.cast_unsigned()),
+            (Self::Signed { .. }, Word::I64(value)) => u64::try_from(value).ok(),
+            _ => None,
+        }
+    }
+
+    fn has_selector(self, value: u64) -> bool {
+        match self {
+            Self::Boolean => value <= 1,
+            Self::Signed { minimum, maximum } => {
+                i64::try_from(value).is_ok_and(|value| (minimum..=maximum).contains(&value))
+            }
+            Self::Unsigned { minimum, maximum } => (minimum..=maximum).contains(&value),
+        }
+    }
+}
+
+/// A slot is active only if its earlier controller is active and selects it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Activity {
+    Always,
+    When {
+        controller: usize,
+        minimum: u64,
+        maximum: u64,
+    },
+}
+
+/// A slot's complete primitive validity rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Lane {
+    pub domain: Domain,
+    pub activity: Activity,
+}
+
+/// Failure to plan or validate an indexed physical representation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LayoutError {
+    /// No owned material can be returned after this physical or caller stop.
+    Stopped(Stop),
+    /// The active domain or controller cannot describe this position.
+    InvalidLane { position: usize },
+    /// The number of raw positions disagrees with the plan.
+    Arity { expected: usize, provided: usize },
+    /// The raw position has a different Rust primitive.
+    Primitive { position: usize },
+    /// The active word falls outside its domain.
+    Domain { position: usize },
+    /// The inactive word is not the canonical padding.
+    Padding { position: usize },
+}
+
+impl From<Stop> for LayoutError {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
+/// A finite representation's lanes in symbolic draw and playback order.
+///
+/// The builder admits the retained capacity before allocation. Controllers are relative
+/// to this representation, so a site cannot depend on layout for another site.
+#[derive(Debug)]
+pub struct PhysicalSlots {
+    lanes: Vec<Lane>,
+    limit: usize,
+    _lease: StorageLease,
+}
+
+impl PhysicalSlots {
+    /// Reserve the original scope's finite slot capacity.
+    #[implements("FR-025-AC-24")]
+    pub fn new(
+        limit: usize,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, LayoutError> {
+        bounds.poll()?;
+        let bytes = limit
+            .checked_mul(size_of::<Lane>())
+            .ok_or_else(capacity_stop)?;
+        let lease = storage.reserve(filament_exact::length_amount(bytes))?;
+        let mut lanes = Vec::new();
+        lanes.try_reserve_exact(limit).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })?;
+        Ok(Self {
+            lanes,
+            limit,
+            _lease: lease,
+        })
+    }
+
+    /// Add the next physical lane. An invalid declaration does not advance the position.
+    #[implements("FR-025-AC-24")]
+    pub fn push(&mut self, lane: Lane, bounds: &Bounds) -> Result<usize, LayoutError> {
+        bounds.poll()?;
+        let position = self.lanes.len();
+        if position == self.limit {
+            return Err(capacity_stop().into());
+        }
+        let valid_activity = match lane.activity {
+            Activity::Always => true,
+            Activity::When {
+                controller,
+                minimum,
+                maximum,
+            } => self.lanes.get(controller).is_some_and(|selector| {
+                minimum <= maximum
+                    && selector.domain.has_selector(minimum)
+                    && selector.domain.has_selector(maximum)
+            }),
+        };
+        if !lane.domain.is_valid() || !valid_activity {
+            return Err(LayoutError::InvalidLane { position });
+        }
+        self.lanes.push(lane);
+        Ok(position)
+    }
+
+    /// The one physical order used by emit and replay.
+    pub fn lanes(&self) -> &[Lane] {
+        &self.lanes
+    }
+
+    /// Validate all lanes before reconstructing any semantic value or calling the subject.
+    #[implements("FR-025-AC-24")]
+    pub fn validate(&self, words: &[Word], bounds: &Bounds) -> Result<(), LayoutError> {
+        bounds.poll()?;
+        if words.len() != self.lanes.len() {
+            return Err(LayoutError::Arity {
+                expected: self.lanes.len(),
+                provided: words.len(),
+            });
+        }
+        for (position, (lane, word)) in self.lanes.iter().zip(words).enumerate() {
+            bounds.poll()?;
+            if word.primitive() != lane.domain.primitive() {
+                return Err(LayoutError::Primitive { position });
+            }
+            if self.active(position, words, bounds)? {
+                if !lane.domain.admits(*word) {
+                    return Err(LayoutError::Domain { position });
+                }
+            } else if !word.is_zero() {
+                return Err(LayoutError::Padding { position });
+            }
+        }
+        Ok(())
+    }
+
+    fn active(&self, mut position: usize, words: &[Word], bounds: &Bounds) -> Result<bool, Stop> {
+        while let Activity::When {
+            controller,
+            minimum,
+            maximum,
+        } = self.lanes[position].activity
+        {
+            bounds.poll()?;
+            let selector = self.lanes[controller].domain.selector(words[controller]);
+            if !selector.is_some_and(|value| (minimum..=maximum).contains(&value)) {
+                return Ok(false);
+            }
+            position = controller;
+        }
+        Ok(true)
+    }
+}
+
+fn capacity_stop() -> Stop {
+    Stop::Physical(PhysicalStop::Capacity {
+        requested: Needed::Unrepresentable,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use filament_exact::{Cancel, StorageClass, ValueLimits};
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    fn bounds() -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 128,
+                decimal_digits: 128,
+                scale_expansion: 128,
+                text_input_bytes: 128,
+                text_scalars: 128,
+                normalized_scalars: 128,
+                unit_edges: 128,
+                value_occurrences: 128,
+            },
+            Cancel::default(),
+        )
+    }
+
+    #[trace("FR-025-AC-24")]
+    #[test]
+    fn indexed_lanes_gate_nested_payloads_and_reject_noncanonical_draws() {
+        let bounds = bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let mut slots = PhysicalSlots::new(3, &bounds, &storage).unwrap();
+        slots
+            .push(
+                Lane {
+                    domain: Domain::Boolean,
+                    activity: Activity::Always,
+                },
+                &bounds,
+            )
+            .unwrap();
+        slots
+            .push(
+                Lane {
+                    domain: Domain::Unsigned {
+                        minimum: 0,
+                        maximum: 2,
+                    },
+                    activity: Activity::When {
+                        controller: 0,
+                        minimum: 1,
+                        maximum: 1,
+                    },
+                },
+                &bounds,
+            )
+            .unwrap();
+        slots
+            .push(
+                Lane {
+                    domain: Domain::Signed {
+                        minimum: -40,
+                        maximum: -1,
+                    },
+                    activity: Activity::When {
+                        controller: 1,
+                        minimum: 0,
+                        maximum: 0,
+                    },
+                },
+                &bounds,
+            )
+            .unwrap();
+
+        // Zero in an inactive selector must not enable its zero-tag payload.
+        let absent = [Word::Boolean(false), Word::I64(0), Word::I64(0)];
+        assert_eq!(slots.validate(&absent, &bounds), Ok(()));
+        let present = [Word::Boolean(true), Word::I64(0), Word::I64(-40)];
+        assert_eq!(slots.validate(&present, &bounds), Ok(()));
+        let other_arm = [Word::Boolean(true), Word::I64(2), Word::I64(0)];
+        assert_eq!(slots.validate(&other_arm, &bounds), Ok(()));
+
+        assert_eq!(
+            slots.validate(
+                &[Word::Boolean(false), Word::I64(0), Word::I64(-40)],
+                &bounds
+            ),
+            Err(LayoutError::Padding { position: 2 })
+        );
+        assert_eq!(
+            slots.validate(&[Word::Boolean(true), Word::I64(3), Word::I64(0)], &bounds),
+            Err(LayoutError::Domain { position: 1 })
+        );
+        assert_eq!(
+            slots.validate(
+                &[Word::Boolean(true), Word::I64(0), Word::I64(-41)],
+                &bounds
+            ),
+            Err(LayoutError::Domain { position: 2 })
+        );
+        assert_eq!(
+            slots.validate(
+                &[Word::Boolean(false), Word::I64(0), Word::Boolean(false)],
+                &bounds
+            ),
+            Err(LayoutError::Primitive { position: 2 })
+        );
+        assert_eq!(
+            slots.validate(&present[..2], &bounds),
+            Err(LayoutError::Arity {
+                expected: 3,
+                provided: 2
+            })
+        );
+        let extra = [present[0], present[1], present[2], Word::I64(0)];
+        assert_eq!(
+            slots.validate(&extra, &bounds),
+            Err(LayoutError::Arity {
+                expected: 3,
+                provided: 4
+            })
+        );
+    }
+
+    #[trace("FR-025-AC-24")]
+    #[test]
+    fn planning_rejects_unfunded_capacity_and_nonpreceding_controllers() {
+        let bounds = bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        assert!(matches!(
+            PhysicalSlots::new(usize::MAX, &bounds, &storage),
+            Err(LayoutError::Stopped(Stop::Physical(
+                PhysicalStop::Capacity { .. }
+            )))
+        ));
+        assert!(matches!(
+            PhysicalSlots::new(1, &bounds, &storage),
+            Err(LayoutError::Stopped(_))
+        ));
+
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let mut slots = PhysicalSlots::new(1, &bounds, &storage).unwrap();
+        let domain = Domain::Unsigned {
+            minimum: 0,
+            maximum: u64::MAX,
+        };
+        assert_eq!(
+            slots.push(
+                Lane {
+                    domain,
+                    activity: Activity::When {
+                        controller: 0,
+                        minimum: 0,
+                        maximum: 0
+                    },
+                },
+                &bounds
+            ),
+            Err(LayoutError::InvalidLane { position: 0 })
+        );
+        assert_eq!(
+            slots.push(
+                Lane {
+                    domain,
+                    activity: Activity::Always
+                },
+                &bounds
+            ),
+            Ok(0)
+        );
+        assert_eq!(slots.validate(&[Word::I64(-1)], &bounds), Ok(()));
+    }
+}
