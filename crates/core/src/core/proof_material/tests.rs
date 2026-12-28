@@ -15,6 +15,8 @@ use crate::core::fsl_replay::{
     compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
 };
 
+#[path = "collection_matrix_tests.rs"]
+mod collection_matrix_tests;
 #[path = "native_tests.rs"]
 pub(super) mod native_tests;
 #[path = "scalar_matrix_tests.rs"]
