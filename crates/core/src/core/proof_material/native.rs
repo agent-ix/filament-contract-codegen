@@ -4,9 +4,9 @@
 use std::ops::Range;
 
 use filament_exact::{
-    admit_text, Bounds, Decimal, Integer, IntegerInterval, JsonObject, LimitKind,
-    NativeIntegerInterval, ObjectId, ObjectReference, Outcome, Rational, Stop, StorageBudget,
-    StorageLease, TextPayload, TextProfile, TextProvenance, Value, ValueType,
+    admit_text, Bounds, Decimal, Integer, IntegerInterval, LimitKind, NativeIntegerInterval,
+    ObjectId, ObjectReference, Outcome, Rational, Stop, StorageBudget, StorageLease, TextPayload,
+    TextProfile, TextProvenance, Value, ValueType,
 };
 use fsl_package_read::ProofPopulationScope;
 use fsl_proof_ir::{
@@ -15,8 +15,8 @@ use fsl_proof_ir::{
 };
 
 use super::{
-    capacity_stop, clock::ClockWords, finite::Output, funded_capacity, quantity::QuantityWords,
-    MaterialError,
+    capacity_stop, clock::ClockWords, finite::Output, funded_capacity, json_arena::JsonArena,
+    quantity::QuantityWords, MaterialError,
 };
 use crate::core::physical_layout::{Activity, Domain, Word};
 
@@ -27,7 +27,7 @@ pub(super) enum NativeLayout {
         is_literal: usize,
         spelling: ByteWords,
     },
-    Json(ByteWords),
+    Json(JsonArena),
     String(ByteWords),
     Bytes(ByteWords),
     Integer(ByteWords),
@@ -174,9 +174,9 @@ impl NativeLayout {
                     spelling,
                 }))
             }
-            Some(ValueType::JsonObject) => Ok(Some(Self::Json(ByteWords::plan(
-                byte_limit, activity, bounds, output,
-            )?))),
+            Some(ValueType::JsonObject) => {
+                Ok(Some(Self::Json(JsonArena::plan(activity, bounds, output)?)))
+            }
             Some(ValueType::String) => Ok(Some(Self::String(ByteWords::plan(
                 byte_limit.min(bounds.limits().text_scalars.saturating_mul(4)),
                 activity,
@@ -228,7 +228,7 @@ impl NativeLayout {
                 }
             }
             (Self::Json(physical), Value::JsonObject(original)) => {
-                physical.pack_input(original.canonical_text().as_bytes(), slots, bounds)
+                physical.pack(original, slots, bounds, storage)
             }
             (Self::String(physical), Value::String(original)) => {
                 physical.pack_input(original.as_str().as_bytes(), slots, bounds)
@@ -370,21 +370,9 @@ impl NativeLayout {
                     Outcome::Stopped(stop) => Err(stop.into()),
                 }
             }
-            (Self::Json(physical), Some(ValueType::JsonObject)) => {
-                let (bytes, _lease) = physical.unpack(slots, site, bounds, storage)?;
-                let source = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
-                let exact = JsonObject::from_json_text(source, bounds, storage)?;
-                let canonical = filament_exact::compare_bytes(
-                    exact.canonical_text().as_bytes(),
-                    &bytes,
-                    bounds,
-                    storage,
-                )?;
-                if !canonical.is_eq() {
-                    return Err(invalid());
-                }
-                Ok(Value::JsonObject(exact))
-            }
+            (Self::Json(physical), Some(ValueType::JsonObject)) => physical
+                .reify(slots, site, bounds, storage)
+                .map(Value::JsonObject),
             (Self::String(physical), Some(ValueType::String)) => {
                 let (bytes, _lease) = physical.unpack(slots, site, bounds, storage)?;
                 let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;

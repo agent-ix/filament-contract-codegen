@@ -35,6 +35,7 @@ use super::physical_layout::{Domain, Lane, LayoutError, Primitive, Signed128, Wo
 mod clock;
 mod decode;
 mod finite;
+mod json_arena;
 mod native;
 mod observe;
 mod population;
