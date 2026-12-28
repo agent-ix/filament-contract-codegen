@@ -403,7 +403,8 @@ fn carried_quantities_keep_the_original_unit_and_each_exact_carrier() {
                 );
             }
             let wrong_unit = Value::Quantity(Quantity::new(
-                Rational::from_integer(Integer::from(2_i64)),
+                Rational::from_parts(&Integer::from(2_i64), &Integer::one(), &bounds, &storage)
+                    .unwrap(),
                 units[3].clone(),
             ));
             assert!(
