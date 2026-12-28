@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_exact::{
-    admit_text, Decimal, Integer, JsonObject, Outcome, TextPayload, TextProfile, TextType,
+    admit_text, CardinalityBound, Decimal, Integer, JsonObject, Outcome, TextPayload, TextProfile,
+    TextType,
 };
+use fsl_proof_ir::shape::Size;
 
 use super::*;
 
@@ -157,7 +159,7 @@ fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
     round_trip_native_value("doc: JsonObject", &top_level, &bounds, &storage);
 }
 
-#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[trace("FR-060-AC-1", "FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
 fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding() {
     let bounds = Bounds::new(limits(1 << 20), Cancel::default());
@@ -170,7 +172,8 @@ fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding()
         &storage,
     );
     let original = original_function(&package, "keep");
-    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let capacity = Size::Finite(CardinalityBound::new(0, 3).unwrap());
+    let scope = ProofBounds::admit(Box::new([]), Box::new([capacity]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
     let declarations = NativeDeclarations(identities);
     let types = SourceReadTypes::project(
@@ -191,6 +194,8 @@ fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding()
     let material = KaniMaterial::admit(&prepared).unwrap();
     let plan = material.plan();
     let program = material.program();
+    assert_eq!(program.bound(0).map(|(_, size)| size), Some(capacity));
+    assert!(plan.unwind().is_empty(), "the program has no iteration");
     let site = program.read_site_ids()[0];
     let mut words = [
         Word::I64(2),
@@ -315,8 +320,8 @@ fn symbolic_integer_offsets_admit_each_code_and_reject_the_first_spare_code() {
         &bounds,
         &storage,
         |program, plan| {
-            let [a, b, c, _] = program.read_site_ids() else {
-                panic!("three original arguments and a goal");
+            let [a, b, c] = program.read_site_ids() else {
+                panic!("three original arguments");
             };
             let manifest = plan
                 .manifest()

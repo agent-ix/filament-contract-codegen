@@ -17,7 +17,7 @@ use fsl_proof_ir::{
         original_reads, prepare_member, BoundId, Bounds as ProofBounds, CheckedOperation,
         Diagnostic, DiagnosticCode, Encoding, Op, Phase, PhysicalPlan, PreparedMember, Program,
         ProgramId, ReadBinding, ReadCondition, ReadSite, Receipt, Representation,
-        RepresentationValidity, Slot,
+        RepresentationValidity, SiteInstruction, Slot,
     },
     transport::{self, TransportError},
 };
@@ -316,13 +316,14 @@ impl<'a, Snapshot, Abi> InvocationLoan<'a, Snapshot, Abi> {
 /// Backend-owned exact Kani material. The physical and semantic site lists are aligned by
 /// original sealed site identity. No unchecked material can enter this plan.
 pub struct KaniMaterial<'program, 'a, Job, Snapshot, Abi> {
-    program: ProgramId,
+    program: &'program Program<'a>,
     invocation: Option<(CheckedOperation<'a>, InvocationLoan<'a, Snapshot, Abi>)>,
     representations: Vec<Representation>,
     sites: Vec<SiteLayout>,
     draw_words: usize,
     encodings: Vec<Encoding<'a, ()>>,
-    lemmas: &'program [Receipt],
+    unwind: Vec<BoundId>,
+    _unwind_storage: StorageLease,
     bounds: &'a Bounds,
     storage: &'a StorageBudget,
     population: Option<ProofPopulationScope<'a>>,
@@ -342,7 +343,7 @@ impl<'a, Job, Snapshot, Abi> PhysicalPlan for KaniMaterial<'_, 'a, Job, Snapshot
     type Invocation = InvocationLoan<'a, Snapshot, Abi>;
 
     fn program(&self) -> ProgramId {
-        self.program
+        self.program.id()
     }
 
     fn backend(&self) -> ProofTool {
@@ -364,11 +365,11 @@ impl<'a, Job, Snapshot, Abi> PhysicalPlan for KaniMaterial<'_, 'a, Job, Snapshot
     }
 
     fn unwind(&self) -> &[BoundId] {
-        &[]
+        &self.unwind
     }
 
     fn lemmas(&self) -> &[Receipt] {
-        self.lemmas
+        self.program.dependencies()
     }
 }
 
@@ -425,19 +426,22 @@ where
         let mut sites = with_capacity(site_count)?;
         let mut draw_words = 0usize;
         let mut encodings = with_capacity(law_count)?;
-        let slots = read_slots(program, bounds, storage)?;
+        let (unwind, unwind_storage) = checked_unwind(program, bounds, storage)?;
+        let (definitions, _scratch) = site_definitions(program, bounds, storage)?;
 
-        for (site, read) in program.indexed_sites() {
+        for (site, entry) in program.indexed_sites() {
             bounds.poll()?;
-            let output = slots.0[site.ordinal() as usize]
-                .ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, program.original()))?;
+            let definition = definitions[site.ordinal() as usize];
+            let Some(output) = definition.slot else {
+                continue;
+            };
+            let read = entry.value().ok_or_else(invalid)?;
             let representation = program.representation(
                 site,
                 with_slot(output)?,
                 RepresentationValidity::ExactDomain,
             )?;
-            let source = read.read();
-            let symbolic = source.phase() == Phase::Entry && source.binding().is_some();
+            let symbolic = definition.original_read && entry_draw(read.read());
             let purpose = if !symbolic {
                 SitePurpose::Observation
             } else if existing_clause_abi {
@@ -454,18 +458,24 @@ where
                 bounds,
                 storage,
             )?;
-            let draw = if symbolic {
-                let end = draw_words
-                    .checked_add(physical.slots().lanes().len())
-                    .ok_or_else(capacity_stop)?;
-                let range = draw_words..end;
-                draw_words = end;
-                Some(range)
-            } else {
-                None
-            };
-            sites.push(SiteLayout { physical, draw });
+            sites.push(SiteLayout {
+                physical,
+                draw: None,
+            });
             representations.push(representation);
+        }
+        for &id in program.read_site_ids() {
+            bounds.poll()?;
+            let read = program.site(id).ok_or_else(invalid)?.read();
+            if entry_draw(read) {
+                let index = representation_index(&representations, id).ok_or_else(invalid)?;
+                let layout = &mut sites[index];
+                let end = draw_words
+                    .checked_add(layout.physical.slots().lanes().len())
+                    .ok_or_else(capacity_stop)?;
+                layout.draw = Some(draw_words..end);
+                draw_words = end;
+            }
         }
         encodings.resize_with(law_count, || Encoding::Exact);
         let invocation = match (member.operation(), member.invocation()) {
@@ -480,13 +490,14 @@ where
             _ => return Err(invalid().into()),
         };
         let plan = Self {
-            program: program.id(),
+            program,
             invocation,
             representations,
             sites,
             draw_words,
             encodings,
-            lemmas: program.dependencies(),
+            unwind,
+            _unwind_storage: unwind_storage,
             bounds,
             storage,
             population,
@@ -499,6 +510,20 @@ where
     /// The original site, validity and draw position in the one material order.
     pub fn manifest(&self) -> impl ExactSizeIterator<Item = (&Representation, &SiteLayout)> {
         self.representations.iter().zip(&self.sites)
+    }
+
+    /// The original ordered operands and results, including actions without a physical value.
+    #[implements("FR-060-AC-1", "FR-060-AC-6")]
+    pub fn site_instructions(&self) -> impl Iterator<Item = SiteInstruction<'_, 'a>> {
+        self.program.site_instructions()
+    }
+
+    fn draws(&self) -> impl Iterator<Item = (&Representation, &SiteLayout, &Range<usize>)> {
+        self.program.read_site_ids().iter().filter_map(|&site| {
+            let index = representation_index(&self.representations, site)?;
+            let layout = &self.sites[index];
+            Some((&self.representations[index], layout, layout.draw.as_ref()?))
+        })
     }
 
     pub const fn draw_count(&self) -> usize {
@@ -514,9 +539,9 @@ where
     /// Each name's numeric suffix is its concrete playback position.
     #[implements("FR-025-AC-24", "FR-060-AC-6")]
     pub fn write_draws(&self, writer: &mut impl std::fmt::Write) -> Result<(), MaterialError<'a>> {
-        for (representation, site) in self.manifest() {
+        self.bounds.poll()?;
+        for (representation, site, draw) in self.draws() {
             self.bounds.poll()?;
-            let Some(draw) = &site.draw else { continue };
             let start = draw.start;
             let binding = |index| draw_binding(start + index);
             let activation = |index| format!("cg_active_{}", start + index);
@@ -559,20 +584,18 @@ where
             }
             .into());
         }
-        for (representation, site) in self.manifest() {
+        for (representation, site, range) in self.draws() {
             self.bounds.poll()?;
-            if let Some(range) = &site.draw {
-                site.physical
-                    .slots()
-                    .validate(&words[range.clone()], self.bounds)
-                    .map_err(|cause| MaterialError::SiteLayout {
-                        site: representation.site(),
-                        cause,
-                    })?;
-            }
+            site.physical
+                .slots()
+                .validate(&words[range.clone()], self.bounds)
+                .map_err(|cause| MaterialError::SiteLayout {
+                    site: representation.site(),
+                    cause,
+                })?;
         }
         Ok(ValidatedPlayback {
-            program: self.program,
+            program: self.program.id(),
             words,
         })
     }
@@ -614,20 +637,17 @@ where
         site: SiteId,
         playback: ValidatedPlayback<'value>,
     ) -> Result<(&FiniteLayout, &'value [Word]), MaterialError<'a>> {
-        if program.id() != self.program || playback.program != self.program {
+        if program.id() != self.program.id() || playback.program != self.program.id() {
             return Err(Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()).into());
         }
-        let original = self
-            .representations
-            .get(site.ordinal() as usize)
-            .filter(|original| original.site() == site)
+        let index = representation_index(&self.representations, site)
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()))?;
-        let range = self.sites[site.ordinal() as usize]
+        let range = self.sites[index]
             .draw
             .as_ref()
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, program.original()))?;
-        let layout = &self.sites[site.ordinal() as usize].physical;
-        debug_assert_eq!(layout.nodes()[0].shape, original.shape());
+        let layout = &self.sites[index].physical;
+        debug_assert_eq!(layout.nodes()[0].shape, self.representations[index].shape());
         Ok((layout, &playback.words[range.clone()]))
     }
 
@@ -662,18 +682,20 @@ where
         candidate: Option<&ProofPopulationSnapshot<'_>>,
         words: &mut [Word],
     ) -> Result<(), MaterialError<'a>> {
-        if program.id() != self.program {
+        if program.id() != self.program.id() {
             return Err(Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()).into());
         }
-        let original = self
-            .representations
-            .get(site.ordinal() as usize)
-            .filter(|original| original.site() == site)
+        let index = representation_index(&self.representations, site)
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()))?;
-        let admitted =
-            transport::admit(program, original.shape(), value, self.bounds, self.storage)
-                .map_err(MaterialError::Transport)?;
-        let layout = &self.sites[site.ordinal() as usize].physical;
+        let admitted = transport::admit(
+            program,
+            self.representations[index].shape(),
+            value,
+            self.bounds,
+            self.storage,
+        )
+        .map_err(MaterialError::Transport)?;
+        let layout = &self.sites[index].physical;
         observe::observe(
             program,
             &admitted,
@@ -700,35 +722,97 @@ pub struct ValidatedPlayback<'a> {
     words: &'a [Word],
 }
 
-fn read_slots<'a>(
+fn entry_draw(read: ReadSite<'_>) -> bool {
+    read.phase() == Phase::Entry && read.binding().is_some()
+}
+
+fn representation_index(representations: &[Representation], site: SiteId) -> Option<usize> {
+    representations
+        .binary_search_by_key(&site.ordinal(), |entry| entry.site().ordinal())
+        .ok()
+        .filter(|&index| representations[index].site() == site)
+}
+
+/// Retain one original bound per iteration in sealed instruction order.
+#[implements("FR-060-AC-1", "FR-060-AC-5")]
+fn checked_unwind<'a>(
     program: &Program<'a>,
     bounds: &Bounds,
     storage: &StorageBudget,
-) -> Result<(Vec<Option<Slot>>, StorageLease), MaterialError<'a>> {
+) -> Result<(Vec<BoundId>, StorageLease), MaterialError<'a>> {
+    let mut count = 0usize;
+    for instruction in program.site_instructions() {
+        bounds.poll()?;
+        if let Op::Iterate(id, _) = instruction.operation() {
+            if program
+                .bound(id.ordinal())
+                .is_none_or(|(original, _)| original != *id)
+            {
+                return Err(
+                    Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()).into(),
+                );
+            }
+            count = count.checked_add(1).ok_or_else(capacity_stop)?;
+        }
+    }
+    let (mut unwind, lease) = funded_capacity(count, storage)?;
+    if count != 0 {
+        for instruction in program.site_instructions() {
+            bounds.poll()?;
+            if let Op::Iterate(id, _) = instruction.operation() {
+                unwind.push(*id);
+            }
+        }
+    }
+    Ok((unwind, lease))
+}
+
+#[derive(Clone, Copy, Default)]
+struct SiteDefinition {
+    slot: Option<Slot>,
+    original_read: bool,
+}
+
+fn site_definitions<'a>(
+    program: &Program<'a>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(Vec<SiteDefinition>, StorageLease), MaterialError<'a>> {
     let invalid = || Diagnostic::at(DiagnosticCode::InvalidProgram, program.original());
     let count = program.indexed_sites().len();
     let bytes = count
-        .checked_mul(size_of::<Option<Slot>>())
+        .checked_mul(size_of::<SiteDefinition>())
         .ok_or(Stop::Physical(PhysicalStop::Capacity {
             requested: Needed::Unrepresentable,
         }))?;
     let lease = storage.reserve(filament_exact::length_amount(bytes))?;
     let mut selected = with_capacity(count)?;
-    selected.resize(count, None);
-    for instruction in program.blocks().iter().flat_map(|block| block.body()) {
+    selected.resize(count, SiteDefinition::default());
+    for instruction in program.site_instructions() {
         bounds.poll()?;
-        if matches!(instruction.operation(), Op::Read) {
-            let id = instruction.site();
-            let site = program.site(id).ok_or_else(invalid)?;
-            let [(slot, output_shape)] = instruction.outputs() else {
-                return Err(invalid().into());
-            };
-            if *output_shape != site.shape()
-                || selected[id.ordinal() as usize].replace(*slot).is_some()
-            {
+        for &(slot, shape) in instruction.outputs() {
+            bounds.poll()?;
+            if program.slot_shape(slot) != Some(shape) {
                 return Err(invalid().into());
             }
+            if let Some(id) = slot.site() {
+                let site = program.site(id).ok_or_else(invalid)?;
+                if site.shape() != shape
+                    || selected[id.ordinal() as usize].slot.replace(slot).is_some()
+                {
+                    return Err(invalid().into());
+                }
+            }
         }
+    }
+    for &id in program.read_site_ids() {
+        bounds.poll()?;
+        program.site(id).ok_or_else(invalid)?;
+        let definition = &mut selected[id.ordinal() as usize];
+        if definition.slot.is_none() {
+            return Err(Diagnostic::at(DiagnosticCode::MissingMember, program.original()).into());
+        }
+        definition.original_read = true;
     }
     Ok((selected, lease))
 }
