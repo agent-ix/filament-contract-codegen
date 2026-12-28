@@ -675,7 +675,7 @@ mod prepared_path_tests {
         assert_eq!(plan.loan().operation().operation(), "deposit");
         let material = prepared.material(plan).unwrap();
 
-        let erased = package(MODULE, Some(DEPENDENCY));
+        let erased = capture_fixture::package(MODULE, Some(DEPENDENCY));
         assert!(!std::ptr::eq(&source, &erased));
         assert_eq!(source.digest(), erased.digest());
         let compilation = capture(&source, &erased).unwrap();
