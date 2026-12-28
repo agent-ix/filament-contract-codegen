@@ -229,7 +229,7 @@ fn caller_text_exact_scratch() -> TemporaryDirectory {
 }
 
 #[test]
-#[trace("TC-050", "FR-035-AC-4")]
+#[trace("TC-050")]
 fn tc_050_resolves_exact_only_scratch_lock() {
     let _scratch = caller_text_exact_scratch();
 }
