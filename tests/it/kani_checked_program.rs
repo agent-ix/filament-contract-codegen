@@ -1542,6 +1542,23 @@ fn checked_program_runs_both_original_proof_roles_serially() {
     );
 }
 
+#[test]
+#[trace("FR-015-AC-196", "FR-060-AC-4", "TC-025")]
+#[ignore = "requires the installed Kani backend"]
+fn checked_identity_comparisons_replay_an_authored_operand_mutation() {
+    for domain in ["UUID", "Timestamp"] {
+        let declarations = format!(
+            r#"function healthy using proof_value(left: {domain}, right: {domain}): Boolean pure {{
+                (left = right) = not (right != left)
+            }}
+            function mutant using proof_value(left: {domain}, right: {domain}): Boolean pure {{
+                (left = right) = not (left != left)
+            }}"#,
+        );
+        checked_rule_runs_original_and_mutant(domain, &declarations, None);
+    }
+}
+
 fn run_installed_checked_harness(
     executable: &KaniV2ClauseObligationHarness,
     bounds: &ExecutionBounds,
