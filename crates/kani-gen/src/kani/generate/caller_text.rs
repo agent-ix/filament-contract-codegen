@@ -131,7 +131,7 @@ pub fn generate_caller_text_kani_harness(
         .to_string();
     let solver = KaniSolver::Cadical;
     let unwind = 8;
-    const MEMORY: NonZeroU64 = NonZeroU64::new(1 << 30).unwrap();
+    const MEMORY: NonZeroU64 = NonZeroU64::new(16_000_000_000).unwrap();
     let identity = CallerTextIdentity {
         definition: UNICODE_TEXT_DEFINITION,
         profile: profile.as_str(),

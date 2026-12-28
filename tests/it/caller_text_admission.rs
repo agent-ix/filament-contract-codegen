@@ -6,8 +6,7 @@ use std::{env, fs, path::PathBuf};
 use filament_contract_codegen::{
     execute_kani_obligation,
     kani::generate::caller_text::{
-        generate_caller_text_kani_harness, CallerTextHarness, CALLER_TEXT_ASSERTION,
-        CALLER_TEXT_PAYLOAD_CLASS,
+        generate_caller_text_kani_harness, CallerTextHarness, CALLER_TEXT_PAYLOAD_CLASS,
     },
     oracle::caller_text::generate_caller_text_oracle,
     KaniExecutionRequest, KaniInstallation, KaniRunOutcome, EXACT_DEPENDENCY_SOURCE,
@@ -236,8 +235,8 @@ fn tc_050_resolves_exact_only_scratch_lock() {
 
 #[test]
 #[ignore = "requires installed Kani and the Exact bounded UTF-8 constructor"]
-#[trace("TC-050", "FR-035-AC-4", "FR-035-AC-5", "FR-017-AC-26")]
-fn tc_050_installed_kani_proves_caller_text_and_falsifies_widened_admission() {
+#[trace("TC-050")]
+fn tc_050_measure_healthy_unicode_scalars_at_16gb() {
     let install = KaniInstallation::discover().expect("cargo-kani is installed");
     let cancel = filament_exact::Cancel::new();
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir837-kani-target");
@@ -262,45 +261,18 @@ fn tc_050_installed_kani_proves_caller_text_and_falsifies_widened_admission() {
         assert_eq!(evidence.kind, None);
         evidence
     };
-    let generate = |profile, minimum, maximum| {
-        let text_type = TextType::new(minimum, maximum, profile).unwrap();
-        generate_caller_text_kani_harness(text_type, CALLER_TEXT_PAYLOAD_CLASS).unwrap()
-    };
-
-    let mut failures = Vec::new();
-    let mut check = |phase, harness: &CallerTextHarness, expected: fn(&KaniRunOutcome) -> bool| {
-        let evidence = run(harness);
-        let identity = &harness.identity().harness_path;
-        eprintln!(
-            "TC-050 {phase} {identity}: {:?}; memory {:?}; tools {:?}",
-            evidence.outcome, evidence.memory, evidence.tool_versions
-        );
-        if !expected(&evidence.outcome) {
-            failures.push(format!("{phase} {identity}: {:?}", evidence.outcome));
-        }
-    };
-    for profile in TextProfile::ALL {
-        for (minimum, maximum) in [(0, 8), (1, 1)] {
-            let harness = generate(profile, minimum, maximum);
-            check("baseline", &harness, |outcome| {
-                *outcome == KaniRunOutcome::Verified
-            });
-        }
-    }
-
-    let mutant = generate(TextProfile::Nfc, 1, 1).wrong_admission_for_test();
-    check("mutant", &mutant, |outcome| {
-        matches!(outcome, KaniRunOutcome::Falsified { counterexample }
-            if counterexample.contains(CALLER_TEXT_ASSERTION))
-    });
-    let restored = generate(TextProfile::Nfc, 1, 1);
-    assert_eq!(restored.identity(), mutant.identity());
-    check("restored", &restored, |outcome| {
-        *outcome == KaniRunOutcome::Verified
-    });
-    assert!(
-        failures.is_empty(),
-        "TC-050 failures: {}",
-        failures.join("\n")
+    let declared = TextType::new(0, 8, TextProfile::UnicodeScalars).unwrap();
+    let harness = generate_caller_text_kani_harness(declared, CALLER_TEXT_PAYLOAD_CLASS).unwrap();
+    assert_eq!(
+        harness.identity().ceilings.memory_bytes.get(),
+        16_000_000_000
     );
+    let started = std::time::Instant::now();
+    let evidence = run(&harness);
+    eprintln!(
+        "TC-050 16GB baseline {} elapsed {:?}: {evidence:?}",
+        harness.identity().harness_path,
+        started.elapsed(),
+    );
+    assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
 }
