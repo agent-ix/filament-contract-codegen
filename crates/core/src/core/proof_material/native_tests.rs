@@ -132,7 +132,6 @@ fn native_text_keeps_the_original_and_normalized_payloads() {
 fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    // The outer object is already sorted. Only a key order inside the array differs.
     let unsorted = br#"{"a":[{"c":2,"b":1}],"d":null}"#;
     let json = Value::JsonObject(
         JsonObject::from_json_text(std::str::from_utf8(unsorted).unwrap(), &bounds, &storage)
@@ -393,21 +392,65 @@ fn raw_bytes_keep_all_octets() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let value = Value::bytes(&[0x00, 0x80, 0xff], &bounds, &storage).unwrap();
-    round_trip_native_value("blob: Bytes", &value, &bounds, &storage);
-
     with_native_reads("blob: Bytes", &bounds, &storage, |program, plan| {
         let site = program.read_site_ids()[0];
-        let shape = program.site(site).unwrap().shape();
-        let original = transport::admit(program, shape, &value, &bounds, &storage).unwrap();
         let mut words = vec![Word::I64(0); plan.draw_count()];
         plan.observe(program, site, &value, &mut words).unwrap();
-        words[1] = Word::I64(i64::from_le_bytes([0, 0x80, 0xfe, 0, 0, 0, 0, 0]));
         let playback = plan.validate_playback(&words).unwrap();
-        let rebuilt = plan.reify_draw(program, site, playback).unwrap();
-        let mutant = transport::admit(program, shape, &rebuilt, &bounds, &storage).unwrap();
-        assert!(!original
-            .same_observation(&mutant, &bounds, &storage)
+        let reified = plan.reify_draw(program, site, playback).unwrap();
+        let original = transport::admit(
+            program,
+            program.site(site).unwrap().shape(),
+            &value,
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        let rebuilt = transport::admit(
+            program,
+            program.site(site).unwrap().shape(),
+            &reified,
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        assert!(original
+            .same_observation(&rebuilt, &bounds, &storage)
             .unwrap());
+
+        let byte_word = plan
+            .draw_lanes()
+            .find_map(|(position, lane)| {
+                matches!(
+                    lane.domain,
+                    crate::core::physical_layout::Domain::PackedBytes { offset: 0, .. }
+                )
+                .then_some(position)
+            })
+            .unwrap();
+        let mut changed_octet = words.clone();
+        if let Word::I64(packed) = changed_octet[byte_word] {
+            changed_octet[byte_word] = Word::I64(packed ^ 1);
+        }
+        let playback = plan.validate_playback(&changed_octet).unwrap();
+        let changed = plan.reify_draw(program, site, playback).unwrap();
+        let changed = transport::admit(
+            program,
+            program.site(site).unwrap().shape(),
+            &changed,
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        assert!(!original
+            .same_observation(&changed, &bounds, &storage)
+            .unwrap());
+
+        let mut malformed = words;
+        malformed[byte_word] = Word::I64(i64::from_le_bytes([0x00, 0x80, 0xff, 0x01, 0, 0, 0, 0]));
+        assert!(matches!(plan.validate_playback(&malformed),
+            Err(MaterialError::SiteLayout { site: refused, cause: LayoutError::Domain { position } })
+                if refused == site && position == byte_word));
     });
 }
 
