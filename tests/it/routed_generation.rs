@@ -1722,6 +1722,156 @@ fn compile_with_owners(
     fsl_replay::compile_package(request, &exec)
 }
 
+#[test]
+#[trace("FSpec-FR-322-AC-66", "FSpec-FR-840-AC-6")]
+fn routed_proof_job_selects_the_original_local_protocol_target() {
+    let model = crate::kani_obligations_symbolic_domains::model_document().to_string();
+    let models = crate::model_packages([model.as_bytes()]);
+    let compile = |selected: &str| {
+        let source = format!(
+            r#"language "ix:native" edition "1-draft";
+profile v = "filament.model.complete/v1";
+profile p = "filament.protocol.finite-global/v1";
+model M = "ir268.test/domain";
+
+function refers using v(): Boolean pure {{ protocol {selected} }}
+protocol Fill using p over (input: M::Node) on origin {{
+    role Actor on M::Node;
+    run sequence Main {{ }}
+    finish End as (outcome: Boolean) {{ true }};
+}}
+protocol Store using p over (input: M::Node) on origin {{
+    role Actor on M::Node;
+    run sequence Main {{ }}
+    finish End as (outcome: Boolean) {{ true }};
+}}
+"#
+        );
+        compile_with_owners(fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: SourceIdentity::new("test", "routed-protocol.native"),
+                package_name: "routed-protocol".to_owned(),
+                path: "routed-protocol.native",
+                bytes: source.as_bytes(),
+            },
+            &models,
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ))
+        .expect("FSL emits the authored protocol reference")
+    };
+    let original = compile("Fill");
+    let changed = compile("Store");
+    assert_ne!(original.package().bytes(), changed.package().bytes());
+
+    let (bounds, storage) = owner_pair();
+    let read = |emitted: &fsl_replay::EmittedUnit| {
+        let mut evidence = emitted.evidence().clone();
+        fsl_replay_spine::spine::bind::supply_model_admission_documents(&models, &mut evidence)
+            .expect("keep the actual model evidence used at source admission");
+        match filament_contract_model::read_checked_package_bounded(
+            emitted.package().bytes(),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &storage,
+        ) {
+            filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(package) => package,
+            other => panic!("strict admission must accept the original FSL output: {other:?}"),
+        }
+    };
+    let admitted = read(&original);
+    let independent = read(&original);
+    let changed_admission = read(&changed);
+    assert_eq!(admitted, independent);
+    assert!(!std::ptr::eq(admitted.as_ref(), independent.as_ref()));
+
+    let select =
+        |package: &CheckedPackageV2, expected: &str, foreign: Option<&CheckedPackageV2>| {
+            use filament_contract_model::{CheckedNodeKind, ProtocolForm};
+            use fsl_package::proof::{Occurrence, ProofJob};
+            use fsl_package::{AnalysisView, BarePackage, ObligationIdentity};
+
+            let carrier = package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .find(|node| {
+                    package.node_kind(&node.node_id)
+                        == Some(CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference))
+                })
+                .expect("one checked reference carrier");
+            let occurrence =
+                Occurrence::from_checked(package, &carrier.node_id, &carrier.occurrences[0])
+                    .expect("the reference belongs to its admitted package");
+            let bare = BarePackage::new(package);
+            let function = bare
+                .value_function("refers")
+                .expect("the authored Boolean function");
+            let job = ProofJob::for_function(occurrence, &function, &bounds, &storage)
+                .expect("the exact original Boolean body supplies the proof");
+            let target = job
+                .target(&bounds, &storage)
+                .expect("the job's original target");
+            let key = bare
+                .node_key(occurrence.node(), &bounds, &storage)
+                .expect("reference key fits the original limits")
+                .expect("the carrier retains its structural key");
+            let routed = route(0, occurrence.node())
+                .with_checked_value_clause(
+                    function.node.clone(),
+                    ObligationIdentity::new(
+                        key,
+                        None,
+                        u32::try_from(occurrence.site().ordinal).unwrap(),
+                    ),
+                )
+                .with_requirement(filament_contract_codegen::RoutedRequirement {
+                    occurrence: filament_contract_codegen::RequirementOccurrence {
+                        node_id: occurrence.node().clone(),
+                        role: occurrence.site().role.clone(),
+                        ordinal: occurrence.site().ordinal,
+                    },
+                    result_bound: carrier.semantic_type.clone(),
+                    conversion_context: None,
+                    path_condition: Vec::new(),
+                });
+            let selected = routed
+                .check_proof_job(package, &job, &target, (&bounds, &storage))
+                .expect("Codegen accepts the original routed proof job");
+            let [selected] = selected.as_slice() else {
+                panic!("the original function reaches one checked protocol target");
+            };
+            assert!(std::ptr::eq(selected.carrier().package(), package));
+            assert!(std::ptr::eq(selected.carrier().original(), carrier));
+            assert_eq!(
+                selected
+                    .target()
+                    .declaration
+                    .as_ref()
+                    .unwrap()
+                    .qualified_name[0]
+                    .as_ref(),
+                expected
+            );
+            if let Some(foreign) = foreign {
+                assert!(matches!(
+                    routed.check_proof_job(foreign, &job, &target, (&bounds, &storage)),
+                    Err(filament_contract_codegen::RoutedProofRefusal::Package)
+                ));
+            }
+            package
+                .structural_key(&selected.target().node_id)
+                .unwrap()
+                .clone()
+        };
+    assert_ne!(
+        select(&admitted, "Fill", Some(&independent)),
+        select(&changed_admission, "Store", None),
+    );
+}
+
 fn nested_fsl_package() -> CheckedPackageV2 {
     let compiled = compile_with_owners(fsl_replay::CompileRequest::new(
         fsl_replay::CompileUnit {
