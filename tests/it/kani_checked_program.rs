@@ -429,10 +429,10 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"function completed using proof_value(input: Boolean): Boolean pure {
-            if input then (let inverse = not input in inverse) else not input
+            if input then (let inverse = not input in inverse) else input = false
         }
         function sibling using proof_value(input: Boolean): Boolean pure {
-            if input then (let inverse = not input in inverse) else not input
+            if input then (let inverse = not input in inverse) else input = false
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
@@ -484,6 +484,7 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
             assert!(contents.contains(&format!("let cg_proof_{condition}: bool = if cg_proof_")));
             assert!(contents.contains("} else {"));
             assert!(contents.contains(" = !cg_proof_"));
+            assert!(contents.contains(" == cg_proof_"));
             match goal_kind {
                 GoalKind::Definedness => assert_statement_order(
                     contents,
