@@ -580,6 +580,13 @@ fn float64_witnesses_keep_their_exact_bit_patterns() {
             "{bits:#x}"
         );
         assert_eq!(witness.width, "float64");
+        let carrier = witness
+            .native_operand(0)
+            .expect("an Exact binary64 carrier");
+        let owner = carrier.to_ieee_value();
+        assert_eq!(carrier, filament_exact::NativeFloat::binary64(bits));
+        assert_eq!(filament_exact::NativeFloat::from(owner), carrier);
+        assert!(witness.native_operand(2).is_none());
     }
 }
 
@@ -593,6 +600,15 @@ fn float32_witnesses_are_range_checked_and_keep_their_bits() {
         let witness = decode(&generated, &transcript(&generated, &[i64::from(bits), 1]))
             .expect("an in-range pattern decodes");
         assert_eq!(witness.operands[0], ("a".to_owned(), u64::from(bits)));
+        let carrier = witness
+            .native_operand(0)
+            .expect("an Exact binary32 carrier");
+        let owner = carrier.to_ieee_value();
+        assert_eq!(carrier, filament_exact::NativeFloat::binary32(bits));
+        assert_eq!(filament_exact::NativeFloat::from(owner), carrier);
+        let mut malformed = witness;
+        malformed.operands[0].1 = 1_u64 << 32;
+        assert!(malformed.native_operand(0).is_none());
     }
     for bad in [1_i64 << 32, -1, i64::MIN, i64::MAX] {
         let error = decode(&generated, &transcript(&generated, &[bad, 0]))

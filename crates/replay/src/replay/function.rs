@@ -2318,24 +2318,23 @@ pub fn replay_float_witness(
         .parameters()
         .into_iter()
         .map(|parameter| {
-            let (_, bits) = witness
+            let position = witness
                 .operands
                 .iter()
-                .find(|(name, _)| name == parameter.argument)
+                .position(|(name, _)| name == parameter.argument)
                 .ok_or_else(|| SpineReplayError::UnboundArgument {
                     argument: parameter.argument.to_owned(),
                 })?;
-            match witness.width.as_str() {
-                "float32" => u32::try_from(*bits)
-                    .map(WitnessValue::Float32)
-                    .map_err(|_| SpineReplayError::UnsupportedWitnessValue {
-                        argument: parameter.argument.to_owned(),
-                    }),
-                "float64" => Ok(WitnessValue::Float64(*bits)),
-                _ => Err(SpineReplayError::UnsupportedWitnessValue {
+            let value = witness.native_operand(position).ok_or_else(|| {
+                SpineReplayError::UnsupportedWitnessValue {
                     argument: parameter.argument.to_owned(),
-                }),
-            }
+                }
+            })?;
+            let bits = value.bits();
+            Ok(match value.width() {
+                filament_exact::IeeeWidth::Binary32 => WitnessValue::Float32(bits as u32),
+                filament_exact::IeeeWidth::Binary64 => WitnessValue::Float64(bits),
+            })
         })
         .collect::<Result<Vec<_>, SpineReplayError>>()?;
     package.evaluate_boolean_over(arguments, output_owner)
