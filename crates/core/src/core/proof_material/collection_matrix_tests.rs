@@ -4,6 +4,124 @@ use filament_exact::{FieldValue, Integer};
 
 use super::{native_tests::*, *};
 
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn checked_enum_draw_uses_admitted_variants_and_rejects_the_spare_tag() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_reads(
+        "enum Tone { BLUE, RED, GREEN }",
+        "tone: Tone",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let shape = program.site(site).unwrap().shape();
+            let Some(Shape::Tag(declaration)) = program.shape(shape) else {
+                panic!("original enum declaration")
+            };
+            let variants: Vec<_> = declaration.variants().collect();
+            assert_eq!(variants.len(), 3);
+            for (rank, original) in variants.iter().enumerate() {
+                let words = [Word::I64(rank as i64)];
+                let playback = plan.validate_playback(&words).unwrap();
+                let value = plan.reify_draw(program, site, playback).unwrap();
+                let Value::Enum(member) = &value else {
+                    panic!("original enum member")
+                };
+                assert_eq!(member.rank() as usize, rank);
+                assert_eq!(member.variant(), *original);
+                let mut packed = [Word::I64(0)];
+                plan.observe(program, site, &value, &mut packed).unwrap();
+                assert_eq!(packed, words);
+            }
+            assert!(matches!(
+                plan.validate_playback(&[Word::I64(3)]),
+                Err(MaterialError::SiteLayout {
+                    cause: LayoutError::Domain { position: 0 },
+                    ..
+                })
+            ));
+        },
+    );
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-4")]
+#[test]
+fn recursive_optional_record_accepts_exact_depth_and_refuses_one_more() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_depth(
+        "record List { head: Int[0, 9]; tail?: List; }",
+        "entries: List",
+        1,
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let mut words = [
+                Word::I64(3),
+                Word::I64(0),
+                Word::I64(3),
+                Word::I64(1),
+                Word::I64(0),
+            ];
+            let playback = plan.validate_playback(&words).unwrap();
+            let value = plan.reify_draw(program, site, playback).unwrap();
+            let Value::Composite(record) = &value else {
+                panic!("an admitted List")
+            };
+            let [FieldValue::Present(Value::Integer(first)), FieldValue::Present(Value::Composite(tail))] =
+                record.slots()
+            else {
+                panic!("the outer List retains its checked tail");
+            };
+            assert!(
+                matches!(tail.slots(), [FieldValue::Present(Value::Integer(second)), FieldValue::Absent] if first == second)
+            );
+            let mut packed = [Word::I64(0); 5];
+            plan.observe(program, site, &value, &mut packed).unwrap();
+            assert_eq!(packed, words);
+            words[3] = Word::I64(0);
+            assert!(matches!(
+                plan.validate_playback(&words),
+                Err(MaterialError::SiteLayout {
+                    cause: LayoutError::Domain { position: 4 },
+                    ..
+                })
+            ));
+        },
+    );
+}
+
+#[trace("FR-060-AC-4")]
+#[test]
+fn required_recursive_record_has_no_finite_draw() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_depth(
+        "record Cycle { next: Cycle; }",
+        "cycle: Cycle",
+        1,
+        &bounds,
+        &storage,
+        |_, plan| {
+            assert_eq!(plan.draw_count(), 1);
+            let mut draws = String::new();
+            plan.write_draws(&mut draws).unwrap();
+            assert!(draws.contains("let cg_active_0: bool = true;"));
+            assert!(draws.contains("kani::assume((if cg_active_0 { false }"));
+            assert!(matches!(
+                plan.validate_playback(&[Word::I64(0)]),
+                Err(MaterialError::SiteLayout {
+                    cause: LayoutError::Domain { position: 0 },
+                    ..
+                })
+            ));
+        },
+    );
+}
+
 #[trace("FR-060-AC-1", "FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
 fn authored_nominals_keep_presence_field_order_and_union_payloads() {

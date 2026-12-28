@@ -28,6 +28,20 @@ pub(super) fn with_authored_reads(
         &KaniMaterial<'_, 'a, CheckedSource<'a, SourceNominals<'a>, (), ()>, (), ()>,
     ),
 ) {
+    with_authored_depth(declarations, parameters, 0, bounds, storage, check);
+}
+
+pub(super) fn with_authored_depth(
+    declarations: &str,
+    parameters: &str,
+    depth: u32,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+    check: impl for<'a> FnOnce(
+        &Program<'a>,
+        &KaniMaterial<'_, 'a, CheckedSource<'a, SourceNominals<'a>, (), ()>, (), ()>,
+    ),
+) {
     let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
     let (package, identities) = compiled_function(
         &format!(
@@ -40,7 +54,7 @@ pub(super) fn with_authored_reads(
         storage,
     );
     let original = original_function(&package, "keep");
-    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), depth, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
     let bindings = SourceNominalBindings::admit(original, &identities, bounds, storage).unwrap();
     let views = bindings.views(bounds, storage).unwrap();
