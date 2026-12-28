@@ -686,7 +686,7 @@ fn ir1709_wide_transition_model() -> Vec<u8> {
             "operands":{"value":value},"appliesTo":"ix://filament/native/Integer",
             "diagnosticCode":format!("wide.{keyword}"),"origin":origin})
     };
-    let field = json!({"identity":format!("{gadget}/value"),"name":"value","typeRef":wide,
+    let field = json!({"identity":format!("{gadget}/hit"),"name":"hit","typeRef":"ix://filament/native/Boolean",
         "presence":"required","nullable":false,"defaultKind":"none","origin":origin,
         "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}});
     let parameter = json!({"identity":format!("{gadget}/widen/n"),"name":"n","typeRef":wide,
@@ -709,7 +709,7 @@ fn ir1709_wide_transition_model() -> Vec<u8> {
             {"identity":gadget,"displayName":"Gadget","kind":kind("object_type"),"roles":[],"origin":origin,
                 "constraints":[],"extensions":[],"unknownPolicy":"reject","supertypes":[],"relationships":[],
                 "fields":[field],"operations":[{"identity":format!("{gadget}/widen"),"name":"widen","params":[parameter],
-                    "pre":[],"post":[],"origin":origin,"frame":{"modifies":[],"modifies_receiver":[format!("{gadget}/value")],"creates":[],"deletes":[]}}]}
+                    "pre":[],"post":[],"origin":origin,"frame":{"modifies":[],"modifies_receiver":[format!("{gadget}/hit")],"creates":[],"deletes":[]}}]}
         ],
         "populations":[{"identity":population,"displayName":"gadgets","kind":kind("population"),
             "members":[gadget],"extent":"closed","origin":origin}]
@@ -735,10 +735,10 @@ fn codegen_smt_returns_a_real_large_parameter_transition_witness() {
 profile v = "filament.value.complete/v1";
 profile ep = "filament.temporal.event-position.false-extension/v1";
 model M = "ir1709/wide-transition";
-post Widen using v on M::Gadget::widen { self.value = n }
+post Widen using v on M::Gadget::widen { self.hit = (n = 70000) }
 operation M::Gadget::widen to "Gadget::widen" receiver "self" (n to "n" means Int[0,70000]);
 temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
-    always[0,1] holds(g.value < 70000)
+    always[0,1] holds(not g.hit)
 }
 "#;
     let (package, models) = checked_solver_model(source, &ir1709_wide_transition_model());
@@ -752,7 +752,7 @@ temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
         "observation":"current","model":{"identity":"ir1709/wide-transition"},
         "anchor":{"kind":"initialization","name":"start"},
         "populations":[{"population":"ix://ir1709/wide-transition/gadgets","complete":true,
-            "objects":[{"key":"g","type":"ix://ir1709/wide-transition/Gadget","fields":{"value":{"present":{"integer":"0"}}}}]}]
+            "objects":[{"key":"g","type":"ix://ir1709/wide-transition/Gadget","fields":{"hit":{"boolean":false}}}]}]
     }).to_string().into_bytes();
     let initial = document_reference(&snapshot).expect("the initial snapshot has a reference");
     let snapshots = DocumentProvision::from([(initial.clone(), snapshot)]);
