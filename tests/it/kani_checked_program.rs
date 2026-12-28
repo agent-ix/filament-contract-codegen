@@ -43,6 +43,8 @@ use super::kani_population_material::{
     model, with_imported_model, with_proof_observation, OriginalTypes,
 };
 
+mod quantity;
+
 fn harness_path() -> HarnessPath {
     HarnessPath {
         module: "checked_program".try_into().unwrap(),
