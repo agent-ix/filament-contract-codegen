@@ -111,9 +111,10 @@ fn path<'a>(
                     declaration: SumDeclaration::Union(_),
                     ..
                 }) => ProofFieldPathStep::Index(index),
-                Some(Shape::Sum { .. }) => {
-                    value_slot(program, field, index, site, storage, &mut lease)?
-                }
+                Some(Shape::Sum {
+                    declaration: SumDeclaration::RecordFamily(_),
+                    ..
+                }) => value_slot(program, field, index, site, storage, &mut lease)?,
                 _ => return Err(invalid()),
             },
             _ => return Err(invalid()),
