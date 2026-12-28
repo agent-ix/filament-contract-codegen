@@ -84,6 +84,7 @@ fn observe(
             OsStr::new("--nocapture"),
         ],
         Some(PROOF_MEMORY),
+        &["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"].map(OsStr::new),
     );
     assert!(
         matches!(outcome, ProcessOutcome::Completed { success: true, .. }),
@@ -116,7 +117,12 @@ fn observe(
         .collect()
 }
 
-fn run_bounded(path: &Path, args: &[&OsStr], memory: Option<u64>) -> (ProcessOutcome, String) {
+fn run_bounded(
+    path: &Path,
+    args: &[&OsStr],
+    memory: Option<u64>,
+    clear_env: &[&OsStr],
+) -> (ProcessOutcome, String) {
     let run = run_bounded_process_with_env_removed(
         ProcessRequest {
             executable: path.to_path_buf(),
@@ -133,7 +139,7 @@ fn run_bounded(path: &Path, args: &[&OsStr], memory: Option<u64>) -> (ProcessOut
             },
             cancel: filament_exact::Cancel::new(),
         },
-        &["RUSTUP_TOOLCHAIN", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"].map(OsStr::new),
+        clear_env,
     )
     .expect("invoke the bounded qualification tool");
     let stdout = String::from_utf8(run.stdout.unwrap_or_default()).unwrap();
@@ -169,6 +175,7 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
             source.as_os_str(),
         ],
         Some(PROOF_MEMORY),
+        &[OsStr::new("RUSTUP_TOOLCHAIN")],
     );
     eprintln!("TC-050 Verus {outcome:?}\n{text}");
     if mutated {
@@ -199,7 +206,12 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
 #[trace("TC-050", "FR-035-AC-4", "FR-035-AC-5")]
 fn tc_050_verus_finite_admission_and_mutation() {
     let tool = PathBuf::from(env::var_os("VERUS_BIN").expect("set the supported Verus executable"));
-    let (outcome, version) = run_bounded(&tool, &[OsStr::new("--version")], None);
+    let (outcome, version) = run_bounded(
+        &tool,
+        &[OsStr::new("--version")],
+        None,
+        &[OsStr::new("RUSTUP_TOOLCHAIN")],
+    );
     assert!(matches!(
         outcome,
         ProcessOutcome::Completed { success: true, .. }
@@ -216,7 +228,7 @@ fn tc_050_verus_finite_admission_and_mutation() {
     eprintln!("{version}");
 
     let scratch = caller_text_exact_scratch();
-    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir837-verus-host-target");
+    let target = scratch.path.join("host-target");
     let source = scratch.path.join("finite_caller_text.rs");
     let make = |profile, min, max| {
         generate_caller_text_kani_harness(
