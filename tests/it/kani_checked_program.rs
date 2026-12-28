@@ -795,6 +795,7 @@ fn checked_program_runs_both_original_proof_roles_serially() {
     checked_packed_equality_runs_original_and_mutant(
         "String",
         64,
+        "(left = right) = (right != left)",
         ProofCeilings {
             memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
             wall_clock: Duration::from_secs(120),
@@ -809,6 +810,7 @@ fn checked_bytes_runs_original_equality_and_mutant() {
     checked_packed_equality_runs_original_and_mutant(
         "Bytes",
         3,
+        "left = right",
         ProofCeilings {
             memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
             wall_clock: Duration::from_secs(300),
@@ -847,6 +849,7 @@ fn run_installed_checked_harness(
 fn checked_packed_equality_runs_original_and_mutant(
     domain: &str,
     byte_limit: u64,
+    mutant: &str,
     ceilings: ProofCeilings,
 ) {
     let source = format!(
@@ -854,7 +857,7 @@ fn checked_packed_equality_runs_original_and_mutant(
             (left = right) = not (right != left)
         }}
         function mutant using proof_value(left: {domain}, right: {domain}): Boolean pure {{
-            (left = right) = (right != left)
+            {mutant}
         }}"#
     );
     with_imported_model(
