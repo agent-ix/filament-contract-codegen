@@ -843,22 +843,15 @@ fn write_stop(stop: rt::Stop) -> Result<(), std::io::Error> {{
    println!("IR791_NATIVE_V2\tvalue_limit\t{{}}\t{{bound}}\t{{kind}}\t{{amount}}", limit.as_str());
   }}
   rt::Stop::Cancelled {{ cause }} => println!("IR791_NATIVE_V2\tcancelled\t{{}}", match cause {{ rt::CancelCause::Requested => "requested", rt::CancelCause::Deadline => "deadline" }}),
-  rt::Stop::Semantic(rt::SemanticStop::Undefined(reason)) => {{
-   let (code, index) = match reason {{
-    rt::Undefined::DivisionByZero => ("division_by_zero", None),
-    rt::Undefined::IeeeNotFinite => ("ieee_not_finite", None),
-    rt::Undefined::EmptyReduction => ("empty_reduction", None),
-    rt::Undefined::NoneValue => ("none_value", None),
-    rt::Undefined::NoElement => ("no_element", None),
-    rt::Undefined::SumOutOfDomain => ("sum_out_of_domain", None),
-    rt::Undefined::MalformedNumber {{ scalar_index }} => ("malformed_number", Some(scalar_index)),
-   }};
-   if let Some(index) = index {{
-    println!("IR791_NATIVE_V2\tundefined\t{{code}}\t{{index}}");
-   }} else {{
-    println!("IR791_NATIVE_V2\tundefined\t{{code}}");
-   }}
-  }}
+  rt::Stop::Semantic(rt::SemanticStop::Undefined(reason)) => match reason {{
+   rt::Undefined::DivisionByZero => println!("IR791_NATIVE_V2\tundefined\tdivision_by_zero"),
+   rt::Undefined::IeeeNotFinite => println!("IR791_NATIVE_V2\tundefined\tieee_not_finite"),
+   rt::Undefined::EmptyReduction => println!("IR791_NATIVE_V2\tundefined\tempty_reduction"),
+   rt::Undefined::NoneValue => println!("IR791_NATIVE_V2\tundefined\tnone_value"),
+   rt::Undefined::NoElement => println!("IR791_NATIVE_V2\tundefined\tno_element"),
+   rt::Undefined::SumOutOfDomain => println!("IR791_NATIVE_V2\tundefined\tsum_out_of_domain"),
+   rt::Undefined::MalformedNumber {{ scalar_index }} => println!("IR791_NATIVE_V2\tundefined\tmalformed_number\t{{scalar_index}}"),
+  }},
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V2\trefused\tinteger_out_of_domain\t{{}}\t{{}}", decimal(target.lower())?, decimal(target.upper())?),
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::DivisionOutOfDomain {{ domain, member }})) => println!("IR791_NATIVE_V2\trefused\tdivision_out_of_domain\t{{}}\t{{}}\t{{}}", decimal(domain.lower())?, decimal(domain.upper())?, match member {{ rt::DivisionMember::Quotient => "quotient", rt::DivisionMember::Remainder => "remainder" }}),
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::ModuloOutOfDomain {{ domain }})) => println!("IR791_NATIVE_V2\trefused\tmodulo_out_of_domain\t{{}}\t{{}}", decimal(domain.lower())?, decimal(domain.upper())?),
@@ -1041,7 +1034,7 @@ fn decode_native_output(
             let scalar_index = parse_u64(index)?;
             if scalar_index.to_string() != *index {
                 return Err(KaniScalarNativeError::NativeResult(
-                    "noncanonical malformed number index".into(),
+                    "noncanonical malformed-number scalar index".into(),
                 ));
             }
             Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
@@ -1906,19 +1899,19 @@ mod tests {
         )
     }
 
-    #[trace("FSpec-FR-478-AC-13")]
+    #[trace("FSpec-FR-478-AC-13", "FR-017-AC-43")]
     #[test]
-    fn native_decoder_requires_the_original_malformed_number_index() {
+    fn native_decoder_requires_the_malformed_number_scalar_index() {
         let limits = unequal_limits();
-        let storage_bytes = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
-        let (bounds, storage) = decoding_owner(limits, storage_bytes);
-        let text = helper_output(&limits_array(limits), storage_bytes);
-        for scalar_index in [0, 17, u64::MAX] {
-            let record = text.replace(
+        let capacity = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
+        let (bounds, storage) = decoding_owner(limits, capacity);
+        let text = helper_output(&limits_array(limits), capacity);
+        for (spelling, scalar_index) in [("0", 0), ("3", 3), ("18446744073709551615", u64::MAX)] {
+            let output = text.replace(
                 "completed\t5",
-                &format!("undefined\tmalformed_number\t{scalar_index}"),
+                &format!("undefined\tmalformed_number\t{spelling}"),
             );
-            let (outcome, _) = decode_native_output(&record, &bounds, &storage).unwrap();
+            let (outcome, _) = decode_native_output(&output, &bounds, &storage).unwrap();
             assert_eq!(
                 outcome,
                 Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
@@ -1926,19 +1919,15 @@ mod tests {
                 )))
             );
         }
-        for invalid in [
-            "",
-            "\t00",
-            "\t+1",
-            "\t-1",
-            "\t18446744073709551616",
-            "\t1\t2",
+        for malformed in [
+            "undefined\tmalformed_number",
+            "undefined\tmalformed_number\t03",
+            "undefined\tmalformed_number\t+3",
+            "undefined\tmalformed_number\t18446744073709551616",
+            "undefined\tmalformed_number\t3\textra",
         ] {
-            let record = text.replace(
-                "completed\t5",
-                &format!("undefined\tmalformed_number{invalid}"),
-            );
-            assert_native_result(decode_native_output(&record, &bounds, &storage));
+            let output = text.replace("completed\t5", malformed);
+            assert_native_result(decode_native_output(&output, &bounds, &storage));
         }
     }
 
