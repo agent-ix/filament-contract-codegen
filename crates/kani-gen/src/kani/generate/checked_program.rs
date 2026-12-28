@@ -142,14 +142,16 @@ enum RegionEnd {
 
 enum Work<'program, 'source> {
     Body(std::slice::Iter<'program, Instruction<'source>>),
-    Enter(
-        &'program Child,
-        RegionEnd,
-        Option<(sum::Packed<'program>, Tag)>,
-    ),
+    Enter(&'program Child, RegionEnd, Option<RegionLoan<'program>>),
     Return(&'program Block<'source>, RegionEnd, usize),
     Case(Case<'program>),
     CloseCase(Slot, usize),
+}
+
+#[derive(Clone, Copy)]
+enum RegionLoan<'program> {
+    Payload(sum::Packed<'program>, Tag),
+    Present(sum::Packed<'program>),
 }
 
 #[derive(Clone, Copy)]
@@ -473,7 +475,7 @@ where
                     work.push(Work::Body(instructions));
                     instruction
                 }
-                Work::Enter((id, arguments), end, payload) => {
+                Work::Enter((id, arguments), end, loan) => {
                     let child = &program.blocks()[id.ordinal() as usize];
                     let aliases = packed.mark();
                     let formals = child
@@ -499,7 +501,7 @@ where
                                 .push(bool_binding(*parameter, bool_name(*argument)?)?);
                         }
                     }
-                    if let Some((selector, tag)) = payload {
+                    if let Some(RegionLoan::Payload(selector, tag)) = loan {
                         let arms =
                             sum::shape_arms(program, selector.root().shape).ok_or_else(missing)?;
                         let arm = sum::selected(arms, tag).ok_or_else(missing)?;
@@ -516,7 +518,7 @@ where
                             if !value.has_shape(program, *slot) {
                                 return Err(missing().into());
                             }
-                            if sum::arms(program, *slot).is_some() {
+                            if sum::packed_arms(program, *shape).is_some() {
                                 packed.bind(*slot, value, storage)?;
                             } else {
                                 statements.reserve_item()?;
@@ -526,8 +528,13 @@ where
                                 )?);
                             }
                         }
-                    } else if !formals.is_empty() {
-                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                    } else {
+                        if !formals.is_empty() {
+                            return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                        }
+                        if let Some(RegionLoan::Present(value)) = loan {
+                            packed.enter_present(value, storage)?;
+                        }
                     }
                     work.push(Work::Return(child, end, aliases));
                     work.push(Work::Body(child.body().iter()));
@@ -582,7 +589,11 @@ where
                     } else {
                         RegionEnd::Close
                     };
-                    work.push(Work::Enter(child, end, Some((case.selector, tag))));
+                    work.push(Work::Enter(
+                        child,
+                        end,
+                        Some(RegionLoan::Payload(case.selector, tag)),
+                    ));
                     continue;
                 }
                 Work::CloseCase(output, next) => {
@@ -608,7 +619,11 @@ where
                     let [(output, _)] = outputs else {
                         return Err(missing().into());
                     };
-                    if sum::arms(program, *output).is_some() {
+                    if program
+                        .slot_shape(*output)
+                        .and_then(|shape| sum::packed_arms(program, shape))
+                        .is_some()
+                    {
                         let site =
                             sum::layout(program, *output, plan.manifest(), bounds, missing())?;
                         let range = site.draw.as_ref().ok_or_else(missing)?;
@@ -773,6 +788,45 @@ where
                     }
                     match law.operation() {
                         OperationId::BooleanNot => binding(format!("!{}", bool_name(*operand)?))?,
+                        OperationId::OptionPresent => {
+                            let [(output, _)] = outputs else {
+                                return Err(missing().into());
+                            };
+                            let value = packed
+                                .get(*operand, bounds)?
+                                .filter(|value| value.has_shape(program, *operand))
+                                .ok_or_else(missing)?;
+                            let (tag, _) = sum::option_payload(program, value.root().shape)
+                                .ok_or_else(missing)?;
+                            packed.bind_test(*output, value, storage)?;
+                            binding(format!(
+                                "{} == {}_i64",
+                                value.name(value.root().words.start),
+                                tag.position()
+                            ))?
+                        }
+                        OperationId::OptionValue => {
+                            let need_guard = || {
+                                Diagnostic::at(DiagnosticCode::MissingMember, instruction.origin())
+                            };
+                            let value = packed
+                                .get(*operand, bounds)?
+                                .filter(|value| value.has_shape(program, *operand))
+                                .ok_or_else(need_guard)?;
+                            if !packed.is_present(value, bounds)? {
+                                // A reachable NoneValue stays an original native outcome.
+                                // This Boolean artifact cannot represent that outcome.
+                                return Err(need_guard().into());
+                            }
+                            let (tag, field) = sum::option_payload(program, value.root().shape)
+                                .ok_or_else(need_guard)?;
+                            let payload =
+                                value.payload(tag, field, bounds)?.ok_or_else(need_guard)?;
+                            if !matches!(program.shape(payload.root().shape), Some(Shape::Bool)) {
+                                return Err(need_guard().into());
+                            }
+                            binding(payload.name(payload.root().words.start))?
+                        }
                         OperationId::ControlLet => {
                             let ([(output, _)], [child]) = (outputs, instruction.children()) else {
                                 return Err(refusal(DiagnosticCode::InvalidProgram).into());
@@ -799,7 +853,8 @@ where
                         return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     }
                     work.push(Work::Enter(alternate, RegionEnd::Close, None));
-                    work.push(Work::Enter(taken, RegionEnd::Otherwise, None));
+                    let present = packed.tested(*condition, bounds)?.map(RegionLoan::Present);
+                    work.push(Work::Enter(taken, RegionEnd::Otherwise, present));
                     Statement::BeginValueRegion {
                         name: bool_name(*output)?,
                         condition: Some(expression(bool_name(*condition)?)?),

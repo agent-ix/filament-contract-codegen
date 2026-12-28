@@ -6,7 +6,7 @@ use filament_codegen_core::core::{
 };
 use filament_exact::{length_amount, Bounds, Stop, StorageBudget, StorageLease};
 use fsl_proof_ir::{
-    shape::{Arm, Field, Presence, Shape, SumDeclaration, Tag},
+    shape::{Arm, Field, FieldInput, Presence, Shape, SumDeclaration, Tag},
     term::{Diagnostic, Program, ProofRefusal, Representation, ShapeId, Slot},
     visit::Edge,
 };
@@ -32,6 +32,12 @@ impl Packed<'_> {
 
     pub(super) fn root(&self) -> &NodeLayout {
         &self.layout.nodes()[self.node]
+    }
+
+    fn same_position(self, other: Self) -> bool {
+        self.binding == other.binding
+            && self.node == other.node
+            && std::ptr::eq(self.layout, other.layout)
     }
 
     pub(super) fn payload(
@@ -89,8 +95,14 @@ impl Packed<'_> {
     }
 }
 
+enum Entry<'plan> {
+    Value(Slot, Packed<'plan>),
+    Test(Slot, Packed<'plan>),
+    Present(Packed<'plan>),
+}
+
 pub(super) struct Bindings<'plan> {
-    slots: Vec<(Slot, Packed<'plan>)>,
+    slots: Vec<Entry<'plan>>,
     lease: StorageLease,
 }
 
@@ -103,13 +115,43 @@ impl<'plan> Bindings<'plan> {
     }
 
     pub(super) fn get(&self, slot: Slot, bounds: &Bounds) -> Result<Option<Packed<'plan>>, Stop> {
-        for (id, packed) in self.slots.iter().copied().rev() {
+        for entry in self.slots.iter().rev() {
             bounds.poll()?;
-            if id == slot {
-                return Ok(Some(packed));
+            if let Entry::Value(id, packed) = entry {
+                if *id == slot {
+                    return Ok(Some(*packed));
+                }
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn tested(
+        &self,
+        condition: Slot,
+        bounds: &Bounds,
+    ) -> Result<Option<Packed<'plan>>, Stop> {
+        for entry in self.slots.iter().rev() {
+            bounds.poll()?;
+            if let Entry::Test(id, packed) = entry {
+                if *id == condition {
+                    return Ok(Some(*packed));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn is_present(&self, value: Packed<'plan>, bounds: &Bounds) -> Result<bool, Stop> {
+        for entry in self.slots.iter().rev() {
+            bounds.poll()?;
+            if let Entry::Present(original) = entry {
+                if original.same_position(value) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn mark(&self) -> usize {
@@ -126,6 +168,27 @@ impl<'plan> Bindings<'plan> {
         packed: Packed<'plan>,
         storage: &StorageBudget,
     ) -> Result<(), Stop> {
+        self.push(Entry::Value(slot, packed), storage)
+    }
+
+    pub(super) fn bind_test(
+        &mut self,
+        slot: Slot,
+        packed: Packed<'plan>,
+        storage: &StorageBudget,
+    ) -> Result<(), Stop> {
+        self.push(Entry::Test(slot, packed), storage)
+    }
+
+    pub(super) fn enter_present(
+        &mut self,
+        packed: Packed<'plan>,
+        storage: &StorageBudget,
+    ) -> Result<(), Stop> {
+        self.push(Entry::Present(packed), storage)
+    }
+
+    fn push(&mut self, entry: Entry<'plan>, storage: &StorageBudget) -> Result<(), Stop> {
         if self.slots.len() == self.slots.capacity() {
             let count = self
                 .slots
@@ -134,7 +197,7 @@ impl<'plan> Bindings<'plan> {
                 .ok_or_else(capacity)?
                 .max(4);
             let bytes = count
-                .checked_mul(std::mem::size_of::<(Slot, Packed<'_>)>())
+                .checked_mul(std::mem::size_of::<Entry<'_>>())
                 .ok_or_else(capacity)?;
             let next = storage.reserve(length_amount(bytes))?;
             self.slots
@@ -142,7 +205,7 @@ impl<'plan> Bindings<'plan> {
                 .map_err(|_| allocation(bytes))?;
             self.lease = next;
         }
-        self.slots.push((slot, packed));
+        self.slots.push(entry);
         Ok(())
     }
 }
@@ -170,6 +233,52 @@ pub(super) fn shape_arms<'program>(
 pub(super) fn selected(arms: &[Arm], tag: Tag) -> Option<&Arm> {
     arms.get(tag.position() as usize)
         .filter(|arm| arm.tag() == tag && arm.member().is_some())
+}
+
+pub(super) fn option_payload<'program>(
+    program: &'program Program<'_>,
+    shape: ShapeId,
+) -> Option<(Tag, &'program Field)> {
+    let Shape::Sum {
+        declaration: SumDeclaration::Option,
+        arms,
+    } = program.shape(shape)?
+    else {
+        return None;
+    };
+    let [none, some] = arms.as_ref() else {
+        return None;
+    };
+    let [field] = some.payload() else { return None };
+    (none.tag().position() == 0
+        && none.payload().is_empty()
+        && some.tag().position() == 1
+        && field.presence() == Presence::Required
+        && matches!(
+            program.field_identity(field.name()),
+            Some(FieldInput::BuiltinPayload(0))
+        )
+        && arms
+            .iter()
+            .all(|arm| arm.member().is_none() && arm.clock_places().is_empty()))
+    .then_some((some.tag(), field))
+}
+
+pub(super) fn packed_arms<'program>(
+    program: &'program Program<'_>,
+    shape: ShapeId,
+) -> Option<(&'program [Arm], bool)> {
+    match program.shape(shape)? {
+        Shape::Sum {
+            declaration: SumDeclaration::Union(_),
+            arms,
+        } => Some((arms, false)),
+        Shape::Sum {
+            declaration: SumDeclaration::Option,
+            arms,
+        } if option_payload(program, shape).is_some() => Some((arms, true)),
+        _ => None,
+    }
 }
 
 fn rank(layout: &FiniteLayout, node: &NodeLayout, arms: &[Arm]) -> bool {
@@ -238,7 +347,12 @@ pub(super) fn is_rank<'plan>(
         let Some(range) = site.draw.as_ref().filter(|range| range.contains(&position)) else {
             continue;
         };
-        if slot.site() != Some(representation.site()) || arms(program, *slot).is_none() {
+        if slot.site() != Some(representation.site())
+            || program
+                .slot_shape(*slot)
+                .and_then(|shape| packed_arms(program, shape))
+                .is_none()
+        {
             return Ok(false);
         }
         let layout = &site.physical;
@@ -250,7 +364,7 @@ pub(super) fn is_rank<'plan>(
             let Some(node) = nodes.get(current) else {
                 return Ok(false);
             };
-            let Some(arms) = shape_arms(program, node.shape) else {
+            let Some((arms, _)) = packed_arms(program, node.shape) else {
                 return Ok(false);
             };
             if !required_word(current, node) || !rank(layout, node, arms) {
@@ -267,8 +381,12 @@ pub(super) fn is_rank<'plan>(
             let Some(Edge::Payload(tag, _)) = node.edge else {
                 return Ok(false);
             };
-            let Some(arm) =
-                shape_arms(program, parent_node.shape).and_then(|arms| selected(arms, tag))
+            let Some((arms, option)) = packed_arms(program, parent_node.shape) else {
+                return Ok(false);
+            };
+            let Some(arm) = arms
+                .get(tag.position() as usize)
+                .filter(|arm| arm.tag() == tag && (option || arm.member().is_some()))
             else {
                 return Ok(false);
             };
@@ -294,7 +412,10 @@ pub(super) fn layout<'plan, 'source>(
     bounds: &Bounds,
     missing: Diagnostic<'source>,
 ) -> Result<&'plan SiteLayout, ProofRefusal<'source>> {
-    arms(program, slot).ok_or(missing)?;
+    program
+        .slot_shape(slot)
+        .and_then(|shape| packed_arms(program, shape))
+        .ok_or(missing)?;
     let id = slot.site().ok_or(missing)?;
     for (representation, site) in manifest {
         bounds.poll()?;
@@ -327,14 +448,14 @@ pub(super) fn layout<'plan, 'source>(
                 }
                 continue;
             }
-            let arms = shape_arms(program, node.shape).ok_or(missing)?;
+            let (arms, option) = packed_arms(program, node.shape).ok_or(missing)?;
             if !rank(physical, node, arms) {
                 return Err(missing.into());
             }
             let mut children = physical.children(parent);
             for arm in arms {
                 bounds.poll()?;
-                if arm.member().is_none() || !arm.clock_places().is_empty() {
+                if (!option && arm.member().is_none()) || !arm.clock_places().is_empty() {
                     return Err(missing.into());
                 }
                 for (index, field) in arm.payload().iter().enumerate() {
