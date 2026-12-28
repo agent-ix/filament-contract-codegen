@@ -1170,10 +1170,10 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"function completed using proof_value(input: Boolean): Boolean pure {
-            if input then (let inverse = not input in inverse) else input = false
+            if input then (let input = not input in input) else input = false
         }
         function sibling using proof_value(input: Boolean): Boolean pure {
-            if input then (let inverse = not input in inverse) else input = false
+            if input then (let input = not input in input) else input = false
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
