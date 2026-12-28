@@ -13,6 +13,7 @@ use crate::{
             decimal_clause_parameter, integer_bound, read_value_clause, union_members,
             ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
         },
+        physical_layout::{Domain, PhysicalSlots},
         requirement::RequirementOccurrence,
     },
     kani::{
@@ -58,6 +59,7 @@ const HARNESS: &str = "prove_value_clause";
 pub(in crate::kani::generate) struct ValueClausePlan {
     declaration: CheckedNodeId,
     oracle: V2ClauseOracle,
+    scalar_draws: Option<PhysicalSlots>,
     machine_expression: Option<String>,
     arithmetic: Vec<ArithmeticProbe>,
     union_members: BTreeMap<String, Vec<String>>,
@@ -606,6 +608,7 @@ fn plan(
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
         oracle,
+        scalar_draws: None,
         machine_expression,
         arithmetic,
         union_members,
@@ -751,18 +754,39 @@ fn render_proof(
     let mut oracle_arguments = Vec::new();
     let mut reachable = Vec::new();
     let mut decimal_guards = Vec::new();
-    for input in &plan.oracle.descriptor.inputs {
-        let minimum =
-            i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let maximum =
-            i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let ty = if input.boolean {
-            KaniPrimitiveType::Boolean
+    let mut boolean_draws = Vec::new();
+    for (position, input) in plan.oracle.descriptor.inputs.iter().enumerate() {
+        let legacy_domain = if input.boolean {
+            Domain::Boolean
         } else {
-            KaniPrimitiveType::I64
+            Domain::Signed {
+                minimum: i64::try_from(input.lower)
+                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
+                maximum: i64::try_from(input.upper)
+                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
+            }
         };
+        let domain = match &plan.scalar_draws {
+            Some(draws) => {
+                draws
+                    .lanes()
+                    .get(position)
+                    .ok_or(UnsupportedObligation::RenderFailed)?
+                    .domain
+            }
+            None => legacy_domain,
+        };
+        let (ty, minimum, maximum) = match domain {
+            Domain::Boolean => (KaniPrimitiveType::Boolean, 0, 1),
+            Domain::Signed { minimum, maximum } => (KaniPrimitiveType::I64, minimum, maximum),
+            _ => return Err(UnsupportedObligation::RenderFailed),
+        };
+        let boolean = ty == KaniPrimitiveType::Boolean;
+        if boolean {
+            boolean_draws.push(input.name.clone());
+        }
         let mut then = Vec::new();
-        if !input.boolean {
+        if !boolean {
             let name = format!("domain_{}", reachable.len());
             then.push(LetBinding {
                 name: name.clone(),
@@ -778,7 +802,7 @@ fn render_proof(
             });
             reachable.push(name);
         }
-        if use_oracle && !input.boolean {
+        if use_oracle && !boolean {
             then.push(LetBinding {
                 name: input.name.clone(),
                 ty: None,
@@ -792,7 +816,7 @@ fn render_proof(
         body.push(Statement::Input {
             name: input.name.clone(),
             ty,
-            domain: (input.lower, input.upper),
+            domain: (i128::from(minimum), i128::from(maximum)),
             then,
         });
         arguments.push(ScalarObligationArgument {
@@ -807,7 +831,7 @@ fn render_proof(
         {
             parameters.push(SymbolicArgumentBounds {
                 identifier: input.declared_name.clone(),
-                bounds: if input.boolean {
+                bounds: if boolean {
                     SymbolicBounds::Boolean
                 } else {
                     SymbolicBounds::Integer { minimum, maximum }
@@ -815,7 +839,7 @@ fn render_proof(
             });
         }
         if use_oracle {
-            oracle_arguments.push(if input.boolean {
+            oracle_arguments.push(if boolean {
                 Argument::Value(input.name.clone())
             } else {
                 Argument::Borrow(input.name.clone())
@@ -955,7 +979,7 @@ fn render_proof(
         subject_path: String::new(),
         arguments,
         argument_groups: Vec::new(),
-        boolean_draws: Vec::new(),
+        boolean_draws,
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

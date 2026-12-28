@@ -113,7 +113,12 @@ impl Domain {
         }
     }
 
-    fn admits(self, word: Word, word_at: &impl Fn(usize) -> Word) -> bool {
+    /// Check an independent word against its lane, with no controller available.
+    pub fn admits_word(self, word: Word) -> bool {
+        self.admits(word, &|_| None)
+    }
+
+    fn admits(self, word: Word, word_at: &impl Fn(usize) -> Option<Word>) -> bool {
         match (self, word) {
             (Self::Boolean, Word::Boolean(_)) => true,
             (Self::Unicode, Word::I64(value)) => {
@@ -133,13 +138,13 @@ impl Domain {
                 },
                 Word::I64(high),
             ) => {
-                let Word::I64(low) = word_at(low) else {
+                let Some(Word::I64(low)) = word_at(low) else {
                     return false;
                 };
                 (minimum..=maximum).contains(&Signed128 { low, high }.join())
             }
             (Self::PackedBytes { length, offset }, Word::I64(value)) => {
-                let Word::I64(length) = word_at(length) else {
+                let Some(Word::I64(length)) = word_at(length) else {
                     return false;
                 };
                 let active = length.cast_unsigned().saturating_sub(offset).min(8);
@@ -412,7 +417,10 @@ impl PhysicalSlots {
                 return Err(LayoutError::Primitive { position });
             }
             if self.activity_holds(lane.activity, &word_at, bounds)? {
-                if !lane.domain.admits(word, &word_at) {
+                if !lane
+                    .domain
+                    .admits(word, &|position| Some(word_at(position)))
+                {
                     return Err(LayoutError::Domain { position });
                 }
             } else if !word.is_zero() {

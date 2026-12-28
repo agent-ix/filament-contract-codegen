@@ -9,6 +9,7 @@ use filament_contract_codegen::{
             CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
         },
         identity::{SymbolicArgumentBounds, SymbolicBounds, V2_VALUE_CLAUSE_ASSERTION_MESSAGE},
+        output::playback::{Playback, RenderedValue, WitnessDecodeLimits},
     },
     negotiate_kani_obligations,
     replay::{
@@ -25,6 +26,7 @@ use filament_contract_model::{
 };
 use fsl_foundation::SourceIdentity;
 use fsl_package::ObligationIdentity;
+use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::trace;
 
 use super::kani_obligations_v2_clause_controls::{
@@ -279,11 +281,11 @@ fn installed_kani_runs_the_checked_full_width_decimal_let() {
     );
 }
 
-#[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
+#[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-6")]
 #[test]
 fn unused_parameters_keep_their_declared_order_and_full_domains() {
     let input = fixture(
-        "function Growth using v(unused: Boolean, n: Int[0, 255], spare: Int[-4, -1]): Boolean pure { n + 1 > n }",
+        "function Growth using v(unused: Boolean, n: Int[0, 255], spare: Int[-4, -1]): Boolean pure { n + 1 < 256 }",
     );
     let harness = input.harness();
     let scope = harness
@@ -329,6 +331,79 @@ fn unused_parameters_keep_their_declared_order_and_full_domains() {
         .record
         .contents
         .contains("certifies no user Rust implementation"));
+
+    let [unused, n, spare] = harness.identity.arguments.as_slice() else {
+        panic!("one draw per original parameter");
+    };
+    assert_eq!(
+        harness.identity.boolean_draws.as_slice(),
+        &[unused.identifier.clone()]
+    );
+    let path = format!(
+        "{}::{}",
+        harness.identity.module_symbol, harness.identity.harness_symbol
+    );
+    let property = format!(": \"\"{V2_VALUE_CLAUSE_ASSERTION_MESSAGE}\"\"\n");
+    let integer = |value: i64| {
+        (
+            RenderedValue {
+                boolean: None,
+                integer: Some(value),
+            },
+            value.to_le_bytes().to_vec(),
+        )
+    };
+    let mut playback = Playback {
+        source_len: 0,
+        harness: &path,
+        check_text: "",
+        check_clause: &property,
+        entries: vec![
+            (
+                RenderedValue {
+                    boolean: Some(true),
+                    integer: None,
+                },
+                vec![1],
+            ),
+            integer(255),
+            integer(-4),
+        ],
+    };
+    let decode = |playback: &Playback<'_>| {
+        super::decode_v2_clause_falsification_with_test_owners(
+            &harness,
+            playback,
+            WitnessDecodeLimits {
+                bytes: 4096,
+                values: 3,
+            },
+        )
+    };
+    assert_eq!(
+        decode(&playback).unwrap(),
+        [
+            (unused.identifier.clone(), WitnessValue::Boolean(true)),
+            (n.identifier.clone(), WitnessValue::Integer(255)),
+            (spare.identifier.clone(), WitnessValue::Integer(-4)),
+        ]
+    );
+    playback.entries[0].1[0] = 2;
+    assert_eq!(
+        decode(&playback).unwrap_err().code,
+        "kani_witness_boolean_byte_invalid"
+    );
+    playback.entries[0].1[0] = 1;
+    playback.entries[2] = integer(0);
+    assert_eq!(
+        decode(&playback).unwrap_err().code,
+        "cg_witness_out_of_domain"
+    );
+    playback.check_clause = ": \"\"different property\"\"\n";
+    assert_eq!(
+        decode(&playback).unwrap_err().code,
+        "cg_witness_assertion_mismatch"
+    );
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]

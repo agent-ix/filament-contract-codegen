@@ -4,11 +4,11 @@ use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, SelectedExactIdentities,
 };
-use filament_exact::{Cancel, NodeKey, PopulationId, StorageClass, ValueLimits, ValueType};
+use filament_exact::{Cancel, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
-use fsl_proof_ir::shape::{DomainSite, Nominal, ReferenceDomain};
 use ix_trace_rs::trace;
 
+use super::scalar_inputs::NativeDeclarations;
 use super::*;
 use crate::core::fsl_replay::{
     compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
@@ -18,32 +18,6 @@ use crate::core::fsl_replay::{
 mod native_tests;
 #[path = "scalar_matrix_tests.rs"]
 mod scalar_matrix_tests;
-
-struct NativeDeclarations(SelectedExactIdentities);
-
-impl<'a> Declarations<'a> for NativeDeclarations {
-    fn exact_identities(&self) -> &SelectedExactIdentities {
-        &self.0
-    }
-
-    fn nominal(&self, _key: &NodeKey) -> Option<Nominal<'a>> {
-        None
-    }
-
-    fn reference(
-        &self,
-        _site: DomainSite<'_, 'a>,
-    ) -> Result<Option<ReferenceDomain<'a>>, ProofRefusal<'a>> {
-        Ok(None)
-    }
-
-    fn population(
-        &self,
-        _site: DomainSite<'_, 'a>,
-    ) -> Result<Option<(&'a ValueType, &'a PopulationId)>, ProofRefusal<'a>> {
-        Ok(None)
-    }
-}
 
 fn compiled_function(
     source: &str,
@@ -118,6 +92,9 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Declaration)
         .expect("original declaration occurrence");
     let original = Occurrence::from_checked(&package, &declaration.node_id, selected).unwrap();
+    let draws = function_scalar_inputs(original, &bounds, &storage).unwrap();
+    assert_eq!(draws.lanes().len(), 1);
+    assert_eq!(draws.lanes()[0].domain, Domain::Boolean);
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
     let declarations = NativeDeclarations(SelectedExactIdentities::default());

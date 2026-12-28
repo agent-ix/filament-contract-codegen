@@ -34,9 +34,11 @@ mod decode;
 mod finite;
 mod native;
 mod observe;
+mod scalar_inputs;
 #[cfg(test)]
 mod tests;
 pub use finite::{FiniteLayout, NodeLayout};
+pub use scalar_inputs::{function_scalar_inputs, ScalarInputFailure};
 
 /// A preparation, layout or replay refusal at the original checked site.
 #[derive(Debug)]
@@ -832,18 +834,21 @@ fn uuid_text(first: i64, last: i64) -> [u8; 36] {
 }
 
 fn signed_word(value: &Integer) -> Option<i128> {
-    if value.magnitude_bits() > 128 {
-        return None;
-    }
     if let Some(unsigned) = value.to_u64() {
         return Some(i128::from(unsigned));
     }
-    // Exact exposes unsigned native extraction and exact integer comparison. The remaining
-    // signed range takes at most 128 comparisons of inline values and introduces no text limit.
+    let bits = value.magnitude_bits();
+    if bits >= 128 {
+        return (bits == 128 && value == &Integer::from(i128::MIN)).then_some(i128::MIN);
+    }
+    // Exact's unsigned extractor cannot borrow a negative or wide native carrier.
+    // Its exact magnitude bit count limits comparisons to one signed magnitude interval.
+    let minimum = 1_i128 << bits.checked_sub(1)?;
+    let maximum = minimum | (minimum - 1);
     let (mut low, mut high) = if value.is_negative() {
-        (i128::MIN, -1)
+        (-maximum, -minimum)
     } else {
-        (i128::from(u64::MAX) + 1, i128::MAX)
+        (minimum, maximum)
     };
     while low <= high {
         let candidate = low.midpoint(high);
