@@ -457,6 +457,7 @@ fn bracketed(text: &str) -> Option<(&str, &str)> {
 /// comment, untyped bytes)` pairs in declaration order. Each entry is found by its `vec![`, not
 /// by its comment, so a value with no comment refuses instead of being skipped. A harness with
 /// no `kani::any()` legitimately has no entries.
+#[implements("FR-016-AC-1")]
 fn concrete_entries(
     block: &str,
     source_id: &str,
