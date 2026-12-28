@@ -145,7 +145,9 @@ fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
         dependencies,
         bounds,
         storage,
-        stage_limits: BTreeMap::from([("s1.input_bytes".to_owned(), DEFAULT_REPLAY_INPUT_BYTES)]),
+        stage_limits: fsl_replay::StageLimits::default()
+            .with_named("s1.input_bytes", DEFAULT_REPLAY_INPUT_BYTES)
+            .unwrap(),
         supplied_limits: None,
         declared_domains: Vec::new(),
         replay_limits: ReplayLimits::default(),
@@ -594,11 +596,13 @@ fn tc_026_the_request_package_reference_carries_the_lock_dependencies() {
             .checked_copy(&bounds, &storage)
             .expect("declared domain copies under fixture owners"),
     );
-    let expected_stage_limits = lock_inputs.stage_limits.clone();
     let package = bound(ReplayPackage::new(lock_inputs, FUNCTION).expect("the twin compiles"));
     let wire = request_of(&package, ReplaySource::Input(Vec::new()));
 
-    assert_eq!(wire.stage_limits, expected_stage_limits);
+    assert_eq!(
+        wire.stage_limits,
+        BTreeMap::from([("s1.input_bytes".to_owned(), DEFAULT_REPLAY_INPUT_BYTES)])
+    );
     assert_eq!(wire.declared_domains, vec![declared]);
 
     let identities: Vec<_> = wire

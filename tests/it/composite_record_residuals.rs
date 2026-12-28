@@ -12,9 +12,12 @@ use ix_trace_rs::trace;
 #[trace("TC-048")]
 #[test]
 fn every_published_native_file_and_claim_map_member_keeps_its_original_authority() {
-    let compiled =
-        composite_equality_agreement::fixture::compile_source(composite_original_eq::SOURCE);
-    let package = admitted_enum_equality::checked(&compiled, &[]);
+    let compiled = composite_equality_agreement::fixture::acquire_source(
+        composite_original_eq::SOURCE,
+        fsl_replay::StageLimits::default(),
+        fsl_replay::ReplayLimits::default(),
+    );
+    let package = admitted_enum_equality::checked(compiled.package(), &[]);
     let item = admitted_enum_equality::direct_source_item(&package, "f");
     let node = item.node_id.clone();
     let generated =

@@ -13,7 +13,7 @@ use filament_contract_model::{
 use filament_exact::Outcome;
 use fsl_replay::{EqualityOperator, ReplayLimits, WitnessValue};
 use ix_trace_rs::trace;
-use std::{collections::BTreeMap, fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf, process::Command};
 
 fn source() -> LockedSource {
     LockedSource {
@@ -36,13 +36,13 @@ fn limits() -> filament_exact::ValueLimits {
 }
 fn context(
     package: &CheckedPackageV2,
-    raw_package: fsl_replay::ReplayPackage,
+    compiled: &fsl_replay::CheckedClosureCompilation,
     selection: &str,
 ) -> OriginalCompositeEqContext {
     OriginalCompositeEqContext::new(
         package.clone(),
-        raw_package,
-        &source(),
+        fsl_replay::ReplayPackage::read(compiled.context().package_bytes(), u64::MAX).unwrap(),
+        compiled,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
@@ -68,7 +68,7 @@ fn context(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
             )),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),
@@ -80,17 +80,12 @@ fn context(
 }
 pub(super) fn binding(
     package: &CheckedPackageV2,
-    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+    compiled: &fsl_replay::CheckedClosureCompilation,
     generated: &CompositeEqualityOracles,
     node: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> Result<OriginalCompositeArtifactBinding, CompositeBuildError> {
-    context(
-        package,
-        fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
-        "f",
-    )
-    .retain_generated_artifact(
+    context(package, compiled, "f").retain_generated_artifact(
         generated,
         node,
         occurrence,
@@ -105,7 +100,7 @@ pub(super) fn binding(
 
 fn independent_body(
     package: &CheckedPackageV2,
-    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+    compiled: &fsl_replay::CheckedClosureCompilation,
     selection: &str,
 ) -> filament_contract_codegen::OriginalCompositeEqRequest {
     let item = admitted_enum_equality::direct_source_item(package, selection);
@@ -121,11 +116,7 @@ fn independent_body(
         .iter()
         .find(|entry| entry.role == CheckedOccurrenceRole::Expression)
         .unwrap();
-    let context = context(
-        package,
-        fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
-        selection,
-    );
+    let context = context(package, compiled, selection);
     let bounds = composite_original_eq::parameter_bounds(package, &node, occurrence);
     let packet = context
         .parity_packet(&node, occurrence, EqualityOperator::Equal, &bounds)
@@ -267,9 +258,12 @@ fn main() {{
 #[trace("TC-048", "FR-033-AC-18")]
 #[test]
 fn original_composite_body_and_actual_emitted_bytes_have_independent_authority() {
-    let compiled =
-        composite_equality_agreement::fixture::compile_source(composite_original_eq::SOURCE);
-    let package = admitted_enum_equality::checked(&compiled, &[]);
+    let compiled = composite_equality_agreement::fixture::acquire_source(
+        composite_original_eq::SOURCE,
+        fsl_replay::StageLimits::default(),
+        fsl_replay::ReplayLimits::default(),
+    );
+    let package = admitted_enum_equality::checked(compiled.package(), &[]);
     let item = admitted_enum_equality::direct_source_item(&package, "f");
     let node = item.node_id.clone();
     let generated =
