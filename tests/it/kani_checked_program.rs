@@ -5,6 +5,7 @@ use std::{fs, num::NonZeroU64, time::Duration};
 
 use filament_codegen_core::core::{
     identity::HarnessPath,
+    physical_layout::Word,
     proof_material::{
         prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind,
         SourceNominalBindings, SourceReadTypes, SourceSelection,
@@ -17,7 +18,9 @@ use filament_codegen_kani_gen::kani::{
 };
 use filament_contract_codegen::{
     execute_kani_obligation,
-    kani::output::playback::{Playback, RenderedValue, WitnessDecodeLimits},
+    kani::output::playback::{
+        parse_assertion_playback, Playback, RenderedValue, WitnessDecodeLimits,
+    },
     replay::witness::decode_v2_clause_falsification,
     KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
 };
@@ -26,11 +29,12 @@ use filament_exact::{Bounds as ExecutionBounds, StorageBudget};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
-    goal::GoalKind,
+    goal::{GoalKind, GoalValue},
     shape::Shape,
-    term::{Bounds, CoverRole, DiagnosticCode, Emit, Op, ProofRefusal},
+    term::{Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
     visit::Edge,
 };
+use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::trace;
 
 use super::kani_population_material::{
@@ -57,7 +61,7 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
         1 << 26,
         |bare, _, _, bounds, storage| {
             let (original, job, obligation) =
-                checked_function_job(bare, "inspect", bounds, storage);
+                checked_function_job(bare, "inspect", RuleKind::Function, bounds, storage);
             let binding =
                 SourceNominalBindings::admit(original, bare.identities().unwrap(), bounds, storage)
                     .unwrap();
@@ -196,6 +200,7 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
 fn checked_function_job<'a>(
     bare: &BarePackage<'a>,
     name: &str,
+    rule: RuleKind,
     bounds: &ExecutionBounds,
     storage: &StorageBudget,
 ) -> (Occurrence<'a>, ProofJob<'a>, ObligationIdentity) {
@@ -223,7 +228,14 @@ fn checked_function_job<'a>(
         },
     )
     .unwrap();
-    let job = ProofJob::for_function(selected, &function, bounds, storage).unwrap();
+    let job = match rule {
+        RuleKind::Function => ProofJob::for_function(selected, &function, bounds, storage),
+        RuleKind::Value => {
+            ProofJob::for_function_value_validity(selected, &function, bounds, storage)
+        }
+        _ => panic!("fixture imports the two checked function proof roles"),
+    }
+    .unwrap();
     let obligation = ObligationIdentity::from_claim_occurrence(claim).unwrap();
     (original, job, obligation)
 }
@@ -231,17 +243,25 @@ fn checked_function_job<'a>(
 #[test]
 #[trace("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
 fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
-    checked_false_value_control(false);
+    checked_false_value_control(RuleKind::Function, false);
+    checked_false_value_control(RuleKind::Value, false);
 }
 
 #[test]
 #[trace("FR-015-AC-193", "TC-025")]
 #[ignore = "requires the installed Kani backend"]
 fn checked_definedness_passes_the_existing_selected_member_runner() {
-    checked_false_value_control(true);
+    checked_false_value_control(RuleKind::Function, true);
 }
 
-fn checked_false_value_control(run_backend: bool) {
+#[test]
+#[trace("FR-015-AC-193", "TC-025")]
+#[ignore = "requires the installed Kani backend"]
+fn checked_value_validity_classifies_the_selected_false_value_as_a_failure() {
+    checked_false_value_control(RuleKind::Value, true);
+}
+
+fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
     with_imported_model(
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
@@ -254,7 +274,7 @@ fn checked_false_value_control(run_backend: bool) {
         1 << 26,
         |bare, _, _, bounds, storage| {
             let (original, job, obligation) =
-                checked_function_job(bare, "completed", bounds, storage);
+                checked_function_job(bare, "completed", rule, bounds, storage);
             let declarations = OriginalTypes(bare.identities().unwrap());
             let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
             let invocation = Invocation::<(), ()>::InputsOnly;
@@ -262,7 +282,7 @@ fn checked_false_value_control(run_backend: bool) {
                 SourceSelection {
                     origin: MemberOrigin::Function(original),
                     original,
-                    rule: RuleKind::Function,
+                    rule,
                     scope: &scope,
                     invocation: &invocation,
                 },
@@ -275,7 +295,12 @@ fn checked_false_value_control(run_backend: bool) {
             let prepared = prepare(&member, bounds, storage).unwrap();
             let material = KaniMaterial::admit(&prepared).unwrap();
             let goal = material.program().goals().next().unwrap();
-            assert_eq!(goal.kind(), GoalKind::Definedness);
+            let (goal_kind, obligation_kind) = match rule {
+                RuleKind::Function => (GoalKind::Definedness, ObligationKind::Definedness),
+                RuleKind::Value => (GoalKind::Truth, ObligationKind::ValueClause),
+                _ => unreachable!(),
+            };
+            assert_eq!(goal.kind(), goal_kind);
             let mut emitter = KaniProgramEmitter::new(
                 goal.evidence(),
                 harness_path(),
@@ -296,11 +321,18 @@ fn checked_false_value_control(run_backend: bool) {
             assert!(contents.contains(&format!("let cg_proof_{condition}: bool = if cg_proof_")));
             assert!(contents.contains("} else {"));
             assert!(contents.contains(" = !cg_proof_"));
-            assert_statement_order(
-                contents,
-                &format!("kani::cover!(Some(cg_proof_{condition}).is_some()"),
-                &format!("assert!(Some(cg_proof_{condition}).is_some()"),
-            );
+            match goal_kind {
+                GoalKind::Definedness => assert_statement_order(
+                    contents,
+                    &format!("kani::cover!(Some(cg_proof_{condition}).is_some()"),
+                    &format!("assert!(Some(cg_proof_{condition}).is_some()"),
+                ),
+                GoalKind::Truth => assert_statement_order(
+                    contents,
+                    &format!("kani::cover!(Some(cg_proof_{condition}).is_some()"),
+                    &format!("assert!(cg_proof_{condition},"),
+                ),
+            }
             assert_eq!(contents.matches("kani::any").count(), 1);
 
             let ceilings = ProofCeilings {
@@ -308,15 +340,27 @@ fn checked_false_value_control(run_backend: bool) {
                 wall_clock: Duration::from_secs(120),
             };
             let (_, sibling_job, sibling_obligation) =
-                checked_function_job(bare, "sibling", bounds, storage);
+                checked_function_job(bare, "sibling", rule, bounds, storage);
             assert!(matches!(
                 emitter.emit_harness(&material, &sibling_job, sibling_obligation, ceilings),
+                Err(ProofRefusal::Admission(refusal)) if refusal.code() == DiagnosticCode::ForeignOwner
+            ));
+            let other_rule = match rule {
+                RuleKind::Function => RuleKind::Value,
+                RuleKind::Value => RuleKind::Function,
+                _ => unreachable!(),
+            };
+            let (_, other_job, other_obligation) =
+                checked_function_job(bare, "completed", other_rule, bounds, storage);
+            assert!(matches!(
+                emitter.emit_harness(&material, &other_job, other_obligation, ceilings),
                 Err(ProofRefusal::Admission(refusal)) if refusal.code() == DiagnosticCode::ForeignOwner
             ));
             let executable = emitter
                 .emit_harness(&material, &job, obligation, ceilings)
                 .unwrap();
-            assert_eq!(executable.identity.kind, ObligationKind::Definedness);
+            assert_eq!(executable.identity.kind, obligation_kind);
+            assert_eq!(&executable.identity.clause, job.original().node());
             assert_eq!(executable.program_checks(), Some(checks));
             assert!(executable.has_valid_provenance());
             assert_eq!(executable.rust, *emitted.rust());
@@ -379,7 +423,47 @@ fn checked_false_value_control(run_backend: bool) {
                     home_directory: None,
                 })
                 .unwrap();
-                assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+                match goal_kind {
+                    GoalKind::Definedness => {
+                        assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+                    }
+                    GoalKind::Truth => {
+                        let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
+                            panic!("the original truth assertion must fail: {evidence:?}");
+                        };
+                        let limits = WitnessDecodeLimits {
+                            bytes: 8192,
+                            values: 1,
+                        };
+                        let playback = parse_assertion_playback(
+                            counterexample,
+                            executable.identity.harness_symbol.as_str(),
+                            executable.identity.module_symbol.as_str(),
+                            limits.bytes,
+                            limits.values,
+                        )
+                        .unwrap();
+                        let values =
+                            decode_v2_clause_falsification(&executable, &playback, limits, &exec)
+                                .unwrap();
+                        let [(_, WitnessValue::Boolean(input))] = values.as_slice() else {
+                            panic!("the selected Program draws one Boolean");
+                        };
+                        let words = [Word::Boolean(*input)];
+                        let candidate = material.plan().validate_playback(&words).unwrap();
+                        let native = goal.evaluate(|site, _| {
+                            let value = material
+                                .plan()
+                                .reify_draw(material.program(), site, candidate)
+                                .expect("the original typed input");
+                            Eval::Val(value, ())
+                        });
+                        assert!(matches!(
+                            native.unwrap(),
+                            Eval::Val(GoalValue::Truth(false), ())
+                        ));
+                    }
+                }
                 assert!(matches!(
                     evidence.symbolic_arguments.as_slice(),
                     [argument] if argument.bounds == SymbolicBounds::Boolean

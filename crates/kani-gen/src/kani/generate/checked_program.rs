@@ -11,7 +11,7 @@ use filament_codegen_core::core::{
 use filament_contract_model::ContractSourceV1;
 use filament_exact::{length_amount, Needed, PhysicalStop, Stop, StorageLease, Value};
 use fsl_package::{
-    proof::{ProofJob, ProofSource},
+    proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget},
     BarePackage, ObligationIdentity,
 };
 use fsl_proof_ir::visit::Edge;
@@ -271,10 +271,18 @@ where
                     && std::ptr::eq(original.original(), selected.original())
                     && std::ptr::eq(original.site(), selected.site())
             }
-            ProofSource::Function(declaration) => {
-                program.kind() == RuleKind::Function
-                    && std::ptr::eq(declaration, original.original())
+            ProofSource::Function(declaration)
+                if std::ptr::eq(declaration, original.original()) =>
+            {
+                let target = job
+                    .target(bounds, storage)
+                    .map_err(|refusal| match refusal {
+                        ProofSelectionRefusal::Stopped(stop) => ProofRefusal::Stopped(stop),
+                        _ => at(DiagnosticCode::ForeignOwner).into(),
+                    })?;
+                matches!(target, ProofTarget::Rule { kind, .. } if kind == program.kind())
             }
+            ProofSource::Function(_) => false,
         };
         if program.id() != self.goal.program()
             || !std::ptr::eq(selected.package(), package)
@@ -361,7 +369,7 @@ where
                 name: package.name().into(),
                 lock: package.lock().clone(),
             },
-            clause: original.node().clone(),
+            clause: selected.node().clone(),
             collection_precondition: None,
             collection_operation: None,
             preservation_operation: None,
