@@ -3,17 +3,20 @@
 //! every other launch (the proof phase).
 
 use crate::kani::run::versions::{
-    select_version, KaniVersionCheckFailure, PINNED_CBMC_VERSION, PINNED_KANI_VERSION,
+    KaniVersionCheckFailure, PINNED_CBMC_VERSION, PINNED_KANI_VERSION, select_version,
 };
 use ix_trace_rs::trace;
 
 use super::{
-    batch_tests::{block, entry, member, memory_member, StandIn, FAILED, T},
+    batch_tests::{FAILED, StandIn, T, block, entry, member, memory_member},
     *,
 };
 use crate::kani::{
+    generate::caller_text::{
+        CALLER_TEXT_PAYLOAD_CLASS, CallerTextHarness, generate_caller_text_kani_harness,
+    },
     identity::StateFrameHarness,
-    test_support::{batch_report, write_launcher, COVER_OK, PASSED},
+    test_support::{COVER_OK, PASSED, batch_report, write_launcher},
 };
 
 const UNWIND: (&str, &str, &str) = ("Failure", "unwind", "10");
@@ -148,6 +151,303 @@ fn inconclusive(reason: KaniInconclusiveReason) -> KaniRunOutcome {
     KaniRunOutcome::Inconclusive { reason }
 }
 
+fn caller_text_harness(maximum: u64) -> CallerTextHarness {
+    let minimum = u64::from(maximum == 1);
+    let text_type =
+        filament_exact::TextType::new(minimum, maximum, filament_exact::TextProfile::Nfc).unwrap();
+    generate_caller_text_kani_harness(text_type, CALLER_TEXT_PAYLOAD_CLASS).unwrap()
+}
+
+fn caller_text_request<'a>(
+    stand_in: &'a StandIn,
+    harness: &'a CallerTextHarness,
+) -> KaniExecutionRequest<'a> {
+    KaniExecutionRequest {
+        cancel: &stand_in.cancel,
+        installation: &stand_in.installation,
+        harness: harness.into(),
+        crate_directory: &stand_in.crate_directory,
+        target_directory: &stand_in.target_directory,
+        home_directory: None,
+    }
+}
+
+#[test]
+#[trace("FR-017-AC-26", "TC-050")]
+fn caller_text_single_binds_identity_assertion_cover_and_source() {
+    let harness = caller_text_harness(8);
+    let identity = harness.identity();
+    let source = &harness.rust().contents;
+    let library = format!("// prefix before the generated module\n{source}");
+    let sites = bound_caller_text_checks(&library, source).unwrap();
+    let assertion = sites.assertion.to_string();
+    let cover = sites.cover.to_string();
+    let wrong_line = (sites.cover + 1).to_string();
+    let passed = ("Success", "assertion", assertion.as_str());
+    let covered = ("Satisfied", "cover", cover.as_str());
+    let report = report_at(&identity.harness_path, "Success", &[passed, covered]);
+    let stand_in = StandIn::replaying("caller-text-single", Some(&report), "", 0);
+    let library_path = stand_in.crate_directory.join("src/lib.rs");
+    fs::write(&library_path, &library).unwrap();
+    let request = caller_text_request(&stand_in, &harness);
+    let evidence = execute_kani_obligation(&request).unwrap();
+    assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
+    assert_eq!(evidence.caller_text.as_ref(), Some(identity));
+    assert_eq!(evidence.kind, None);
+    assert_eq!(evidence.symbolic_arguments.len(), 3);
+    let wire = serde_json::to_value(&evidence).unwrap();
+    assert_eq!(wire["selectedHarnessPath"], identity.harness_path.as_str());
+    assert_eq!(wire["callerText"]["profile"], "nfc");
+    assert_eq!(wire["callerText"]["bounds"], serde_json::json!([0, 8]));
+    assert_eq!(
+        wire["callerText"]["payloadClass"],
+        CALLER_TEXT_PAYLOAD_CLASS
+    );
+    assert!(wire["kind"].is_null());
+    assert_eq!(options_of(&stand_in.calls()[0]), identity.options);
+
+    let check_sites = require_in_crate(&request).unwrap();
+    let finish = |report| {
+        finish_single(
+            &request,
+            Vec::new(),
+            LaunchOutcome::Completed {
+                exited_successfully: true,
+                exit_code: Some(0),
+                terminating_signal: None,
+                streams: CapturedStreams::default(),
+            },
+            Some(report),
+            &check_sites,
+        )
+    };
+    let reports = [
+        (
+            [passed, ("Unsatisfiable", "cover", cover.as_str())],
+            KaniRunOutcome::CoverUnsatisfied {
+                satisfied: 0,
+                total: 1,
+            },
+        ),
+        (
+            [passed, ("Satisfied", "cover", wrong_line.as_str())],
+            inconclusive(KaniInconclusiveReason::MissingCoverSummary),
+        ),
+        (
+            [("Success", "assertion", wrong_line.as_str()), covered],
+            inconclusive(KaniInconclusiveReason::VacuousProof),
+        ),
+    ];
+    for (checks, expected) in reports {
+        assert_eq!(
+            finish(report_at(&identity.harness_path, "Success", &checks))
+                .unwrap()
+                .outcome,
+            expected
+        );
+    }
+    assert_eq!(
+        finish(report_at(&identity.harness_path, "Success", &[passed]))
+            .unwrap()
+            .outcome,
+        inconclusive(KaniInconclusiveReason::MissingCoverSummary)
+    );
+    let (_, function) = identity.harness_path.rsplit_once("::").unwrap();
+    assert!(matches!(
+        finish(report_at(
+            &format!("foreign::{function}"),
+            "Success",
+            &[passed, covered]
+        )),
+        Err(KaniExecutionRefusal::Report(
+            KaniReportRefusal::HarnessUnrequested { .. }
+        ))
+    ));
+    assert!(matches!(
+        finish(b"{".to_vec()),
+        Err(KaniExecutionRefusal::Report(_))
+    ));
+
+    fs::write(&library_path, source.repeat(2)).unwrap();
+    assert!(matches!(
+        execute_kani_obligation(&request),
+        Err(KaniExecutionRefusal::HarnessProvenanceMismatch { .. })
+    ));
+    fs::write(&library_path, "pub fn unrelated() {}\n").unwrap();
+    assert!(matches!(
+        execute_kani_obligation(&request),
+        Err(KaniExecutionRefusal::HarnessNotInCrate { .. })
+    ));
+    assert_eq!(stand_in.calls().len(), 1);
+    let absent = StandIn::scaffold("caller-text-missing-launcher");
+    fs::write(absent.crate_directory.join("src/lib.rs"), source).unwrap();
+    assert!(matches!(
+        execute_kani_obligation(&caller_text_request(&absent, &harness)),
+        Err(KaniExecutionRefusal::ToolUnavailableBeforeAdmission(_))
+    ));
+}
+
+fn caller_text_console(
+    heading: &str,
+    original_harness: &str,
+    callee: &str,
+    message: &str,
+) -> String {
+    format!(
+        "Concrete playback unit test for `{heading}`:\n```\n\
+         /// Test generated for harness `{original_harness}`\n\
+         /// Check for `assertion`: \"\"{message}\"\"\n\n\
+         #[test]\nfn playback() {{\n\
+         let concrete_vals: Vec<Vec<u8>> = vec![\n\
+         // 2\nvec![2, 0, 0, 0, 0, 0, 0, 0],\n\
+         // 0\nvec![0, 0, 0, 0, 0, 0, 0, 0],\n\
+         // 0\nvec![0, 0, 0, 0, 0, 0, 0, 0],\n\
+         ];\nkani::concrete_playback_run(concrete_vals, {callee});\n}}\n```\n"
+    )
+}
+
+#[test]
+#[trace("FR-017-AC-26", "TC-050")]
+fn caller_text_playback_checks_the_invoked_function() {
+    use crate::kani::output::playback::select_counterexample;
+
+    let selection = "caller_text_nfc_1_1::admit_nfc_1_1";
+    for (symbol, expected) in [("admit_nfc_1_1", true), ("admit_nfc_0_8", false)] {
+        let console = caller_text_console(selection, selection, symbol, CALLER_TEXT_ASSERTION);
+        let selected = select_counterexample(&console, Some(selection)).unwrap();
+        assert_eq!(
+            caller_text_playback_matches(selected.test(), selection),
+            expected
+        );
+    }
+}
+
+#[test]
+#[trace("FR-017-AC-26", "TC-050")]
+fn caller_text_batch_holds_failed_member_for_its_own_playback() {
+    let correct = caller_text_harness(8);
+    let mutant = caller_text_harness(1).wrong_admission_for_test();
+    let correct_path = &correct.identity().harness_path;
+    let mutant_path = &mutant.identity().harness_path;
+    let (_, correct_callee) = correct_path.rsplit_once("::").unwrap();
+    let (_, mutant_callee) = mutant_path.rsplit_once("::").unwrap();
+    let library = format!("{}\n{}", correct.rust().contents, mutant.rust().contents);
+    let report = |harness: &CallerTextHarness, status, assertion| {
+        let source = &harness.rust().contents;
+        let sites = bound_caller_text_checks(&library, source).unwrap();
+        report_at(
+            &harness.identity().harness_path,
+            status,
+            &[
+                (assertion, "assertion", &sites.assertion.to_string()),
+                ("Satisfied", "cover", &sites.cover.to_string()),
+            ],
+        )
+    };
+    let good = report(&correct, "Success", "Success");
+    let failed = report(&mutant, "Failure", "Failure");
+    let mut batch: serde_json::Value = serde_json::from_slice(&failed).unwrap();
+    let good: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    batch["verification_results"]["results"]
+        .as_array_mut()
+        .unwrap()
+        .push(good["verification_results"]["results"][0].clone());
+    let batch = serde_json::to_vec(&batch).unwrap();
+
+    for (name, console, falsified) in [
+        (
+            "matched",
+            caller_text_console(
+                mutant_path,
+                mutant_path,
+                mutant_callee,
+                CALLER_TEXT_ASSERTION,
+            ),
+            true,
+        ),
+        (
+            "foreign",
+            caller_text_console(
+                mutant_path,
+                correct_path,
+                mutant_callee,
+                CALLER_TEXT_ASSERTION,
+            ),
+            false,
+        ),
+        (
+            "foreign-callee",
+            caller_text_console(
+                mutant_path,
+                mutant_path,
+                correct_callee,
+                CALLER_TEXT_ASSERTION,
+            ),
+            false,
+        ),
+        (
+            "wrong-assertion",
+            caller_text_console(
+                mutant_path,
+                mutant_path,
+                mutant_callee,
+                "a different assertion",
+            ),
+            false,
+        ),
+        ("no-playback", String::new(), false),
+    ] {
+        let stand_in =
+            StandIn::replaying_phases(name, (Some(&batch), "", 1), (Some(&failed), &console, 1));
+        fs::write(stand_in.crate_directory.join("src/lib.rs"), &library).unwrap();
+        let requests = [
+            caller_text_request(&stand_in, &correct),
+            caller_text_request(&stand_in, &mutant),
+        ];
+        let [proof_group, witness_group] =
+            <[_; 2]>::try_from(execute_kani_obligations(&requests).unwrap()).unwrap();
+        assert_eq!(proof_group.members, [0]);
+        assert_eq!(witness_group.members, [1]);
+        let verified = proof_group.evidence.unwrap();
+        assert_eq!(verified[0].outcome, KaniRunOutcome::Verified);
+        assert_eq!(
+            verified[0].selected_harness_path.as_deref(),
+            Some(correct_path.as_str())
+        );
+        let witnessed = witness_group.evidence.unwrap();
+        let result = &witnessed[0];
+        assert_eq!(result.caller_text.as_ref(), Some(mutant.identity()));
+        assert_eq!(
+            result.selected_harness_path.as_deref(),
+            Some(mutant_path.as_str())
+        );
+        let proof = result.proof_phase.as_ref().unwrap();
+        assert_eq!(proof.selected_harness_path, result.selected_harness_path);
+        assert_eq!(
+            proof.outcome,
+            inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample)
+        );
+        if falsified {
+            assert!(matches!(
+                &result.outcome,
+                KaniRunOutcome::Falsified { counterexample }
+                    if counterexample.contains(CALLER_TEXT_ASSERTION)
+                        && counterexample.contains(mutant_path.as_str())
+            ));
+        } else {
+            assert_eq!(
+                result.outcome,
+                inconclusive(KaniInconclusiveReason::FailedWithoutCounterexample)
+            );
+        }
+        let calls = stand_in.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(!has_playback(&calls[0]));
+        assert!(has_playback(&calls[1]));
+        assert_eq!(options_of(&calls[1]), mutant.identity().witness_options);
+    }
+}
+
 #[test]
 #[trace("FR-017-AC-4", "FR-017-AC-23")]
 fn a_single_postcondition_cannot_take_check_credit_from_another_member() {
@@ -160,8 +460,7 @@ fn a_single_postcondition_cannot_take_check_credit_from_another_member() {
             assertion: 10,
             cover: 11,
         }),
-        program: None,
-        preservation_return: None,
+        ..BoundCheckSites::default()
     };
     let finish = |member, checks| {
         finish_single(
@@ -833,9 +1132,11 @@ fn a_batch_relaunches_only_the_failed_member_as_a_single_witness_run() {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].members, [0, 2]);
     let outer = runs[0].evidence.as_ref().unwrap();
-    assert!(outer
-        .iter()
-        .all(|evidence| evidence.outcome == KaniRunOutcome::Verified));
+    assert!(
+        outer
+            .iter()
+            .all(|evidence| evidence.outcome == KaniRunOutcome::Verified)
+    );
     assert!(outer.iter().all(|evidence| evidence.proof_phase.is_none()));
     assert_eq!(runs[1].members, [1]);
     let middle = runs[1].evidence.as_ref().unwrap();
@@ -969,9 +1270,10 @@ fn held_members_with_different_ceilings_form_separate_witness_runs() {
     assert!(has_playback(&calls[2]) && has_playback(&calls[3]));
     for run in &runs {
         let held = run.evidence.as_ref().unwrap();
-        assert!(held
-            .iter()
-            .all(|evidence| matches!(evidence.outcome, KaniRunOutcome::Falsified { .. })));
+        assert!(
+            held.iter()
+                .all(|evidence| matches!(evidence.outcome, KaniRunOutcome::Falsified { .. }))
+        );
     }
 }
 

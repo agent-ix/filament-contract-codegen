@@ -3,6 +3,7 @@
 
 // Dependency census validation shared with bounded corpus generation.
 mod agreement;
+pub mod caller_text;
 pub mod census_validation;
 /// The concrete resolver loan for an FSL prepared proof member.
 pub mod checked_invocation;

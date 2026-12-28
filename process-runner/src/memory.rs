@@ -738,6 +738,30 @@ pub(super) fn memory_limited_command(
     })
 }
 
+/// Align a requested hard memory ceiling down to the kernel's cgroup page granularity.
+#[cfg(target_os = "linux")]
+pub(super) fn page_aligned_memory_limit(limit: u64) -> io::Result<u64> {
+    let page_size = u64::try_from(rustix::param::page_size())
+        .map_err(|_| io::Error::other("kernel page size does not fit in u64"))?;
+    let page_size = std::num::NonZeroU64::new(page_size)
+        .ok_or_else(|| io::Error::other("kernel reported a zero page size"))?
+        .get();
+    let aligned = limit / page_size * page_size;
+    if aligned == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "memory ceiling is smaller than one kernel page",
+        ));
+    }
+    Ok(aligned)
+}
+
+/// Other platforms do not use Linux cgroup page-rounded memory ceilings here.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn page_aligned_memory_limit(limit: u64) -> io::Result<u64> {
+    Ok(limit)
+}
+
 pub(super) fn scope_command(unit: &str, memory_limit_bytes: u64) -> Command {
     let mut scoped = Command::new("systemd-run");
     scoped.args([

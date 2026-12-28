@@ -33,5 +33,5 @@ fsl-eval = { version = "0.2.0", git = "https://github.com/agent-ix/filament-spec
 fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "15d88361572360f15a6e88d6b46ee9651a384e48" }
 fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "15d88361572360f15a6e88d6b46ee9651a384e48" }
 fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "15d88361572360f15a6e88d6b46ee9651a384e48" }
-fsl-package = { version = "0.4.1", git = "https://github.com/agent-ix/filament-spec-language", rev = "15d88361572360f15a6e88d6b46ee9651a384e48" }
+fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "15d88361572360f15a6e88d6b46ee9651a384e48" }
 fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "15d88361572360f15a6e88d6b46ee9651a384e48" }

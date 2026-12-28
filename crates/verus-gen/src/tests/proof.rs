@@ -20,9 +20,22 @@ enum Verdict {
     Verified,
     PostconditionRejected,
     PreconditionRejected,
+    InvariantRejected,
+    TerminationRejected,
+    AssertionRejected,
+    ArithmeticRejected,
 }
 
 fn verify(directory: &Path, source: &str, method: &str) -> Verdict {
+    verify_with_count(directory, source, method, true)
+}
+
+fn verify_with_count(
+    directory: &Path,
+    source: &str,
+    method: &str,
+    require_one_function: bool,
+) -> Verdict {
     let file = directory.join("annotated.rs");
     fs::write(&file, source).unwrap();
     let executable = std::env::var_os("CODEGEN_TEST_VERUS")
@@ -76,7 +89,14 @@ fn verify(directory: &Path, source: &str, method: &str) -> Verdict {
         "{json}\n{stderr}"
     );
     if success {
-        assert_eq!(results["verified"], 1, "{json}\n{stderr}");
+        if require_one_function {
+            assert_eq!(results["verified"], 1, "{json}\n{stderr}");
+        } else {
+            assert!(
+                results["verified"].as_u64().is_some_and(|count| count >= 1),
+                "{json}\n{stderr}"
+            );
+        }
         assert_eq!(results["errors"], 0, "{json}\n{stderr}");
         return Verdict::Verified;
     }
@@ -86,7 +106,15 @@ fn verify(directory: &Path, source: &str, method: &str) -> Verdict {
         "{json}\n{stderr}"
     );
     assert!(stderr.contains("annotated.rs:"), "{stderr}");
-    if stderr.contains("postcondition not satisfied") {
+    if stderr.contains("could not prove termination") {
+        Verdict::TerminationRejected
+    } else if stderr.contains("invariant not satisfied") {
+        Verdict::InvariantRejected
+    } else if stderr.contains("assertion failed") {
+        Verdict::AssertionRejected
+    } else if stderr.contains("possible arithmetic underflow/overflow") {
+        Verdict::ArithmeticRejected
+    } else if stderr.contains("postcondition not satisfied") {
         Verdict::PostconditionRejected
     } else if stderr.contains("precondition not satisfied") {
         Verdict::PreconditionRejected
@@ -173,6 +201,68 @@ fn check(body: &str, rules: &impl Rules) -> Verdict {
         &artifact.rust().contents,
         &artifact.function()[2],
     )
+}
+
+fn check_standalone(source: &str, function: &str) -> Verdict {
+    let directory = tempfile::tempdir().unwrap();
+    verify_with_count(directory.path(), source, function, false)
+}
+
+#[trace("FSpec-FR-350-AC-11", "FSpec-FR-350-AC-12")]
+#[test]
+#[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
+fn standalone_templates_prove_loop_termination_recursive_hints_numeric_scope_and_erasure() {
+    let source = include_str!("fixtures/ir-32-template-positive.rs");
+    for function in [
+        "count_down",
+        "recursive_count_is_n",
+        "bounded_add",
+        "ordinary_getter",
+        "mutable_postcondition",
+        "add_with_ghost_hint",
+        "ghost_helper_erasure",
+    ] {
+        assert_eq!(
+            check_standalone(source, function),
+            Verdict::Verified,
+            "{function}"
+        );
+    }
+}
+
+#[trace("FSpec-FR-350-AC-11", "FSpec-FR-350-AC-12")]
+#[test]
+#[ignore = "requires a selected installed Verus executable via CODEGEN_TEST_VERUS"]
+fn standalone_negative_templates_reject_bad_hints_scope_invariants_and_recursion() {
+    let source = include_str!("fixtures/ir-32-template-negative.rs");
+    assert_eq!(
+        check_standalone(source, "broken_exact_scope"),
+        Verdict::ArithmeticRejected
+    );
+    assert_eq!(
+        check_standalone(source, "broken_ghost_hint"),
+        Verdict::AssertionRejected
+    );
+    assert_eq!(
+        check_standalone(source, "broken_loop_invariant"),
+        Verdict::InvariantRejected
+    );
+    assert_eq!(
+        check_standalone(source, "wrong_after_ghost_hint"),
+        Verdict::PostconditionRejected
+    );
+    assert_eq!(
+        check_standalone(source, "broken_mutable_postcondition"),
+        Verdict::PostconditionRejected
+    );
+
+    assert_eq!(
+        check_standalone(
+            include_str!("fixtures/ir-32-template-nonterminating.rs"),
+            "non_terminating_recursion"
+        ),
+        Verdict::TerminationRejected
+    );
 }
 
 struct ChangedRule(Rule);

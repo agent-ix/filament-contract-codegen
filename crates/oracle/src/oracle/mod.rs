@@ -3,6 +3,7 @@
 //! The shared generation-result and claim vocabulary, and exact scalar, composite equality and
 //! exact function oracle generators live here.
 
+pub mod caller_text;
 // V2 state-clause condition oracles.
 pub mod clause;
 // Shared generation-result and claim vocabulary (FR-014, FR-018, FR-021).

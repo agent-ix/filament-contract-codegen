@@ -3,6 +3,7 @@
 
 //! Bounded scalar playback decoding and operand-domain validation (FR-032-AC-2/3).
 
+use filament_exact::{IeeeWidth, NativeFloat};
 use std::collections::BTreeSet;
 
 use crate::kani::{
@@ -301,6 +302,20 @@ pub struct FloatWitness {
     /// pattern is below `2^32`; a `float64` pattern is the drawn `i64` reinterpreted, never
     /// converted through a host float or a checked signed conversion.
     pub operands: Vec<(String, u64)>,
+}
+
+impl FloatWitness {
+    /// Recover the Exact carrier for one operand in the persisted draw order.
+    /// Returns `None` for a missing operand, unknown width, or an invalid bit pattern.
+    pub fn native_operand(&self, position: usize) -> Option<NativeFloat> {
+        let (_, bits) = self.operands.get(position)?;
+        let width = match self.width.as_str() {
+            "float32" => IeeeWidth::Binary32,
+            "float64" => IeeeWidth::Binary64,
+            _ => return None,
+        };
+        NativeFloat::new(width, *bits).ok()
+    }
 }
 
 /// Decodes a float comparison counterexample into the bit patterns it names.
