@@ -7,7 +7,6 @@ use filament_contract_model::{
 use filament_exact::{Cancel, CancelCause, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package_read::source_read::{EvaluationWitnessSupplier, SourceWitnessSupplier};
-use fsl_proof_ir::term::Op;
 use ix_trace_rs::trace;
 
 use super::scalar_inputs::NativeDeclarations;

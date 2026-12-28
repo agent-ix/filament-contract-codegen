@@ -15,7 +15,7 @@ use fsl_proof_ir::{
     shape::{Declarations, QuantityDomain, ScalarLaw, Shape},
     term::{
         original_reads, prepare_member, BoundId, Bounds as ProofBounds, CheckedOperation,
-        Diagnostic, DiagnosticCode, Encoding, Phase, PhysicalPlan, PreparedMember, Program,
+        Diagnostic, DiagnosticCode, Encoding, Op, Phase, PhysicalPlan, PreparedMember, Program,
         ProgramId, ReadBinding, ReadCondition, ReadSite, Receipt, Representation,
         RepresentationValidity, SiteInstruction, Slot,
     },
@@ -322,6 +322,8 @@ pub struct KaniMaterial<'program, 'a, Job, Snapshot, Abi> {
     sites: Vec<SiteLayout>,
     draw_words: usize,
     encodings: Vec<Encoding<'a, ()>>,
+    unwind: Vec<BoundId>,
+    _unwind_storage: StorageLease,
     bounds: &'a Bounds,
     storage: &'a StorageBudget,
     population: Option<ProofPopulationScope<'a>>,
@@ -363,7 +365,7 @@ impl<'a, Job, Snapshot, Abi> PhysicalPlan for KaniMaterial<'_, 'a, Job, Snapshot
     }
 
     fn unwind(&self) -> &[BoundId] {
-        &[]
+        &self.unwind
     }
 
     fn lemmas(&self) -> &[Receipt] {
@@ -424,6 +426,7 @@ where
         let mut sites = with_capacity(site_count)?;
         let mut draw_words = 0usize;
         let mut encodings = with_capacity(law_count)?;
+        let (unwind, unwind_storage) = checked_unwind(program, bounds, storage)?;
         let (definitions, _scratch) = site_definitions(program, bounds, storage)?;
 
         for (site, entry) in program.indexed_sites() {
@@ -493,6 +496,8 @@ where
             sites,
             draw_words,
             encodings,
+            unwind,
+            _unwind_storage: unwind_storage,
             bounds,
             storage,
             population,
@@ -726,6 +731,40 @@ fn representation_index(representations: &[Representation], site: SiteId) -> Opt
         .binary_search_by_key(&site.ordinal(), |entry| entry.site().ordinal())
         .ok()
         .filter(|&index| representations[index].site() == site)
+}
+
+/// Retain one original bound per iteration in sealed instruction order.
+#[implements("FR-060-AC-1", "FR-060-AC-5")]
+fn checked_unwind<'a>(
+    program: &Program<'a>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(Vec<BoundId>, StorageLease), MaterialError<'a>> {
+    let mut count = 0usize;
+    for instruction in program.site_instructions() {
+        bounds.poll()?;
+        if let Op::Iterate(id) = instruction.operation() {
+            if program
+                .bound(id.ordinal())
+                .is_none_or(|(original, _)| original != *id)
+            {
+                return Err(
+                    Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()).into(),
+                );
+            }
+            count = count.checked_add(1).ok_or_else(capacity_stop)?;
+        }
+    }
+    let (mut unwind, lease) = funded_capacity(count, storage)?;
+    if count != 0 {
+        for instruction in program.site_instructions() {
+            bounds.poll()?;
+            if let Op::Iterate(id) = instruction.operation() {
+                unwind.push(*id);
+            }
+        }
+    }
+    Ok((unwind, lease))
 }
 
 #[derive(Clone, Copy, Default)]
