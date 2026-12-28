@@ -53,32 +53,28 @@ fn harness_path() -> HarnessPath {
 #[test]
 #[trace("FSpec-FR-840-AC-5", "FSpec-FR-840-AC-6")]
 fn checked_ieee_replay_preserves_both_widths_and_flags_before_emission_refusal() {
-    use filament_exact::IeeeFlag;
+    use filament_exact::{IeeeFlag, IeeeValue, Value};
     use fsl_proof_ir::law::ScalarObservation;
 
-    for (float, operation, words) in [
+    for (float, operation, words, infinity, negative_zero) in [
         (
             "Float32[nearest-even]",
             OperationId::IeeeFloat32Div,
-            [0x3f80_0000_i64, 0x8000_0000, 0xff80_0000],
+            [0x3f80_0000_i64, 0x8000_0000],
+            IeeeValue::binary32(0xff80_0000),
+            IeeeValue::binary32(0x8000_0000),
         ),
         (
             "Float64[nearest-even]",
             OperationId::IeeeFloat64Div,
-            [
-                0x3ff0_0000_0000_0000,
-                i64::MIN,
-                0xfff0_0000_0000_0000_u64.cast_signed(),
-            ],
+            [0x3ff0_0000_0000_0000, i64::MIN],
+            IeeeValue::binary64(0xfff0_0000_0000_0000),
+            IeeeValue::binary64(0x8000_0000_0000_0000),
         ),
     ] {
         let source = format!(
-            "function healthy using proof_value(a: {float}, b: {float}, expected: {float}): Boolean pure {{
-                filament::value::ieee::bitIdentical(a / b, expected)
-            }}
-            function mutant using proof_value(a: {float}, b: {float}, expected: {float}): Boolean pure {{
-                not filament::value::ieee::bitIdentical(a / b, expected)
-            }}"
+            "function healthy using proof_value(a: {float}, b: {float}): {float} pure {{ a / b }}
+             function mutant using proof_value(a: {float}, b: {float}): {float} pure {{ b / a }}"
         );
         with_imported_model(
             model(),
@@ -86,10 +82,18 @@ fn checked_ieee_replay_preserves_both_widths_and_flags_before_emission_refusal()
             &source,
             1 << 26,
             |bare, _, _, bounds, storage| {
-                for (name, expected) in [("healthy", true), ("mutant", false)] {
-                    let rule = RuleKind::Value;
-                    let (original, job, obligation) =
-                        checked_function_job(bare, name, rule, bounds, storage);
+                for (name, expected, flags) in [
+                    ("healthy", infinity, &[IeeeFlag::DivideByZero][..]),
+                    ("mutant", negative_zero, &[][..]),
+                ] {
+                    let rule = RuleKind::Function;
+                    let function = bare.value_function(name).unwrap();
+                    let original = Occurrence::from_checked(
+                        bare.package(),
+                        &function.node,
+                        &function.declaration,
+                    )
+                    .unwrap();
                     let declarations = OriginalTypes(bare.identities().unwrap());
                     let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
                     let invocation = Invocation::<(), ()>::InputsOnly;
@@ -140,9 +144,10 @@ fn checked_ieee_replay_preserves_both_widths_and_flags_before_emission_refusal()
                         )
                         .unwrap();
                     assert!(
-                        matches!(replay, Eval::Val(GoalValue::Truth(actual), ()) if actual == expected)
+                        matches!(replay, Eval::Val(GoalValue::Defined(Value::Float(actual)), ())
+                            if actual == expected)
                     );
-                    assert_eq!(reached_flags, [IeeeFlag::DivideByZero]);
+                    assert_eq!(reached_flags.as_slice(), flags);
 
                     let mut emitter = KaniProgramEmitter::new(
                         goal.evidence(),
@@ -150,15 +155,7 @@ fn checked_ieee_replay_preserves_both_widths_and_flags_before_emission_refusal()
                         KaniUnwind::Explicit(1),
                         KaniSolver::Cadical,
                     );
-                    let emitted = emitter.emit_harness(
-                        &material,
-                        &job,
-                        obligation,
-                        ProofCeilings {
-                            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
-                            wall_clock: Duration::from_secs(300),
-                        },
-                    );
+                    let emitted = emitter.emit(&material);
                     assert!(matches!(emitted, Err(ProofRefusal::Admission(refusal))
                         if refusal.code() == DiagnosticCode::MissingMember
                             && refusal.original().is_some_and(|locus| locus.node() == original.node())));
