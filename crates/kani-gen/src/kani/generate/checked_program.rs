@@ -855,7 +855,9 @@ where
                             | OperationId::TimestampEq
                             | OperationId::TimestampNe
                             | OperationId::StringEq
-                            | OperationId::StringNe),
+                            | OperationId::StringNe
+                            | OperationId::BytesEq
+                            | OperationId::BytesNe),
                             [left, right],
                         ) => {
                             let missing = || {
@@ -868,6 +870,8 @@ where
                                 OperationId::TimestampNe => (RawIdentityKind::Timestamp, true),
                                 OperationId::StringEq => (RawIdentityKind::String, false),
                                 OperationId::StringNe => (RawIdentityKind::String, true),
+                                OperationId::BytesEq => (RawIdentityKind::Bytes, false),
+                                OperationId::BytesNe => (RawIdentityKind::Bytes, true),
                                 _ => return Err(missing().into()),
                             };
                             let left = raw_identity_operand(program, *left, kind, &packed, bounds)?
@@ -875,50 +879,54 @@ where
                             let right =
                                 raw_identity_operand(program, *right, kind, &packed, bounds)?
                                     .ok_or_else(missing)?;
-                            let equality = if kind == RawIdentityKind::String {
-                                let [(output, _)] = outputs else {
-                                    return Err(missing().into());
-                                };
-                                let name = format!("cg_proof_{}_equal", output.ordinal());
-                                let left_lanes = left.layout.slots().lanes();
-                                let right_lanes = right.layout.slots().lanes();
-                                if left_lanes.is_empty() || left_lanes.len() != right_lanes.len() {
-                                    return Err(missing().into());
-                                }
-                                // MaterialDraws already admitted UTF-8, length and canonical
-                                // tail padding. Compare those original words in their order.
-                                for (index, (left_lane, right_lane)) in
-                                    left_lanes.iter().zip(right_lanes).enumerate()
+                            let equality =
+                                if matches!(kind, RawIdentityKind::String | RawIdentityKind::Bytes)
                                 {
-                                    bounds.poll()?;
-                                    if left_lane != right_lane {
+                                    let [(output, _)] = outputs else {
+                                        return Err(missing().into());
+                                    };
+                                    let name = format!("cg_proof_{}_equal", output.ordinal());
+                                    let left_lanes = left.layout.slots().lanes();
+                                    let right_lanes = right.layout.slots().lanes();
+                                    if left_lanes.is_empty()
+                                        || left_lanes.len() != right_lanes.len()
+                                    {
                                         return Err(missing().into());
                                     }
-                                    statements.reserve_item_with_names(5)?;
-                                    let left_word = left.name(index);
-                                    let right_word = right.name(index);
-                                    let equals = if index == 0 {
-                                        format!("{left_word} == {right_word}")
-                                    } else {
-                                        format!("{name} && {left_word} == {right_word}")
-                                    };
-                                    statements.body.push(Statement::Let(LetBinding {
-                                        name: name.clone(),
-                                        ty: Some(LetType::Boolean),
-                                        mutable: false,
-                                        init: Init::Expression(expression(equals)?),
-                                    }));
-                                }
-                                name
-                            } else {
-                                format!(
-                                    "{} == {} && {} == {}",
-                                    left.name(0),
-                                    right.name(0),
-                                    left.name(1),
-                                    right.name(1),
-                                )
-                            };
+                                    // MaterialDraws admitted length and canonical tail padding,
+                                    // and validated UTF-8 for String. Compare the original words.
+                                    for (index, (left_lane, right_lane)) in
+                                        left_lanes.iter().zip(right_lanes).enumerate()
+                                    {
+                                        bounds.poll()?;
+                                        if left_lane != right_lane {
+                                            return Err(missing().into());
+                                        }
+                                        statements.reserve_item_with_names(5)?;
+                                        let left_word = left.name(index);
+                                        let right_word = right.name(index);
+                                        let equals = if index == 0 {
+                                            format!("{left_word} == {right_word}")
+                                        } else {
+                                            format!("{name} && {left_word} == {right_word}")
+                                        };
+                                        statements.body.push(Statement::Let(LetBinding {
+                                            name: name.clone(),
+                                            ty: Some(LetType::Boolean),
+                                            mutable: false,
+                                            init: Init::Expression(expression(equals)?),
+                                        }));
+                                    }
+                                    name
+                                } else {
+                                    format!(
+                                        "{} == {} && {} == {}",
+                                        left.name(0),
+                                        right.name(0),
+                                        left.name(1),
+                                        right.name(1),
+                                    )
+                                };
                             binding(if negate {
                                 format!("!({equality})")
                             } else {
@@ -1194,6 +1202,7 @@ enum RawIdentityKind {
     Uuid,
     Timestamp,
     String,
+    Bytes,
 }
 
 fn raw_identity_kind(program: &Program<'_>, slot: Slot) -> Option<RawIdentityKind> {
@@ -1204,6 +1213,9 @@ fn raw_identity_kind(program: &Program<'_>, slot: Slot) -> Option<RawIdentityKin
         Shape::Seq { .. } if matches!(program.shape_domain(shape), Some(ValueType::String)) => {
             Some(RawIdentityKind::String)
         }
+        Shape::Seq { .. } if matches!(program.shape_domain(shape), Some(ValueType::Bytes)) => {
+            Some(RawIdentityKind::Bytes)
+        }
         _ => None,
     }
 }
@@ -1211,12 +1223,12 @@ fn raw_identity_kind(program: &Program<'_>, slot: Slot) -> Option<RawIdentityKin
 #[derive(Clone, Copy)]
 struct RawIdentityDraw<'plan> {
     range: &'plan std::ops::Range<usize>,
-    string_byte_limit: Option<i64>,
+    packed_byte_limit: Option<i64>,
 }
 
 impl RawIdentityDraw<'_> {
     fn playback_bounds(self, position: usize) -> (i64, i64) {
-        match self.string_byte_limit {
+        match self.packed_byte_limit {
             Some(limit) if position == self.range.start => (0, limit),
             _ => (i64::MIN, i64::MAX),
         }
@@ -1267,8 +1279,8 @@ fn raw_identity_layout<'plan>(
     if first.activity != Activity::Always {
         return Ok(None);
     }
-    let string_byte_limit = match kind {
-        RawIdentityKind::String => {
+    let packed_byte_limit = match kind {
+        RawIdentityKind::String | RawIdentityKind::Bytes => {
             let Ok(limit) = i64::try_from(maximum) else {
                 return Ok(None);
             };
@@ -1310,7 +1322,7 @@ fn raw_identity_layout<'plan>(
     };
     Ok(Some(RawIdentityDraw {
         range,
-        string_byte_limit,
+        packed_byte_limit,
     }))
 }
 
