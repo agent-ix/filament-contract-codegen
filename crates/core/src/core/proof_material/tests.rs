@@ -6,7 +6,7 @@ use filament_contract_model::{
 };
 use filament_exact::{Cancel, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
-use fsl_package_read::source_read::identity_rows;
+use fsl_package_read::source_read::{EvaluationWitnessSupplier, SourceWitnessSupplier};
 use ix_trace_rs::trace;
 
 use super::scalar_inputs::NativeDeclarations;
@@ -50,10 +50,11 @@ fn compiled_function(
         CheckedPackageV2ReadResult::Admitted(package) => package,
         refused => panic!("the original checked package is admitted: {refused:?}"),
     };
-    let identities = identity_rows(emitted.emission(), &package, bounds, storage)
-        .expect("the original identity sidecar is emitted")
-        .selected(&package, bounds, storage)
-        .expect("the sidecar belongs to the admitted package");
+    let identities = SourceWitnessSupplier::new(emitted.shared_emission())
+        .supply(&package, bounds, storage)
+        .expect("the source emission supplies the admitted package's full type witness")
+        .identities
+        .expect("the source supply retains its selected identities");
     (package, identities)
 }
 
