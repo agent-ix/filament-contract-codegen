@@ -87,6 +87,11 @@ pub enum Domain {
         minimum: i128,
         maximum: i128,
     },
+    /// The second word of an unsigned interval offset wider than u64.
+    UnsignedHigh {
+        low: usize,
+        maximum: u128,
+    },
     /// A little-endian byte word with a zero tail beyond its declared active length.
     PackedBytes {
         length: usize,
@@ -103,6 +108,7 @@ impl Domain {
             | Self::Signed { .. }
             | Self::Unsigned { .. }
             | Self::SignedHigh { .. }
+            | Self::UnsignedHigh { .. }
             | Self::PackedBytes { .. } => Primitive::I64,
         }
     }
@@ -115,6 +121,7 @@ impl Domain {
             Self::SignedHigh {
                 minimum, maximum, ..
             } => minimum <= maximum,
+            Self::UnsignedHigh { maximum, .. } => maximum > u128::from(u64::MAX),
         }
     }
 
@@ -148,6 +155,12 @@ impl Domain {
                 };
                 Signed128 { low, high }.in_range(minimum, maximum)
             }
+            (Self::UnsignedHigh { low, maximum }, Word::I64(high)) => {
+                let Some(Word::I64(low)) = word_at(low) else {
+                    return false;
+                };
+                Signed128 { low, high }.join().cast_unsigned() <= maximum
+            }
             (Self::PackedBytes { length, offset }, Word::I64(value)) => {
                 let Some(Word::I64(length)) = word_at(length) else {
                     return false;
@@ -176,9 +189,11 @@ impl Domain {
                 i64::try_from(value).is_ok_and(|value| (minimum..=maximum).contains(&value))
             }
             Self::Unsigned { minimum, maximum } => (minimum..=maximum).contains(&value),
-            Self::Never | Self::Unicode | Self::SignedHigh { .. } | Self::PackedBytes { .. } => {
-                false
-            }
+            Self::Never
+            | Self::Unicode
+            | Self::SignedHigh { .. }
+            | Self::UnsignedHigh { .. }
+            | Self::PackedBytes { .. } => false,
         }
     }
 }
@@ -288,7 +303,7 @@ impl PhysicalSlots {
             }),
         };
         let valid_pair = match lane.domain {
-            Domain::SignedHigh { low, .. } => {
+            Domain::SignedHigh { low, .. } | Domain::UnsignedHigh { low, .. } => {
                 matches!(self.lanes.get(low), Some(Lane {
                     domain: Domain::Unsigned { minimum: 0, maximum: u64::MAX },
                     activity,
@@ -351,6 +366,7 @@ impl PhysicalSlots {
                     Domain::Never
                     | Domain::Unicode
                     | Domain::SignedHigh { .. }
+                    | Domain::UnsignedHigh { .. }
                     | Domain::PackedBytes { .. } => return None,
                 };
                 format!("({controller_active} && {range})")
@@ -377,6 +393,10 @@ impl PhysicalSlots {
             } => {
                 let joined = Signed128::rust_join(&binding(low), &word);
                 format!("({joined} >= {minimum}_i128 && {joined} <= {maximum}_i128)")
+            }
+            Domain::UnsignedHigh { low, maximum } => {
+                let joined = Signed128::rust_join(&binding(low), &word);
+                format!("(({joined} as u128) <= {maximum}_u128)")
             }
             Domain::PackedBytes { length, offset } => {
                 let bytes = binding(length);

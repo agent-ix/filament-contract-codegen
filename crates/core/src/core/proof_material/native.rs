@@ -16,7 +16,8 @@ use fsl_proof_ir::{
 
 use super::{
     capacity_stop, clock::ClockWords, decode_integer, encode_integer, finite::Output,
-    funded_capacity, json_arena::JsonArena, quantity::QuantityWords, signed_word, MaterialError,
+    funded_capacity, json_arena::JsonArena, quantity::QuantityWords, signed_word, IntegerOffset,
+    MaterialError,
 };
 use crate::core::physical_layout::{Activity, Domain, Word};
 
@@ -31,6 +32,7 @@ pub(super) enum NativeLayout {
     String(ByteWords),
     Bytes(ByteWords),
     Integer(ByteWords),
+    IntegerOffset(IntegerOffset),
     Rational(RationalWords),
     Quantity(QuantityWords),
     Clock(ClockWords),
@@ -111,13 +113,20 @@ impl NativeLayout {
                 return QuantityWords::plan(*quantity, site, activity, execution, output)
                     .map(|plan| plan.map(Self::Quantity));
             }
-            Shape::Scalar(ScalarLaw::Integral(Extent::Finite(domain)))
-                if NativeIntegerInterval::try_from(*domain).is_err() =>
-            {
-                let capacity = interval_capacity(domain, bounds)?;
-                return Ok(Some(Self::Integer(ByteWords::plan(
-                    capacity, activity, bounds, output,
-                )?)));
+            Shape::Scalar(ScalarLaw::Integral(Extent::Finite(domain))) => {
+                match NativeIntegerInterval::try_from(*domain) {
+                    Ok(interval) if output.integer_offsets() => {
+                        let offset = IntegerOffset::plan(interval, activity, bounds, output)?;
+                        return Ok(Some(Self::IntegerOffset(offset)));
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        let capacity = interval_capacity(domain, bounds)?;
+                        return Ok(Some(Self::Integer(ByteWords::plan(
+                            capacity, activity, bounds, output,
+                        )?)));
+                    }
+                }
             }
             Shape::Scalar(ScalarLaw::Fraction(domain))
                 if [domain.numerator(), domain.denominator()]
@@ -137,7 +146,7 @@ impl NativeLayout {
             _ => {}
         }
         match domain {
-            Some(ValueType::Decimal(domain)) if output.fixed_scale_decimal() => {
+            Some(ValueType::Decimal(domain)) if output.existing_clause() => {
                 let unsupported = || MaterialError::UnsupportedSite(site);
                 if domain.min_scale() != domain.max_scale() {
                     return Err(unsupported());
@@ -271,6 +280,9 @@ impl NativeLayout {
             }
             (Self::Integer(physical), Value::Integer(original)) => {
                 physical.pack_coefficient(original, slots, bounds, storage)
+            }
+            (Self::IntegerOffset(physical), Value::Integer(original)) => {
+                Ok(physical.pack(original, slots))
             }
             (Self::Rational(physical), Value::Rational(original)) => {
                 physical.pack(original, slots, bounds, storage)
@@ -426,6 +438,9 @@ impl NativeLayout {
             (Self::Integer(physical), Some(ValueType::Int(_))) => Ok(Value::Integer(
                 physical.reify_coefficient(slots, site, bounds, storage)?,
             )),
+            (Self::IntegerOffset(physical), Some(ValueType::Int(_))) => {
+                Ok(Value::Integer(physical.reify(slots).ok_or_else(invalid)?))
+            }
             (Self::Rational(physical), Some(ValueType::Rational(_))) => Ok(Value::Rational(
                 physical.reify(slots, site, bounds, storage)?,
             )),

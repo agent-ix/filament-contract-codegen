@@ -14,7 +14,7 @@ use fsl_proof_ir::{
 use super::native::NativeLayout;
 use super::population::{PopulationLayout, PopulationRanks};
 use super::quantity::decimal_machine_span;
-use super::{capacity_stop, funded_capacity, MaterialError};
+use super::{capacity_stop, funded_capacity, IntegerOffset, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
 /// Physical positions for one occurrence, with its schema and edge still owned by FSL.
@@ -45,6 +45,14 @@ impl NodeLayout {
             _ => None,
         }
     }
+
+    /// The bounded integer code used for both symbolic admission and replay.
+    pub fn integer_offset(&self) -> Option<&IntegerOffset> {
+        match &self.native {
+            Some(NativeLayout::IntegerOffset(offset)) => Some(offset),
+            _ => None,
+        }
+    }
 }
 
 /// Exact sized lane allocation for one original site.
@@ -59,7 +67,7 @@ pub struct FiniteLayout {
 pub(super) enum SitePurpose {
     Observation,
     SymbolicDraw,
-    FixedScaleDecimalDraw,
+    ExistingClauseDraw,
 }
 
 impl FiniteLayout {
@@ -166,8 +174,16 @@ impl Output<'_> {
         !matches!(self.purpose, SitePurpose::Observation)
     }
 
-    pub(super) fn fixed_scale_decimal(&self) -> bool {
-        matches!(self.purpose, SitePurpose::FixedScaleDecimalDraw)
+    pub(super) fn existing_clause(&self) -> bool {
+        matches!(self.purpose, SitePurpose::ExistingClauseDraw)
+    }
+
+    pub(super) fn integer_offsets(&self) -> bool {
+        matches!(self.purpose, SitePurpose::SymbolicDraw)
+    }
+
+    pub(super) const fn word_position(&self) -> usize {
+        self.words
     }
 
     pub(super) fn retaining_nodes(&self) -> bool {

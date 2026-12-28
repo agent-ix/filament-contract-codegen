@@ -269,13 +269,98 @@ fn raw_bytes_keep_all_octets() {
 fn authored_integer_range_keeps_full_signed_width() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    let spelling = i128::MAX.to_string();
-    let value = Value::Integer(Integer::parse_canonical(&spelling, &bounds, &storage).unwrap());
-    round_trip_native_value(
-        &format!("big: Int[0, {spelling}]"),
-        &value,
+    with_native_reads(
+        &format!("big: Int[{}, {}]", i128::MIN, i128::MAX),
         &bounds,
         &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let (_, layout) = plan.manifest().next().unwrap();
+            let offset = layout.physical.nodes()[0].integer_offset().unwrap();
+            assert_eq!(offset.minimum(), i128::MIN);
+            assert_eq!(offset.maximum_offset(), u128::MAX);
+            assert_eq!(offset.words(), 0..2);
+            for (value, expected) in [
+                (i128::MIN, [Word::I64(0), Word::I64(0)]),
+                (-1, [Word::I64(-1), Word::I64(i64::MAX)]),
+                (0, [Word::I64(0), Word::I64(i64::MIN)]),
+                (i128::MAX, [Word::I64(-1), Word::I64(-1)]),
+            ] {
+                let integer = Integer::from(value);
+                let mut packed = [Word::I64(0); 2];
+                plan.observe(program, site, &Value::Integer(integer.clone()), &mut packed)
+                    .unwrap();
+                assert_eq!(packed, expected);
+                let playback = plan.validate_playback(&packed).unwrap();
+                let value = plan.reify_draw(program, site, playback).unwrap();
+                assert!(matches!(value, Value::Integer(rebuilt) if rebuilt == integer));
+            }
+        },
+    );
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-4")]
+#[test]
+fn symbolic_integer_offsets_admit_each_code_and_reject_the_first_spare_code() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_native_reads(
+        &format!("a: Int[-2, 2], b: Int[-7, -7], c: Int[-1, {}]", u64::MAX),
+        &bounds,
+        &storage,
+        |program, plan| {
+            let [a, b, c, _] = program.read_site_ids() else {
+                panic!("three original arguments and a goal");
+            };
+            let manifest = plan
+                .manifest()
+                .map(|(_, layout)| layout)
+                .collect::<Vec<_>>();
+            assert_eq!(manifest[0].draw, Some(0..1));
+            assert_eq!(manifest[1].draw, Some(1..1));
+            assert_eq!(manifest[2].draw, Some(1..3));
+            let fixed = manifest[1].physical.nodes()[0].integer_offset().unwrap();
+            assert_eq!(fixed.minimum(), -7);
+            assert_eq!(fixed.maximum_offset(), 0);
+            assert!(fixed.words().is_empty());
+            plan.observe(program, *b, &Value::Integer(Integer::from(-7_i64)), &mut [])
+                .unwrap();
+
+            for code in 0..=4 {
+                let words = [Word::I64(code), Word::I64(0), Word::I64(1)];
+                let playback = plan.validate_playback(&words).unwrap();
+                for (site, expected) in [
+                    (*a, i128::from(code) - 2),
+                    (*b, -7),
+                    (*c, i128::from(u64::MAX)),
+                ] {
+                    let value = plan.reify_draw(program, site, playback).unwrap();
+                    assert!(
+                        matches!(value, Value::Integer(rebuilt) if rebuilt == Integer::from(expected))
+                    );
+                }
+                let mut packed = [Word::I64(-1)];
+                let value = Value::Integer(Integer::from(code - 2));
+                plan.observe(program, *a, &value, &mut packed).unwrap();
+                assert_eq!(packed, [Word::I64(code)]);
+            }
+            for (words, site, position) in [
+                ([Word::I64(5), Word::I64(0), Word::I64(1)], *a, 0),
+                ([Word::I64(0), Word::I64(1), Word::I64(1)], *c, 1),
+            ] {
+                assert!(matches!(
+                    plan.validate_playback(&words),
+                    Err(MaterialError::SiteLayout {
+                        site: refused,
+                        cause: LayoutError::Domain { position: rejected },
+                    }) if refused == site && rejected == position
+                ));
+            }
+            let mut rust = String::new();
+            plan.write_draws(&mut rust).unwrap();
+            assert_eq!(rust.matches("kani::any()").count(), 3);
+            assert!(rust.contains("18446744073709551616_u128"));
+        },
     );
 }
 
@@ -479,7 +564,7 @@ fn fixed_scale_value_clause_coefficients_are_the_original_two_word_draws() {
         "profile v = \"filament.value.complete/v1\";\n",
         "type Wide = Decimal[-170141183460469231731687303715884105728,",
         "170141183460469231731687303715884105727;0,0;exact];\n",
-        "function keep using v(flag: Boolean, amount: Wide, cents: Decimal[-100,100;2,2;exact]): Boolean pure { true }\n",
+        "function keep using v(flag: Boolean, amount: Wide, cents: Decimal[-100,100;2,2;exact], n: Int[-3,3]): Boolean pure { true }\n",
     );
     let (package, _) = compiled_function(source, &bounds, &storage);
     let original = original_function(&package, "keep");
@@ -513,12 +598,20 @@ fn fixed_scale_value_clause_coefficients_are_the_original_two_word_draws() {
             maximum: 100
         }
     );
+    assert_eq!(
+        lanes[5].domain,
+        Domain::Signed {
+            minimum: -3,
+            maximum: 3
+        }
+    );
     let mut words = [
         Word::Boolean(true),
         Word::I64(0),
         Word::I64(i64::MIN),
         Word::I64(100),
         Word::I64(0),
+        Word::I64(-2),
     ];
     material.slots().validate(&words, &bounds).unwrap();
     words[3] = Word::I64(101);

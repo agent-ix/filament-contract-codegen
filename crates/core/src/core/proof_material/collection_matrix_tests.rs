@@ -409,7 +409,11 @@ fn grouped_collections_keep_their_own_order_and_duplicate_laws() {
             &storage,
             |program, plan| {
                 let site = program.read_site_ids()[0];
-                let words = [Word::I64(2), Word::I64(legal[0]), Word::I64(legal[1])];
+                let words = [
+                    Word::I64(2),
+                    Word::I64(legal[0] - 1),
+                    Word::I64(legal[1] - 1),
+                ];
                 let playback = plan.validate_playback(&words).unwrap();
                 let reified = plan.reify_draw(program, site, playback).unwrap();
                 let Value::Collection(values) = &reified else {
@@ -424,7 +428,7 @@ fn grouped_collections_keep_their_own_order_and_duplicate_laws() {
                 plan.observe(program, site, &reified, &mut packed).unwrap();
                 assert_eq!(packed, words);
                 for [first, second] in refused {
-                    let invalid = [Word::I64(2), Word::I64(first), Word::I64(second)];
+                    let invalid = [Word::I64(2), Word::I64(first - 1), Word::I64(second - 1)];
                     let playback = plan.validate_playback(&invalid).unwrap();
                     assert!(
                         matches!(
@@ -456,9 +460,9 @@ fn map_keys_reject_collisions_and_replay_original_physical_order() {
             let mut words = [
                 Word::I64(2),
                 Word::Boolean(true),
-                Word::I64(3),
+                Word::I64(2),
                 Word::Boolean(false),
-                Word::I64(1),
+                Word::I64(0),
             ];
             let playback = plan.validate_playback(&words).unwrap();
             let value = plan.reify_draw(program, site, playback).unwrap();
@@ -497,9 +501,9 @@ fn a_bounded_integer_map_key_uses_its_original_interval() {
         |program, plan| {
             let mut words = [
                 Word::I64(2),
-                Word::I64(3),
+                Word::I64(2),
                 Word::Boolean(false),
-                Word::I64(1),
+                Word::I64(0),
                 Word::Boolean(true),
             ];
             let site = program.read_site_ids()[0];
@@ -515,7 +519,7 @@ fn a_bounded_integer_map_key_uses_its_original_interval() {
             let mut packed = [Word::I64(0); 5];
             plan.observe(program, site, &value, &mut packed).unwrap();
             assert_eq!(packed, words);
-            words[1] = Word::I64(0);
+            words[1] = Word::I64(3);
             assert!(
                 matches!(plan.validate_playback(&words), Err(MaterialError::SiteLayout {
                 site: refused, cause: LayoutError::Domain { position: 1 },

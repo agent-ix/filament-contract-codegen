@@ -35,6 +35,7 @@ use super::physical_layout::{Domain, Lane, LayoutError, Primitive, Signed128, Wo
 mod clock;
 mod decode;
 mod finite;
+mod integer_offset;
 mod json_arena;
 mod native;
 mod observe;
@@ -49,6 +50,7 @@ mod source_nominals;
 mod tests;
 use finite::SitePurpose;
 pub use finite::{FiniteLayout, NodeLayout};
+pub use integer_offset::IntegerOffset;
 pub use json_arena::{JsonArena, JsonTag};
 pub use population_replay::{PopulationReplayError, PopulationSiteWords};
 pub use scalar_inputs::{
@@ -399,7 +401,7 @@ where
     fn admit_in_scope(
         member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
         population: Option<ProofPopulationScope<'a>>,
-        fixed_decimal_abi: bool,
+        existing_clause_abi: bool,
     ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
         let program = member.program();
         let invalid = || Diagnostic::at(DiagnosticCode::InvalidProgram, program.original());
@@ -438,13 +440,8 @@ where
             let symbolic = source.phase() == Phase::Entry && source.binding().is_some();
             let purpose = if !symbolic {
                 SitePurpose::Observation
-            } else if fixed_decimal_abi
-                && matches!(
-                    program.shape(read.shape()),
-                    Some(Shape::Scalar(ScalarLaw::Decimal(_)))
-                )
-            {
-                SitePurpose::FixedScaleDecimalDraw
+            } else if existing_clause_abi {
+                SitePurpose::ExistingClauseDraw
             } else {
                 SitePurpose::SymbolicDraw
             };
