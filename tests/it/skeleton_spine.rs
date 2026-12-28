@@ -30,6 +30,7 @@ use fsl_replay::{
     DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind, FiniteBound, Integer,
     ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplayResultVerdict as Verdict,
     ReplaySource, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
+    ScalarLimits,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;
@@ -39,7 +40,7 @@ const AUTHORITY: &str = "agent-ix";
 const IDENTITY: &str = "test:skeleton-spine";
 const FUNCTION: &str = "balance_never_grows";
 
-fn output_owner() -> fsl_foundation::budget::OutputAdmission {
+pub(super) fn output_owner() -> fsl_foundation::budget::OutputAdmission {
     fsl_foundation::budget::OutputAdmission::new(fsl_foundation::budget::OutputAdmissionLimits {
         projected_nodes: 1_000_000,
     })
@@ -127,7 +128,7 @@ fn locked(identity: &str, bytes: &[u8]) -> LockedSource {
 
 /// The native twin's test lock: finite playback limits and unlimited accounting stand-ins,
 /// because this direct identity fixture has no installed proving run.
-fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
+pub(super) fn inputs(source: &str, dependencies: Vec<DependencyLock>) -> ReplayInputs {
     let (bounds, storage) = request_owners();
     ReplayInputs {
         clocks: Default::default(),
