@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pack FSL's authenticated active occurrence stream into already planned physical positions.
 
-use filament_exact::{Bounds, Stop, StorageBudget, Value};
+use filament_exact::{Bounds, ObjectReference, Stop, StorageBudget, Value};
 use fsl_proof_ir::{
-    shape::Presence,
+    shape::{Presence, Shape},
     term::{FieldId, Program, SiteId},
     transport::{AdmittedValue, FieldState, Occurrence},
     visit::Edge,
@@ -50,6 +50,10 @@ pub(super) fn observe<'a>(
             if complete {
                 complete = match event {
                     Occurrence::Exact(value) => walk.leaf(value, bounds, storage)?.is_some(),
+                    Occurrence::PopulationMember(reference) => {
+                        walk.member(reference, bounds, storage)?.is_some()
+                    }
+                    Occurrence::Unavailable => walk.unavailable().is_some(),
                     event => walk.event(event).is_some(),
                 };
             }
@@ -77,6 +81,12 @@ struct Packing<'out, 'a> {
 }
 
 impl Packing<'_, '_> {
+    fn unavailable(&mut self) -> Option<()> {
+        let node = self.layout.nodes().get(self.current?)?;
+        *self.words.get_mut(node.available?)? = Word::Boolean(false);
+        Some(())
+    }
+
     fn leaf(
         &mut self,
         value: &Value,
@@ -92,6 +102,14 @@ impl Packing<'_, '_> {
         let Some(shape) = self.program.shape(node.shape) else {
             return Ok(None);
         };
+        if node.population.is_some() {
+            let Shape::Population { key, .. } = shape else {
+                return Ok(None);
+            };
+            return Ok(
+                matches!(value, Value::Population(original) if *key == original).then_some(()),
+            );
+        }
         if let Some(native) = &node.native {
             return if self.native_depth == 0 {
                 native.pack(shape, value, self.words, bounds, storage)
@@ -108,6 +126,27 @@ impl Packing<'_, '_> {
             bounds,
             storage,
         )
+    }
+
+    fn member(
+        &mut self,
+        reference: &ObjectReference,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<()>, Stop> {
+        let Some(node) = self
+            .current
+            .and_then(|position| self.layout.nodes().get(position))
+        else {
+            return Ok(None);
+        };
+        let (Some(native), Some(shape)) = (&node.native, self.program.shape(node.shape)) else {
+            return Ok(None);
+        };
+        if node.edge != Some(Edge::PopulationObject) {
+            return Ok(None);
+        }
+        native.pack_reference(shape, reference, self.words, bounds, storage)
     }
 
     fn event(&mut self, event: Occurrence<'_>) -> Option<()> {
@@ -143,6 +182,9 @@ impl Packing<'_, '_> {
                 if nodes.get(index)?.shape != shape {
                     return None;
                 }
+                if let Some(available) = nodes[index].available {
+                    self.words[available] = Word::Boolean(true);
+                }
                 self.current = Some(index);
                 self.next = index + 1;
             }
@@ -155,17 +197,56 @@ impl Packing<'_, '_> {
                 self.next = node.subtree_end;
             }
             Occurrence::Arm(tag) => self.put(Word::I64(i64::from(tag.position())))?,
-            Occurrence::Count(count) => self.put(Word::I64((count as u64).cast_signed()))?,
+            Occurrence::Count(count) => {
+                let node = nodes.get(self.current?)?;
+                if let Some(population) = &node.population {
+                    population.live(count, self.words)?;
+                } else {
+                    self.put(Word::I64((count as u64).cast_signed()))?;
+                }
+            }
             Occurrence::Unicode(value) => self.put(Word::I64(i64::from(u32::from(value))))?,
             Occurrence::Octet(value) => self.put(Word::I64(i64::from(value)))?,
             Occurrence::JsonBoolean(value) => self.put(Word::Boolean(value))?,
             Occurrence::Field(field, state) => self.field(field, state)?,
+            Occurrence::PopulationComplete(complete) => {
+                nodes
+                    .get(self.current?)?
+                    .population
+                    .as_ref()?
+                    .complete(complete, self.words)?;
+            }
+            Occurrence::PopulationRelationship(index, declaration, complete) => {
+                let node = nodes.get(self.current?)?;
+                let Shape::Population { relationships, .. } = self.program.shape(node.shape)?
+                else {
+                    return None;
+                };
+                node.population.as_ref()?.relationship(
+                    index,
+                    declaration,
+                    complete,
+                    relationships.get(index)?,
+                    self.words,
+                )?;
+            }
+            Occurrence::RelationshipLink(index, position, link) => {
+                let node = nodes.get(self.current?)?;
+                let Shape::Population { relationships, .. } = self.program.shape(node.shape)?
+                else {
+                    return None;
+                };
+                node.population.as_ref()?.link(
+                    index,
+                    position,
+                    link,
+                    relationships.get(index)?,
+                    self.words,
+                )?;
+            }
             Occurrence::Exact(_)
             | Occurrence::JsonNumber(_)
-            | Occurrence::PopulationComplete(_)
             | Occurrence::PopulationMember(_)
-            | Occurrence::PopulationRelationship(..)
-            | Occurrence::RelationshipLink(..)
             | Occurrence::Unavailable => return None,
         }
         Some(())
@@ -201,7 +282,7 @@ impl Packing<'_, '_> {
     fn field(&mut self, field: FieldId, state: FieldState) -> Option<()> {
         let parent = self.layout.nodes().get(self.current?)?;
         let candidate = self.child(|node| match node.edge {
-            Some(Edge::Field(name)) => name == field,
+            Some(Edge::Field(name) | Edge::PopulationField(name)) => name == field,
             Some(Edge::Payload(tag, name)) => {
                 name == field
                     && self.words.get(parent.words.start)

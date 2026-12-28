@@ -103,8 +103,15 @@ impl<'program, 'a> Decode<'program, 'a> {
                     {
                         return Err(self.invalid());
                     }
-                    let value = values[child].as_ref().ok_or_else(|| self.invalid())?;
-                    elements.push(ActiveElement::Value(value));
+                    if element
+                        .available
+                        .is_some_and(|position| self.words[position] == Word::Boolean(false))
+                    {
+                        elements.push(ActiveElement::Unavailable);
+                    } else {
+                        let value = values[child].as_ref().ok_or_else(|| self.invalid())?;
+                        elements.push(ActiveElement::Value(value));
+                    }
                 }
                 if elements.len() != count {
                     return Err(self.invalid());

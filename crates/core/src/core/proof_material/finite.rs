@@ -5,17 +5,18 @@ use std::{mem::size_of, ops::Range};
 
 use filament_exact::{Bounds, NativeIntegerInterval, QuantityCarrier, StorageBudget, StorageLease};
 use fsl_proof_ir::{
-    shape::{Extent, Presence, QuantityDomain, ScalarLaw, Shape, Size},
+    shape::{Extent, Order, Presence, QuantityDomain, ScalarLaw, Shape, Size},
     term::{Program, ShapeId, SiteId},
     visit::{self, Edge},
 };
 
 use super::native::NativeLayout;
+use super::population::PopulationLayout;
 use super::{capacity_stop, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
 /// Physical positions for one occurrence, with its schema and edge still owned by FSL.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct NodeLayout {
     pub shape: ShapeId,
     pub parent: Option<usize>,
@@ -25,8 +26,11 @@ pub struct NodeLayout {
     /// The separate lane of a field whose presence is variable.
     pub presence: Option<usize>,
     pub presence_kind: Presence,
+    /// Whether a retained sequence position supplies a value when demanded.
+    pub available: Option<usize>,
     pub words: Range<usize>,
     pub(super) native: Option<NativeLayout>,
+    pub(super) population: Option<PopulationLayout>,
     /// The end of this node's subtree in physical preorder.
     pub subtree_end: usize,
 }
@@ -43,6 +47,7 @@ impl FiniteLayout {
         program: &Program<'a>,
         site: SiteId,
         root: ShapeId,
+        symbolic: bool,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, MaterialError<'a>> {
@@ -59,6 +64,7 @@ impl FiniteLayout {
             nodes: 0,
             writer: None,
             sizing: Some(storage.reserve(0)?),
+            symbolic,
         };
         traverse(
             program,
@@ -77,6 +83,7 @@ impl FiniteLayout {
             nodes: 0,
             writer: Some((&mut slots, &mut nodes)),
             sizing: None,
+            symbolic,
         };
         traverse(
             program,
@@ -119,9 +126,14 @@ pub(super) struct Output<'out> {
     nodes: usize,
     writer: Option<(&'out mut PhysicalSlots, &'out mut Vec<NodeLayout>)>,
     sizing: Option<StorageLease>,
+    symbolic: bool,
 }
 
 impl Output<'_> {
+    pub(super) fn retaining_nodes(&self) -> bool {
+        self.writer.is_some()
+    }
+
     pub(super) fn word<'a>(
         &mut self,
         domain: Domain,
@@ -220,6 +232,7 @@ struct Child {
     edge: Option<Edge>,
     index: u64,
     presence: Presence,
+    sequence_position: bool,
     activity: Activity,
 }
 
@@ -230,6 +243,7 @@ struct Frame {
     activity: Activity,
     first_word: usize,
     cursor: usize,
+    population_field: Option<usize>,
 }
 
 fn traverse<'a>(
@@ -246,6 +260,7 @@ fn traverse<'a>(
         edge: None,
         index: 0,
         presence: Presence::Required,
+        sequence_position: false,
         activity: Activity::Always,
     };
     enter(
@@ -263,7 +278,7 @@ fn traverse<'a>(
         let shape = program
             .shape(parent.shape)
             .ok_or(MaterialError::UnsupportedSite(site))?;
-        let Some(child) = next_child(shape, parent, site)? else {
+        let Some(child) = next_child(shape, parent, site, bounds)? else {
             output.finish(parent.node);
             stack.pop();
             continue;
@@ -303,6 +318,17 @@ fn enter<'a>(
     let (bounds, _) = execution;
     bounds.poll()?;
     let mut activity = child.activity;
+    let available = if child.sequence_position {
+        let position = output.word(Domain::Boolean, activity, bounds)?;
+        activity = Activity::When {
+            controller: position,
+            minimum: 1,
+            maximum: 1,
+        };
+        Some(position)
+    } else {
+        None
+    };
     let presence_bound = match child.presence {
         Presence::Required => None,
         Presence::Optional | Presence::Nullable => Some(1),
@@ -343,13 +369,32 @@ fn enter<'a>(
         None
     };
     let descend = depth.filter(|_| native.is_none());
+    let mut population = None;
     if descend.is_some() {
         match shape {
             Shape::Seq { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 1)?,
             Shape::Map { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 2)?,
             _ => {}
         }
-        own_words(shape, activity, bounds, site, output)?;
+        if let Shape::Population {
+            observation,
+            relationships,
+            ..
+        } = shape
+        {
+            if output.symbolic {
+                return Err(MaterialError::RequiresPopulationCandidate(site));
+            }
+            population = PopulationLayout::plan(
+                observation.ok_or(MaterialError::RequiresPopulationCandidate(site))?,
+                relationships,
+                activity,
+                execution,
+                output,
+            )?;
+        } else {
+            own_words(shape, activity, bounds, site, output)?;
+        }
     } else if depth.is_none() {
         output.word(Domain::Never, activity, bounds)?;
     }
@@ -361,8 +406,10 @@ fn enter<'a>(
         activity,
         presence,
         presence_kind: child.presence,
+        available,
         words: first_word..output.words,
         native,
+        population,
         subtree_end: output.nodes,
     })?;
     if let Some(depth) = descend {
@@ -376,6 +423,7 @@ fn enter<'a>(
             activity,
             first_word,
             cursor: 0,
+            population_field: None,
         });
     } else {
         output.finish(node);
@@ -387,7 +435,18 @@ fn next_child<'a>(
     shape: &Shape<'a>,
     frame: &mut Frame,
     site: SiteId,
+    bounds: &Bounds,
 ) -> Result<Option<Child>, MaterialError<'a>> {
+    if let Shape::Population {
+        object,
+        observation,
+        objects,
+        ..
+    } = shape
+    {
+        let original = observation.ok_or(MaterialError::RequiresPopulationCandidate(site))?;
+        return next_population_child(*object, original.members(), objects, frame, site, bounds);
+    }
     let position = frame.cursor;
     let (edge_position, index, activity) = match shape {
         Shape::Seq { size, .. } | Shape::Map { size, .. } => {
@@ -461,8 +520,62 @@ fn next_child<'a>(
         edge: Some(edge),
         index,
         presence,
+        sequence_position: matches!(
+            shape,
+            Shape::Seq {
+                order: Order::Sequence,
+                ..
+            }
+        ),
         activity,
     }))
+}
+
+fn next_population_child<'a>(
+    reference: ShapeId,
+    members: &[filament_exact::ObjectReference],
+    objects: &[fsl_proof_ir::shape::PopulationObject<'a>],
+    frame: &mut Frame,
+    site: SiteId,
+    bounds: &Bounds,
+) -> Result<Option<Child>, MaterialError<'a>> {
+    while let Some(member) = members.get(frame.cursor) {
+        bounds.poll()?;
+        let Some(next) = frame.population_field else {
+            frame.population_field = Some(0);
+            return Ok(Some(Child {
+                shape: reference,
+                edge: Some(Edge::PopulationObject),
+                index: frame.cursor as u64,
+                presence: Presence::Required,
+                sequence_position: false,
+                activity: frame.activity,
+            }));
+        };
+        let mut fields = objects.is_empty().then_some(&[][..]);
+        for object in objects {
+            bounds.poll()?;
+            if object.concrete() == member.object_type() {
+                fields = Some(object.fields());
+                break;
+            }
+        }
+        let fields = fields.ok_or(MaterialError::RequiresPopulationCandidate(site))?;
+        if let Some(field) = fields.get(next) {
+            frame.population_field = Some(next + 1);
+            return Ok(Some(Child {
+                shape: field.shape(),
+                edge: Some(Edge::PopulationField(field.name())),
+                index: next as u64,
+                presence: field.presence(),
+                sequence_position: false,
+                activity: frame.activity,
+            }));
+        }
+        frame.cursor += 1;
+        frame.population_field = None;
+    }
+    Ok(None)
 }
 
 fn cardinality<'a>(size: Size, site: SiteId) -> Result<(u64, u64), MaterialError<'a>> {

@@ -34,6 +34,7 @@ mod decode;
 mod finite;
 mod native;
 mod observe;
+mod population;
 mod scalar_inputs;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,7 @@ pub enum MaterialError<'a> {
     Transport(TransportError),
     UnsupportedSite(SiteId),
     RequiresReferenceDomain(SiteId),
+    RequiresPopulationCandidate(SiteId),
     NoncanonicalSite(SiteId),
     EmitSite(SiteId),
     RequiresBound(SiteId),
@@ -376,9 +378,11 @@ where
                 with_slot(output)?,
                 RepresentationValidity::ExactDomain,
             )?;
-            let physical = FiniteLayout::new(program, site, read.shape(), bounds, storage)?;
             let source = read.read();
-            let draw = if source.phase() == Phase::Entry && source.binding().is_some() {
+            let symbolic = source.phase() == Phase::Entry && source.binding().is_some();
+            let physical =
+                FiniteLayout::new(program, site, read.shape(), symbolic, bounds, storage)?;
+            let draw = if symbolic {
                 let end = draw_words
                     .checked_add(physical.slots().lanes().len())
                     .ok_or_else(capacity_stop)?;

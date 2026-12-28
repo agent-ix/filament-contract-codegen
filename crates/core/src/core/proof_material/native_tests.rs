@@ -17,22 +17,7 @@ fn native_text_provenance_and_json_keep_the_original_payload() {
         &compile_bounds,
         &storage,
     );
-    let declaration = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| {
-            node.declaration
-                .as_ref()
-                .is_some_and(|decl| decl.qualified_name == [Box::<str>::from("keep")])
-        })
-        .expect("original declaration");
-    let occurrence = declaration
-        .occurrences
-        .iter()
-        .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Declaration)
-        .expect("original declaration occurrence");
-    let original = Occurrence::from_checked(&package, &declaration.node_id, occurrence).unwrap();
+    let original = original_function(&package, "keep");
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
     let declarations = NativeDeclarations(SelectedExactIdentities::default());
@@ -99,6 +84,74 @@ fn native_text_provenance_and_json_keep_the_original_payload() {
     let typed = plan.validate_playback(&words).unwrap();
     assert!(matches!(plan.reify_draw(program, *json_site, typed),
         Err(MaterialError::NoncanonicalSite(site)) if site == *json_site));
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding() {
+    let bounds = Bounds::new(limits(1 << 20), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let package = compiled_function(
+        "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         function keep using v(flags: Sequence<Boolean>[0, 3]): Boolean pure { true }\n",
+        &bounds,
+        &storage,
+    );
+    let original = original_function(&package, "keep");
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let types = SourceReadTypes::project(
+        SourceSelection {
+            original,
+            origin: MemberOrigin::Function(original),
+            rule: RuleKind::Function,
+            scope: &scope,
+            invocation: &invocation,
+        },
+        &declarations,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let source = types.member().unwrap();
+    let prepared = prepare(&source, &bounds, &storage).unwrap();
+    let material = KaniMaterial::admit(&prepared).unwrap();
+    let plan = material.plan();
+    let program = material.program();
+    let site = program.read_site_ids()[0];
+    let mut words = [
+        Word::I64(2),
+        Word::Boolean(false),
+        Word::Boolean(false),
+        Word::Boolean(true),
+        Word::Boolean(true),
+        Word::Boolean(false),
+        Word::Boolean(false),
+    ];
+    let playback = plan.validate_playback(&words).unwrap();
+    let rebuilt = plan.reify_draw(program, site, playback).unwrap();
+    let Value::Collection(value) = &rebuilt else {
+        panic!("a retained sequence");
+    };
+    assert!(matches!(
+        value.elements(),
+        [Value::UnavailableSequenceOccurrence, Value::Boolean(true)]
+    ));
+    let mut observation = [Word::I64(0); 7];
+    plan.observe(program, site, &rebuilt, &mut observation)
+        .unwrap();
+    assert_eq!(observation, words);
+    for position in [2, 5, 6] {
+        words[position] = Word::Boolean(true);
+        assert!(matches!(
+            plan.validate_playback(&words),
+            Err(MaterialError::SiteLayout { cause: LayoutError::Padding { position: refused }, .. })
+                if position == refused
+        ));
+        words[position] = Word::Boolean(false);
+    }
 }
 
 fn limits(text_input_bytes: u64) -> ValueLimits {

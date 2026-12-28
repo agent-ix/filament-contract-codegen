@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Physical observations of an immutable population borrowed from the checked owner.
+
+use std::mem::size_of;
+
+use filament_exact::{Bounds, StorageBudget, StorageLease};
+use fsl_proof_ir::shape::{
+    PopulationObservation, PopulationRelationship, RelationshipDeclaration, RelationshipLink,
+};
+
+use super::{capacity_stop, finite::Output, funded_capacity, MaterialError};
+use crate::core::physical_layout::{Activity, Domain, Word};
+
+#[derive(Debug)]
+pub(super) struct PopulationLayout {
+    complete: usize,
+    live: usize,
+    relations: Vec<RelationLayout>,
+    _lease: StorageLease,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RelationLayout {
+    extent: usize,
+    first_link: usize,
+}
+
+impl PopulationLayout {
+    pub(super) fn plan<'a>(
+        observation: PopulationObservation<'a>,
+        relationships: &[PopulationRelationship<'a>],
+        activity: Activity,
+        execution: (&Bounds, &StorageBudget),
+        output: &mut Output<'_>,
+    ) -> Result<Option<Self>, MaterialError<'a>> {
+        let (bounds, storage) = execution;
+        let complete = output.word(Domain::Boolean, activity, bounds)?;
+        let size = filament_exact::length_amount(observation.members().len());
+        let live = output.word(
+            Domain::Unsigned {
+                minimum: size,
+                maximum: size,
+            },
+            activity,
+            bounds,
+        )?;
+        let geometry_bytes = relationships
+            .len()
+            .checked_mul(size_of::<RelationLayout>())
+            .ok_or_else(capacity_stop)?;
+        let mut relations = if output.retaining_nodes() {
+            Some(funded_capacity(relationships.len(), storage)?)
+        } else {
+            // Hold the metadata charge while sizing every slot in this pass.
+            None
+        };
+        let _sizing = if relations.is_none() {
+            Some(storage.reserve(filament_exact::length_amount(geometry_bytes))?)
+        } else {
+            None
+        };
+        for relationship in relationships {
+            bounds.poll()?;
+            let extent = output.word(
+                Domain::Unsigned {
+                    minimum: 0,
+                    maximum: 2,
+                },
+                activity,
+                bounds,
+            )?;
+            let first_link = extent.checked_add(1).ok_or_else(capacity_stop)?;
+            let words = relationship
+                .links()
+                .len()
+                .checked_mul(4)
+                .ok_or_else(capacity_stop)?;
+            output.preflight_words(words)?;
+            for _ in relationship.links() {
+                for _ in 0..2 {
+                    let present = output.word(Domain::Boolean, activity, bounds)?;
+                    output.word(
+                        Domain::Unsigned {
+                            minimum: 0,
+                            maximum: u64::MAX,
+                        },
+                        Activity::When {
+                            controller: present,
+                            minimum: 1,
+                            maximum: 1,
+                        },
+                        bounds,
+                    )?;
+                }
+            }
+            if let Some((relations, _)) = &mut relations {
+                relations.push(RelationLayout { extent, first_link });
+            }
+        }
+        Ok(relations.map(|(relations, lease)| Self {
+            complete,
+            live,
+            relations,
+            _lease: lease,
+        }))
+    }
+
+    pub(super) fn complete(&self, value: bool, words: &mut [Word]) -> Option<()> {
+        *words.get_mut(self.complete)? = Word::Boolean(value);
+        Some(())
+    }
+
+    pub(super) fn live(&self, count: usize, words: &mut [Word]) -> Option<()> {
+        *words.get_mut(self.live)? = Word::I64(u64::try_from(count).ok()?.cast_signed());
+        Some(())
+    }
+
+    pub(super) fn relationship(
+        &self,
+        index: usize,
+        declaration: RelationshipDeclaration<'_>,
+        complete: Option<bool>,
+        original: &PopulationRelationship<'_>,
+        words: &mut [Word],
+    ) -> Option<()> {
+        let retained = original.declaration();
+        if retained.package != declaration.package
+            || retained.node != declaration.node
+            || original.complete() != complete
+        {
+            return None;
+        }
+        *words.get_mut(self.relations.get(index)?.extent)? = Word::I64(match complete {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
+        Some(())
+    }
+
+    pub(super) fn link(
+        &self,
+        index: usize,
+        position: usize,
+        link: RelationshipLink<'_>,
+        original: &PopulationRelationship<'_>,
+        words: &mut [Word],
+    ) -> Option<()> {
+        // The sealed relationship row retains the ordered, whole source and target keys.
+        // Their original position is the immutable endpoint binding for this layout.
+        if &link != original.links().get(position)? {
+            return None;
+        }
+        let first = self
+            .relations
+            .get(index)?
+            .first_link
+            .checked_add(position.checked_mul(4)?)?;
+        for (end, ordinal) in link.positions.into_iter().enumerate() {
+            let position = first + 2 * end;
+            *words.get_mut(position)? = Word::Boolean(ordinal.is_some());
+            if let Some(value) = ordinal {
+                *words.get_mut(position + 1)? = Word::I64(value.cast_signed());
+            }
+        }
+        Some(())
+    }
+}

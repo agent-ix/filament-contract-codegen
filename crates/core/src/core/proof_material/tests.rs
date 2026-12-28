@@ -53,6 +53,25 @@ fn compiled_function(
     }
 }
 
+fn original_function<'a>(package: &'a CheckedPackageV2, name: &str) -> Occurrence<'a> {
+    let declaration = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            node.declaration.as_ref().is_some_and(|decl| {
+                matches!(decl.qualified_name.as_slice(), [component] if component.as_ref() == name)
+            })
+        })
+        .expect("original declaration");
+    let occurrence = declaration
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Declaration)
+        .expect("original declaration occurrence");
+    Occurrence::from_checked(package, &declaration.node_id, occurrence).unwrap()
+}
+
 #[trace("FR-060-AC-1", "FR-025-AC-24")]
 #[test]
 fn checked_function_layout_emission_and_playback_share_the_original_read() {
@@ -76,22 +95,8 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         "function choose using v(flag: Boolean): Boolean pure { if flag then true else false }\n",
     );
     let package = compiled_function(source, &bounds, &storage);
-    let declaration = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| {
-            node.declaration
-                .as_ref()
-                .is_some_and(|decl| decl.qualified_name == [Box::<str>::from("choose")])
-        })
-        .expect("original function declaration");
-    let selected = declaration
-        .occurrences
-        .iter()
-        .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Declaration)
-        .expect("original declaration occurrence");
-    let original = Occurrence::from_checked(&package, &declaration.node_id, selected).unwrap();
+    let original = original_function(&package, "choose");
+    let declaration = original.original();
     let draws = function_scalar_inputs(original, &bounds, &storage).unwrap();
     assert_eq!(draws.lanes().len(), 1);
     assert_eq!(draws.lanes()[0].domain, Domain::Boolean);

@@ -147,34 +147,45 @@ impl NativeLayout {
             (Self::Json(physical), Value::JsonObject(original)) => {
                 physical.pack(original.canonical_text().as_bytes(), slots, bounds)
             }
-            (
-                Self::Reference {
-                    identity,
-                    object: Some(object),
-                },
-                Value::Reference(value),
-            ) => {
-                let Shape::Ref(reference) = shape else {
-                    return Ok(None);
-                };
-                let mut next = 0u64;
-                let mut rank = None;
-                let complete =
-                    reference.visit_concrete_members(bounds, storage, |actual, universe| {
-                        if value.object_type() == actual && value.universe() == universe {
-                            rank = Some(next);
-                        }
-                        next = next.checked_add(1).ok_or_else(capacity_stop)?;
-                        Ok(())
-                    })?;
-                let Some(rank) = rank.filter(|_| complete) else {
-                    return Ok(None);
-                };
-                slots[*identity] = Word::I64(rank.cast_signed());
-                object.pack(value.object().as_str().as_bytes(), slots, bounds)
+            (Self::Reference { .. }, Value::Reference(value)) => {
+                self.pack_reference(shape, value, slots, bounds, storage)
             }
             _ => Ok(None),
         }
+    }
+
+    pub(super) fn pack_reference(
+        &self,
+        shape: &Shape<'_>,
+        value: &ObjectReference,
+        slots: &mut [Word],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<()>, filament_exact::Stop> {
+        let (
+            Self::Reference {
+                identity,
+                object: Some(object),
+            },
+            Shape::Ref(reference),
+        ) = (self, shape)
+        else {
+            return Ok(None);
+        };
+        let mut next = 0u64;
+        let mut rank = None;
+        let complete = reference.visit_concrete_members(bounds, storage, |actual, universe| {
+            if value.object_type() == actual && value.universe() == universe {
+                rank = Some(next);
+            }
+            next = next.checked_add(1).ok_or_else(capacity_stop)?;
+            Ok(())
+        })?;
+        let Some(rank) = rank.filter(|_| complete) else {
+            return Ok(None);
+        };
+        slots[*identity] = Word::I64(rank.cast_signed());
+        object.pack(value.object().as_str().as_bytes(), slots, bounds)
     }
 
     pub(super) fn reify<'a>(
