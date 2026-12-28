@@ -62,7 +62,7 @@ use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
 const WORK: &str = "resolve value-clause source callable";
-const SCOPE: &str = "The proof checks the expression for every assignment in the listed inclusive parameter ranges. It calls and certifies no user Rust implementation.";
+pub(in crate::kani::generate) const SCOPE: &str = "The proof checks the expression for every assignment in the listed inclusive parameter ranges. It calls and certifies no user Rust implementation.";
 const HARNESS: &str = "prove_value_clause";
 
 pub(in crate::kani::generate) struct ValueClausePlan {

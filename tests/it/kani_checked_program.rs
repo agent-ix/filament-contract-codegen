@@ -14,7 +14,7 @@ use filament_codegen_core::core::{
 use filament_codegen_kani_gen::kani::{
     abi::{KaniSolver, KaniUnwind},
     generate::checked_program::KaniProgramEmitter,
-    identity::{ObligationKind, ProofCeilings, SymbolicBounds},
+    identity::{ObligationKind, ProofCeilings, SymbolicArgumentBounds, SymbolicBounds},
 };
 use filament_contract_codegen::{
     execute_kani_obligation,
@@ -200,13 +200,13 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
 }
 
 #[test]
-#[trace("FR-015-AC-196", "FR-060-AC-4")]
+#[trace("FR-015-AC-196", "FR-038-AC-4", "FR-060-AC-4")]
 fn checked_integer_comparisons_decode_original_offset_words() {
     let minimum = i128::MIN;
     let maximum = i128::MAX;
     let declarations = format!(
         "function equal using proof_value(n: Int[0, 0]): Boolean pure {{ n = 0 }}
-        function unequal using proof_value(n: Int[-2, 9]): Boolean pure {{ n != 9 }}
+        function unequal using proof_value(z: Boolean, n: Int[-2, 9]): Boolean pure {{ n != 9 }}
         function less using proof_value(n: Int[{minimum}, {maximum}]): Boolean pure {{ n < 0 }}
         function at_most using proof_value(n: Int[0, 9]): Boolean pure {{ n <= 9 }}
         function greater using proof_value(n: Int[{minimum}, {maximum}]): Boolean pure {{ n > 0 }}
@@ -281,7 +281,9 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                 let offset = site.physical.nodes()[0].integer_offset().unwrap();
                 assert_eq!(offset.minimum(), lower);
                 assert_eq!(offset.maximum_offset(), limit);
-                assert_eq!(site.draw, Some(0..words));
+                let first_integer_draw = usize::from(name == "unequal");
+                let draw_count = first_integer_draw + words;
+                assert_eq!(site.draw, Some(first_integer_draw..draw_count));
                 let mut emitter = KaniProgramEmitter::new(
                     goal.evidence(),
                     harness_path(),
@@ -302,28 +304,63 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                 let source = &harness.rust.contents;
                 let lhs = format!("cg_proof_{}", left.ordinal());
                 let rhs = format!("cg_proof_{}", right.ordinal());
+                let low_draw = draw_binding(first_integer_draw);
+                let high_draw = draw_binding(first_integer_draw + 1);
                 match words {
                     0 => assert!(source.contains(&format!("let {lhs}: i128 = {lower}_i128;"))),
                     1 => assert!(source.contains(&format!(
-                        "let {lhs}: i128 = ({lower}_i128).wrapping_add_unsigned((cg_draw_0 as u64) as u128);"
+                        "let {lhs}: i128 = ({lower}_i128).wrapping_add_unsigned(({low_draw} as u64) as u128);"
                     ))),
                     2 => assert!(source.contains(&format!(
-                        "let {lhs}: i128 = ({lower}_i128).wrapping_add_unsigned(((((cg_draw_1) as i128) << 64) | (((cg_draw_0) as u64) as i128)) as u128);"
+                        "let {lhs}: i128 = ({lower}_i128).wrapping_add_unsigned((((({high_draw}) as i128) << 64) | ((({low_draw}) as u64) as i128)) as u128);"
                     ))),
                     _ => unreachable!("integer offsets have at most two words"),
                 }
                 assert!(source.contains(&format!("let {rhs}: i128 = {literal}_i128;")));
-                assert!(source.contains(&format!(" = {lhs} {operator} {rhs};")));
-                assert_eq!(source.matches("kani::any").count(), words);
-                assert_eq!(harness.identity.arguments.len(), words);
+                assert!(source.contains(&format!(" = ({lhs} {operator} {rhs});")));
+                assert_eq!(source.matches("kani::any").count(), draw_count);
+                assert_eq!(harness.identity.arguments.len(), draw_count);
                 for (position, argument) in harness.identity.arguments.iter().enumerate() {
                     assert_eq!(argument.identifier, draw_binding(position));
-                    let expected = match i64::try_from(limit) {
-                        Ok(limit) => (0, limit),
-                        Err(_) => (i64::MIN, i64::MAX),
+                    let expected = match (position < first_integer_draw, i64::try_from(limit)) {
+                        (true, _) => (0, 1),
+                        (false, Ok(limit)) => (0, limit),
+                        (false, Err(_)) => (i64::MIN, i64::MAX),
                     };
                     assert_eq!((argument.minimum, argument.maximum), expected);
                 }
+                if words == 2 {
+                    assert!(harness.identity.value_clause.is_none());
+                } else {
+                    let scope = harness.identity.value_clause.as_ref().unwrap();
+                    assert_eq!(&scope.declaration, original.node());
+                    assert_eq!(&scope.occurrence.node_id, job.original().node());
+                    assert_eq!(scope.occurrence.role, job.original().site().role);
+                    assert_eq!(scope.occurrence.ordinal, job.original().site().ordinal);
+                    let mut expected = Vec::new();
+                    if first_integer_draw == 1 {
+                        expected.push(SymbolicArgumentBounds {
+                            identifier: "z".to_owned(),
+                            bounds: SymbolicBounds::Boolean,
+                        });
+                    }
+                    expected.push(SymbolicArgumentBounds {
+                        identifier: "n".to_owned(),
+                        bounds: SymbolicBounds::Integer {
+                            minimum: i64::try_from(lower).unwrap(),
+                            maximum: i64::try_from(lower.checked_add_unsigned(limit).unwrap())
+                                .unwrap(),
+                        },
+                    });
+                    assert_eq!(scope.parameters, expected);
+                    let record: serde_json::Value =
+                        serde_json::from_str(&harness.record.contents).unwrap();
+                    assert_eq!(
+                        record["identity"]["valueClause"],
+                        serde_json::to_value(scope).unwrap()
+                    );
+                }
+                assert!(harness.program_checks().is_some());
                 assert!(harness.has_valid_provenance());
             }
         },

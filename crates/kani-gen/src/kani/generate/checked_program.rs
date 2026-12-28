@@ -9,9 +9,13 @@ use filament_codegen_core::core::{
     proof_material::{
         draw_binding, signed_word, IntegerOffset, KaniMaterial, MaterialError, SiteLayout,
     },
+    requirement::RequirementOccurrence,
 };
-use filament_contract_model::ContractSourceV1;
-use filament_exact::{length_amount, Needed, PhysicalStop, Stop, StorageLease, Value, ValueType};
+use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment, ContractSourceV1};
+use filament_exact::{
+    length_amount, Bounds, NativeIntegerInterval, Needed, PhysicalStop, Stop, StorageLease, Value,
+    ValueType,
+};
 use fsl_package::{
     proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget},
     BarePackage, ObligationIdentity,
@@ -24,12 +28,13 @@ use fsl_proof_ir::{
     shape::{Presence, ScalarLaw, Shape, Tag},
     term::{
         Block, Child, CoverRole, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
-        MemberSource, Op, PhysicalPlan, Program, ProofRefusal, Representation, Slot,
+        MemberSource, Op, PhysicalPlan, Program, ProofRefusal, ReadSite, Representation, Slot,
     },
 };
 use ix_trace_rs::implements;
 
 use super::{
+    clause::value::SCOPE,
     record::record,
     render,
     spec::{Cover, ExprText, HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement},
@@ -39,7 +44,8 @@ use crate::kani::{
     census::{dependency_readiness, ProofExecutionState},
     identity::{
         KaniV2ClauseObligationHarness, ObligationKind, ProofCeilings, ScalarIntegerRepresentation,
-        ScalarObligationArgument, V2ClauseObligationIdentity,
+        ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
+        V2ClauseObligationIdentity, ValueClauseScope,
     },
 };
 
@@ -173,6 +179,99 @@ fn capacity() -> Stop {
 
 fn allocation(requested_bytes: usize) -> Stop {
     Stop::Physical(PhysicalStop::Allocation { requested_bytes })
+}
+
+fn retain_scope_copies(source: &mut StorageLease, bytes: usize) -> Result<(), Stop> {
+    // The harness retains the identity and record again in its generation seal.
+    let copies = bytes.checked_mul(2).ok_or_else(capacity)?;
+    source.resize(
+        source
+            .bytes()
+            .checked_add(length_amount(copies))
+            .ok_or_else(capacity)?,
+    )
+}
+
+fn value_clause_parameter(read: ReadSite<'_>) -> Option<(&CheckedNodeId, SymbolicBounds)> {
+    let target = read.binding()?.target();
+    let domain = match read.domain() {
+        ValueType::Boolean => SymbolicBounds::Boolean,
+        ValueType::Int(domain) => {
+            let interval = NativeIntegerInterval::try_from(domain).ok()?;
+            SymbolicBounds::Integer {
+                minimum: i64::try_from(interval.lower()).ok()?,
+                maximum: i64::try_from(interval.upper()).ok()?,
+            }
+        }
+        _ => return None,
+    };
+    Some((target, domain))
+}
+
+fn value_clause_scope<'a>(
+    program: &Program<'a>,
+    job: &ProofJob<'a>,
+    bounds: &Bounds,
+    source: &mut StorageLease,
+) -> Result<Option<ValueClauseScope>, ProofRefusal<'a>> {
+    let ProofSource::Function(declaration) = job.source() else {
+        return Ok(None);
+    };
+    if program.kind() != RuleKind::Value {
+        return Ok(None);
+    }
+    for site in program.reads() {
+        bounds.poll()?;
+        if value_clause_parameter(site.read()).is_none() {
+            return Ok(None);
+        }
+    }
+
+    let selected = job.original();
+    let count = program.reads().len();
+    let parameter_bytes = count
+        .checked_mul(std::mem::size_of::<SymbolicArgumentBounds>())
+        .ok_or_else(capacity)?;
+    let scope_bytes = declaration
+        .node_id
+        .path
+        .len()
+        .checked_add(selected.node().path.len())
+        .and_then(|length| length.checked_mul(std::mem::size_of::<CheckedNodePathSegment>()))
+        .and_then(|bytes| bytes.checked_add(parameter_bytes))
+        .ok_or_else(capacity)?;
+    retain_scope_copies(source, scope_bytes)?;
+    let mut parameters = Vec::new();
+    parameters
+        .try_reserve_exact(count)
+        .map_err(|_| allocation(parameter_bytes))?;
+    for site in program.reads() {
+        bounds.poll()?;
+        let read = site.read();
+        let missing = || Diagnostic::at(DiagnosticCode::MissingMember, read.occurrence());
+        let (target, domain) = value_clause_parameter(read).ok_or_else(missing)?;
+        let declared = selected
+            .package()
+            .parameter_declaration(target)
+            .map_err(|_| missing())?;
+        retain_scope_copies(source, declared.name.len())?;
+        parameters.push(SymbolicArgumentBounds {
+            identifier: declared.name.into(),
+            bounds: domain,
+        });
+    }
+    Ok(Some(ValueClauseScope {
+        declaration: declaration.node_id.clone(),
+        occurrence: RequirementOccurrence {
+            node_id: selected.node().clone(),
+            role: selected.site().role.clone(),
+            ordinal: selected.site().ordinal,
+        },
+        parameters,
+        decimal_parameters: Vec::new(),
+        union_members: Default::default(),
+        meaning: SCOPE,
+    }))
 }
 
 struct Statements<'a> {
@@ -384,6 +483,7 @@ where
             });
         }
         let path = self.path.to_string();
+        let value_clause = value_clause_scope(program, job, bounds, &mut emitted.source)?;
         let identity = V2ClauseObligationIdentity {
             dependencies: Vec::new(),
             readiness: dependency_readiness(&[]),
@@ -400,7 +500,7 @@ where
             collection_operation: None,
             preservation_operation: None,
             preservation_constraint: None,
-            value_clause: None,
+            value_clause,
             kind,
             requires: Vec::new(),
             oracle_symbol: String::new(),
@@ -418,6 +518,14 @@ where
         };
         let record = record(identity.module_symbol.as_str(), &identity, emitted.rust())
             .map_err(|_| at(DiagnosticCode::InvalidProgram))?;
+        if identity.value_clause.is_some() {
+            let bytes = record
+                .contents
+                .len()
+                .checked_add(record.path.len())
+                .ok_or_else(capacity)?;
+            retain_scope_copies(&mut emitted.source, bytes)?;
+        }
         Ok(KaniV2ClauseObligationHarness::generated_from_program(
             identity, obligation, emitted, record,
         ))
@@ -898,28 +1006,25 @@ where
                             ))?
                         }
                         (
-                            operation @ (OperationId::IntegerEq
+                            OperationId::IntegerEq
                             | OperationId::IntegerNe
                             | OperationId::IntegerLt
                             | OperationId::IntegerLe
                             | OperationId::IntegerGt
-                            | OperationId::IntegerGe),
+                            | OperationId::IntegerGe,
                             [left, right],
                         ) => {
-                            let comparison = match operation {
-                                OperationId::IntegerEq => "==",
-                                OperationId::IntegerNe => "!=",
-                                OperationId::IntegerLt => "<",
-                                OperationId::IntegerLe => "<=",
-                                OperationId::IntegerGt => ">",
-                                OperationId::IntegerGe => ">=",
-                                _ => return Err(missing().into()),
-                            };
-                            binding(format!(
-                                "{} {comparison} {}",
-                                int_name(*left)?,
-                                int_name(*right)?
-                            ))?
+                            let checked = law.checked().read().map_err(|_| {
+                                Diagnostic::at(DiagnosticCode::InvalidProgram, instruction.origin())
+                            })?;
+                            let value = super::agreement::expression(
+                                checked.identity,
+                                &[(i128::MIN, i128::MAX); 2],
+                                &int_name(*left)?,
+                                &int_name(*right)?,
+                            )
+                            .ok_or_else(missing)?;
+                            binding(value)?
                         }
                         (
                             operation @ (OperationId::UuidEq

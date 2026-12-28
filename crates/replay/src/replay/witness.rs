@@ -224,7 +224,8 @@ pub fn decode_v2_clause_falsification(
     if identity.collection_operation.is_some() {
         return collection_operation::decode(identity, playback, limits);
     }
-    if identity.value_clause.is_some()
+    if harness.program_checks().is_none()
+        && identity.value_clause.is_some()
         && !playback.matches_generated_assertion_message(V2_VALUE_CLAUSE_ASSERTION_MESSAGE)
     {
         return Err(DecodeFailure::new(
