@@ -583,8 +583,17 @@ fn plan(
             let [low, high] = bindings else {
                 return Err(not_rendered(root));
             };
+            let declared = view
+                .package()
+                .parameter_declaration(parameter)
+                .map_err(|_| not_rendered(root))?;
+            let parameter_name = declared.name.into_string();
+            if low.declared_name != parameter_name || high.declared_name != parameter_name {
+                return Err(not_rendered(root));
+            }
             Ok(ValueClauseDecimalParameter {
                 parameter: parameter.clone(),
+                parameter_name,
                 coefficient_min: domain.coefficient_min,
                 coefficient_max: domain.coefficient_max,
                 scale: domain.scale_min,

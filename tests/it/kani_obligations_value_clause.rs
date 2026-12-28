@@ -215,6 +215,15 @@ fn full_width_decimal_harness(input: &Fixture) -> KaniV2ClauseObligationHarness 
         .iter()
         .zip(harness.identity.arguments.chunks_exact(2))
     {
+        assert_eq!(
+            decimal.parameter_name,
+            input
+                .package
+                .parameter_declaration(&decimal.parameter)
+                .unwrap()
+                .name
+                .as_ref(),
+        );
         assert_eq!(decimal.coefficient_min, i128::MIN.to_string());
         assert_eq!(decimal.coefficient_max, i128::MAX.to_string());
         assert_eq!(decimal.scale, 0);
@@ -268,7 +277,8 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
 #[trace("FR-060-AC-6", "FR-060-AC-7")]
 fn value_clause_replay_checks_the_joint_decimal_coefficient() {
     let input = fixture(
-        "function Growth using v(amount: Decimal[0,3;0,0;exact]): Boolean pure { amount = 3.0 }",
+        "function Growth using v(flag: Boolean, amount: Decimal[0,3;0,0;exact], tail: Int[1,3]): Boolean pure {\n\
+         (flag or amount = 3.0) and tail = 2 }",
     );
     let harness = harness_in_proof_envelope(&input);
     let property = format!(": \"\"{V2_VALUE_CLAUSE_ASSERTION_MESSAGE}\"\"\n");
@@ -290,7 +300,18 @@ fn value_clause_replay_checks_the_joint_decimal_coefficient() {
         harness: &path,
         check_text: "",
         check_clause: &property,
-        entries: vec![word(2), word(0)],
+        entries: vec![
+            (
+                RenderedValue {
+                    boolean: Some(false),
+                    integer: None,
+                },
+                vec![0],
+            ),
+            word(2),
+            word(0),
+            word(3),
+        ],
     };
     let decode = |playback: &Playback<'_>| {
         super::decode_v2_clause_falsification_with_test_owners(
@@ -298,19 +319,48 @@ fn value_clause_replay_checks_the_joint_decimal_coefficient() {
             playback,
             WitnessDecodeLimits {
                 bytes: 4096,
-                values: 2,
+                values: 4,
             },
         )
     };
-    assert!(decode(&playback).is_ok());
-    for (low, high) in [(4, 0), (-1, 0), (2, -1)] {
-        playback.entries[0] = word(low);
-        playback.entries[1] = word(high);
+    assert_eq!(
+        decode(&playback).unwrap(),
+        [
+            (
+                harness.identity.arguments[0].identifier.clone(),
+                WitnessValue::Boolean(false)
+            ),
+            (
+                "amount".to_owned(),
+                WitnessValue::Decimal {
+                    coefficient: filament_exact::Integer::from(2_i64),
+                    scale: filament_exact::Integer::from(0_i64),
+                }
+            ),
+            (
+                harness.identity.arguments[3].identifier.clone(),
+                WitnessValue::Integer(3)
+            ),
+        ]
+    );
+    for (low, high) in [(4, 0), (-1, 0), (2, -1), (0, 2)] {
+        playback.entries[1] = word(low);
+        playback.entries[2] = word(high);
         assert_eq!(
             decode(&playback).unwrap_err().code,
             "cg_witness_out_of_domain"
         );
     }
+    let mut swapped = harness.clone();
+    swapped
+        .identity
+        .value_clause
+        .as_mut()
+        .unwrap()
+        .decimal_parameters[0]
+        .coefficient_words
+        .swap(0, 1);
+    assert!(!swapped.has_valid_provenance());
 }
 
 #[trace("FR-060-AC-7")]

@@ -91,6 +91,8 @@ pub(super) fn bind(
         if position != original.words.start
             || [low.name.as_str(), high.name.as_str()]
                 != expected.coefficient_words.each_ref().map(String::as_str)
+            || low.declared_name != expected.parameter_name
+            || high.declared_name != expected.parameter_name
             || expected.coefficient_min.parse::<i128>() != Ok(minimum)
             || expected.coefficient_max.parse::<i128>() != Ok(maximum)
         {

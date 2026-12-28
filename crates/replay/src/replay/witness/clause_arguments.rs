@@ -12,11 +12,11 @@ use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseOblig
 #[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19", "FR-025-AC-22")]
 pub(super) fn group(
     identity: &V2ClauseObligationIdentity,
-    decoded: Vec<(String, WitnessValue)>,
+    mut decoded: Vec<(String, WitnessValue)>,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
-    check_decimal_coefficients(identity, &decoded)?;
+    reconstruct_decimal_arguments(identity, &mut decoded)?;
     if identity.argument_groups.is_empty() {
         return Ok(decoded);
     }
@@ -209,14 +209,18 @@ pub(super) fn group(
 }
 
 #[implements("FR-060-AC-6", "FR-060-AC-7")]
-fn check_decimal_coefficients(
+fn reconstruct_decimal_arguments(
     identity: &V2ClauseObligationIdentity,
-    decoded: &[(String, WitnessValue)],
+    decoded: &mut Vec<(String, WitnessValue)>,
 ) -> Result<(), DecodeFailure> {
     let Some(scope) = &identity.value_clause else {
         return Ok(());
     };
-    let mut remaining = decoded;
+    if scope.decimal_parameters.is_empty() {
+        return Ok(());
+    }
+    let mut next = 0;
+    let mut output = 0;
     for decimal in &scope.decimal_parameters {
         let [low_name, high_name] = &decimal.coefficient_words;
         let invalid = || {
@@ -226,16 +230,17 @@ fn check_decimal_coefficients(
                 identity.module_symbol.as_str(),
             )
         };
-        let start = remaining
-            .iter()
-            .position(|(name, _)| name == low_name)
-            .ok_or_else(invalid)?;
-        let [(low_binding, WitnessValue::Integer(low)), (high_binding, WitnessValue::Integer(high)), after @ ..] =
-            &remaining[start..]
+        let start = next
+            + decoded[next..]
+                .iter()
+                .position(|(name, _)| name == low_name)
+                .ok_or_else(invalid)?;
+        let [(_, WitnessValue::Integer(low)), (high_binding, WitnessValue::Integer(high)), ..] =
+            &decoded[start..]
         else {
             return Err(invalid());
         };
-        if low_binding != low_name || high_binding != high_name {
+        if high_binding != high_name {
             return Err(invalid());
         }
         let coefficient = Signed128 {
@@ -251,7 +256,30 @@ fn check_decimal_coefficients(
                 identity.module_symbol.as_str(),
             ));
         }
-        remaining = after;
+        compact_words(decoded, next..start, &mut output);
+        decoded[output] = (
+            decimal.parameter_name.clone(),
+            WitnessValue::Decimal {
+                coefficient: filament_exact::Integer::from(coefficient.join()),
+                scale: filament_exact::Integer::from(u64::from(decimal.scale)),
+            },
+        );
+        next = start + 2;
+        output += 1;
     }
+    let total = decoded.len();
+    compact_words(decoded, next..total, &mut output);
+    decoded.truncate(output);
     Ok(())
+}
+
+fn compact_words(
+    decoded: &mut [(String, WitnessValue)],
+    words: std::ops::Range<usize>,
+    output: &mut usize,
+) {
+    for word in words {
+        decoded.swap(*output, word);
+        *output += 1;
+    }
 }

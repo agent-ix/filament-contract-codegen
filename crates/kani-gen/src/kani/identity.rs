@@ -409,8 +409,10 @@ pub struct ValueClauseScope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValueClauseDecimalParameter {
-    /// Original callable parameter occurrence.
+    /// The original checked callable parameter.
     pub parameter: CheckedNodeId,
+    /// The declared name from that parameter's admitted binding.
+    pub parameter_name: String,
     /// Inclusive minimum coefficient, in exact decimal notation.
     pub coefficient_min: String,
     /// Inclusive maximum coefficient, in exact decimal notation.
