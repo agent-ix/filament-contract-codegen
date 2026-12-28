@@ -614,6 +614,7 @@ mod prepared_path_tests {
         let types = FixtureTypes {
             identities: SelectedExactIdentities::default(),
         };
+        let value_type = ValueType::Boolean;
         let member = FixtureMember {
             occurrence,
             requirement,
@@ -624,7 +625,7 @@ mod prepared_path_tests {
                 Phase::Result,
                 0,
                 condition,
-                &ValueType::Boolean,
+                &value_type,
             )],
             invocation,
         };
