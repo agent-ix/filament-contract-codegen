@@ -419,14 +419,8 @@ fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
 #[test]
 #[trace("FR-015-AC-193", "TC-025")]
 #[ignore = "requires the installed Kani backend"]
-fn checked_definedness_passes_the_existing_selected_member_runner() {
+fn checked_program_runs_both_original_proof_roles_serially() {
     checked_false_value_control(RuleKind::Function, true);
-}
-
-#[test]
-#[trace("FR-015-AC-193", "TC-025")]
-#[ignore = "requires the installed Kani backend"]
-fn checked_value_validity_classifies_the_selected_false_value_as_a_failure() {
     checked_false_value_control(RuleKind::Value, true);
 }
 
