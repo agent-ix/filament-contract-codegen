@@ -4,9 +4,9 @@
 use std::ops::Range;
 
 use filament_exact::{
-    admit_text, Bounds, Decimal, Integer, IntegerInterval, LimitKind, NativeIntegerInterval,
-    ObjectId, ObjectReference, Outcome, Rational, Stop, StorageBudget, StorageLease, TextPayload,
-    TextProfile, TextProvenance, Value, ValueType,
+    admit_text, Bounds, Decimal, DecimalType, Integer, IntegerInterval, LimitKind,
+    NativeIntegerInterval, ObjectId, ObjectReference, Outcome, Rational, Stop, StorageBudget,
+    StorageLease, TextPayload, TextProfile, TextProvenance, Value, ValueType,
 };
 use fsl_package_read::ProofPopulationScope;
 use fsl_proof_ir::{
@@ -20,6 +20,39 @@ use super::{
     MaterialError,
 };
 use crate::core::physical_layout::{Activity, Domain, Word};
+
+/// The coefficient words of a checked fixed-scale Decimal draw.
+pub(super) struct FixedDecimalLanes {
+    pub(super) scale: u32,
+    minimum: i128,
+    maximum: i128,
+}
+
+impl FixedDecimalLanes {
+    pub(super) const LOW: Domain = Domain::Unsigned {
+        minimum: 0,
+        maximum: u64::MAX,
+    };
+
+    pub(super) fn from_checked(domain: &DecimalType) -> Option<Self> {
+        if domain.min_scale() != domain.max_scale() {
+            return None;
+        }
+        Some(Self {
+            scale: domain.max_scale(),
+            minimum: signed_word(domain.lower())?,
+            maximum: signed_word(domain.upper())?,
+        })
+    }
+
+    pub(super) fn high(&self, low: usize) -> Domain {
+        Domain::SignedHigh {
+            low,
+            minimum: self.minimum,
+            maximum: self.maximum,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum NativeLayout {
@@ -147,32 +180,13 @@ impl NativeLayout {
         }
         match domain {
             Some(ValueType::Decimal(domain)) if output.existing_clause() => {
-                let unsupported = || MaterialError::UnsupportedSite(site);
-                if domain.min_scale() != domain.max_scale() {
-                    return Err(unsupported());
-                }
-                let minimum = signed_word(domain.lower()).ok_or_else(unsupported)?;
-                let maximum = signed_word(domain.upper()).ok_or_else(unsupported)?;
-                let low = output.word(
-                    Domain::Unsigned {
-                        minimum: 0,
-                        maximum: u64::MAX,
-                    },
-                    activity,
-                    bounds,
-                )?;
-                let high = output.word(
-                    Domain::SignedHigh {
-                        low,
-                        minimum,
-                        maximum,
-                    },
-                    activity,
-                    bounds,
-                )?;
+                let lanes = FixedDecimalLanes::from_checked(domain)
+                    .ok_or(MaterialError::UnsupportedSite(site))?;
+                let low = output.word(FixedDecimalLanes::LOW, activity, bounds)?;
+                let high = output.word(lanes.high(low), activity, bounds)?;
                 Ok(Some(Self::FixedScaleDecimal {
                     coefficient: low..high + 1,
-                    scale: domain.max_scale(),
+                    scale: lanes.scale,
                 }))
             }
             Some(ValueType::Decimal(_)) => {
