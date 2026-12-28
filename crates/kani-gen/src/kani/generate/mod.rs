@@ -6,6 +6,8 @@ mod agreement;
 pub mod census_validation;
 /// The concrete resolver loan for an FSL prepared proof member.
 pub mod checked_invocation;
+/// Syntax emission from the shared checked proof program and Kani material.
+pub mod checked_program;
 pub mod checked_rule;
 pub mod context;
 // Admitted V2 clause lowering.

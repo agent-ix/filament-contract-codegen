@@ -213,6 +213,8 @@ impl Argument {
 }
 #[derive(Clone, Debug)]
 pub(super) enum Statement {
+    /// The draws and validity bindings rendered by the admitted material.
+    MaterialDraws(String),
     Input {
         name: String,
         ty: KaniPrimitiveType,
@@ -627,6 +629,10 @@ impl HarnessSpec {
         let mut names = BTreeSet::new();
         for statement in &body {
             match statement {
+                Statement::MaterialDraws(_) if !std::ptr::eq(statement, &body[0]) => {
+                    return Err(HarnessSpecError::InputAfterCall);
+                }
+                Statement::MaterialDraws(_) => {}
                 Statement::Input {
                     name,
                     ty,
