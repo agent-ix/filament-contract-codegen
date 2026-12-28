@@ -7,8 +7,8 @@ use filament_codegen_core::core::{
     identity::HarnessPath,
     physical_layout::Word,
     proof_material::{
-        draw_binding, prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind,
-        SourceNominalBindings, SourceReadTypes, SourceSelection,
+        draw_binding, prepare, Invocation, KaniMaterial, MaterialError, MemberOrigin, Occurrence,
+        RuleKind, SourceNominalBindings, SourceReadTypes, SourceSelection,
     },
 };
 use filament_codegen_kani_gen::kani::{
@@ -25,15 +25,17 @@ use filament_contract_codegen::{
     KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
     KaniV2ClauseObligationHarness,
 };
-use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole, RequirementRecord};
-use filament_exact::{Bounds as ExecutionBounds, StorageBudget};
+use filament_contract_model::{
+    CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, RequirementRecord,
+};
+use filament_exact::{Bounds as ExecutionBounds, Cancel, StorageBudget, StorageClass};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
     goal::{GoalKind, GoalValue},
     law::{Law, OperationId},
     shape::Shape,
-    term::{Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
+    term::{original_reads, Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
     visit::Edge,
 };
 use fsl_replay_base::witness::WitnessValue;
@@ -816,6 +818,152 @@ fn checked_bytes_runs_original_equality_and_mutant() {
             wall_clock: Duration::from_secs(300),
         },
     );
+}
+
+const COMPOSITE_DECLARATIONS: &str =
+    "record Reading { left_value: Int[0, 2]; right_value: Int[0, 2]; }\n\
+                                      tuple Pair(Int[0, 2], Int[0, 2]);\n";
+
+#[test]
+#[trace("FR-038-AC-4")]
+fn checked_composite_equality_refuses_before_creating_material() {
+    let declarations = format!(
+        "{COMPOSITE_DECLARATIONS}\
+         function record_healthy using proof_value(x: Int[0, 2], y: Int[0, 2]): Boolean pure {{
+             Reading {{ left_value: x, right_value: y }} = Reading {{ right_value: y, left_value: x }}
+         }}
+         function record_mutant using proof_value(x: Int[0, 2], y: Int[0, 2]): Boolean pure {{
+             Reading {{ left_value: x, right_value: y }} = Reading {{ right_value: x, left_value: x }}
+         }}
+         function tuple_healthy using proof_value(x: Int[0, 2], y: Int[0, 2]): Boolean pure {{
+             Pair(x, y) = Pair(x, y)
+         }}
+         function tuple_mutant using proof_value(x: Int[0, 2], y: Int[0, 2]): Boolean pure {{
+             Pair(x, y) = Pair(y, x)
+         }}"
+    );
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        &declarations,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            for name in [
+                "record_healthy",
+                "record_mutant",
+                "tuple_healthy",
+                "tuple_mutant",
+            ] {
+                let rule = RuleKind::Value;
+                let (original, _, _) = checked_function_job(bare, name, rule, bounds, storage);
+                let origin = MemberOrigin::Function(original);
+                let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+                let invocation = Invocation::<(), ()>::InputsOnly;
+                let reads = original_reads(origin, rule, original, &invocation, bounds, storage)
+                    .expect("the original bounded function and its condition admit");
+                let mut body = reads.condition().path();
+                for _ in bare.package().structural_keys() {
+                    let CheckedTerm::Reference { target } = body else {
+                        break;
+                    };
+                    body = bare.package().term(target).expect("the original body edge");
+                }
+                let CheckedTerm::Application {
+                    operation,
+                    arguments,
+                    ..
+                } = body
+                else {
+                    panic!("{name} must have a structural equality body");
+                };
+                assert_eq!(
+                    operation.read().unwrap().identity,
+                    "filament.op.structural.eq"
+                );
+                assert_eq!(arguments.len(), 2);
+
+                let bindings = SourceNominalBindings::admit(
+                    original,
+                    bare.identities().unwrap(),
+                    bounds,
+                    storage,
+                )
+                .unwrap();
+                let views = bindings.views().unwrap();
+                let declarations = views.declarations();
+                let types = SourceReadTypes::project(
+                    SourceSelection {
+                        origin,
+                        original,
+                        rule,
+                        scope: &scope,
+                        invocation: &invocation,
+                    },
+                    &declarations,
+                    bounds,
+                    storage,
+                )
+                .expect("the original read types admit");
+                let member = types.member().unwrap();
+                let Err(MaterialError::Proof(ProofRefusal::Admission(diagnostic))) =
+                    prepare(&member, bounds, storage)
+                else {
+                    panic!("{name} must report the absent structural equality law before material");
+                };
+                assert_eq!(diagnostic.code(), DiagnosticCode::MissingMember, "{name}");
+                let refused = diagnostic
+                    .original()
+                    .expect("retain the original declaration");
+                assert!(std::ptr::eq(refused.package(), original.package()));
+                assert_eq!(refused.node(), original.node());
+                assert_eq!(refused.site(), original.site());
+            }
+        },
+    );
+}
+
+#[test]
+#[trace("FSpec-FR-143-AC-2")]
+fn checked_mixed_record_tuple_equality_refuses_before_admitting_a_proof_job() {
+    let source = format!(
+        r#"language "ix:native" edition "1-draft";
+           profile proof_value = "filament.value.complete/v1";
+           {COMPOSITE_DECLARATIONS}
+           function mixed using proof_value(x: Int[0, 2], y: Int[0, 2]): Boolean pure {{
+               Reading {{ left_value: x, right_value: y }} = Pair(x, y)
+           }}"#
+    );
+    let bounds = ExecutionBounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        Cancel::new(),
+    );
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 26);
+    let exec = Exec::route_root(
+        &bounds,
+        StorageOwner::new(storage, "test.checked_composite"),
+    );
+    let admitted = fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            fsl_replay::CompileUnit {
+                source: fsl_replay::SourceIdentity::new("agent-ix", "mixed-composite"),
+                package_name: "mixed-composite".into(),
+                path: "mixed-composite.native",
+                bytes: source.as_bytes(),
+            },
+            &crate::empty_model_packages(),
+            &fsl_replay::DependencyInput::default(),
+            fsl_replay::StageLimits::default(),
+            fsl_replay::ReplayLimits::default(),
+        ),
+        &exec,
+    );
+    let fsl_replay::AdmittedRefusal::Package(refusal) =
+        admitted.expect_err("record/tuple equality must produce no checked package")
+    else {
+        panic!("mixed equality must retain its source type refusal");
+    };
+    assert_eq!(refusal.code(), fsl_replay::Code::IllTyped);
+    assert_eq!(refusal.cause(), Some("type-mismatch"));
 }
 
 fn run_installed_checked_harness(
