@@ -33,19 +33,58 @@ impl Word {
     }
 }
 
+/// A full signed i128 carried by two existing i64 playback positions.
+///
+/// The low word carries bits 0 through 63 and the high word carries bits 64 through 127.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Signed128 {
+    pub low: i64,
+    pub high: i64,
+}
+
+impl Signed128 {
+    pub const fn split(value: i128) -> Self {
+        Self {
+            low: value as i64,
+            high: (value >> 64) as i64,
+        }
+    }
+
+    pub const fn join(self) -> i128 {
+        ((self.high as i128) << 64) | (self.low.cast_unsigned() as i128)
+    }
+
+    /// Render this join over the original Rust i64 bindings.
+    pub fn rust_join(low: &str, high: &str) -> String {
+        format!("(((({high}) as i128) << 64) | ((({low}) as u64) as i128))")
+    }
+}
+
 /// The active values of a lane, including unused bit patterns of bounded words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Domain {
     Boolean,
-    Signed { minimum: i64, maximum: i64 },
-    Unsigned { minimum: u64, maximum: u64 },
+    Signed {
+        minimum: i64,
+        maximum: i64,
+    },
+    Unsigned {
+        minimum: u64,
+        maximum: u64,
+    },
+    /// The second word of one inclusive signed i128 range.
+    SignedHigh {
+        low: usize,
+        minimum: i128,
+        maximum: i128,
+    },
 }
 
 impl Domain {
     pub const fn primitive(self) -> Primitive {
         match self {
             Self::Boolean => Primitive::Boolean,
-            Self::Signed { .. } | Self::Unsigned { .. } => Primitive::I64,
+            Self::Signed { .. } | Self::Unsigned { .. } | Self::SignedHigh { .. } => Primitive::I64,
         }
     }
 
@@ -54,10 +93,13 @@ impl Domain {
             Self::Boolean => true,
             Self::Signed { minimum, maximum } => minimum <= maximum,
             Self::Unsigned { minimum, maximum } => minimum <= maximum,
+            Self::SignedHigh {
+                minimum, maximum, ..
+            } => minimum <= maximum,
         }
     }
 
-    fn admits(self, word: Word) -> bool {
+    fn admits(self, word: Word, word_at: &impl Fn(usize) -> Word) -> bool {
         match (self, word) {
             (Self::Boolean, Word::Boolean(_)) => true,
             (Self::Signed { minimum, maximum }, Word::I64(value)) => {
@@ -65,6 +107,19 @@ impl Domain {
             }
             (Self::Unsigned { minimum, maximum }, Word::I64(value)) => {
                 (minimum..=maximum).contains(&value.cast_unsigned())
+            }
+            (
+                Self::SignedHigh {
+                    low,
+                    minimum,
+                    maximum,
+                },
+                Word::I64(high),
+            ) => {
+                let Word::I64(low) = word_at(low) else {
+                    return false;
+                };
+                (minimum..=maximum).contains(&Signed128 { low, high }.join())
             }
             _ => false,
         }
@@ -87,6 +142,7 @@ impl Domain {
                 i64::try_from(value).is_ok_and(|value| (minimum..=maximum).contains(&value))
             }
             Self::Unsigned { minimum, maximum } => (minimum..=maximum).contains(&value),
+            Self::SignedHigh { .. } => false,
         }
     }
 }
@@ -189,7 +245,16 @@ impl PhysicalSlots {
                     && selector.domain.has_selector(maximum)
             }),
         };
-        if !lane.domain.is_valid() || !valid_activity {
+        let valid_pair = match lane.domain {
+            Domain::SignedHigh { low, .. } => {
+                matches!(self.lanes.get(low), Some(Lane {
+                    domain: Domain::Unsigned { minimum: 0, maximum: u64::MAX },
+                    activity,
+                }) if *activity == lane.activity && low + 1 == position)
+            }
+            _ => true,
+        };
+        if !lane.domain.is_valid() || !valid_activity || !valid_pair {
             return Err(LayoutError::InvalidLane { position });
         }
         self.lanes.push(lane);
@@ -228,7 +293,7 @@ impl PhysicalSlots {
                 return Err(LayoutError::Primitive { position });
             }
             if self.active(position, &word_at, bounds)? {
-                if !lane.domain.admits(word) {
+                if !lane.domain.admits(word, &word_at) {
                     return Err(LayoutError::Domain { position });
                 }
             } else if !word.is_zero() {
@@ -435,5 +500,58 @@ mod tests {
             Ok(0)
         );
         assert_eq!(slots.validate(&[Word::I64(-1)], &bounds), Ok(()));
+    }
+
+    #[trace("FR-025-AC-24", "FR-060-AC-4")]
+    #[test]
+    fn signed_words_keep_full_width_and_check_the_pair_before_replay() {
+        for value in [i128::MIN, i128::from(i64::MIN) - 1, -1, 0, 1, i128::MAX] {
+            assert_eq!(Signed128::split(value).join(), value);
+        }
+        let bounds = bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let mut slots = PhysicalSlots::new(2, &bounds, &storage).unwrap();
+        let minimum = (1i128 << 64) - 1;
+        let maximum = (1i128 << 64) + 1;
+        slots
+            .push(
+                Lane {
+                    domain: Domain::Unsigned {
+                        minimum: 0,
+                        maximum: u64::MAX,
+                    },
+                    activity: Activity::Always,
+                },
+                &bounds,
+            )
+            .unwrap();
+        slots
+            .push(
+                Lane {
+                    domain: Domain::SignedHigh {
+                        low: 0,
+                        minimum,
+                        maximum,
+                    },
+                    activity: Activity::Always,
+                },
+                &bounds,
+            )
+            .unwrap();
+
+        let validate = |value| {
+            let Signed128 { low, high } = Signed128::split(value);
+            slots.validate(&[Word::I64(low), Word::I64(high)], &bounds)
+        };
+        assert_eq!(
+            validate(minimum - 1),
+            Err(LayoutError::Domain { position: 1 })
+        );
+        assert_eq!(validate(minimum), Ok(()));
+        assert_eq!(validate(maximum), Ok(()));
+        assert_eq!(
+            validate(maximum + 1),
+            Err(LayoutError::Domain { position: 1 })
+        );
     }
 }
