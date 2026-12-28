@@ -1,0 +1,45 @@
+name: AOT Renderer
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/aot-renderer.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/aot.rs"
+      - "src/aot/**"
+      - "tests/it/aot_rust.rs"
+      - "tests/it/main.rs"
+      - "tests/fixtures/**"
+      - "crates/**/Cargo.toml"
+
+permissions:
+  contents: read
+
+jobs:
+  renderer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out authoritative FSpec fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: agent-ix/filament-specification
+          path: filament-specification
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Run focused renderer qualification
+        run: cargo test --locked -j 4 --test it aot_rust:: -- --test-threads=4
+        env:
+          FSPEC_DIR: ${{ github.workspace }}/filament-specification

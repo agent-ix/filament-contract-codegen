@@ -398,7 +398,7 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
             cargo_manifest: &cargo_manifest,
             cargo_lock: &cargo_lock,
             child_main: &main,
-            package: admitted.name(),
+            package: request.package_name(),
             package_bytes: &package_bytes,
             occurrences: &[&occurrence],
             identity_witness: &identity_bytes,
