@@ -14,6 +14,9 @@ use crate::core::fsl_replay::{
     compile_admitted, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
 };
 
+#[path = "scalar_matrix_tests.rs"]
+mod scalar_matrix_tests;
+
 struct NativeDeclarations(SelectedExactIdentities);
 
 impl<'a> Declarations<'a> for NativeDeclarations {
@@ -40,13 +43,12 @@ impl<'a> Declarations<'a> for NativeDeclarations {
     }
 }
 
-fn compiled_function(bounds: &Bounds, storage: &StorageBudget) -> Box<CheckedPackageV2> {
+fn compiled_function(
+    source: &str,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Box<CheckedPackageV2> {
     let exec = Exec::route_root(bounds, StorageOwner::new(storage.clone(), "test.physical"));
-    let source = concat!(
-        "language \"ix:native\" edition \"1-draft\";\n",
-        "profile v = \"filament.value.complete/v1\";\n",
-        "function choose using v(flag: Boolean): Boolean pure { if flag then true else false }\n",
-    );
     let emitted = compile_admitted(
         CompileRequest::new(
             CompileUnit {
@@ -92,7 +94,12 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         Cancel::default(),
     );
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    let package = compiled_function(&bounds, &storage);
+    let source = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "function choose using v(flag: Boolean): Boolean pure { if flag then true else false }\n",
+    );
+    let package = compiled_function(source, &bounds, &storage);
     let declaration = package
         .resolved_graph()
         .nodes
