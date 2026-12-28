@@ -8,7 +8,7 @@ abstraction WalletView using State {
     audit to get "Wallet::audit" means Int[0,1];
   };
   operation M::Wallet::debit to "Wallet::debit" receiver "self"
-    (amount to "a" means Int[0,1000]) result means M::DebitResult cases { "Ok" as success; "Err::Short" as short; } effects (balance);
+    (amount to "a" means Int[0,1000]) result means M::DebitResult { success to "Ok"; short to "Short"; } cases { "Ok" as success; "Err::Short" as short; } effects (balance);
   operation M::Wallet::deposit to "Wallet::deposit" receiver "self"
     (amount to "amount" means Int[0,1000]) effects (balance);
 }
