@@ -1,43 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bind a checked FSL member's source sites to Codegen's indexed Rust ABI.
 
-use std::{fmt::Write as _, marker::PhantomData, mem::size_of};
+use std::{fmt::Write as _, marker::PhantomData, mem::size_of, ops::Range};
 
-use filament_contract_model::{
-    CheckedNodeId, CheckedTerm, ExactTypeProjection, ExactTypeProjectionBoundedError,
-};
+use filament_contract_model::{ExactTypeProjection, ExactTypeProjectionBoundedError};
 use filament_exact::{
-    Bounds, Integer, NativeIntegerInterval, Needed, PhysicalStop, Stop, StorageBudget,
-    StorageLease, Value,
+    Bounds, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Rational, Stop, StorageBudget,
+    StorageLease, Timestamp, Uuid, Value,
 };
 use fsl_proof_ir::{
     inventory::ProofTool,
     rule::RuleKind,
-    shape::{Declarations, Extent, ScalarLaw, Shape},
+    shape::{Declarations, ScalarLaw, Shape},
     term::{
         original_reads, prepare_member, BoundId, Bounds as ProofBounds, CheckedOperation,
         Diagnostic, DiagnosticCode, Encoding, Invocation, Material, MemberOrigin, MemberSource,
         Occurrence, Op, Phase, PhysicalPlan, PreparedMember, Program, ProgramId, ProofRefusal,
-        ReadSite, Receipt, Representation, RepresentationValidity, SiteId, Slot,
+        ReadBinding, ReadCondition, ReadSite, Receipt, Representation, RepresentationValidity,
+        SiteId, Slot,
     },
     transport::{self, TransportError},
 };
 use ix_trace_rs::implements;
 
-use super::physical_layout::{Activity, Domain, Lane, LayoutError, PhysicalSlots, Word};
+use super::physical_layout::{Domain, Lane, LayoutError, Signed128, Word};
+
+mod finite;
+pub use finite::{FiniteLayout, NodeLayout};
 
 /// A preparation, layout or replay refusal at the original checked site.
 #[derive(Debug)]
 pub enum MaterialError<'a> {
     Proof(ProofRefusal<'a>),
     Layout(LayoutError),
+    SiteLayout {
+        site: SiteId,
+        cause: LayoutError,
+    },
     Transport(TransportError),
     UnsupportedSite(SiteId),
+    NoncanonicalSite(SiteId),
     RequiresBound(SiteId),
-    UnboundOccurrence {
-        original: Occurrence<'a>,
-        input: CheckedNodeId,
-    },
     Projection {
         original: Occurrence<'a>,
         cause: ExactTypeProjectionBoundedError,
@@ -54,10 +57,13 @@ pub struct SourceSelection<'a, Snapshot, Abi> {
 }
 
 struct ProjectedRead<'a> {
-    occurrence: Occurrence<'a>,
-    phase: Phase,
-    path: &'a CheckedTerm,
+    origin: ReadOrigin<'a>,
     projection: ExactTypeProjection,
+}
+
+enum ReadOrigin<'a> {
+    Binding(ReadBinding<'a>),
+    Condition(ReadCondition<'a>),
 }
 
 /// Owns type projections of the exact read census the FSL producer expects.
@@ -89,7 +95,7 @@ impl<'a, Decls: Declarations<'a>, Snapshot, Abi> SourceReadTypes<'a, Decls, Snap
         )
         .map_err(MaterialError::Proof)?;
         let mut count = 1usize;
-        for _ in census.inputs() {
+        for _ in census.bindings() {
             bounds.poll()?;
             count = count.checked_add(1).ok_or_else(capacity_stop)?;
         }
@@ -112,22 +118,17 @@ impl<'a, Decls: Declarations<'a>, Snapshot, Abi> SourceReadTypes<'a, Decls, Snap
                     },
                 })
         };
-        for input in census.inputs() {
+        for binding in census.bindings() {
             bounds.poll()?;
-            let occurrence = input_occurrence(selection.original, input, bounds)?;
             types.push(ProjectedRead {
-                occurrence,
-                phase: Phase::Entry,
-                path: &occurrence.original().body,
-                projection: project(occurrence, input)?,
+                projection: project(binding.original(), binding.target())?,
+                origin: ReadOrigin::Binding(binding),
             });
         }
         let condition = census.condition();
         types.push(ProjectedRead {
-            occurrence: condition.original(),
-            phase: condition.phase(),
-            path: condition.path(),
             projection: project(condition.original(), condition.type_subject())?,
+            origin: ReadOrigin::Condition(condition),
         });
         Ok(Self {
             selection,
@@ -145,13 +146,17 @@ impl<'a, Decls: Declarations<'a>, Snapshot, Abi> SourceReadTypes<'a, Decls, Snap
         let (mut reads, lease) = funded_capacity(self.types.len(), self.storage)?;
         for read in &self.types {
             self.bounds.poll()?;
-            reads.push(ReadSite::project(
-                read.occurrence,
-                read.phase,
-                0,
-                read.path,
-                read.projection.value_type(),
-            ));
+            let domain = read.projection.value_type();
+            reads.push(match &read.origin {
+                ReadOrigin::Binding(binding) => binding.project(domain)?,
+                ReadOrigin::Condition(condition) => ReadSite::project(
+                    condition.original(),
+                    condition.phase(),
+                    0,
+                    condition.path(),
+                    domain,
+                ),
+            });
         }
         Ok(CheckedSource {
             original: self.selection.original,
@@ -166,33 +171,6 @@ impl<'a, Decls: Declarations<'a>, Snapshot, Abi> SourceReadTypes<'a, Decls, Snap
             _lease: lease,
         })
     }
-}
-
-fn input_occurrence<'a>(
-    source: Occurrence<'a>,
-    input: &CheckedNodeId,
-    bounds: &Bounds,
-) -> Result<Occurrence<'a>, MaterialError<'a>> {
-    let package = source.package();
-    let unbound = || MaterialError::UnboundOccurrence {
-        original: source,
-        input: input.clone(),
-    };
-    for (node, structural) in package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .zip(package.structural_keys())
-    {
-        bounds.poll()?;
-        if &node.node_id == input || structural.as_ref() == input {
-            let [occurrence] = node.occurrences.as_slice() else {
-                return Err(unbound());
-            };
-            return Occurrence::from_checked(package, input, occurrence).ok_or_else(unbound);
-        }
-    }
-    Err(unbound())
 }
 
 /// An original Codegen package/source adapter for the FSL preparation path.
@@ -291,7 +269,7 @@ pub struct KaniMaterial<'program, 'a, Job, Snapshot, Abi> {
     invocation: Option<(CheckedOperation<'a>, InvocationLoan<'a, Snapshot, Abi>)>,
     representations: Vec<Representation>,
     sites: Vec<SiteLayout>,
-    manifest: PhysicalSlots,
+    draw_words: usize,
     encodings: Vec<Encoding<'a, ()>>,
     lemmas: &'program [Receipt],
     bounds: &'a Bounds,
@@ -300,11 +278,10 @@ pub struct KaniMaterial<'program, 'a, Job, Snapshot, Abi> {
     _lease: StorageLease,
 }
 
-/// The physical validity rule for a site and its draw position, if it is a symbolic input.
-#[derive(Clone, Copy, Debug)]
+/// The physical validity and draw range of one original site.
 pub struct SiteLayout {
-    pub domain: Domain,
-    pub draw: Option<usize>,
+    pub physical: FiniteLayout,
+    pub draw: Option<Range<usize>>,
 }
 
 impl<'a, Job, Snapshot, Abi> PhysicalPlan for KaniMaterial<'_, 'a, Job, Snapshot, Abi> {
@@ -374,11 +351,7 @@ where
         let mut sites = with_capacity(site_count)?;
         let is_draw =
             |id, phase| phase == Phase::Entry && !program.goals().any(|goal| goal.site() == id);
-        let draw_count = program
-            .indexed_sites()
-            .filter(|(id, site)| is_draw(*id, site.read().phase()))
-            .count();
-        let mut manifest = PhysicalSlots::new(draw_count, bounds, storage)?;
+        let mut draw_words = 0usize;
         let mut encodings = with_capacity(law_count)?;
         let slots = read_slots(program, bounds, storage)?;
 
@@ -391,34 +364,18 @@ where
                 with_slot(output)?,
                 RepresentationValidity::ExactDomain,
             )?;
-            let domain = match program.shape(read.shape()).ok_or_else(invalid)? {
-                Shape::Bool => Domain::Boolean,
-                Shape::Scalar(ScalarLaw::Integral(Extent::Finite(interval))) => {
-                    let native = NativeIntegerInterval::try_from(*interval)
-                        .map_err(|_| MaterialError::UnsupportedSite(site))?;
-                    let minimum = i64::try_from(native.lower())
-                        .map_err(|_| MaterialError::UnsupportedSite(site))?;
-                    let maximum = i64::try_from(native.upper())
-                        .map_err(|_| MaterialError::UnsupportedSite(site))?;
-                    Domain::Signed { minimum, maximum }
-                }
-                Shape::Scalar(ScalarLaw::Integral(Extent::Mathematical)) => {
-                    return Err(MaterialError::RequiresBound(site));
-                }
-                _ => return Err(MaterialError::UnsupportedSite(site)),
-            };
+            let physical = FiniteLayout::new(program, site, read.shape(), bounds, storage)?;
             let draw = if is_draw(site, read.read().phase()) {
-                Some(manifest.push(
-                    Lane {
-                        domain,
-                        activity: Activity::Always,
-                    },
-                    bounds,
-                )?)
+                let end = draw_words
+                    .checked_add(physical.slots().lanes().len())
+                    .ok_or_else(capacity_stop)?;
+                let range = draw_words..end;
+                draw_words = end;
+                Some(range)
             } else {
                 None
             };
-            sites.push(SiteLayout { domain, draw });
+            sites.push(SiteLayout { physical, draw });
             representations.push(representation);
         }
         encodings.resize_with(law_count, || Encoding::Exact);
@@ -438,7 +395,7 @@ where
             invocation,
             representations,
             sites,
-            manifest,
+            draw_words,
             encodings,
             lemmas: program.dependencies(),
             bounds,
@@ -459,7 +416,26 @@ where
         &self,
         words: &'value [Word],
     ) -> Result<ValidatedPlayback<'value>, MaterialError<'a>> {
-        self.manifest.validate(words, self.bounds)?;
+        self.bounds.poll()?;
+        if words.len() != self.draw_words {
+            return Err(LayoutError::Arity {
+                expected: self.draw_words,
+                provided: words.len(),
+            }
+            .into());
+        }
+        for (representation, site) in self.manifest() {
+            self.bounds.poll()?;
+            if let Some(range) = &site.draw {
+                site.physical
+                    .slots()
+                    .validate(&words[range.clone()], self.bounds)
+                    .map_err(|cause| MaterialError::SiteLayout {
+                        site: representation.site(),
+                        cause,
+                    })?;
+            }
+        }
         Ok(ValidatedPlayback {
             program: self.program,
             words,
@@ -481,25 +457,34 @@ where
             .get(site.ordinal() as usize)
             .filter(|original| original.site() == site)
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()))?;
-        let position = self.sites[site.ordinal() as usize]
+        let range = self.sites[site.ordinal() as usize]
             .draw
+            .as_ref()
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, program.original()))?;
-        let word = playback.words[position];
-        let value = match word {
-            Word::Boolean(value) => Value::Boolean(value),
-            Word::I64(value) => Value::Integer(Integer::from(value)),
-        };
+        let shape = program
+            .shape(original.shape())
+            .ok_or(MaterialError::UnsupportedSite(site))?;
+        let layout = &self.sites[site.ordinal() as usize].physical;
+        let value = decode_scalar(
+            shape,
+            layout.slots().lanes(),
+            &playback.words[range.clone()],
+            site,
+            self.bounds,
+            self.storage,
+        )?;
         transport::decode(program, original.shape(), value, self.bounds, self.storage)
             .map_err(MaterialError::Transport)
     }
 
-    /// Convert an original checked site value to the lane already selected for it.
+    /// Convert an original checked scalar observation to its physical lanes.
     pub fn observe(
         &self,
         program: &Program<'a>,
         site: SiteId,
         value: &Value,
-    ) -> Result<Word, MaterialError<'a>> {
+        words: &mut [Word],
+    ) -> Result<(), MaterialError<'a>> {
         if program.id() != self.program {
             return Err(Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()).into());
         }
@@ -511,13 +496,29 @@ where
         let admitted =
             transport::admit(program, original.shape(), value, self.bounds, self.storage)
                 .map_err(MaterialError::Transport)?;
-        match admitted.exact() {
-            Value::Boolean(value) => Ok(Word::Boolean(*value)),
-            Value::Integer(value) => signed_word(value)
-                .map(Word::I64)
-                .ok_or(MaterialError::UnsupportedSite(site)),
-            _ => Err(MaterialError::UnsupportedSite(site)),
+        let layout = &self.sites[site.ordinal() as usize].physical;
+        let expected = layout.slots().lanes().len();
+        if words.len() != expected {
+            return Err(MaterialError::SiteLayout {
+                site,
+                cause: LayoutError::Arity {
+                    expected,
+                    provided: words.len(),
+                },
+            });
         }
+        let mut scratch = [Word::I64(0); 4];
+        let staged = scratch
+            .get_mut(..expected)
+            .ok_or(MaterialError::UnsupportedSite(site))?;
+        encode_scalar(admitted.exact(), layout.slots().lanes(), staged)
+            .ok_or(MaterialError::UnsupportedSite(site))?;
+        layout
+            .slots()
+            .validate(staged, self.bounds)
+            .map_err(|cause| MaterialError::SiteLayout { site, cause })?;
+        words.copy_from_slice(staged);
+        Ok(())
     }
 }
 
@@ -561,24 +562,163 @@ fn read_slots<'a>(
     Ok((selected, lease))
 }
 
-fn signed_word(value: &Integer) -> Option<i64> {
-    if value.magnitude_bits() > 64 {
+fn decode_scalar<'a>(
+    shape: &Shape<'a>,
+    lanes: &[Lane],
+    words: &[Word],
+    site: SiteId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Value, MaterialError<'a>> {
+    let invalid = || MaterialError::NoncanonicalSite(site);
+    match (shape, words) {
+        (Shape::Bool, [Word::Boolean(value)]) => Ok(Value::Boolean(*value)),
+        (Shape::Scalar(ScalarLaw::Integral(_)), _) => Ok(Value::Integer(Integer::from(
+            decode_integer(words).ok_or_else(invalid)?,
+        ))),
+        (Shape::Scalar(ScalarLaw::Fraction(_)), _) => {
+            let numerator_len = if matches!(
+                lanes.first().map(|lane| lane.domain),
+                Some(Domain::Signed { .. })
+            ) {
+                1
+            } else {
+                2
+            };
+            let (numerator, denominator) =
+                words.split_at_checked(numerator_len).ok_or_else(invalid)?;
+            let numerator = Integer::from(decode_integer(numerator).ok_or_else(invalid)?);
+            let denominator = Integer::from(decode_integer(denominator).ok_or_else(invalid)?);
+            let rational = Rational::from_parts(&numerator, &denominator, bounds, storage)?;
+            if rational.numerator() != &numerator || rational.denominator() != &denominator {
+                return Err(invalid());
+            }
+            Ok(Value::Rational(rational))
+        }
+        (Shape::Scalar(ScalarLaw::Ieee(float)), [Word::I64(bits)]) => {
+            let bits = bits.cast_unsigned();
+            Ok(Value::Float(match float.width() {
+                IeeeWidth::Binary32 => {
+                    IeeeValue::binary32(u32::try_from(bits).map_err(|_| invalid())?)
+                }
+                IeeeWidth::Binary64 => IeeeValue::binary64(bits),
+            }))
+        }
+        (Shape::Scalar(ScalarLaw::Timestamp), _) => {
+            let raw = decode_integer(words).ok_or_else(invalid)?;
+            let mut text = FixedWriter::new();
+            write!(text, "{raw}").map_err(|_| invalid())?;
+            Ok(Value::Timestamp(Timestamp::from_canonical_text(
+                text.as_str().ok_or_else(invalid)?,
+                bounds,
+                storage,
+            )?))
+        }
+        (Shape::Scalar(ScalarLaw::Uuid), [Word::I64(first), Word::I64(last)]) => {
+            let text = uuid_text(*first, *last);
+            let text = std::str::from_utf8(&text).map_err(|_| invalid())?;
+            Ok(Value::Uuid(
+                Uuid::from_canonical_text(text).map_err(|_| invalid())?,
+            ))
+        }
+        _ => Err(MaterialError::UnsupportedSite(site)),
+    }
+}
+
+fn encode_scalar(value: &Value, lanes: &[Lane], words: &mut [Word]) -> Option<()> {
+    match (value, words) {
+        (Value::Boolean(value), [word]) => *word = Word::Boolean(*value),
+        (Value::Integer(value), words) => encode_integer(signed_word(value)?, words)?,
+        (Value::Rational(value), words) => {
+            let numerator_len = if matches!(lanes.first()?.domain, Domain::Signed { .. }) {
+                1
+            } else {
+                2
+            };
+            let (numerator, denominator) = words.split_at_mut_checked(numerator_len)?;
+            encode_integer(signed_word(value.numerator())?, numerator)?;
+            encode_integer(signed_word(value.denominator())?, denominator)?;
+        }
+        (Value::Float(value), [word]) => *word = Word::I64(value.bits().cast_signed()),
+        (Value::Timestamp(value), words) => encode_integer(value.nanoseconds(), words)?,
+        (Value::Uuid(value), [first, last]) => {
+            let bytes = value.octets();
+            *first = Word::I64(i64::from_be_bytes(bytes[..8].try_into().ok()?));
+            *last = Word::I64(i64::from_be_bytes(bytes[8..].try_into().ok()?));
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn decode_integer(words: &[Word]) -> Option<i128> {
+    match words {
+        [Word::I64(value)] => Some(i128::from(*value)),
+        [Word::I64(low), Word::I64(high)] => Some(
+            Signed128 {
+                low: *low,
+                high: *high,
+            }
+            .join(),
+        ),
+        _ => None,
+    }
+}
+
+fn encode_integer(value: i128, words: &mut [Word]) -> Option<()> {
+    match words {
+        [word] => *word = Word::I64(i64::try_from(value).ok()?),
+        [low, high] => {
+            let wide = Signed128::split(value);
+            *low = Word::I64(wide.low);
+            *high = Word::I64(wide.high);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn uuid_text(first: i64, last: i64) -> [u8; 36] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [b'-'; 36];
+    let mut digits = first
+        .to_be_bytes()
+        .into_iter()
+        .chain(last.to_be_bytes())
+        .flat_map(|byte| [byte >> 4, byte & 0x0f]);
+    for (index, byte) in text.iter_mut().enumerate() {
+        if !matches!(index, 8 | 13 | 18 | 23) {
+            *byte = HEX[usize::from(digits.next().expect("two UUID words contain 32 digits"))];
+        }
+    }
+    text
+}
+
+fn signed_word(value: &Integer) -> Option<i128> {
+    if value.magnitude_bits() > 128 {
         return None;
     }
-    let mut writer = FixedWriter {
-        bytes: [0; 21],
-        written: 0,
-    };
+    let mut writer = FixedWriter::new();
     write!(writer, "{value}").ok()?;
-    std::str::from_utf8(&writer.bytes[..writer.written])
-        .ok()?
-        .parse()
-        .ok()
+    writer.as_str()?.parse().ok()
 }
 
 struct FixedWriter {
-    bytes: [u8; 21],
+    bytes: [u8; 40],
     written: usize,
+}
+
+impl FixedWriter {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; 40],
+            written: 0,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(&self.bytes[..self.written]).ok()
+    }
 }
 
 impl std::fmt::Write for FixedWriter {

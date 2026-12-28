@@ -176,6 +176,12 @@ pub struct Lane {
     pub activity: Activity,
 }
 
+/// Rust expressions for a slot's activation and canonical value.
+pub struct RustValidity {
+    pub active: String,
+    pub value: String,
+}
+
 /// Failure to plan or validate an indexed physical representation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LayoutError {
@@ -275,6 +281,77 @@ impl PhysicalSlots {
     /// The one physical order used by emit and replay.
     pub fn lanes(&self) -> &[Lane] {
         &self.lanes
+    }
+
+    /// Render the same physical rules used by playback over ordered Rust bindings.
+    ///
+    /// The emitter assigns each activation expression to the corresponding activation name
+    /// before emitting the value expression for that slot.
+    #[implements("FR-025-AC-24", "FR-060-AC-4")]
+    pub fn rust_validity(
+        &self,
+        position: usize,
+        bindings: &[&str],
+        activations: &[&str],
+    ) -> Option<RustValidity> {
+        if bindings.len() != self.lanes.len() || activations.len() != self.lanes.len() {
+            return None;
+        }
+        let lane = self.lanes.get(position)?;
+        let word = bindings[position];
+        let active = match lane.activity {
+            Activity::Always => "true".to_owned(),
+            Activity::When {
+                controller,
+                minimum,
+                maximum,
+            } => {
+                let selector = bindings[controller];
+                let controller_active = activations[controller];
+                let range = match self.lanes[controller].domain {
+                    Domain::Signed { .. } => {
+                        format!("(({selector}) >= {minimum}_i64 && ({selector}) <= {maximum}_i64)")
+                    }
+                    Domain::Boolean | Domain::Unsigned { .. } => {
+                        format!("((({selector}) as u64) >= {minimum}_u64 && (({selector}) as u64) <= {maximum}_u64)")
+                    }
+                    Domain::Never | Domain::Unicode | Domain::SignedHigh { .. } => return None,
+                };
+                format!("({controller_active} && {range})")
+            }
+        };
+        let domain = match lane.domain {
+            Domain::Boolean => "true".to_owned(),
+            Domain::Never => "false".to_owned(),
+            Domain::Unicode => {
+                format!("(({word}) >= 0 && ({word}) <= 0x10ffff && (({word}) < 0xd800 || ({word}) > 0xdfff))")
+            }
+            Domain::Signed { minimum, maximum } => {
+                format!("(({word}) >= {minimum}_i64 && ({word}) <= {maximum}_i64)")
+            }
+            Domain::Unsigned { minimum, maximum } => {
+                format!(
+                    "((({word}) as u64) >= {minimum}_u64 && (({word}) as u64) <= {maximum}_u64)"
+                )
+            }
+            Domain::SignedHigh {
+                low,
+                minimum,
+                maximum,
+            } => {
+                let joined = Signed128::rust_join(bindings[low], word);
+                format!("({joined} >= {minimum}_i128 && {joined} <= {maximum}_i128)")
+            }
+        };
+        let padding = match lane.domain.primitive() {
+            Primitive::Boolean => format!("!({word})"),
+            Primitive::I64 => format!("(({word}) == 0_i64)"),
+        };
+        let activation = activations[position];
+        Some(RustValidity {
+            active,
+            value: format!("(if {activation} {{ {domain} }} else {{ {padding} }})"),
+        })
     }
 
     /// Validate all lanes before reconstructing any semantic value or calling the subject.
@@ -421,6 +498,17 @@ mod tests {
         assert_eq!(slots.validate(&present, &bounds), Ok(()));
         let other_arm = [Word::Boolean(true), Word::I64(2), Word::I64(0)];
         assert_eq!(slots.validate(&other_arm, &bounds), Ok(()));
+        let source = slots
+            .rust_validity(2, &["present", "tag", "payload"], &["p", "t", "v"])
+            .expect("the same indexed layout emits a payload guard");
+        assert_eq!(
+            source.active,
+            "(t && (((tag) as u64) >= 0_u64 && ((tag) as u64) <= 0_u64))"
+        );
+        assert_eq!(
+            source.value,
+            "(if v { ((payload) >= -40_i64 && (payload) <= -1_i64) } else { ((payload) == 0_i64) })"
+        );
 
         assert_eq!(
             slots.validate(
@@ -563,6 +651,51 @@ mod tests {
         assert_eq!(
             validate(maximum + 1),
             Err(LayoutError::Domain { position: 1 })
+        );
+    }
+
+    #[trace("FR-060-AC-4")]
+    #[test]
+    fn impossible_active_subtree_refuses_and_an_inactive_tail_must_stay_zero() {
+        let bounds = bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 4096);
+        let mut slots = PhysicalSlots::new(2, &bounds, &storage).unwrap();
+        slots
+            .push(
+                Lane {
+                    domain: Domain::Unsigned {
+                        minimum: 0,
+                        maximum: 1,
+                    },
+                    activity: Activity::Always,
+                },
+                &bounds,
+            )
+            .unwrap();
+        slots
+            .push(
+                Lane {
+                    domain: Domain::Never,
+                    activity: Activity::When {
+                        controller: 0,
+                        minimum: 1,
+                        maximum: 1,
+                    },
+                },
+                &bounds,
+            )
+            .unwrap();
+        assert_eq!(
+            slots.validate(&[Word::I64(0), Word::I64(0)], &bounds),
+            Ok(())
+        );
+        assert_eq!(
+            slots.validate(&[Word::I64(0), Word::I64(1)], &bounds),
+            Err(LayoutError::Padding { position: 1 }),
+        );
+        assert_eq!(
+            slots.validate(&[Word::I64(1), Word::I64(0)], &bounds),
+            Err(LayoutError::Domain { position: 1 }),
         );
     }
 }

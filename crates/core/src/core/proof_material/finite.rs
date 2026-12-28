@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Finite slot geometry over the owner-ordered proof schema.
 
-use std::ops::Range;
+use std::{mem::size_of, ops::Range};
 
 use filament_exact::{Bounds, NativeIntegerInterval, StorageBudget, StorageLease};
 use fsl_proof_ir::{
@@ -54,17 +54,21 @@ impl FiniteLayout {
             words: 0,
             nodes: 0,
             writer: None,
+            sizing: Some(storage.reserve(0)?),
         };
         traverse(program, site, root, bounds, &mut stack, &mut sizing)?;
-        let mut slots = PhysicalSlots::new(sizing.words, bounds, storage)?;
-        let (mut nodes, lease) = funded_capacity(sizing.nodes, storage)?;
+        let (word_count, node_count) = (sizing.words, sizing.nodes);
+        drop(sizing);
+        let mut slots = PhysicalSlots::new(word_count, bounds, storage)?;
+        let (mut nodes, lease) = funded_capacity(node_count, storage)?;
         let mut output = Output {
             words: 0,
             nodes: 0,
             writer: Some((&mut slots, &mut nodes)),
+            sizing: None,
         };
         traverse(program, site, root, bounds, &mut stack, &mut output)?;
-        if output.words != sizing.words || output.nodes != sizing.nodes {
+        if output.words != word_count || output.nodes != node_count {
             return Err(MaterialError::UnsupportedSite(site));
         }
         Ok(Self {
@@ -87,6 +91,7 @@ struct Output<'out> {
     words: usize,
     nodes: usize,
     writer: Option<(&'out mut PhysicalSlots, &'out mut Vec<NodeLayout>)>,
+    sizing: Option<StorageLease>,
 }
 
 impl Output<'_> {
@@ -98,6 +103,7 @@ impl Output<'_> {
     ) -> Result<usize, MaterialError<'a>> {
         let position = self.words;
         self.words = self.words.checked_add(1).ok_or_else(capacity_stop)?;
+        self.check_sizing()?;
         if let Some((slots, _)) = &mut self.writer {
             slots.push(Lane { domain, activity }, bounds)?;
         }
@@ -107,6 +113,7 @@ impl Output<'_> {
     fn node<'a>(&mut self, draft: NodeLayout) -> Result<usize, MaterialError<'a>> {
         let position = self.nodes;
         self.nodes = self.nodes.checked_add(1).ok_or_else(capacity_stop)?;
+        self.check_sizing()?;
         if let Some((_, nodes)) = &mut self.writer {
             nodes.push(draft);
         }
@@ -117,6 +124,47 @@ impl Output<'_> {
         if let Some((_, nodes)) = &mut self.writer {
             nodes[position].subtree_end = self.nodes;
         }
+    }
+
+    fn check_sizing<'a>(&mut self) -> Result<(), MaterialError<'a>> {
+        if let Some(sizing) = &mut self.sizing {
+            let word_bytes = self
+                .words
+                .checked_mul(size_of::<Lane>())
+                .ok_or_else(capacity_stop)?;
+            let node_bytes = self
+                .nodes
+                .checked_mul(size_of::<NodeLayout>())
+                .ok_or_else(capacity_stop)?;
+            let bytes = word_bytes
+                .checked_add(node_bytes)
+                .ok_or_else(capacity_stop)?;
+            sizing.resize(filament_exact::length_amount(bytes))?;
+        }
+        Ok(())
+    }
+
+    fn preflight_nodes<'a>(
+        &mut self,
+        count: u64,
+        per_entry: usize,
+    ) -> Result<(), MaterialError<'a>> {
+        if let Some(sizing) = &mut self.sizing {
+            let nodes = usize::try_from(count)
+                .ok()
+                .and_then(|count| count.checked_mul(per_entry))
+                .ok_or_else(capacity_stop)?;
+            let bytes = nodes
+                .checked_mul(size_of::<NodeLayout>())
+                .ok_or_else(capacity_stop)?;
+            let original = sizing.bytes();
+            let minimum = original
+                .checked_add(filament_exact::length_amount(bytes))
+                .ok_or_else(capacity_stop)?;
+            sizing.resize(minimum)?;
+            sizing.resize(original)?;
+        }
+        Ok(())
     }
 }
 
@@ -235,6 +283,11 @@ fn enter<'a>(
         .shape(child.shape)
         .ok_or(MaterialError::UnsupportedSite(site))?;
     if depth.is_some() {
+        match shape {
+            Shape::Seq { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 1)?,
+            Shape::Map { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 2)?,
+            _ => {}
+        }
         own_words(shape, activity, bounds, site, output)?;
     } else {
         output.word(Domain::Never, activity, bounds)?;
