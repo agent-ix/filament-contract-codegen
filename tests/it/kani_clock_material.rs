@@ -8,13 +8,14 @@ use filament_codegen_core::core::{
     physical_layout::{Domain, LayoutError, Word},
     proof_material::{
         prepare, Invocation, KaniMaterial, MaterialError, MemberOrigin, Occurrence,
-        PopulationReplayError, PopulationSiteWords, RuleKind, SourceReadTypes, SourceSelection,
+        PopulationReplayError, PopulationSiteWords, ProofRefusal, RuleKind, SourceReadTypes,
+        SourceSelection,
     },
 };
 use filament_contract_model::{
     CheckedOccurrenceRole, NativeJoinLocus, NativeJoinLocusSource, RequirementRecord,
 };
-use filament_exact::{FieldValue, Value};
+use filament_exact::{FieldValue, Needed, PhysicalStop, Stop, StorageClass, Value};
 use fsl_package_read::{
     input_preparation::InputPreparation, source_model_availability::UnavailableSourceModels,
 };
@@ -70,6 +71,25 @@ fn clock_model() -> serde_json::Value {
 #[test]
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 fn checked_clock_reference_retains_the_declared_place_universe_and_slot() {
+    replay_checked_clock_reference(ReplayWorkspace::Admit);
+}
+
+#[test]
+#[trace("FR-060-AC-3", "FR-060-AC-4")]
+fn checked_clock_reference_replay_honors_the_original_workspace_limit() {
+    replay_checked_clock_reference(ReplayWorkspace::Refuse);
+}
+
+enum ReplayWorkspace {
+    Admit,
+    Refuse,
+}
+
+fn replay_checked_clock_reference(workspace: ReplayWorkspace) {
+    let workspace_bytes = match workspace {
+        ReplayWorkspace::Admit => 128 * 1024 * 1024,
+        ReplayWorkspace::Refuse => 64 * 1024 * 1024,
+    };
     let source = format!(
         "dimension Time; unit ms : Time = rational(1, 1); time M dense unit ms;\n\
          {POPULATION_BOUND}\n\
@@ -79,6 +99,7 @@ fn checked_clock_reference_retains_the_declared_place_universe_and_slot() {
         clock_model(),
         "profile t = \"filament.temporal.complete/v1\";",
         &source,
+        workspace_bytes,
         |bare, packages, emitted, bounds, storage| {
             let selection = [DomainPackageRef {
                 identity: DOMAIN.to_owned(),
@@ -232,17 +253,28 @@ fn checked_clock_reference_retains_the_declared_place_universe_and_slot() {
                 .plan()
                 .observe(program, site, &Value::Population(key.clone()), &mut words)
                 .unwrap();
-            let replay = material
-                .plan()
-                .replay_population(
-                    program,
-                    bare,
-                    &[PopulationSiteWords {
-                        site,
-                        words: &words,
-                    }],
-                )
-                .unwrap();
+            let replay = material.plan().replay_population(
+                program,
+                bare,
+                &[PopulationSiteWords {
+                    site,
+                    words: &words,
+                }],
+            );
+            if matches!(workspace, ReplayWorkspace::Refuse) {
+                assert!(matches!(
+                    replay,
+                    Err(PopulationReplayError::Material(MaterialError::Proof(
+                        ProofRefusal::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                            class: StorageClass::Workspace,
+                            bound,
+                            requested: Needed::Exact(requested),
+                        })),
+                    ))) if bound == workspace_bytes && requested > bound
+                ));
+                return;
+            }
+            let replay = replay.unwrap();
             let replay = replay
                 .authority()
                 .expect("the original FSL owner re-admits the clock place");

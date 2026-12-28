@@ -340,6 +340,7 @@ pub(super) fn with_imported_model(
     model: Value,
     profiles: &str,
     declarations: &str,
+    workspace_bytes: u64,
     run: impl FnOnce(
         &BarePackage<'_>,
         &fsl_model_intake::ModelPackageInput,
@@ -352,7 +353,7 @@ pub(super) fn with_imported_model(
         filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
         Cancel::new(),
     );
-    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 26);
+    let storage = StorageBudget::new(StorageClass::Workspace, workspace_bytes);
     let exec = Exec::route_root(
         &bounds,
         StorageOwner::new(storage.clone(), "test.population_material"),
@@ -426,6 +427,7 @@ fn with_proof_observation(
         model(),
         "",
         &declarations,
+        1 << 26,
         |bare, packages, _, bounds, storage| {
             let selections = [DomainPackageRef {
                 identity: DOMAIN.into(),
