@@ -286,14 +286,20 @@ fn authored_integer_range_keeps_full_signed_width() {
                 (0, [Word::I64(0), Word::I64(i64::MIN)]),
                 (i128::MAX, [Word::I64(-1), Word::I64(-1)]),
             ] {
-                let integer = Integer::from(value);
                 let mut packed = [Word::I64(0); 2];
-                plan.observe(program, site, &Value::Integer(integer.clone()), &mut packed)
-                    .unwrap();
+                plan.observe(
+                    program,
+                    site,
+                    &Value::Integer(Integer::from(value)),
+                    &mut packed,
+                )
+                .unwrap();
                 assert_eq!(packed, expected);
                 let playback = plan.validate_playback(&packed).unwrap();
-                let value = plan.reify_draw(program, site, playback).unwrap();
-                assert!(matches!(value, Value::Integer(rebuilt) if rebuilt == integer));
+                let rebuilt = plan.reify_draw(program, site, playback).unwrap();
+                assert!(
+                    matches!(rebuilt, Value::Integer(integer) if integer == Integer::from(value))
+                );
             }
         },
     );
