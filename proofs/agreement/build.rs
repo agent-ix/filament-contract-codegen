@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Generate obligations from the same rows and expressions as user proofs.
+//! Generate Kani agreement obligations from the same rows and expressions as user proofs.
 #[path = "../../crates/kani-gen/src/kani/generate/machine.rs"]
 mod machine;
 #[path = "../../crates/kani-gen/src/kani/generate/proof_table.rs"]
@@ -10,18 +10,24 @@ fn main() {
     println!("cargo:rerun-if-changed=../../crates/kani-gen/src/kani/generate/machine.rs");
     println!("cargo:rerun-if-changed=../../crates/kani-gen/src/kani/generate/proof_table.rs");
     let mut source = String::new();
-    for &(op, domain, name) in PROOFS {
+    for &(op, domain, proof) in PROOFS {
+        let Some(name) = proof.kani_selector() else {
+            continue;
+        };
         let expr = machine::expression(op, "a", "b").expect("table must name a real operation");
         let body = obligation(op, domain, &expr);
         source.push_str(&format!("#[kani::proof]\nfn {name}() {{ {body} }}\n"));
     }
     for &(op, name) in table::CONTROLS {
-        let (_, domain, _) = PROOFS.iter().find(|row| row.0 == op).unwrap();
+        let (_, domain, _) = PROOFS
+            .iter()
+            .find(|row| row.0 == op && row.2.kani_selector().is_some())
+            .expect("control must name a Kani proof row");
         let expr = machine::expression(op, "a", "b").unwrap();
         let wrong = match domain {
             Domain::Add => format!("({expr} ^ 1)"),
             Domain::I128Unary | Domain::Narrow => format!("({expr} ^ 1_i128)"),
-            Domain::Bool | Domain::I128 | Domain::DecimalCoefficients => format!("!{expr}"),
+            Domain::Bool | Domain::I128 => format!("!{expr}"),
             _ => panic!("no deliberate mutant for {op} in {domain:?}"),
         };
         let body = obligation(op, *domain, &wrong);
@@ -63,17 +69,6 @@ fn composite_equality_step_obligation(expression: &str) -> String {
 
 fn obligation(op: &str, domain: Domain, expr: &str) -> String {
     match (op, domain) {
-        ("decimal.eq" | "decimal.ne", Domain::DecimalCoefficients) => format!(
-            r#"
-            let a: i128 = kani::any();
-            let b: i128 = kani::any();
-            let scale: u32 = kani::any();
-            let exact = kani_decimal::same_scale_equality(a, b, scale) ^ {invert};
-            assert!(exact == {expr}, "machine agrees with Exact");
-            kani::cover!(a == b);
-            kani::cover!(a != b);"#,
-            invert = op == "decimal.ne"
-        ),
         ("integer.mul", Domain::I64Product) => format!(
             r#"
             let x:i64 = kani::any();
