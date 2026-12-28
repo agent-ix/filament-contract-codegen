@@ -15,11 +15,25 @@ pub(in crate::core::proof_material) fn with_native_reads(
         &KaniMaterial<'_, 'a, CheckedSource<'a, NativeDeclarations, (), ()>, (), ()>,
     ),
 ) {
+    with_authored_reads("", parameters, bounds, storage, check);
+}
+
+fn with_authored_reads(
+    declarations: &str,
+    parameters: &str,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+    check: impl for<'a> FnOnce(
+        &Program<'a>,
+        &KaniMaterial<'_, 'a, CheckedSource<'a, NativeDeclarations, (), ()>, (), ()>,
+    ),
+) {
     let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
     let (package, identities) = compiled_function(
         &format!(
             "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
+         {declarations}\n\
          function keep using v({parameters}): Boolean pure {{ true }}\n"
         ),
         &compile_bounds,
@@ -297,4 +311,89 @@ pub(in crate::core::proof_material) fn limits(text_input_bytes: u64) -> ValueLim
         unit_edges: 1 << 20,
         value_occurrences: 1 << 20,
     }
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn carried_quantities_keep_the_original_unit_and_each_exact_carrier() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_reads(
+        "dimension Length; unit m : Length = rational(1, 1);\n\
+         unit cm : Length = rational(1, 100) * m;",
+        "i: Quantity<m, Int[-2, 2; nearest-even]>,\n\
+         d: Quantity<m, Decimal[-100, 100; 2, 2; exact]>,\n\
+         r: Quantity<m, Rational[-3, 7; 1, 12]>,\n\
+         cm_value: Quantity<cm, Int[-2, 2]>",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let sites = program.read_site_ids();
+            let ranges = plan.manifest().filter_map(|(_, site)| site.draw.clone());
+            let cases = [(2, 1), (1, 4), (-3, 7), (2, 1)];
+            let mut words = vec![Word::I64(0); plan.draw_count()];
+            let mut units = Vec::new();
+            for ((site, range), (numerator, denominator)) in
+                sites.iter().copied().zip(ranges).zip(cases)
+            {
+                let shape = program.site(site).unwrap().shape();
+                let Some(Shape::Scalar(ScalarLaw::Quantity(QuantityDomain::Carrier(original)))) =
+                    program.shape(shape)
+                else {
+                    panic!("each site borrows its checked quantity carrier");
+                };
+                let magnitude = Rational::from_parts(
+                    &Integer::from(numerator as i64),
+                    &Integer::from(denominator as i64),
+                    &bounds,
+                    &storage,
+                )
+                .unwrap();
+                let value = Value::Quantity(Quantity::new(magnitude, original.unit().clone()));
+                units.push(original.unit());
+                plan.observe(program, site, &value, &mut words[range])
+                    .unwrap();
+            }
+            assert_eq!(
+                words,
+                [
+                    Word::I64(2),
+                    Word::I64(25),
+                    Word::I64(-3),
+                    Word::I64(7),
+                    Word::I64(2)
+                ]
+            );
+            assert_eq!(units[0], units[1]);
+            assert_eq!(units[0], units[2]);
+            assert_ne!(units[0], units[3]);
+
+            let playback = plan.validate_playback(&words).unwrap();
+            for ((site, unit), (numerator, denominator)) in
+                sites.iter().copied().zip(units.iter()).zip(cases)
+            {
+                let Value::Quantity(rebuilt) = plan.reify_draw(program, site, playback).unwrap()
+                else {
+                    panic!("the original quantity site replays its exact value");
+                };
+                assert_eq!(rebuilt.unit(), *unit);
+                assert_eq!(
+                    rebuilt.magnitude().numerator(),
+                    &Integer::from(numerator as i64)
+                );
+                assert_eq!(
+                    rebuilt.magnitude().denominator(),
+                    &Integer::from(denominator as i64)
+                );
+            }
+            let wrong_unit = Value::Quantity(Quantity::new(
+                Rational::from_integer(Integer::from(2_i64)),
+                units[3].clone(),
+            ));
+            assert!(
+                matches!(plan.observe(program, sites[0], &wrong_unit, &mut words[..1]),
+                Err(MaterialError::Transport(TransportError::Domain(shape))) if shape == program.site(sites[0]).unwrap().shape())
+            );
+        },
+    );
 }
