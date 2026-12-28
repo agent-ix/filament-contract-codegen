@@ -121,10 +121,7 @@ fn compiler_capture_requires_lock_and_refuses_unavailable_external_dependency() 
     let external = UserSourceSnapshot::capture(&temp.path().join("Cargo.toml")).unwrap();
     assert!(matches!(
         capture(&external, &external),
-        Err(CaptureError::Tool {
-            phase: "Cargo dependency closure",
-            ..
-        })
+        Err(CaptureError::DependencyResolution(_))
     ));
 }
 

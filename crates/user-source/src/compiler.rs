@@ -60,6 +60,9 @@ pub enum CaptureError {
     /// Cargo did not report a complete, package-local dependency graph.
     #[error("dependency closure: {0}")]
     Dependency(String),
+    /// Cargo could not resolve the locked graph in the sealed offline input.
+    #[error("cannot resolve the sealed offline Cargo dependency closure: {0}")]
+    DependencyResolution(String),
     /// A dependency has an expansion or build input this capture cannot establish.
     #[error("uncaptured build or procedural macro inputs for {0}")]
     GeneratedInput(String),
@@ -262,7 +265,11 @@ fn capture(
             TARGET,
         ],
         false,
-    )?;
+    )
+    .map_err(|error| match error {
+        CaptureError::Tool { detail, .. } => CaptureError::DependencyResolution(detail),
+        other => other,
+    })?;
     let graph: Value = serde_json::from_str(&metadata)
         .map_err(|error| CaptureError::Dependency(error.to_string()))?;
     let dependencies = dependency_inputs(&graph, source)?;
