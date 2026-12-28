@@ -2,6 +2,8 @@
 //! Join the source callable's original input sites to the existing scalar Kani ABI.
 
 use filament_contract_model::SelectedExactIdentities;
+#[cfg(test)]
+use filament_contract_model::{CheckedNodeId, CheckedTerm};
 use filament_exact::{NodeKey, PopulationId, ValueType};
 use fsl_proof_ir::shape::{DomainSite, Nominal, ReferenceDomain};
 use ix_trace_rs::implements;
@@ -66,6 +68,17 @@ pub(super) struct NativeDeclarations(pub(super) SelectedExactIdentities);
 impl<'a> Declarations<'a> for NativeDeclarations {
     fn exact_identities(&self) -> &SelectedExactIdentities {
         &self.0
+    }
+
+    #[cfg(test)]
+    fn query_binder(
+        &self,
+        original: Occurrence<'a>,
+        query: &'a CheckedTerm,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<&'a CheckedNodeId>, ProofRefusal<'a>> {
+        fsl_package_read::original_query_binder(original, query, bounds, storage)
     }
 
     fn nominal(&self, _key: &NodeKey) -> Option<Nominal<'a>> {
