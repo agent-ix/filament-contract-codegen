@@ -627,6 +627,27 @@ fn render_target(
     result_relative: &str,
 ) -> Result<(String, Expected), FunctionRunError> {
     let result = ResultAbi::new(function.return_type.as_deref(), result_error_type)?;
+    if function
+        .value_views
+        .fields
+        .values()
+        .any(has_nested_value_view)
+        || function
+            .value_views
+            .parameters
+            .values()
+            .any(has_nested_value_view)
+        || function
+            .value_views
+            .result
+            .as_ref()
+            .is_some_and(has_nested_value_view)
+    {
+        return Err(refusal(
+            "binding",
+            "nested checked value views need a prepared Rust value adapter",
+        ));
+    }
     if function.fields.len() != function.receiver_field_count {
         return Err(refusal(
             function.receiver.last().map_or("receiver", String::as_str),
@@ -951,6 +972,14 @@ fn write_record_unit(output: &mut String, name: &str, rust_type: &str, _value: (
     Ok((source, expected))
 }
 
+fn has_nested_value_view(view: &fsl_semantics::check::ValueView) -> bool {
+    !view.members.is_empty()
+        || view
+            .members
+            .values()
+            .any(|member| has_nested_value_view(&member.view))
+}
+
 fn json_value_expression(name: &str, rust_type: &str, expression: &str) -> String {
     let name = json_string(name);
     let rust_type_literal = json_string(rust_type);
@@ -1165,6 +1194,7 @@ fn process_detail(run: &ProcessRun) -> String {
 mod tests {
     use super::*;
     use filament_codegen_rule_function::{ResolvedField, ResolvedParameter};
+    use fsl_semantics::check::{RustMemberName, ValueView, ValueViewMember};
     use ix_trace_rs::trace;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1196,6 +1226,26 @@ mod tests {
         .expect("fixture node key")
     }
 
+    fn identifier(value: &str) -> filament_exact::Identifier {
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 4096,
+                decimal_digits: 4096,
+                scale_expansion: 4096,
+                text_input_bytes: 1 << 20,
+                text_scalars: 1 << 20,
+                normalized_scalars: 1 << 20,
+                unit_edges: 1 << 20,
+                value_occurrences: 1 << 20,
+            },
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        filament_exact::Identifier::construct(value.to_owned(), &bounds, &storage)
+            .expect("fixture identifier")
+    }
+
     fn function() -> ResolvedFunction {
         ResolvedFunction {
             model_operation: "mutate".to_owned(),
@@ -1220,6 +1270,7 @@ mod tests {
                 aggregate: None,
                 union: None,
             }],
+            value_views: Default::default(),
             return_type: Some("bool".to_owned()),
             return_aggregate: None,
             return_union: None,
@@ -1375,6 +1426,34 @@ mod tests {
             vec![("delta".to_owned(), "i64".to_owned())]
         );
         assert_eq!(expected.run_value, "run-123");
+    }
+
+    #[trace("FSpec-FR-451-AC-1")]
+    #[test]
+    fn generated_target_refuses_nested_checked_value_views_without_an_adapter() {
+        let mut linked = function();
+        let type_node = linked.declaring_object.clone();
+        linked.value_views.fields.insert(
+            identifier("count"),
+            ValueView {
+                type_node: type_node.clone(),
+                members: BTreeMap::from([(
+                    "component".to_owned(),
+                    ValueViewMember {
+                        rust_name: RustMemberName::Identifier(
+                            fsl_semantics::check::RustIdentifier::new("component"),
+                        ),
+                        view: Box::new(ValueView {
+                            type_node,
+                            members: BTreeMap::new(),
+                        }),
+                    },
+                )]),
+            },
+        );
+        let error = render_target(&linked, None, &inputs(), "run-1", "target/result.json")
+            .expect_err("the scalar runner must not silently drop a recursive checked view");
+        assert!(error.to_string().contains("prepared Rust value adapter"));
     }
 
     #[trace("FR-017-AC-74", "FR-017-AC-76")]
