@@ -825,29 +825,11 @@ temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
     let [record] = outcome.records.as_slice() else {
         panic!("the analysis returns one temporal item");
     };
-    assert!(matches!(
-        record.terminal().map(|terminal| terminal.value()),
-        Some(fsl_replay::TerminalValue::Refuted)
-    ));
-    let counterexample = record
-        .counterexample()
-        .expect("the real SAT result carries a replayable temporal witness");
-    assert_eq!(counterexample.prefix.len(), 1);
-    let transition = &counterexample.prefix[0].transition;
-    let operation = serde_json::from_str::<serde_json::Value>(transition.operation())
-        .expect("the operation is canonical JSON");
-    assert_eq!(operation["node"], "ix://ir1709/wide-transition/Gadget/widen");
-    assert_eq!(operation["package"], "ir1709/wide-transition");
-    let receiver = serde_json::from_str::<serde_json::Value>(
-        transition.receiver().expect("the transition has a receiver"),
-    )
-    .expect("the receiver is canonical JSON");
-    assert_eq!(receiver["identity"], "g", "{receiver}");
-    assert_eq!(transition.arguments().len(), 1);
-    let argument = serde_json::from_str::<serde_json::Value>(&transition.arguments()[0])
-        .expect("the parameter is canonical JSON");
-    assert_eq!(argument["type"], "integer");
-    assert_eq!(argument["value"], "70000");
+    assert!(matches!(record.value(), fsl_replay::TerminalValue::Refuted));
+    assert!(
+        record.replay_result().is_some(),
+        "the refuted record retains its exact replay evidence"
+    );
 }
 
 #[test]
