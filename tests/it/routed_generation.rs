@@ -1978,14 +1978,14 @@ fn a_named_value_proof_loan_refuses_the_same_occurrences_completion_job() {
                     .unwrap();
             let completion =
                 ProofJob::for_function(occurrence, &function, bounds, storage).unwrap();
-            let route = route(0, &node)
+            let route = route(0, occurrence.node())
                 .with_checked_value_clause(
                     function.node,
                     ObligationIdentity::from_claim_occurrence(claim).unwrap(),
                 )
                 .with_requirement(filament_contract_codegen::RoutedRequirement {
                     occurrence: filament_contract_codegen::RequirementOccurrence {
-                        node_id: node,
+                        node_id: occurrence.node().clone(),
                         role: site.role,
                         ordinal: site.ordinal,
                     },
@@ -1994,9 +1994,12 @@ fn a_named_value_proof_loan_refuses_the_same_occurrences_completion_job() {
                     path_condition: Vec::new(),
                 });
             let identities = bare.identities().unwrap();
-            assert!(route
+            route
                 .loan_proof_job(package, &validity, identities, (bounds, storage))
-                .is_ok());
+                .expect("the original truth job supplies this route");
+            route
+                .check_proof_job(package, &completion, (bounds, storage))
+                .expect("the completion job still has the same package and occurrence");
             assert!(matches!(
                 route.loan_proof_job(package, &completion, identities, (bounds, storage)),
                 Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
