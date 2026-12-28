@@ -13,7 +13,7 @@ use filament_codegen_kani_gen::kani::{
     generate::checked_program::KaniProgramEmitter,
 };
 use filament_contract_model::{CheckedOccurrenceRole, RequirementRecord};
-use fsl_proof_ir::term::{Bounds, DiagnosticCode, Emit, ProofRefusal};
+use fsl_proof_ir::term::{Bounds, DiagnosticCode, Emit, Op, ProofRefusal};
 use ix_trace_rs::trace;
 
 use super::kani_population_material::{model, with_imported_model, OriginalTypes};
@@ -74,10 +74,17 @@ fn original_precondition_renders_its_checked_value_assertion_and_cover() {
             assert_eq!(emitted.goal(), goal.evidence());
             let contents = &emitted.rust().contents;
             syn::parse_file(contents).expect("the existing writer emits valid Rust");
-            assert!(contents.contains("= false;"));
-            assert!(contents.contains("= !cg_proof_"));
-            assert!(contents.contains("assert!(Some(cg_proof_"));
-            assert!(contents.contains("kani::cover!(cg_proof_"));
+            let condition = goal.condition().ordinal();
+            let cover = program
+                .site_instructions()
+                .find(|instruction| matches!(instruction.operation(), Op::Cover))
+                .unwrap();
+            let [cover_value] = cover.inputs() else {
+                panic!("the original feasibility cover consumes one Boolean");
+            };
+            assert!(contents.contains(&format!("let cg_proof_{condition}: bool = !cg_proof_")));
+            assert!(contents.contains(&format!("assert!(Some(cg_proof_{condition}).is_some()")));
+            assert!(contents.contains(&format!("kani::cover!(cg_proof_{},", cover_value.ordinal())));
             assert!(!contents.contains("kani::any"));
 
             let fresh = prepare(&member, bounds, storage).unwrap();
