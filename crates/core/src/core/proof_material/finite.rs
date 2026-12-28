@@ -55,12 +55,19 @@ pub struct FiniteLayout {
     _lease: StorageLease,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SitePurpose {
+    Observation,
+    SymbolicDraw,
+    FixedScaleDecimalDraw,
+}
+
 impl FiniteLayout {
     pub(super) fn new<'a>(
         program: &Program<'a>,
         site: SiteId,
         root: ShapeId,
-        symbolic: bool,
+        purpose: SitePurpose,
         population: Option<ProofPopulationScope<'a>>,
         bounds: &Bounds,
         storage: &StorageBudget,
@@ -78,7 +85,7 @@ impl FiniteLayout {
             nodes: 0,
             writer: None,
             sizing: Some(storage.reserve(0)?),
-            symbolic,
+            purpose,
             population: false,
         };
         traverse(
@@ -99,7 +106,7 @@ impl FiniteLayout {
             nodes: 0,
             writer: Some((&mut slots, &mut nodes)),
             sizing: None,
-            symbolic,
+            purpose,
             population: false,
         };
         traverse(
@@ -150,13 +157,17 @@ pub(super) struct Output<'out> {
     nodes: usize,
     writer: Option<(&'out mut PhysicalSlots, &'out mut Vec<NodeLayout>)>,
     sizing: Option<StorageLease>,
-    symbolic: bool,
+    purpose: SitePurpose,
     population: bool,
 }
 
 impl Output<'_> {
     pub(super) fn symbolic(&self) -> bool {
-        self.symbolic
+        !matches!(self.purpose, SitePurpose::Observation)
+    }
+
+    pub(super) fn fixed_scale_decimal(&self) -> bool {
+        matches!(self.purpose, SitePurpose::FixedScaleDecimalDraw)
     }
 
     pub(super) fn retaining_nodes(&self) -> bool {
@@ -437,7 +448,7 @@ fn enter<'a>(
         } = shape
         {
             if observation.is_none()
-                || output.symbolic
+                || output.symbolic()
                     && (parent.is_some()
                         || population_scope.is_none_or(|scope| {
                             !relationships.is_empty() && scope.relationship_rows().is_none()

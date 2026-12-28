@@ -736,6 +736,37 @@ pub(in crate::kani::generate) fn render_with_context(
 }
 
 #[implements("FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-7")]
+fn decimal_draw_range(
+    plan: &ValueClausePlan,
+    decimal: &ValueClauseDecimalParameter,
+) -> Result<(i128, i128), UnsupportedObligation> {
+    let refused = || UnsupportedObligation::RenderFailed;
+    let Some(draws) = &plan.scalar_draws else {
+        return Ok((
+            decimal.coefficient_min.parse().map_err(|_| refused())?,
+            decimal.coefficient_max.parse().map_err(|_| refused())?,
+        ));
+    };
+    let [low_name, high_name] = &decimal.coefficient_words;
+    let inputs = &plan.oracle.descriptor.inputs;
+    let high = inputs
+        .iter()
+        .position(|input| &input.name == high_name)
+        .ok_or_else(refused)?;
+    let Domain::SignedHigh {
+        low,
+        minimum,
+        maximum,
+    } = draws.lanes().get(high).ok_or_else(refused)?.domain
+    else {
+        return Err(refused());
+    };
+    if inputs.get(low).is_none_or(|input| &input.name != low_name) {
+        return Err(refused());
+    }
+    Ok((minimum, maximum))
+}
+
 fn render_proof(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredValueClause,
@@ -779,6 +810,11 @@ fn render_proof(
         let (ty, minimum, maximum) = match domain {
             Domain::Boolean => (KaniPrimitiveType::Boolean, 0, 1),
             Domain::Signed { minimum, maximum } => (KaniPrimitiveType::I64, minimum, maximum),
+            Domain::Unsigned {
+                minimum: 0,
+                maximum: u64::MAX,
+            }
+            | Domain::SignedHigh { .. } => (KaniPrimitiveType::I64, i64::MIN, i64::MAX),
             _ => return Err(UnsupportedObligation::RenderFailed),
         };
         let boolean = ty == KaniPrimitiveType::Boolean;
@@ -851,16 +887,8 @@ fn render_proof(
         let [low, high] = &decimal.coefficient_words;
         // For oracle inputs the I64 draws have already been wrapped in NativeInteger.
         let value = Signed128::rust_join(&format!("{low}.value()"), &format!("{high}.value()"));
-        let minimum = decimal
-            .coefficient_min
-            .parse()
-            .map(i128_literal)
-            .map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let maximum = decimal
-            .coefficient_max
-            .parse()
-            .map(i128_literal)
-            .map_err(|_| UnsupportedObligation::RenderFailed)?;
+        let (minimum, maximum) = decimal_draw_range(plan, decimal)?;
+        let (minimum, maximum) = (i128_literal(minimum), i128_literal(maximum));
         let guard = format!("decimal_domain_{index}");
         body.push(binding(
             &guard,

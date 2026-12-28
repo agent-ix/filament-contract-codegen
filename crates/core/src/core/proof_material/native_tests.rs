@@ -468,3 +468,62 @@ fn a_closed_quantity_singleton_keeps_its_original_endpoint_and_unit() {
         },
     );
 }
+
+#[test]
+#[trace("FR-060-AC-7")]
+fn fixed_scale_value_clause_coefficients_are_the_original_two_word_draws() {
+    let bounds = Bounds::new(limits(1 << 20), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let source = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "type Wide = Decimal[-170141183460469231731687303715884105728,",
+        "170141183460469231731687303715884105727;0,0;exact];\n",
+        "function keep using v(flag: Boolean, whole: Wide, cents: Decimal[-100,100;2,2;exact]): Boolean pure { true }\n",
+    );
+    let (package, _) = compiled_function(source, &bounds, &storage);
+    let original = original_function(&package, "keep");
+    let material = function_scalar_inputs(original, &bounds, &storage).unwrap();
+    let [whole, cents] = material.decimals() else {
+        panic!("the two original Decimal arguments")
+    };
+    assert_eq!(
+        (whole.argument, whole.words.clone(), whole.scale),
+        (1, 1..3, 0)
+    );
+    assert_eq!(
+        (cents.argument, cents.words.clone(), cents.scale),
+        (2, 3..5, 2)
+    );
+    let lanes = material.slots().lanes();
+    assert_eq!(lanes[0].domain, Domain::Boolean);
+    assert_eq!(
+        lanes[2].domain,
+        Domain::SignedHigh {
+            low: 1,
+            minimum: i128::MIN,
+            maximum: i128::MAX
+        }
+    );
+    assert_eq!(
+        lanes[4].domain,
+        Domain::SignedHigh {
+            low: 3,
+            minimum: -100,
+            maximum: 100
+        }
+    );
+    let mut words = [
+        Word::Boolean(true),
+        Word::I64(0),
+        Word::I64(i64::MIN),
+        Word::I64(100),
+        Word::I64(0),
+    ];
+    material.slots().validate(&words, &bounds).unwrap();
+    words[3] = Word::I64(101);
+    assert!(matches!(
+        material.slots().validate(&words, &bounds),
+        Err(LayoutError::Domain { position: 4 })
+    ));
+}

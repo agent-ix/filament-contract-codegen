@@ -15,8 +15,8 @@ use fsl_proof_ir::{
 };
 
 use super::{
-    capacity_stop, clock::ClockWords, finite::Output, funded_capacity, json_arena::JsonArena,
-    quantity::QuantityWords, MaterialError,
+    capacity_stop, clock::ClockWords, decode_integer, encode_integer, finite::Output,
+    funded_capacity, json_arena::JsonArena, quantity::QuantityWords, signed_word, MaterialError,
 };
 use crate::core::physical_layout::{Activity, Domain, Word};
 
@@ -37,6 +37,10 @@ pub(super) enum NativeLayout {
     Decimal {
         coefficient: ByteWords,
         scale: usize,
+    },
+    FixedScaleDecimal {
+        coefficient: Range<usize>,
+        scale: u32,
     },
     Reference {
         identity: usize,
@@ -133,6 +137,35 @@ impl NativeLayout {
             _ => {}
         }
         match domain {
+            Some(ValueType::Decimal(domain)) if output.fixed_scale_decimal() => {
+                let unsupported = || MaterialError::UnsupportedSite(site);
+                if domain.min_scale() != domain.max_scale() {
+                    return Err(unsupported());
+                }
+                let minimum = signed_word(domain.lower()).ok_or_else(unsupported)?;
+                let maximum = signed_word(domain.upper()).ok_or_else(unsupported)?;
+                let low = output.word(
+                    Domain::Unsigned {
+                        minimum: 0,
+                        maximum: u64::MAX,
+                    },
+                    activity,
+                    bounds,
+                )?;
+                let high = output.word(
+                    Domain::SignedHigh {
+                        low,
+                        minimum,
+                        maximum,
+                    },
+                    activity,
+                    bounds,
+                )?;
+                Ok(Some(Self::FixedScaleDecimal {
+                    coefficient: low..high + 1,
+                    scale: domain.max_scale(),
+                }))
+            }
             Some(ValueType::Decimal(_)) => {
                 let capacity = coefficient_capacity(bounds)?;
                 let coefficient = ByteWords::plan(capacity, activity, bounds, output)?;
@@ -255,6 +288,14 @@ impl NativeLayout {
                 let raw = original.representation();
                 slots[*scale] = Word::I64(i64::from(raw.scale()));
                 coefficient.pack_coefficient(raw.coefficient(), slots, bounds, storage)
+            }
+            (Self::FixedScaleDecimal { coefficient, scale }, Value::Decimal(original)) => {
+                let representation = original.representation();
+                if representation.scale() != *scale {
+                    return Ok(None);
+                }
+                Ok(signed_word(representation.coefficient())
+                    .and_then(|word| encode_integer(word, &mut slots[coefficient.clone()])))
             }
             (Self::Reference { .. }, Value::Reference(value)) => {
                 self.pack_reference(shape, value, slots, bounds, storage)
@@ -412,7 +453,24 @@ impl NativeLayout {
                     storage,
                 )?))
             }
+            (Self::FixedScaleDecimal { coefficient, scale }, Some(ValueType::Decimal(_))) => {
+                let coefficient =
+                    decode_integer(&slots[coefficient.clone()]).ok_or_else(invalid)?;
+                Ok(Value::Decimal(Decimal::from_coefficient(
+                    Integer::from(coefficient),
+                    *scale,
+                    bounds,
+                    storage,
+                )?))
+            }
             _ => Err(invalid()),
+        }
+    }
+
+    pub(super) fn fixed_decimal_scale(&self) -> Option<u32> {
+        match self {
+            Self::FixedScaleDecimal { scale, .. } => Some(*scale),
+            _ => None,
         }
     }
 }

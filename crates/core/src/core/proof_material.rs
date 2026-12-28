@@ -47,10 +47,13 @@ mod scalar_inputs;
 mod source_nominals;
 #[cfg(test)]
 mod tests;
+use finite::SitePurpose;
 pub use finite::{FiniteLayout, NodeLayout};
 pub use json_arena::{JsonArena, JsonTag};
 pub use population_replay::{PopulationReplayError, PopulationSiteWords};
-pub use scalar_inputs::{function_scalar_inputs, ScalarInputFailure};
+pub use scalar_inputs::{
+    function_scalar_inputs, ClauseInputs, FixedScaleDecimalInput, ScalarInputFailure,
+};
 pub use source_nominals::{SourceNominalBindings, SourceNominalViews, SourceNominals};
 
 /// A preparation, layout or replay refusal at the original checked site.
@@ -376,7 +379,7 @@ where
     pub fn admit(
         member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
     ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
-        Self::admit_in_scope(member, None)
+        Self::admit_in_scope(member, None, false)
     }
 
     /// Use declared relationship capacities from this member's original admitted observation.
@@ -390,12 +393,13 @@ where
                 Diagnostic::at(DiagnosticCode::ForeignOwner, member.program().original()).into(),
             );
         }
-        Self::admit_in_scope(member, Some(scope))
+        Self::admit_in_scope(member, Some(scope), false)
     }
 
     fn admit_in_scope(
         member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
         population: Option<ProofPopulationScope<'a>>,
+        fixed_decimal_abi: bool,
     ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
         let program = member.program();
         let invalid = || Diagnostic::at(DiagnosticCode::InvalidProgram, program.original());
@@ -432,11 +436,23 @@ where
             )?;
             let source = read.read();
             let symbolic = source.phase() == Phase::Entry && source.binding().is_some();
+            let purpose = if !symbolic {
+                SitePurpose::Observation
+            } else if fixed_decimal_abi
+                && matches!(
+                    program.shape(read.shape()),
+                    Some(Shape::Scalar(ScalarLaw::Decimal(_)))
+                )
+            {
+                SitePurpose::FixedScaleDecimalDraw
+            } else {
+                SitePurpose::SymbolicDraw
+            };
             let physical = FiniteLayout::new(
                 program,
                 site,
                 read.shape(),
-                symbolic,
+                purpose,
                 population,
                 bounds,
                 storage,

@@ -105,8 +105,8 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
     let original = original_function(&package, "choose");
     let declaration = original.original();
     let draws = function_scalar_inputs(original, &bounds, &storage).unwrap();
-    assert_eq!(draws.lanes().len(), 1);
-    assert_eq!(draws.lanes()[0].domain, Domain::Boolean);
+    assert_eq!(draws.slots().lanes().len(), 1);
+    assert_eq!(draws.slots().lanes()[0].domain, Domain::Boolean);
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
     let declarations = NativeDeclarations(identities);
