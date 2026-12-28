@@ -119,6 +119,7 @@ sha2 = "0.10.9"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 filament-codegen-core = { path = "crates/core", features = ["test-support"] }
 filament-codegen-kani-gen = { path = "crates/kani-gen", features = ["test-support"] }
 filament-codegen-kani-run = { path = "crates/kani-run", features = ["test-support"] }
