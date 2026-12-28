@@ -233,6 +233,7 @@ fn checked_integer_comparisons_decode_original_offset_words() {
         1 << 26,
         |bare, _, _, bounds, storage| {
             for (name, operation, operator, lower, limit, words, literal) in [
+                ("at_most", OperationId::IntegerLe, "<=", 0, 9, 1, 9),
                 ("equal", OperationId::IntegerEq, "==", 0, 0, 0, 0),
                 ("unequal", OperationId::IntegerNe, "!=", -2, 11, 1, 9),
                 (
@@ -244,7 +245,6 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                     2,
                     0,
                 ),
-                ("at_most", OperationId::IntegerLe, "<=", 0, 9, 1, 9),
                 (
                     "greater",
                     OperationId::IntegerGt,
@@ -258,7 +258,17 @@ fn checked_integer_comparisons_decode_original_offset_words() {
             ] {
                 let (original, job, obligation) =
                     checked_function_job(bare, name, RuleKind::Value, bounds, storage);
-                let declarations = OriginalTypes(bare.identities().unwrap());
+                let bindings = SourceNominalBindings::admit(
+                    original,
+                    bare.identities().unwrap(),
+                    bounds,
+                    storage,
+                )
+                .expect("the checked comparison's source declarations");
+                let views = bindings
+                    .views()
+                    .expect("the checked comparison's source views");
+                let declarations = views.declarations();
                 let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
                 let invocation = Invocation::<(), ()>::InputsOnly;
                 let types = SourceReadTypes::project(
@@ -275,8 +285,11 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                 )
                 .unwrap();
                 let member = types.member().unwrap();
-                let prepared = prepare(&member, bounds, storage).unwrap();
-                let material = KaniMaterial::admit(&prepared).unwrap();
+                let prepared = prepare(&member, bounds, storage).unwrap_or_else(|error| {
+                    panic!("prepare original comparison {name}: {error:?}")
+                });
+                let material = KaniMaterial::admit(&prepared)
+                    .unwrap_or_else(|error| panic!("admit original comparison {name}: {error:?}"));
                 let program = material.program();
                 let goal = program.goals().next().unwrap();
                 let entry = &program.blocks()[program.entry().ordinal() as usize];
