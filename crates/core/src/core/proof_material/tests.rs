@@ -144,10 +144,10 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
     let playback = plan
         .validate_playback(&candidate)
         .expect("the matching playback is valid");
-    assert_eq!(
+    assert!(matches!(
         plan.reify_draw(program, *entry, playback).unwrap(),
         Value::Boolean(false)
-    );
+    ));
     let mut observed = [Word::Boolean(true)];
     plan.observe(program, *entry, &Value::Boolean(false), &mut observed)
         .unwrap();
