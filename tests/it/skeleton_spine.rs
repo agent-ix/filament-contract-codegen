@@ -30,6 +30,7 @@ use fsl_replay::{
     DependencySelectionsCause, DisagreementCause, DomainKey, DomainKind, FiniteBound, Integer,
     ProofBound, ReplayLimits, ReplayRefusal, ReplayRequestRefusal, ReplayResultVerdict as Verdict,
     ReplaySource, WitnessSettlement, DEFAULT_REPLAY_INPUT_BYTES,
+    ScalarLimits,
 };
 use fsl_replay::{Witness, WitnessValue};
 use serde_json::json;
