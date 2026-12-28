@@ -2702,12 +2702,15 @@ fn run_set_memory_exhausted(
         .iter()
         .cloned()
         .zip(run_set.requests.iter().zip(views))
-        .map(
-            |(binding, (request, view))| KaniContractRunSetMemberEvidence {
+        .map(|(binding, (request, view))| {
+            let caller_text = request.harness.caller_text_identity();
+            KaniContractRunSetMemberEvidence {
                 binding,
                 execution: ReportedExecution {
                     symbolic_arguments: request.harness.symbolic_arguments(),
                     value_clause: request.harness.value_clause_scope().cloned(),
+                    caller_text: caller_text.cloned(),
+                    selected_harness_path: caller_text.map(|_| view.selection.clone()),
                     kind: view.kind,
                     harness_path: view.rust.path.clone(),
                     launcher_path: request.installation.launcher.display().to_string(),
@@ -2729,8 +2732,8 @@ fn run_set_memory_exhausted(
                     shadow_size: view.shadow_size,
                 }
                 .with_launch(memory.clone(), applied, versions.clone()),
-            },
-        )
+            }
+        })
         .collect();
     KaniContractRunSetEvidence {
         identity: run_set.identity.clone(),
