@@ -740,6 +740,121 @@ fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
     );
 }
 
+#[test]
+#[trace("FR-015-AC-196", "FR-060-AC-6")]
+fn checked_option_string_inequality_reads_only_the_guarded_original_payload() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function distinct using proof_value(input: Option<String>, other: String): Boolean pure {
+            if present(input) then value(input) != other else false
+        }"#,
+        1 << 26,
+        |bare, _, _, original_bounds, storage| {
+            let mut limits = *original_bounds.limits();
+            limits.text_input_bytes = 64;
+            limits.text_scalars = 3;
+            let bounds = ExecutionBounds::new(limits, original_bounds.cancel().clone());
+            let (original, job, obligation) =
+                checked_function_job(bare, "distinct", RuleKind::Value, &bounds, storage);
+            let declarations = OriginalTypes(bare.identities().unwrap());
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            let types = SourceReadTypes::project(
+                SourceSelection {
+                    origin: MemberOrigin::Function(original),
+                    original,
+                    rule: RuleKind::Value,
+                    scope: &scope,
+                    invocation: &invocation,
+                },
+                &declarations,
+                &bounds,
+                storage,
+            )
+            .unwrap();
+            let member = types.member().unwrap();
+            let prepared = prepare(&member, &bounds, storage).unwrap();
+            let material = KaniMaterial::admit(&prepared).unwrap();
+            let program = material.program();
+            let goal = program.goals().next().unwrap();
+            let [option, plain] = program.read_site_ids() else {
+                panic!("two original draws")
+            };
+            let layout = |site| {
+                material
+                    .plan()
+                    .manifest()
+                    .find(|(representation, _)| representation.site() == site)
+                    .unwrap()
+            };
+            let (option_rep, option_layout) = layout(*option);
+            let (plain_rep, plain_layout) = layout(*plain);
+            let option_range = option_layout.draw.as_ref().unwrap();
+            let plain_range = plain_layout.draw.as_ref().unwrap();
+            let (_, payload) = option_layout.physical.children(0).next().unwrap();
+            assert_eq!(payload.words, 1..4);
+            let mut emitter = KaniProgramEmitter::new(
+                goal.evidence(),
+                harness_path(),
+                KaniUnwind::Explicit(1),
+                KaniSolver::Cadical,
+            );
+            let harness = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(120),
+                    },
+                )
+                .unwrap();
+            let rust = &harness.rust.contents;
+            syn::parse_file(rust).unwrap();
+            let branch = rust.find(" = if cg_proof_").unwrap();
+            let alternate = branch + rust[branch..].find("} else {").unwrap();
+            for (left, right) in payload.words.clone().zip(0..3) {
+                let comparison = format!(
+                    "cg_proof_{}_{left} == cg_proof_{}_{right}",
+                    option_rep.slots()[0].ordinal(),
+                    plain_rep.slots()[0].ordinal()
+                );
+                assert!(rust[branch..alternate].contains(&comparison));
+                assert_eq!(rust.matches(&comparison).count(), 1);
+            }
+            let arguments = &harness.identity.arguments;
+            let length = &arguments[option_range.start + payload.words.start];
+            assert_eq!((length.minimum, length.maximum), (0, 12));
+            let bytes = &arguments[option_range.start + payload.words.start + 1];
+            assert_eq!((bytes.minimum, bytes.maximum), (i64::MIN, i64::MAX));
+            for (present, left, right, expected) in
+                [(0, 0, 1, false), (1, 1, 1, false), (1, 1, 2, true)]
+            {
+                let mut words = vec![Word::I64(0); material.plan().draw_count()];
+                words[option_range.start] = Word::I64(present);
+                words[option_range.start + payload.words.start] = Word::I64(present);
+                words[option_range.start + payload.words.start + 1] = Word::I64(left);
+                words[plain_range.start] = Word::I64(1);
+                words[plain_range.start + 1] = Word::I64(right);
+                let playback = material.plan().validate_playback(&words).unwrap();
+                let actual = goal
+                    .evaluate(|site, _| {
+                        Eval::Val(
+                            material.plan().reify_draw(program, site, playback).unwrap(),
+                            (),
+                        )
+                    })
+                    .unwrap();
+                assert!(
+                    matches!(actual, Eval::Val(GoalValue::Truth(value), ()) if value == expected)
+                );
+            }
+        },
+    );
+}
+
 fn checked_function_job<'a>(
     bare: &BarePackage<'a>,
     name: &str,

@@ -358,7 +358,9 @@ pub(super) fn is_rank<'plan>(
         let layout = &site.physical;
         let index = position - range.start;
         let nodes = layout.nodes();
-        let mut current = index;
+        let Ok(mut current) = nodes.binary_search_by_key(&index, |node| node.words.start) else {
+            return Ok(false);
+        };
         loop {
             bounds.poll()?;
             let Some(node) = nodes.get(current) else {
@@ -367,7 +369,7 @@ pub(super) fn is_rank<'plan>(
             let Some((arms, _)) = packed_arms(program, node.shape) else {
                 return Ok(false);
             };
-            if !required_word(current, node) || !rank(layout, node, arms) {
+            if !required_word(node.words.start, node) || !rank(layout, node, arms) {
                 return Ok(false);
             }
             let Some(parent) = node.parent else {
@@ -429,20 +431,40 @@ pub(super) fn layout<'plan, 'source>(
             || program.slot_shape(slot) != Some(root.shape)
             || root.parent.is_some()
             || root.activity != Activity::Always
-            || lanes.len() != physical.nodes().len()
-            || root.subtree_end != lanes.len()
+            || root.subtree_end != physical.nodes().len()
+            || site
+                .draw
+                .as_ref()
+                .is_some_and(|range| range.len() != lanes.len())
         {
             return Err(missing.into());
         }
         for (parent, node) in physical.nodes().iter().enumerate() {
             bounds.poll()?;
-            if !required_word(parent, node) {
+            if node.presence_kind != Presence::Required
+                || node.presence.is_some()
+                || node.available.is_some()
+            {
+                return Err(missing.into());
+            }
+            if let Some(kind) = super::raw_identity_shape(program, node.shape) {
+                if site.draw.is_none()
+                    || node.subtree_end != parent + 1
+                    || super::raw_identity_code(physical, node, kind, bounds)?.is_none()
+                {
+                    return Err(missing.into());
+                }
+                continue;
+            }
+            let word = node.words.start;
+            if !required_word(word, node) {
                 return Err(missing.into());
             }
             if matches!(program.shape(node.shape), Some(Shape::Bool)) {
                 if node.subtree_end != parent + 1
-                    || lanes[parent].domain != Domain::Boolean
-                    || lanes[parent].activity != node.activity
+                    || !lanes.get(word).is_some_and(|lane| {
+                        lane.domain == Domain::Boolean && lane.activity == node.activity
+                    })
                 {
                     return Err(missing.into());
                 }
