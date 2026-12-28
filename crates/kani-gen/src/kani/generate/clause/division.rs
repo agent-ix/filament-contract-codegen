@@ -31,7 +31,11 @@ fn visit(
     helpers: &mut FunctionHelpers,
 ) -> Option<NativeTerm> {
     match term {
-        ClauseTerm::IntegerDivision { .. } => None,
+        ClauseTerm::IntegerDivision { .. }
+        | ClauseTerm::DecimalLiteral { .. }
+        | ClauseTerm::DecimalInput { .. }
+        | ClauseTerm::DecimalArithmetic { .. }
+        | ClauseTerm::DecimalEquality { .. } => None,
         ClauseTerm::RecursionBound {
             function_name,
             result_boolean,

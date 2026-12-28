@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use filament_codegen_rule_function::{
-    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
-    ResolveError, ResolvedFunction, ResolvedPreservationFunction,
+    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, ResolveCode,
+    ResolvedPreservationFunction,
 };
+pub use filament_codegen_rule_function::{RangeFacts, ResolveError, ResolvedFunction};
 use filament_contract_model::{CheckedModelOperation, CheckedNodeId, CheckedPackageV2};
 use fsl_package::BoundItem;
 use fsl_semantics::check::{AbstractionKey, CheckedBinding};
@@ -76,7 +77,9 @@ impl RuleFunctionLink<'_> {
         self.resolve(facts, bounds, storage)
     }
 
-    pub(super) fn resolve_for_occurrence(
+    /// Resolve the exact checked occurrence from this link's package directory.
+    /// A proof material caller supplies its sealed snapshot directory.
+    pub fn resolve_for_occurrence(
         self,
         package: &CheckedPackageV2,
         occurrence: &RequirementOccurrence,

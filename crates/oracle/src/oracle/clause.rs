@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use crate::core::ir::clause::{
-    read_clause, ClauseCondition, ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf,
-    ClauseTerm,
+    read_clause, ClauseCondition, ClauseDecimalDomain, ClauseGraphView, ClauseInput,
+    ClauseInputSide, ClauseLeaf, ClauseTerm, DecimalClauseArithmetic,
 };
 use crate::core::source_map::SourceProbe;
 
@@ -306,7 +306,12 @@ pub fn clause_operation_features(
     let mut widths = Vec::new();
     for step in &prepared.plan {
         let range = match &step.term {
-            StepTerm::Boolean(_) | StepTerm::RecursionBound { .. } => None,
+            StepTerm::Boolean(_)
+            | StepTerm::RecursionBound { .. }
+            | StepTerm::DecimalLiteral { .. }
+            | StepTerm::DecimalInput { .. }
+            | StepTerm::DecimalArithmetic { .. }
+            | StepTerm::DecimalEquality { .. } => None,
             StepTerm::Integer(value) => value.parse::<i128>().ok().map(|value| (value, value)),
             StepTerm::Input(input) if input.boolean => None,
             StepTerm::Input(input) => Some((input.lower, input.upper)),
@@ -532,6 +537,8 @@ fn plan_condition(
             };
             let leaf = match &input.leaf {
                 ClauseLeaf::Whole => String::new(),
+                ClauseLeaf::DecimalLow => "_coefficient_low".to_owned(),
+                ClauseLeaf::DecimalHigh => "_coefficient_high".to_owned(),
                 ClauseLeaf::Presence => "_present".to_owned(),
                 ClauseLeaf::Payload(path) if path.is_empty() => "_value".to_owned(),
                 ClauseLeaf::Payload(path) => format!("_value_{path}"),
@@ -563,6 +570,14 @@ fn plan_condition(
         .iter()
         .filter_map(|step| match &step.term {
             StepTerm::Operation { identity, .. } => Some(identity.clone()),
+            StepTerm::DecimalArithmetic { operation, .. } => Some(
+                match operation {
+                    DecimalClauseArithmetic::Multiply => "filament.op.decimal.mul",
+                    DecimalClauseArithmetic::Round => "filament.op.numeric.convert",
+                }
+                .to_owned(),
+            ),
+            StepTerm::DecimalEquality { .. } => Some("filament.op.decimal.eq".to_owned()),
             StepTerm::IntegerConversion { target, .. } => Some(
                 if target.is_some() {
                     "filament.op.numeric.narrow"
@@ -738,7 +753,14 @@ fn render_condition(
     });
     // Only an operation step calls `propagate_stop`, and an unused helper fails the generated
     // crate under `-D warnings`.
-    if !operations.is_empty() {
+    if !operations.is_empty()
+        || plan.iter().any(|step| {
+            matches!(
+                step.term,
+                StepTerm::DecimalArithmetic { .. } | StepTerm::DecimalEquality { .. }
+            )
+        })
+    {
         source.push_str(if policy.is_native() {
             THIN_STOP_OUTCOME_HELPER
         } else {
@@ -912,6 +934,7 @@ fn coverage_region(
 enum ValueKind {
     Boolean,
     Integer,
+    Decimal,
 }
 
 enum StepTerm {
@@ -922,6 +945,23 @@ enum StepTerm {
     Boolean(bool),
     Integer(String),
     Input(ClauseInput),
+    DecimalLiteral {
+        coefficient: String,
+        scale: u32,
+    },
+    DecimalInput {
+        words: Box<[ClauseInput; 2]>,
+        scale: u32,
+    },
+    DecimalArithmetic {
+        operation: DecimalClauseArithmetic,
+        arguments: Vec<usize>,
+        target: ClauseDecimalDomain,
+    },
+    DecimalEquality {
+        left: usize,
+        right: usize,
+    },
     Operation {
         identity: String,
         operation: ExactScalarOperation,
@@ -1162,6 +1202,22 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
                     .collect::<Result<_, _>>()?,
                 result_bound: *result_bound,
             },
+            ClauseTerm::DecimalArithmetic {
+                operation,
+                arguments,
+                target,
+            } => ClauseTerm::DecimalArithmetic {
+                operation: *operation,
+                arguments: arguments
+                    .iter()
+                    .map(|child| visit(child, definitions, depth, expanded_nodes))
+                    .collect::<Result<_, _>>()?,
+                target: target.clone(),
+            },
+            ClauseTerm::DecimalEquality { left, right } => ClauseTerm::DecimalEquality {
+                left: Box::new(visit(left, definitions, depth, expanded_nodes)?),
+                right: Box::new(visit(right, definitions, depth, expanded_nodes)?),
+            },
             ClauseTerm::IntegerDivision {
                 profile,
                 dividend,
@@ -1210,6 +1266,8 @@ fn expand_bounded_functions(term: &ClauseTerm) -> Result<ClauseTerm, V2ClauseRef
             },
             ClauseTerm::Boolean(_)
             | ClauseTerm::Integer(_)
+            | ClauseTerm::DecimalLiteral { .. }
+            | ClauseTerm::DecimalInput { .. }
             | ClauseTerm::Input(_)
             | ClauseTerm::Binder { .. }
             | ClauseTerm::OptionValue { .. } => term.clone(),
@@ -1246,6 +1304,65 @@ fn lower_in(
             term: StepTerm::Integer(value.clone()),
             scope: scope.to_vec(),
         },
+        ClauseTerm::DecimalLiteral { coefficient, scale } => Step {
+            kind: ValueKind::Decimal,
+            term: StepTerm::DecimalLiteral {
+                coefficient: coefficient.clone(),
+                scale: *scale,
+            },
+            scope: scope.to_vec(),
+        },
+        ClauseTerm::DecimalInput { words, scale } => {
+            if words.iter().any(|word| !names.contains_key(word)) {
+                return Err(V2ClauseRefusal::UnsupportedCondition);
+            }
+            Step {
+                kind: ValueKind::Decimal,
+                term: StepTerm::DecimalInput {
+                    words: words.clone(),
+                    scale: *scale,
+                },
+                scope: scope.to_vec(),
+            }
+        }
+        ClauseTerm::DecimalArithmetic {
+            operation,
+            arguments,
+            target,
+        } => {
+            let arguments = arguments
+                .iter()
+                .map(|child| lower_in(child, names, plan, scope))
+                .collect::<Result<Vec<_>, _>>()?;
+            for child in &arguments {
+                if kind_of(plan, *child)? != ValueKind::Decimal {
+                    return Err(V2ClauseRefusal::UnsupportedCondition);
+                }
+            }
+            Step {
+                kind: ValueKind::Decimal,
+                term: StepTerm::DecimalArithmetic {
+                    operation: *operation,
+                    arguments,
+                    target: target.clone(),
+                },
+                scope: scope.to_vec(),
+            }
+        }
+        ClauseTerm::DecimalEquality { left, right } => {
+            let left = lower_in(left, names, plan, scope)?;
+            let right = lower_in(right, names, plan, scope)?;
+            if kind_of(plan, left)? != ValueKind::Decimal
+                || kind_of(plan, right)? != ValueKind::Decimal
+            {
+                return Err(V2ClauseRefusal::UnsupportedCondition);
+            }
+            Step {
+                kind: ValueKind::Boolean,
+                term: StepTerm::DecimalEquality { left, right },
+                scope: scope.to_vec(),
+            }
+        }
         ClauseTerm::Binder { binder } => {
             let bound = scope
                 .iter()
@@ -1582,6 +1699,22 @@ fn substitute_function_parameters(
                 .collect(),
             result_bound: *result_bound,
         },
+        ClauseTerm::DecimalArithmetic {
+            operation,
+            arguments,
+            target,
+        } => ClauseTerm::DecimalArithmetic {
+            operation: *operation,
+            arguments: arguments
+                .iter()
+                .map(|argument| substitute_function_parameters(argument, substitutions))
+                .collect(),
+            target: target.clone(),
+        },
+        ClauseTerm::DecimalEquality { left, right } => ClauseTerm::DecimalEquality {
+            left: Box::new(substitute_function_parameters(left, substitutions)),
+            right: Box::new(substitute_function_parameters(right, substitutions)),
+        },
         ClauseTerm::IntegerDivision {
             profile,
             dividend,
@@ -1641,7 +1774,11 @@ fn substitute_function_parameters(
                 .map(|argument| substitute_function_parameters(argument, substitutions))
                 .collect(),
         },
-        ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => term.clone(),
+        ClauseTerm::Boolean(_)
+        | ClauseTerm::Integer(_)
+        | ClauseTerm::DecimalLiteral { .. }
+        | ClauseTerm::DecimalInput { .. }
+        | ClauseTerm::Input(_) => term.clone(),
         ClauseTerm::Binder { .. }
         | ClauseTerm::OptionValue { .. }
         | ClauseTerm::Case { .. }
@@ -1743,7 +1880,7 @@ fn child_call(
         .scope
         .iter()
         .map(|bound| {
-            if Some(bound.binder) == local && bound.kind == ValueKind::Integer {
+            if Some(bound.binder) == local && bound.kind != ValueKind::Boolean {
                 format!("&bound_{}, ", bound.binder)
             } else {
                 format!("bound_{}, ", bound.binder)
@@ -1775,6 +1912,7 @@ fn render_step(
         ValueKind::Boolean => "bool",
         ValueKind::Integer if policy.is_native() => "nx::NativeInteger",
         ValueKind::Integer => "rt::Integer",
+        ValueKind::Decimal => "rt::Decimal",
     };
     let integer_type = if policy.is_native() {
         "nx::NativeInteger"
@@ -1787,6 +1925,7 @@ fn render_step(
         .map(|bound| match bound.kind {
             ValueKind::Boolean => format!("bound_{}: bool, ", bound.binder),
             ValueKind::Integer => format!("bound_{}: &{integer_type}, ", bound.binder),
+            ValueKind::Decimal => format!("bound_{}: &rt::Decimal, ", bound.binder),
         })
         .collect::<String>();
     source.push_str(&format!("\nfn value_{index}({parameters}{binder_parameters}bounds: &rt::Bounds, storage: &rt::StorageBudget) -> Result<{result}, ClauseStop> {{\n"));
@@ -1800,6 +1939,49 @@ fn render_step(
     }
     source.push_str(&format!(");\n    bounds.poll().map_err({stop_mapper})?;\n"));
     match &step.term {
+        StepTerm::DecimalLiteral { coefficient, scale } => source.push_str(&format!(
+            "    let coefficient = rt::Integer::parse_canonical({coefficient:?}, bounds, storage).map_err({stop_mapper})?;\n    rt::Decimal::from_coefficient(coefficient, {scale}, bounds, storage).map_err({stop_mapper})\n",
+        )),
+        StepTerm::DecimalInput { words, scale } => {
+            use crate::core::physical_layout::Signed128;
+            if !policy.is_native() {
+                return Err(V2ClauseRefusal::UnsupportedCondition);
+            }
+            let [low, high] = words.as_ref();
+            let read = |word| names.get(word).ok_or(V2ClauseRefusal::Render)
+                .map(|name| format!("{name}.value()"));
+            let coefficient = Signed128::rust_join(&read(low)?, &read(high)?);
+            source.push_str(&format!(
+                "    rt::Decimal::from_coefficient(rt::Integer::from({coefficient}), {scale}, bounds, storage).map_err({stop_mapper})\n"
+            ));
+        }
+        StepTerm::DecimalArithmetic { operation, arguments: children, target } => {
+            let operation = match (operation, children.as_slice()) {
+                (DecimalClauseArithmetic::Multiply, [left, right]) => {
+                    let left = child_call(plan, *left, arguments, None)?;
+                    let right = child_call(plan, *right, arguments, None)?;
+                    source.push_str(&format!("    let left = {left}?;\n    let right = {right}?;\n"));
+                    "Multiply(&left, &right)"
+                }
+                (DecimalClauseArithmetic::Round, [operand]) => {
+                    let operand = child_call(plan, *operand, arguments, None)?;
+                    source.push_str(&format!("    let operand = {operand}?;\n"));
+                    "Round(&operand)"
+                }
+                _ => return Err(V2ClauseRefusal::Render),
+            };
+            let ClauseDecimalDomain { coefficient_min, coefficient_max, scale_min, scale_max, rounding } = target;
+            source.push_str(&format!(
+                "    let lower = rt::Integer::parse_canonical({coefficient_min:?}, bounds, storage).map_err({stop_mapper})?;\n    let upper = rt::Integer::parse_canonical({coefficient_max:?}, bounds, storage).map_err({stop_mapper})?;\n    let target = rt::DecimalType::from_bounds(lower, upper, {scale_min}, {scale_max}, rt::RoundingMode::{rounding:?}, bounds, storage).map_err({stop_mapper})?.map_err(|_| ClauseStop::InvalidConstant)?;\n    let outcome = propagate_stop(rt::evaluate_decimal(rt::DecimalOperation::{operation}, &target, bounds, storage))?;\n    outcome.value().checked_copy(bounds, storage).map_err({stop_mapper})\n"
+            ));
+        }
+        StepTerm::DecimalEquality { left, right } => {
+            let left = child_call(plan, *left, arguments, None)?;
+            let right = child_call(plan, *right, arguments, None)?;
+            source.push_str(&format!(
+                "    let left = rt::Value::Decimal({left}?);\n    let right = rt::Value::Decimal({right}?);\n    propagate_stop(rt::planned_equality(&left, &right, bounds, storage))\n"
+            ));
+        }
         StepTerm::Boolean(value) => source.push_str(&format!("    Ok({value})\n")),
         StepTerm::RecursionBound {
             function_package_id,
@@ -1889,7 +2071,9 @@ fn render_step(
             ));
         }
         StepTerm::Binder { binder, .. } => {
-            if step.kind == ValueKind::Integer && !policy.is_native() {
+            if step.kind == ValueKind::Decimal
+                || (step.kind == ValueKind::Integer && !policy.is_native())
+            {
                 source.push_str(&format!(
                     "    bound_{binder}.checked_copy(bounds, storage).map_err({stop_mapper})\n"
                 ));

@@ -7,7 +7,9 @@ use std::{
     sync::Arc,
 };
 
-use super::checked_term::{application, reference, with_reader_bounds};
+use super::checked_term::{
+    aggregate_members, application, bound_members, literal, reference, with_reader_bounds,
+};
 use filament_contract_model::{
     ApplicationOperator, BoundedDomainForm, CheckedBindingNameKind, CheckedMemberType,
     CheckedMemberTypeView, CheckedModelFieldReadError, CheckedModelTupleReadError,
@@ -32,6 +34,10 @@ pub enum ClauseInputSide {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ClauseLeaf {
     Whole,
+    /// Low word of an exact signed Decimal coefficient.
+    DecimalLow,
+    /// High word of an exact signed Decimal coefficient.
+    DecimalHigh,
     /// The presence draw of an option operand.
     Presence,
     /// A payload leaf of an option operand, by its path (empty for a scalar payload).
@@ -78,6 +84,27 @@ pub struct FunctionRecursion {
 pub enum ClauseTerm {
     Boolean(bool),
     Integer(String),
+    /// An authored Decimal spelling, retaining scale independently of magnitude.
+    DecimalLiteral {
+        coefficient: String,
+        scale: u32,
+    },
+    /// A Decimal parameter's two-word coefficient, in low/high order.
+    DecimalInput {
+        words: Box<[ClauseInput; 2]>,
+        scale: u32,
+    },
+    /// Apply the checked Decimal operation in its selected result domain.
+    DecimalArithmetic {
+        operation: DecimalClauseArithmetic,
+        arguments: Vec<Self>,
+        target: ClauseDecimalDomain,
+    },
+    /// Compare the numeric values of two checked Decimal operands.
+    DecimalEquality {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
     Input(ClauseInput),
     Operation {
         identity: String,
@@ -164,6 +191,79 @@ pub struct ClauseCaseArm {
     pub binders: Vec<usize>,
     /// The selected member's body.
     pub body: ClauseTerm,
+}
+
+/// A Decimal arithmetic operation selected by the checked clause.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecimalClauseArithmetic {
+    Multiply,
+    Round,
+}
+
+/// The retained Decimal result domain of a checked application.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClauseDecimalDomain {
+    pub coefficient_min: String,
+    pub coefficient_max: String,
+    pub scale_min: u32,
+    pub scale_max: u32,
+    pub rounding: filament_exact::RoundingMode,
+}
+
+/// Read the original checked Decimal range and rounding policy.
+pub fn decimal_clause_domain(
+    package: &CheckedPackageV2,
+    type_id: &CheckedNodeId,
+) -> Option<ClauseDecimalDomain> {
+    let members = aggregate_members(package.term(type_id))?;
+    let [lower, upper, minimum, maximum, rounding] = bound_members(
+        members,
+        [
+            "coefficient_min",
+            "coefficient_max",
+            "scale_min",
+            "scale_max",
+            "rounding",
+        ],
+    )?;
+    Some(ClauseDecimalDomain {
+        coefficient_min: literal(lower, LiteralKind::Integer)?.to_owned(),
+        coefficient_max: literal(upper, LiteralKind::Integer)?.to_owned(),
+        scale_min: literal(minimum, LiteralKind::Integer)?.parse().ok()?,
+        scale_max: literal(maximum, LiteralKind::Integer)?.parse().ok()?,
+        rounding: filament_exact::RoundingMode::from_code(literal(rounding, LiteralKind::Text)?)?,
+    })
+}
+
+/// The checked fixed-scale parameter and its complete signed two-word draw.
+pub fn decimal_clause_parameter(
+    package: &CheckedPackageV2,
+    parameter: &CheckedSemanticNodeV2,
+) -> Option<([ClauseInput; 2], ClauseDecimalDomain)> {
+    let domain = decimal_clause_domain(package, &parameter.semantic_type)?;
+    if domain.scale_min != domain.scale_max {
+        return None;
+    }
+    let lower = domain.coefficient_min.parse::<i128>().ok()?;
+    let upper = domain.coefficient_max.parse::<i128>().ok()?;
+    if lower > upper {
+        return None;
+    }
+    let name = package
+        .parameter_declaration(&parameter.node_id)
+        .ok()?
+        .name
+        .to_string();
+    let words = [ClauseLeaf::DecimalLow, ClauseLeaf::DecimalHigh].map(|leaf| ClauseInput {
+        name: name.clone(),
+        leaf,
+        side: ClauseInputSide::Parameter,
+        declaring_node_id: None,
+        boolean: false,
+        lower: i128::from(i64::MIN),
+        upper: i128::from(i64::MAX),
+    });
+    Some((words, domain))
 }
 
 /// Option identities the clause readers lower (FR-054).
@@ -1312,6 +1412,17 @@ impl Reader<'_, '_> {
                         self.visiting.remove(&visit_key);
                         return Some(ClauseTerm::Binder { binder });
                     }
+                    if declared_value_parameter && side == ClauseInputSide::Current {
+                        if let Some((words, domain)) = decimal_clause_parameter(self.package, node)
+                        {
+                            self.inputs.extend(words.iter().cloned());
+                            self.visiting.remove(&visit_key);
+                            return Some(ClauseTerm::DecimalInput {
+                                words: Box::new(words),
+                                scale: domain.scale_min,
+                            });
+                        }
+                    }
                     let boolean = self.nodes.kind_in(self.package, &node.semantic_type)
                         == Some(CheckedNodeKind::ScalarType(
                             filament_contract_model::ScalarTypeForm::Boolean,
@@ -1373,6 +1484,21 @@ impl Reader<'_, '_> {
             } => match value_kind {
                 LiteralKind::Boolean => Some(ClauseTerm::Boolean(value.as_bool()?)),
                 LiteralKind::Integer => Some(ClauseTerm::Integer(value.as_str()?.to_owned())),
+                LiteralKind::Decimal => {
+                    let spelling = value.as_str()?;
+                    let (whole, fraction) = spelling.split_once('.').unwrap_or((spelling, ""));
+                    let scale = u32::try_from(fraction.len()).ok()?;
+                    let digits = format!("{}{fraction}", whole.trim_start_matches('-'));
+                    let digits = digits.trim_start_matches('0');
+                    let coefficient = if digits.is_empty() {
+                        "0".to_owned()
+                    } else if whole.starts_with('-') {
+                        format!("-{digits}")
+                    } else {
+                        digits.to_owned()
+                    };
+                    Some(ClauseTerm::DecimalLiteral { coefficient, scale })
+                }
                 _ => None,
             },
             CheckedTerm::Application {
@@ -1382,6 +1508,35 @@ impl Reader<'_, '_> {
                 ..
             } => {
                 let identity = operation.identity()?;
+                if let ("filament.op.decimal.eq", [left, right]) = (identity, args.as_slice()) {
+                    return Some(ClauseTerm::DecimalEquality {
+                        left: Box::new(self.term(left, side)?),
+                        right: Box::new(self.term(right, side)?),
+                    });
+                }
+                if let Some(operation) = match (identity, args.as_slice()) {
+                    ("filament.op.decimal.mul", [_, _]) => Some(DecimalClauseArithmetic::Multiply),
+                    (
+                        "filament.op.numeric.convert" | "filament.op.numeric.convert_rounding",
+                        [_],
+                    ) => decimal_clause_domain(self.package, result_type)
+                        .map(|_| DecimalClauseArithmetic::Round),
+                    _ => None,
+                } {
+                    let target = decimal_clause_domain(self.package, result_type)?;
+                    if target.rounding != filament_exact::RoundingMode::Exact {
+                        return None;
+                    }
+                    let arguments = args
+                        .iter()
+                        .map(|argument| self.term(argument, side))
+                        .collect::<Option<_>>()?;
+                    return Some(ClauseTerm::DecimalArithmetic {
+                        operation,
+                        arguments,
+                        target,
+                    });
+                }
                 if matches!(
                     identity,
                     "filament.op.numeric.convert" | "filament.op.numeric.narrow"
@@ -1865,7 +2020,8 @@ impl Reader<'_, '_> {
                 else {
                     return None;
                 };
-                if operation.identity()? != "filament.op.model.deref" || result_type != declaration {
+                if operation.identity()? != "filament.op.model.deref" || result_type != declaration
+                {
                     return None;
                 }
                 let [subject] = arguments.as_slice() else {

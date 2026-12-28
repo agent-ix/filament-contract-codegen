@@ -68,7 +68,11 @@ pub(super) fn helpers(
     let mut ranges = Vec::<Option<NativeIntegerInterval>>::with_capacity(plan.len());
     for (index, step) in plan.iter().enumerate() {
         let range = match &step.term {
-            StepTerm::Boolean(_) => None,
+            StepTerm::Boolean(_)
+            | StepTerm::DecimalLiteral { .. }
+            | StepTerm::DecimalInput { .. }
+            | StepTerm::DecimalArithmetic { .. }
+            | StepTerm::DecimalEquality { .. } => None,
             // The primary clause renderer emits this as an owner-carrying typed stop; it has no
             // completed integer interval to admit into the kernel plan.
             StepTerm::RecursionBound { .. } => None,
