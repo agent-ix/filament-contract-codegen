@@ -8,6 +8,8 @@ use fsl_proof_ir::shape::Size;
 
 use super::*;
 
+include!("string_draw.rs");
+
 pub(in crate::core::proof_material) fn with_native_reads(
     parameters: &str,
     bounds: &Bounds,
@@ -258,6 +260,128 @@ fn raw_string_keeps_its_original_utf8() {
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let value = Value::string("e\u{301}–raw", &bounds, &storage).unwrap();
     round_trip_native_value("raw: String", &value, &bounds, &storage);
+}
+
+#[trace("FR-025-AC-24", "FR-060-AC-6")]
+#[test]
+fn symbolic_string_admission_matches_native_reification_across_words() {
+    let mut value_limits = limits(16);
+    value_limits.text_scalars = 3;
+    let bounds = Bounds::new(value_limits, Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_native_reads("raw: String", &bounds, &storage, |program, plan| {
+        let [site] = program.read_site_ids() else {
+            panic!("expected one original String draw");
+        };
+        for (bytes, accepted) in [
+            (b"".as_slice(), true),
+            (b"\0a", true),
+            ("e\u{0301}".as_bytes(), true),
+            ("é€𐀀".as_bytes(), true),
+            ("\u{d7ff}\u{e000}\u{10ffff}".as_bytes(), true),
+            (b"abcd", false),
+            (b"\x80", false),
+            (b"\xc0\x80", false),
+            (b"\xe0\x80\x80", false),
+            (b"\xed\xa0\x80", false),
+            (b"\xf0\x80\x80\x80", false),
+            (b"\xf4\x90\x80\x80", false),
+            (b"\xe2a\x80", false),
+            (b"\xc3\xa9\xe2\x82\xac\xf0\x90\x80", false),
+        ] {
+            let mut words = [Word::I64(0); 3];
+            words[0] = Word::I64(bytes.len() as i64);
+            for (slot, chunk) in words[1..].iter_mut().zip(bytes.chunks(8)) {
+                let mut word = [0; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                *slot = Word::I64(i64::from_le_bytes(word));
+            }
+            let mut symbolic = CgStringUtf8::new();
+            for (word_index, word) in words[1..].iter().enumerate() {
+                let Word::I64(word) = *word else {
+                    unreachable!()
+                };
+                symbolic.word(
+                    word,
+                    (bytes.len() as u64).saturating_sub(word_index as u64 * 8),
+                );
+            }
+            assert_eq!(symbolic.admits(3), accepted, "{bytes:?}");
+            let playback = plan.validate_playback(&words).unwrap();
+            let native = plan.reify_draw(program, *site, playback);
+            match native {
+                Ok(Value::String(text)) => assert!(accepted && text.as_str().as_bytes() == bytes),
+                Err(MaterialError::NoncanonicalSite(refused)) => {
+                    assert!(!accepted && refused == *site && std::str::from_utf8(bytes).is_err());
+                }
+                Err(MaterialError::Proof(ProofRefusal::Stopped(Stop::ValueLimit {
+                    limit: filament_exact::LimitKind::TextScalars,
+                    bound: 3,
+                    ..
+                }))) => assert_eq!(bytes, b"abcd"),
+                other => panic!("unexpected native String reification of {bytes:?}: {other:?}"),
+            }
+        }
+    });
+    assert!(CgStringUtf8::new().admits(0));
+}
+
+#[trace("FR-025-AC-24", "FR-060-AC-6")]
+#[test]
+fn string_admission_uses_only_the_original_active_length_and_words() {
+    let mut value_limits = limits(16);
+    value_limits.text_scalars = 3;
+    let bounds = Bounds::new(value_limits, Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_native_reads(
+        "raw: String, blob: Bytes, maybe: Option<String>",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let mut rust = String::new();
+            plan.write_draws(&mut rust).unwrap();
+            assert_eq!(rust.matches("kani::any()").count(), plan.draw_count());
+            assert_eq!(rust.matches("struct CgStringUtf8").count(), 1);
+            assert_eq!(
+                rust.matches("kani::assume(cg_string_utf8.admits(3_u64));")
+                    .count(),
+                2
+            );
+            for (_, layout) in plan.manifest().filter(|(_, layout)| layout.draw.is_some()) {
+                let start = layout.draw.as_ref().unwrap().start;
+                for node in layout.physical.nodes() {
+                    if let Some(native::NativeLayout::String(words)) = &node.native {
+                        let range = words.word_range();
+                        let length = start + range.start;
+                        let guard = format!("if cg_active_{length} {{\nlet mut cg_string_utf8 = CgStringUtf8::new();");
+                        let begin = rust
+                            .find(&guard)
+                            .expect("original String length gates admission");
+                        for (index, word) in range.skip(1).enumerate() {
+                            let binding = draw_binding(start + word);
+                            let offset = index * 8;
+                            let visit = format!("cg_string_utf8.word({binding}, (cg_draw_{length} as u64).saturating_sub({offset}_u64));");
+                            let position = rust.find(&visit).unwrap();
+                            assert!(position > begin);
+                            assert!(
+                                rust.find(&format!("let {binding}: i64 = kani::any();"))
+                                    .unwrap()
+                                    < begin
+                            );
+                        }
+                    }
+                }
+            }
+            let [_, _, maybe] = program.read_site_ids() else {
+                panic!("expected three ordered draws")
+            };
+            let zeros = vec![Word::I64(0); plan.draw_count()];
+            let playback = plan.validate_playback(&zeros).unwrap();
+            assert!(
+                matches!(plan.reify_draw(program, *maybe, playback), Ok(Value::Option(value)) if value.payload().is_none())
+            );
+        },
+    );
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]

@@ -577,6 +577,40 @@ impl RationalWords {
 }
 
 impl ByteWords {
+    /// Admit just the active String spelling, over the existing packed byte draws.
+    pub(super) fn write_string_admission<'a>(
+        &self,
+        writer: &mut impl std::fmt::Write,
+        start: usize,
+        site: SiteId,
+        bounds: &Bounds,
+    ) -> Result<(), MaterialError<'a>> {
+        let refuse = |_| MaterialError::EmitSite(site);
+        let length = super::draw_binding(start + self.length);
+        writeln!(
+            writer,
+            "if cg_active_{} {{\nlet mut cg_string_utf8 = CgStringUtf8::new();",
+            start + self.length,
+        )
+        .map_err(refuse)?;
+        for (index, word) in self.words.clone().enumerate() {
+            bounds.poll()?;
+            let offset = index as u64 * 8;
+            let word = super::draw_binding(start + word);
+            writeln!(
+                writer,
+                "cg_string_utf8.word({word}, ({length} as u64).saturating_sub({offset}_u64));",
+            )
+            .map_err(refuse)?;
+        }
+        writeln!(
+            writer,
+            "kani::assume(cg_string_utf8.admits({}_u64));\n}}",
+            bounds.limits().text_scalars,
+        )
+        .map_err(refuse)
+    }
+
     pub(super) fn word_range(&self) -> Range<usize> {
         self.length..self.words.end
     }

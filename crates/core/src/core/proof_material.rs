@@ -546,6 +546,7 @@ where
     #[implements("FR-025-AC-24", "FR-060-AC-6")]
     pub fn write_draws(&self, writer: &mut impl std::fmt::Write) -> Result<(), MaterialError<'a>> {
         self.bounds.poll()?;
+        let mut string_support_written = false;
         for (representation, site, draw) in self.draws() {
             self.bounds.poll()?;
             let start = draw.start;
@@ -572,6 +573,20 @@ where
                     validity.value,
                 )
                 .map_err(|_| refusal())?;
+            }
+            for node in site.physical.nodes() {
+                self.bounds.poll()?;
+                let Some(native::NativeLayout::String(words)) = &node.native else {
+                    continue;
+                };
+                let site = representation.site();
+                if !string_support_written {
+                    writer
+                        .write_str(include_str!("proof_material/string_draw.rs"))
+                        .map_err(|_| MaterialError::EmitSite(site))?;
+                    string_support_written = true;
+                }
+                words.write_string_admission(writer, start, site, self.bounds)?;
             }
         }
         Ok(())
