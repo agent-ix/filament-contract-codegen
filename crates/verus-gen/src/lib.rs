@@ -78,6 +78,7 @@ pub struct VerusArtifact {
     parameter: Option<IntegerParameter>,
     parameter_witness: Option<i64>,
     rust: Artifact,
+    _retained_artifact: Option<filament_exact::StorageLease>,
 }
 
 impl std::fmt::Debug for VerusArtifact {
@@ -171,11 +172,12 @@ pub struct VerusEntryWitness {
     pub parameter: Option<i64>,
 }
 
-/// A rendered candidate that cannot be passed to the legacy installed Verus runner.
+/// Unvalidated rendering. It carries no feasibility evidence and cannot be passed to
+/// the legacy installed Verus runner.
 #[derive(Debug)]
-pub struct VerusCandidateArtifact(VerusArtifact);
+pub struct UnvalidatedVerusArtifact(VerusArtifact);
 
-impl VerusCandidateArtifact {
+impl UnvalidatedVerusArtifact {
     /// Whether this artifact retains the original checked owner.
     pub fn owns_package(&self, package: &CheckedPackage) -> bool {
         self.0.owns_package(package)
@@ -207,17 +209,16 @@ impl VerusCandidateArtifact {
     }
 }
 
-/// Render the selected artifact using values accepted by the caller's feasibility gate.
-/// This renderer checks binding, arity and representation. The caller must validate the
-/// original premise natively before passing its witness. This is a generation candidate.
-pub fn render_verus_candidate_with_entry(
+/// Render the selected artifact at an entry without authenticating feasibility. This checks
+/// binding, arity and representation and reserves the retained source before rendering.
+pub fn render_unvalidated_verus_at_entry(
     request: VerusGenerationRequest<'_>,
     witness: VerusEntryWitness,
     bounds: &Bounds,
     storage: &StorageBudget,
-) -> Result<VerusCandidateArtifact, VerusGenerationError> {
+) -> Result<UnvalidatedVerusArtifact, VerusGenerationError> {
     generate_at_entry(request, bounds, storage, &lower::ExactRules, Some(witness))
-        .map(VerusCandidateArtifact)
+        .map(UnvalidatedVerusArtifact)
 }
 
 fn generate(
@@ -438,6 +439,7 @@ fn generate_at_entry(
         storage,
         rules,
         entry,
+        witness.is_some(),
     )?;
     Ok(VerusArtifact {
         owner: request.package.shared_graph(),
@@ -453,6 +455,7 @@ fn generate_at_entry(
         parameter_witness: entry.parameter,
         parameter: field.parameter,
         rust: annotated.rust,
+        _retained_artifact: annotated.retained_artifact,
     })
 }
 

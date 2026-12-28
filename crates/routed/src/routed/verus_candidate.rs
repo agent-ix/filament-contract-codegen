@@ -2,7 +2,7 @@
 //! Feasibility-gated Verus artifact generation without an installed tool launch.
 
 use filament_codegen_verus_gen::{
-    render_verus_candidate_with_entry, VerusCandidateArtifact, VerusEntryWitness,
+    render_unvalidated_verus_at_entry, UnvalidatedVerusArtifact, VerusEntryWitness,
     VerusGenerationError, VerusGenerationRequest,
 };
 use filament_exact::{StopRecord, ValueLimits};
@@ -18,6 +18,17 @@ pub enum VerusCandidateFailure<'budget, Evidence> {
     Feasibility(FeasibilityFailure<'budget, Evidence>),
     /// The selected source or its checked representation could not be rendered.
     Generation(VerusGenerationError),
+}
+
+/// Candidate rendered only after the guarded route's native premise validation.
+#[derive(Debug)]
+pub struct VerusCandidateArtifact(UnvalidatedVerusArtifact);
+
+impl VerusCandidateArtifact {
+    /// Inspect the retained rendering and its source association.
+    pub fn rendered(&self) -> &UnvalidatedVerusArtifact {
+        &self.0
+    }
 }
 
 /// Render only after native validation of the entry against the original request's ordered
@@ -53,7 +64,7 @@ pub fn generate_verus_after_feasibility<'budget, 'source, Evidence>(
         validate_witness,
         validate_unsat,
         |checked, witness| {
-            let result = render_verus_candidate_with_entry(
+            let result = render_unvalidated_verus_at_entry(
                 *checked.premise,
                 witness,
                 &budget.scoped_bounds(value_limits),
@@ -71,5 +82,9 @@ pub fn generate_verus_after_feasibility<'budget, 'source, Evidence>(
         },
     )
     .map_err(VerusCandidateFailure::Feasibility)?
+    .map(VerusCandidateArtifact)
     .map_err(VerusCandidateFailure::Generation)
 }
+
+#[cfg(test)]
+mod tests;

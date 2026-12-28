@@ -44,6 +44,7 @@ filament-process-runner = { path = "../../process-runner", features = ["unix-lau
 filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cfb946c3e551d4753a7ece85a4ed9703fb2092c2", features = ["unix-launch"] }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 filament-codegen-core = { path = "../core", features = ["test-support"] }
 filament-codegen-oracle = { path = "../oracle", features = ["test-support"] }
 filament-codegen-kani-gen = { path = "../kani-gen", features = ["test-support"] }
