@@ -5,7 +5,7 @@ use std::{fs, num::NonZeroU64, time::Duration};
 
 use filament_codegen_core::core::{
     identity::HarnessPath,
-    physical_layout::Word,
+    physical_layout::{Signed128, Word},
     proof_material::{
         draw_binding, prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind,
         SourceNominalBindings, SourceReadTypes, SourceSelection,
@@ -38,6 +38,7 @@ use fsl_proof_ir::{
 };
 use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::trace;
+use quote::ToTokens;
 use syn::visit::Visit;
 
 use super::kani_population_material::{
@@ -65,11 +66,12 @@ fn checked_decimal_program_runs_fixed_scale_proof_and_native_replay() {
 }
 
 fn checked_decimal_programs(run_backend: bool) {
+    const WIDE_COEFFICIENT: i128 = 1_i128 << 64;
     with_imported_model(
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
-        r#"function equal using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
-            amount = 1.0
+        r#"function equal using proof_value(amount: Decimal[0,18446744073709551616;0,0;exact]): Boolean pure {
+            amount = 18446744073709551616.0
         }
         function unequal using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
             amount != 1.0
@@ -87,17 +89,29 @@ fn checked_decimal_programs(run_backend: bool) {
                     (
                         "healthy",
                         &[(OperationId::DecimalNe, 0), (OperationId::DecimalEq, 1)],
-                        [true, true],
+                        [(0, true), (1, true)],
                     ),
-                    ("mutant", &[(OperationId::DecimalEq, 0)], [true, false]),
+                    (
+                        "mutant",
+                        &[(OperationId::DecimalEq, 0)],
+                        [(0, true), (1, false)],
+                    ),
                 ]
             } else {
                 [
-                    ("equal", &[(OperationId::DecimalEq, 1)], [false, true]),
-                    ("unequal", &[(OperationId::DecimalNe, 1)], [true, false]),
+                    (
+                        "equal",
+                        &[(OperationId::DecimalEq, WIDE_COEFFICIENT)],
+                        [(0, false), (WIDE_COEFFICIENT, true)],
+                    ),
+                    (
+                        "unequal",
+                        &[(OperationId::DecimalNe, 1)],
+                        [(0, true), (1, false)],
+                    ),
                 ]
             };
-            for (name, expected_comparisons, expected) in cases {
+            for (name, expected_comparisons, samples) in cases {
                 let rule = RuleKind::Value;
                 let (original, job, obligation) =
                     checked_function_job(bare, name, rule, bounds, storage);
@@ -144,7 +158,11 @@ fn checked_decimal_programs(run_backend: bool) {
                     .manifest()
                     .find(|(representation, _)| representation.slots() == [*input])
                     .expect("original Decimal input");
-                assert_eq!(layout.draw, Some(0..2));
+                let draw_range = layout
+                    .draw
+                    .clone()
+                    .expect("original coefficient draw range");
+                assert_eq!(draw_range, 0..2);
                 assert_eq!(layout.physical.nodes()[0].fixed_decimal_scale(), Some(0));
                 assert!(program.site_instructions().any(|instruction| {
                     matches!(instruction.operation(), Op::Const(_))
@@ -170,6 +188,15 @@ fn checked_decimal_programs(run_backend: bool) {
                     .unwrap();
                 assert_eq!(harness.identity.arguments.len(), 2);
                 let rust = syn::parse_file(&harness.rust.contents).unwrap();
+                let lanes = [0, 1].map(|index| format!("cg_proof_{}_{index}", input.ordinal()));
+                for (name, position) in lanes.iter().zip(draw_range) {
+                    let initializer = emitted_local_initializer(&rust, name);
+                    let draw = draw_binding(position);
+                    assert!(matches!(
+                        initializer,
+                        syn::Expr::Path(path) if path.path.is_ident(draw.as_str())
+                    ));
+                }
                 for ((instruction, operation), &(expected_operation, coefficient)) in
                     comparisons.into_iter().zip(expected_comparisons)
                 {
@@ -177,7 +204,7 @@ fn checked_decimal_programs(run_backend: bool) {
                     let [(output, _)] = instruction.outputs() else {
                         panic!("a Decimal comparison defines one Boolean slot");
                     };
-                    assert_decimal_emitted_operator(&rust, *output, operation, coefficient);
+                    assert_decimal_emitted_operator(&rust, *output, operation, coefficient, &lanes);
                 }
                 assert!(!harness.rust.contents.contains("Decimal::from_coefficient"));
 
@@ -195,11 +222,9 @@ fn checked_decimal_programs(run_backend: bool) {
                     };
                     observed
                 };
-                for (coefficient, expected) in [0, 1].into_iter().zip(expected) {
-                    assert_eq!(
-                        native_truth([Word::I64(coefficient), Word::I64(0)]),
-                        expected
-                    );
+                for (coefficient, expected) in samples {
+                    let Signed128 { low, high } = Signed128::split(coefficient);
+                    assert_eq!(native_truth([Word::I64(low), Word::I64(high)]), expected);
                 }
                 if run_backend {
                     let evidence = run_installed_checked_harness(&harness, bounds);
@@ -254,22 +279,17 @@ fn checked_decimal_programs(run_backend: bool) {
     );
 }
 
-fn assert_decimal_emitted_operator(
-    rust: &syn::File,
-    result: Slot,
-    operation: OperationId,
-    coefficient: i128,
-) {
-    struct Binding<'ast> {
-        name: String,
+fn emitted_local_initializer<'ast>(rust: &'ast syn::File, name: &str) -> &'ast syn::Expr {
+    struct Binding<'ast, 'name> {
+        name: &'name str,
         initializer: Option<&'ast syn::Expr>,
     }
 
-    impl<'ast> Visit<'ast> for Binding<'ast> {
+    impl<'ast> Visit<'ast> for Binding<'ast, '_> {
         fn visit_local(&mut self, local: &'ast syn::Local) {
             if matches!(&local.pat, syn::Pat::Type(typed) if matches!(
                 typed.pat.as_ref(),
-                syn::Pat::Ident(binding) if binding.ident == self.name.as_str()
+                syn::Pat::Ident(binding) if binding.ident == self.name
             )) {
                 let initializer = &local.init.as_ref().expect("the result is assigned").expr;
                 assert!(self.initializer.replace(initializer).is_none());
@@ -279,34 +299,53 @@ fn assert_decimal_emitted_operator(
     }
 
     let mut binding = Binding {
-        name: format!("cg_proof_{}", result.ordinal()),
+        name,
         initializer: None,
     };
     binding.visit_file(rust);
-    let mut expression = binding
+    binding
         .initializer
-        .expect("emitted original comparison result");
+        .unwrap_or_else(|| panic!("expected the emitted binding {name}"))
+}
+
+fn assert_decimal_emitted_operator(
+    rust: &syn::File,
+    result: Slot,
+    operation: OperationId,
+    coefficient: i128,
+    lanes: &[String; 2],
+) {
+    let name = format!("cg_proof_{}", result.ordinal());
+    let mut expression = emitted_local_initializer(rust, &name);
     while let syn::Expr::Paren(paren) = expression {
         expression = &paren.expr;
     }
     let syn::Expr::Binary(binary) = expression else {
-        panic!("expected a direct comparison at {}", binding.name);
+        panic!("expected a direct comparison at {name}");
     };
+    let [low, high] = lanes;
+    let expected_join = syn::parse_str::<syn::Expr>(&format!(
+        "(((({high}) as i128) << 64) | ((({low}) as u64) as i128))"
+    ))
+    .unwrap()
+    .to_token_stream()
+    .to_string();
     let matches_catalog = |binary: &syn::ExprBinary| {
-        matches!(
-            (operation, &binary.op),
-            (OperationId::DecimalEq, syn::BinOp::Eq(_))
-                | (OperationId::DecimalNe, syn::BinOp::Ne(_))
-        ) && matches!(
-            binary.right.as_ref(),
-            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(value), .. })
-                if value.suffix() == "i128" && value.base10_parse::<i128>().ok() == Some(coefficient)
-        )
+        binary.left.to_token_stream().to_string() == expected_join
+            && matches!(
+                (operation, &binary.op),
+                (OperationId::DecimalEq, syn::BinOp::Eq(_))
+                    | (OperationId::DecimalNe, syn::BinOp::Ne(_))
+            )
+            && matches!(
+                binary.right.as_ref(),
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(value), .. })
+                    if value.suffix() == "i128" && value.base10_parse::<i128>().ok() == Some(coefficient)
+            )
     };
     assert!(
         matches_catalog(binary),
-        "wrong emitted comparison at {}",
-        binding.name
+        "wrong emitted comparison or coefficient join at {name}"
     );
 
     // Test each emitted result slot independently. Swapping both operators
@@ -320,6 +359,16 @@ fn assert_decimal_emitted_operator(
     assert!(
         !matches_catalog(&swapped),
         "the swapped operator must be detected"
+    );
+
+    let mut without_high = binary.clone();
+    let original_join = binary.left.to_token_stream().to_string();
+    assert_eq!(original_join.matches(high.as_str()).count(), 1);
+    without_high.left =
+        Box::new(syn::parse_str(&original_join.replacen(high.as_str(), "0_i64", 1)).unwrap());
+    assert!(
+        !matches_catalog(&without_high),
+        "dropping the original high lane must be detected"
     );
 }
 
