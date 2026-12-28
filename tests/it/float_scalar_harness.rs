@@ -617,6 +617,28 @@ fn float32_witnesses_are_range_checked_and_keep_their_bits() {
     }
 }
 
+#[cfg(feature = "test-support")]
+#[trace("TC-067", "FR-053-AC-11")]
+#[test]
+fn ieee_playback_uses_the_checked_operand_names_for_owner_replay() {
+    use super::skeleton_spine::{inputs, output_owner};
+    use filament_contract_codegen::{replay_float_witness, ReplayPackage};
+
+    let corpus = corpus();
+    for (function, negative_zero) in [("total32", 1_i64 << 31), ("total64", i64::MIN)] {
+        let generated = corpus.harness(function, "filament.op.ieee.total_order");
+        let package = ReplayPackage::new(inputs(SOURCE, Vec::new()), function)
+            .expect("the original Float function is available for owner replay");
+        for (words, expected) in [([negative_zero, 0_i64], true), ([0, negative_zero], false)] {
+            let witness = decode(&generated, &transcript(&generated, &words)).unwrap();
+            assert_eq!(
+                replay_float_witness(&package, &witness, &mut output_owner()).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
 /// Missing, extra and foreign entries and a schema that disagrees with the width are refused with
 /// typed causes.
 #[trace("TC-067", "FR-053-AC-11")]
