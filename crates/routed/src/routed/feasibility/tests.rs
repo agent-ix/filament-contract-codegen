@@ -15,7 +15,7 @@ struct UnsatEvidence(bool);
 #[test]
 fn only_a_native_validated_witness_launches_the_proof() {
     use Feasibility::{Sat, Unknown, Unsat};
-    use FeasibilityFailure::{CoverUnsatisfied, Inconclusive};
+    use FeasibilityDisposition::{CoverUnsatisfied, Inconclusive};
     use FeasibilityInconclusive::{InvalidUnsatEvidence, InvalidWitness};
 
     let ordered_premise = ["domain", "invariant", "precondition"];

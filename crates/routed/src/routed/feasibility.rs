@@ -19,14 +19,17 @@ pub enum Feasibility<Witness, Evidence> {
 }
 
 #[derive(Debug)]
-pub enum FeasibilityFailure<'budget, Evidence> {
+pub enum FeasibilityDisposition<ReachedStop, Evidence> {
     /// Validated evidence that the admitted premise has no satisfying input.
     CoverUnsatisfied(Evidence),
     /// The probe did not establish whether the premise is feasible.
     Inconclusive(FeasibilityInconclusive),
     /// The caller, probe, or validator reached an execution stop.
-    Stopped(&'budget StopRecord),
+    Stopped(ReachedStop),
 }
+
+pub type FeasibilityFailure<'budget, Evidence> =
+    FeasibilityDisposition<&'budget StopRecord, Evidence>;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum FeasibilityInconclusive {
@@ -62,11 +65,32 @@ pub fn run_after_feasibility<'premise, 'budget, Premise: ?Sized, Witness, Eviden
         Witness,
     ) -> Result<Output, StopRecord>,
 ) -> Result<Output, FeasibilityFailure<'budget, Evidence>> {
-    use FeasibilityFailure::{CoverUnsatisfied, Inconclusive, Stopped};
-
     let budget = request.budget;
-    let poll = || budget.poll().map_err(Stopped);
-    let latch = |record| Stopped(budget.stop(record));
+    apply_feasibility(
+        request,
+        || budget.poll(),
+        |stop| budget.stop(stop),
+        probe,
+        validate_witness,
+        validate_unsat,
+        launch,
+    )
+}
+
+/// One decision sequence for either an original supervisor or its confined
+/// worker. The resource owner supplies its own first-stop operation.
+pub(super) fn apply_feasibility<Request, Witness, Evidence, Output, ReachedStop>(
+    request: &Request,
+    poll: impl Fn() -> Result<(), ReachedStop>,
+    latch: impl Fn(StopRecord) -> ReachedStop,
+    probe: impl FnOnce(&Request) -> Result<Feasibility<Witness, Evidence>, StopRecord>,
+    validate_witness: impl FnOnce(&Request, &Witness) -> Result<bool, StopRecord>,
+    validate_unsat: impl FnOnce(&Request, &Evidence) -> Result<bool, StopRecord>,
+    launch: impl FnOnce(&Request, Witness) -> Result<Output, StopRecord>,
+) -> Result<Output, FeasibilityDisposition<ReachedStop, Evidence>> {
+    use FeasibilityDisposition::{CoverUnsatisfied, Inconclusive, Stopped};
+    let poll = || poll().map_err(Stopped);
+    let latch = |record| Stopped(latch(record));
     poll()?;
     let response = probe(request);
     poll()?;
