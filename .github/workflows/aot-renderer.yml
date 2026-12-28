@@ -26,6 +26,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: agent-ix/filament-specification
+          ref: 5d1a8202b39fbdf9ddadf71aa90a701798322906
           path: filament-specification
 
       - name: Check out the pinned FSL runtime and fixture producer
