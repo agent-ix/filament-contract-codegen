@@ -566,7 +566,7 @@ fn authored_zero_divisor_branch_completes_with_the_rules_result() {
 #[ignore = "kani lane: installed Kani control on titan"]
 fn installed_kani_proves_and_replays_value_clause_controls() {
     assert_installed_mixed_controls(
-        "branch",
+        "g",
         "if flag then n + 1 > n else true",
         "if flag then n + 1 < 256 else true",
         |label, source| {
@@ -581,7 +581,7 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
 #[ignore = "kani lane: installed Kani control on titan"]
 fn installed_kani_proves_and_replays_native_value_clause_controls() {
     assert_installed_mixed_controls(
-        "native",
+        "n",
         "flag implies (n + 1 > n)",
         "flag implies (n + 1 < 256)",
         |label, source| {
@@ -603,7 +603,7 @@ fn assert_installed_mixed_controls(
         ))
     };
     let healthy = harness_in_proof_envelope(&original(healthy));
-    let healthy_crate = scratch(&format!("ir1674-{route}-growth"), &healthy.rust.contents);
+    let healthy_crate = scratch(&format!("{route}0"), &healthy.rust.contents);
     let run = run_installed(&healthy_crate, &healthy);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(run.evidence.kind, Some(ObligationKind::ValueClause));
@@ -616,10 +616,7 @@ fn assert_installed_mixed_controls(
 
     let input = original(broken);
     let broken = harness_in_proof_envelope(&input);
-    let scratch = scratch(
-        &format!("ir1674-{route}-broken-growth"),
-        &broken.rust.contents,
-    );
+    let scratch = scratch(&format!("{route}1"), &broken.rust.contents);
     let run = run_installed(&scratch, &broken);
     let scope = broken.identity.value_clause.as_ref().unwrap();
     assert_eq!(scope.declaration, input.declaration);
