@@ -5,7 +5,7 @@ use filament_exact::{Bounds, PhysicalStop, PopulationId, Stop, StorageBudget, St
 use fsl_package_read::ProofFieldPathStep;
 use fsl_proof_ir::{
     shape::{FieldInput, Shape, SumDeclaration},
-    term::{Program, SiteId},
+    term::{FieldId, Program, SiteId},
     visit::Edge,
 };
 
@@ -101,24 +101,8 @@ fn path<'a>(
                 continue;
             }
             Edge::Value | Edge::Element => ProofFieldPathStep::Index(index),
-            Edge::Field(field) => match program.field_identity(field) {
-                Some(FieldInput::Named { name, .. }) => {
-                    let bytes = name.len();
-                    let held = storage.reserve(filament_exact::length_amount(bytes))?;
-                    let mut copied = String::new();
-                    copied.try_reserve_exact(bytes).map_err(|_| {
-                        Stop::Physical(PhysicalStop::Allocation {
-                            requested_bytes: bytes,
-                        })
-                    })?;
-                    copied.push_str(name);
-                    lease.merge(held).map_err(|_| invalid())?;
-                    ProofFieldPathStep::Field(copied)
-                }
-                Some(FieldInput::Position { .. }) => ProofFieldPathStep::Index(index),
-                _ => return Err(invalid()),
-            },
-            Edge::Payload(..) => match program.shape(nodes[parent].shape) {
+            Edge::Field(field) => value_slot(program, field, index, site, storage, &mut lease)?,
+            Edge::Payload(_, field) => match program.shape(nodes[parent].shape) {
                 Some(Shape::Sum {
                     declaration: SumDeclaration::Option,
                     ..
@@ -127,6 +111,9 @@ fn path<'a>(
                     declaration: SumDeclaration::Union(_),
                     ..
                 }) => ProofFieldPathStep::Index(index),
+                Some(Shape::Sum { .. }) => {
+                    value_slot(program, field, index, site, storage, &mut lease)?
+                }
                 _ => return Err(invalid()),
             },
             _ => return Err(invalid()),
@@ -141,4 +128,32 @@ fn path<'a>(
         map_key,
         _lease: lease,
     })
+}
+
+fn value_slot<'a>(
+    program: &Program<'a>,
+    field: FieldId,
+    index: usize,
+    site: SiteId,
+    storage: &StorageBudget,
+    lease: &mut StorageLease,
+) -> Result<ProofFieldPathStep, MaterialError<'a>> {
+    let invalid = || MaterialError::NoncanonicalSite(site);
+    match program.field_identity(field) {
+        Some(FieldInput::Named { name, .. }) => {
+            let bytes = name.len();
+            let held = storage.reserve(filament_exact::length_amount(bytes))?;
+            let mut copied = String::new();
+            copied.try_reserve_exact(bytes).map_err(|_| {
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                })
+            })?;
+            copied.push_str(name);
+            lease.merge(held).map_err(|_| invalid())?;
+            Ok(ProofFieldPathStep::Field(copied))
+        }
+        Some(FieldInput::Position { .. }) => Ok(ProofFieldPathStep::Index(index)),
+        _ => Err(invalid()),
+    }
 }
