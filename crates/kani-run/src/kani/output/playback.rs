@@ -9,6 +9,8 @@
 //! This is the sole reader of Kani's printed playback wording. It provides typed entries and a
 //! typed refusal to witness decoding; the report remains the sole verdict source (AD-004 L-6).
 
+use ix_trace_rs::implements;
+
 const PLAYBACK_HEADER: &str = "Concrete playback unit test";
 const PLAYBACK_FENCE: &str = "```";
 const PLAYBACK_ENTRY_POINT: &str = "kani::concrete_playback_run";
