@@ -2,7 +2,7 @@
 //! Compiler item and erased Rust equivalence for the prepared resolver.
 
 use filament_canonical::{sha256_with_domain, Limits, Sha256Digest};
-use filament_codegen_user_source::compiler::CapturedCompilations;
+use filament_codegen_user_source::{compiler::CapturedCompilations, SnapshotError};
 use ix_trace_rs::implements;
 use quote::ToTokens;
 
@@ -101,6 +101,11 @@ impl<'source> CompilerReceipt<'source> {
 
     pub(super) fn names(&self, function: &[String]) -> bool {
         self.function == function
+    }
+
+    pub(super) fn verify_sources(&self) -> Result<(), SnapshotError> {
+        self.captures.ordinary_source().verify()?;
+        self.captures.erased_source().verify()
     }
 }
 

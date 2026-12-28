@@ -123,13 +123,8 @@ impl<'member, 'program: 'member, Job> PreparedResolverPlan<'member, 'program, Jo
                 operation.operation(),
             ));
         }
-        source
-            .verify()
-            .map_err(|error| link_error(ResolveCode::SourceRead, error.to_string()))?;
         compiler
-            .captures()
-            .erased_source()
-            .verify()
+            .verify_sources()
             .map_err(|error| link_error(ResolveCode::SourceRead, error.to_string()))?;
 
         let original = program.original();
@@ -319,7 +314,8 @@ impl<'member, 'program, Job> Emit for ResolvedFunctionEmitter<'member, 'program,
             plan.job(),
             material.program().id(),
             plan.loan.program,
-        ) {
+        ) || plan.loan.compiler.verify_sources().is_err()
+        {
             return Err(Diagnostic::at(
                 DiagnosticCode::ForeignOwner,
                 material.program().original(),
