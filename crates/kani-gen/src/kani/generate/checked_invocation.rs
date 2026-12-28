@@ -552,7 +552,11 @@ mod prepared_path_tests {
     fn prepared_call_resolves_materializes_and_emits_from_the_original_job() {
         let twin = native_twin::Twin::new();
         let source = package(MODULE, DEPENDENCY);
-        let erased = package(MODULE, DEPENDENCY);
+        let erased = package(
+            &format!("{MODULE}\n// Retained source comment.\n"),
+            DEPENDENCY,
+        );
+        assert_ne!(source.digest(), erased.digest());
         let compilation = capture(&source, &erased).unwrap();
         let compiler = super::CompilerReceipt::compare(&compilation, &selection()).unwrap();
         assert!(compiler.item_identity().ends_with("::deposit"));
@@ -561,6 +565,7 @@ mod prepared_path_tests {
             .ordinary()
             .expanded()
             .contains("::core::clone::Clone"));
+        assert!(!compiler.captures().ordinary().expanded().contains("99"));
         let relation = format!(
             "profile link = \"filament.model.complete/v1\";\n\
              abstraction Bindings using link {{\n\

@@ -24,7 +24,10 @@ pub struct Account { pub balance: i64, pub audit: i64 }
 macro_rules! operation {
     () => { pub fn deposit(&mut self) { self.balance += increase(); } };
 }
+#[cfg(feature = "ordinary")]
 fn increase() -> i64 { amount() + 2 }
+#[cfg(not(feature = "ordinary"))]
+fn increase() -> i64 { amount() - 99 }
 impl Account { operation!(); }
 pub struct Decoy;
 impl Decoy { pub fn deposit(&mut self) {} }
@@ -37,7 +40,8 @@ fn write_user_crate(root: &Path, module: &str, dependency: &str) {
     fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = 'linked-bank'\nversion = '0.0.0'\nedition = '2021'\n\
-         [dependencies]\ndependency = { path = 'local' }\n",
+         [dependencies]\ndependency = { path = 'local' }\n\
+         [features]\ndefault = ['ordinary']\nordinary = []\n",
     )
     .unwrap();
     fs::write(
