@@ -64,6 +64,10 @@ impl Signed128 {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Domain {
     Boolean,
+    /// An active value is impossible at this recursive boundary or empty declaration.
+    Never,
+    /// One Unicode scalar, excluding surrogate code points.
+    Unicode,
     Signed {
         minimum: i64,
         maximum: i64,
@@ -84,13 +88,17 @@ impl Domain {
     pub const fn primitive(self) -> Primitive {
         match self {
             Self::Boolean => Primitive::Boolean,
-            Self::Signed { .. } | Self::Unsigned { .. } | Self::SignedHigh { .. } => Primitive::I64,
+            Self::Never
+            | Self::Unicode
+            | Self::Signed { .. }
+            | Self::Unsigned { .. }
+            | Self::SignedHigh { .. } => Primitive::I64,
         }
     }
 
     fn is_valid(self) -> bool {
         match self {
-            Self::Boolean => true,
+            Self::Boolean | Self::Never | Self::Unicode => true,
             Self::Signed { minimum, maximum } => minimum <= maximum,
             Self::Unsigned { minimum, maximum } => minimum <= maximum,
             Self::SignedHigh {
@@ -102,6 +110,9 @@ impl Domain {
     fn admits(self, word: Word, word_at: &impl Fn(usize) -> Word) -> bool {
         match (self, word) {
             (Self::Boolean, Word::Boolean(_)) => true,
+            (Self::Unicode, Word::I64(value)) => {
+                u32::try_from(value).ok().and_then(char::from_u32).is_some()
+            }
             (Self::Signed { minimum, maximum }, Word::I64(value)) => {
                 (minimum..=maximum).contains(&value)
             }
@@ -142,7 +153,7 @@ impl Domain {
                 i64::try_from(value).is_ok_and(|value| (minimum..=maximum).contains(&value))
             }
             Self::Unsigned { minimum, maximum } => (minimum..=maximum).contains(&value),
-            Self::SignedHigh { .. } => false,
+            Self::Never | Self::Unicode | Self::SignedHigh { .. } => false,
         }
     }
 }

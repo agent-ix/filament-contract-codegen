@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Finite slot geometry over the owner-ordered proof schema.
+
+use std::ops::Range;
+
+use filament_exact::{Bounds, NativeIntegerInterval, StorageBudget, StorageLease};
+use fsl_proof_ir::{
+    shape::{Extent, Presence, ScalarLaw, Shape, Size},
+    term::{Program, ShapeId, SiteId},
+    visit::{self, Edge},
+};
+
+use super::{capacity_stop, funded_capacity, MaterialError};
+use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
+
+/// Physical positions for one occurrence, with its schema and edge still owned by FSL.
+#[derive(Clone, Debug)]
+pub struct NodeLayout {
+    pub shape: ShapeId,
+    pub parent: Option<usize>,
+    pub edge: Option<Edge>,
+    pub index: u64,
+    /// The separate lane of a field whose presence is variable.
+    pub presence: Option<usize>,
+    pub words: Range<usize>,
+    /// The end of this node's subtree in physical preorder.
+    pub subtree_end: usize,
+}
+
+/// Exact sized lane allocation for one original site.
+pub struct FiniteLayout {
+    slots: PhysicalSlots,
+    nodes: Vec<NodeLayout>,
+    _lease: StorageLease,
+}
+
+impl FiniteLayout {
+    pub fn new<'a>(
+        program: &Program<'a>,
+        site: SiteId,
+        root: ShapeId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, MaterialError<'a>> {
+        bounds.poll()?;
+        let levels = usize::try_from(program.bounds().depth())
+            .ok()
+            .and_then(|depth| depth.checked_add(1))
+            .ok_or_else(capacity_stop)?;
+        let shape_count = program.shapes().len();
+        let stack_len = levels.checked_mul(shape_count).ok_or_else(capacity_stop)?;
+        let (mut stack, _stack_storage) = funded_capacity(stack_len, storage)?;
+        let mut sizing = Output {
+            words: 0,
+            nodes: 0,
+            writer: None,
+        };
+        traverse(program, site, root, bounds, &mut stack, &mut sizing)?;
+        let mut slots = PhysicalSlots::new(sizing.words, bounds, storage)?;
+        let (mut nodes, lease) = funded_capacity(sizing.nodes, storage)?;
+        let mut output = Output {
+            words: 0,
+            nodes: 0,
+            writer: Some((&mut slots, &mut nodes)),
+        };
+        traverse(program, site, root, bounds, &mut stack, &mut output)?;
+        if output.words != sizing.words || output.nodes != sizing.nodes {
+            return Err(MaterialError::UnsupportedSite(site));
+        }
+        Ok(Self {
+            slots,
+            nodes,
+            _lease: lease,
+        })
+    }
+
+    pub const fn slots(&self) -> &PhysicalSlots {
+        &self.slots
+    }
+
+    pub fn nodes(&self) -> &[NodeLayout] {
+        &self.nodes
+    }
+}
+
+struct Output<'out> {
+    words: usize,
+    nodes: usize,
+    writer: Option<(&'out mut PhysicalSlots, &'out mut Vec<NodeLayout>)>,
+}
+
+impl Output<'_> {
+    fn word<'a>(
+        &mut self,
+        domain: Domain,
+        activity: Activity,
+        bounds: &Bounds,
+    ) -> Result<usize, MaterialError<'a>> {
+        let position = self.words;
+        self.words = self.words.checked_add(1).ok_or_else(capacity_stop)?;
+        if let Some((slots, _)) = &mut self.writer {
+            slots.push(Lane { domain, activity }, bounds)?;
+        }
+        Ok(position)
+    }
+
+    fn node<'a>(&mut self, draft: NodeLayout) -> Result<usize, MaterialError<'a>> {
+        let position = self.nodes;
+        self.nodes = self.nodes.checked_add(1).ok_or_else(capacity_stop)?;
+        if let Some((_, nodes)) = &mut self.writer {
+            nodes.push(draft);
+        }
+        Ok(position)
+    }
+
+    fn finish(&mut self, position: usize) {
+        if let Some((_, nodes)) = &mut self.writer {
+            nodes[position].subtree_end = self.nodes;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Child {
+    shape: ShapeId,
+    edge: Option<Edge>,
+    index: u64,
+    presence: Presence,
+    activity: Activity,
+}
+
+struct Frame {
+    node: usize,
+    shape: ShapeId,
+    depth: u32,
+    activity: Activity,
+    first_word: usize,
+    cursor: usize,
+}
+
+fn traverse<'a>(
+    program: &Program<'a>,
+    site: SiteId,
+    root: ShapeId,
+    bounds: &Bounds,
+    stack: &mut Vec<Frame>,
+    output: &mut Output<'_>,
+) -> Result<(), MaterialError<'a>> {
+    let original = Child {
+        shape: root,
+        edge: None,
+        index: 0,
+        presence: Presence::Required,
+        activity: Activity::Always,
+    };
+    enter(
+        program,
+        site,
+        original,
+        None,
+        Some(program.bounds().depth()),
+        bounds,
+        stack,
+        output,
+    )?;
+    while let Some(parent) = stack.last_mut() {
+        bounds.poll()?;
+        let shape = program
+            .shape(parent.shape)
+            .ok_or(MaterialError::UnsupportedSite(site))?;
+        let Some(child) = next_child(shape, parent, site)? else {
+            output.finish(parent.node);
+            stack.pop();
+            continue;
+        };
+        let parent_node = parent.node;
+        let depth = parent.depth;
+        let depth = if stack.iter().any(|frame| frame.shape == child.shape) {
+            depth.checked_sub(1)
+        } else {
+            Some(depth)
+        };
+        enter(
+            program,
+            site,
+            child,
+            Some(parent_node),
+            depth,
+            bounds,
+            stack,
+            output,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter<'a>(
+    program: &Program<'a>,
+    site: SiteId,
+    child: Child,
+    parent: Option<usize>,
+    depth: Option<u32>,
+    bounds: &Bounds,
+    stack: &mut Vec<Frame>,
+    output: &mut Output<'_>,
+) -> Result<(), MaterialError<'a>> {
+    bounds.poll()?;
+    let mut activity = child.activity;
+    let presence_bound = match child.presence {
+        Presence::Required => None,
+        Presence::Optional | Presence::Nullable => Some(1),
+        Presence::OptionalNullable => Some(2),
+    };
+    let presence = if let Some(maximum) = presence_bound {
+        let position = output.word(
+            Domain::Unsigned {
+                minimum: 0,
+                maximum,
+            },
+            activity,
+            bounds,
+        )?;
+        activity = Activity::When {
+            controller: position,
+            minimum: 0,
+            maximum: 0,
+        };
+        Some(position)
+    } else {
+        None
+    };
+    let first_word = output.words;
+    let shape = program
+        .shape(child.shape)
+        .ok_or(MaterialError::UnsupportedSite(site))?;
+    if depth.is_some() {
+        own_words(shape, activity, bounds, site, output)?;
+    } else {
+        output.word(Domain::Never, activity, bounds)?;
+    }
+    let node = output.node(NodeLayout {
+        shape: child.shape,
+        parent,
+        edge: child.edge,
+        index: child.index,
+        presence,
+        words: first_word..output.words,
+        subtree_end: output.nodes,
+    })?;
+    if let Some(depth) = depth {
+        if stack.len() == stack.capacity() {
+            return Err(capacity_stop().into());
+        }
+        stack.push(Frame {
+            node,
+            shape: child.shape,
+            depth,
+            activity,
+            first_word,
+            cursor: 0,
+        });
+    } else {
+        output.finish(node);
+    }
+    Ok(())
+}
+
+fn next_child<'a>(
+    shape: &Shape<'a>,
+    frame: &mut Frame,
+    site: SiteId,
+) -> Result<Option<Child>, MaterialError<'a>> {
+    let position = frame.cursor;
+    let (edge_position, index, activity) = match shape {
+        Shape::Seq { size, .. } | Shape::Map { size, .. } => {
+            let (minimum, maximum) = cardinality(*size, site)?;
+            let width = if matches!(shape, Shape::Map { .. }) {
+                2
+            } else {
+                1
+            };
+            let count = usize::try_from(maximum)
+                .ok()
+                .and_then(|maximum| maximum.checked_mul(width))
+                .ok_or_else(capacity_stop)?;
+            if position >= count {
+                return Ok(None);
+            }
+            let index = (position / width) as u64;
+            (
+                position % width,
+                index,
+                Activity::When {
+                    controller: frame.first_word,
+                    minimum: minimum.max(index + 1),
+                    maximum,
+                },
+            )
+        }
+        _ => (position, position as u64, frame.activity),
+    };
+    let Some((edge, child)) = visit::edges(shape)
+        .filter_map(|(edge, child)| child.map(|child| (edge, child)))
+        .nth(edge_position)
+    else {
+        return Ok(None);
+    };
+    frame.cursor = position.checked_add(1).ok_or_else(capacity_stop)?;
+    let (presence, activity, index) = match (shape, edge) {
+        (Shape::Product { fields, .. }, Edge::Field(name)) => {
+            let field = fields
+                .get(position)
+                .filter(|field| field.name() == name)
+                .ok_or(MaterialError::UnsupportedSite(site))?;
+            (field.presence(), activity, index)
+        }
+        (Shape::Sum { arms, .. }, Edge::Payload(tag, name)) => {
+            let variant = usize::try_from(tag.position()).map_err(|_| capacity_stop())?;
+            let arm = arms
+                .get(variant)
+                .filter(|arm| arm.tag() == tag)
+                .ok_or(MaterialError::UnsupportedSite(site))?;
+            let field = arm
+                .payload()
+                .iter()
+                .position(|field| field.name() == name)
+                .ok_or(MaterialError::UnsupportedSite(site))?;
+            let tag = u64::from(tag.position());
+            (
+                arm.payload()[field].presence(),
+                Activity::When {
+                    controller: frame.first_word,
+                    minimum: tag,
+                    maximum: tag,
+                },
+                field as u64,
+            )
+        }
+        _ => (Presence::Required, activity, index),
+    };
+    Ok(Some(Child {
+        shape: child,
+        edge: Some(edge),
+        index,
+        presence,
+        activity,
+    }))
+}
+
+fn cardinality<'a>(size: Size, site: SiteId) -> Result<(u64, u64), MaterialError<'a>> {
+    match size {
+        Size::Finite(bound) => Ok((bound.minimum(), bound.maximum())),
+        Size::Mathematical => Err(MaterialError::RequiresBound(site)),
+    }
+}
+
+fn own_words<'a>(
+    shape: &Shape<'a>,
+    activity: Activity,
+    bounds: &Bounds,
+    site: SiteId,
+    output: &mut Output<'_>,
+) -> Result<(), MaterialError<'a>> {
+    let mut lane = |domain| output.word(domain, activity, bounds);
+    match shape {
+        Shape::Product { .. } => {}
+        Shape::Bool => {
+            lane(Domain::Boolean)?;
+        }
+        Shape::Tag(declaration) => {
+            lane(tag_domain(declaration.variants().count()))?;
+        }
+        Shape::Sum { arms, .. } => {
+            lane(tag_domain(arms.len()))?;
+        }
+        Shape::Seq { size, .. } | Shape::Map { size, .. } => {
+            let (minimum, maximum) = cardinality(*size, site)?;
+            lane(Domain::Unsigned { minimum, maximum })?;
+        }
+        Shape::Scalar(ScalarLaw::Integral(Extent::Finite(interval))) => {
+            let span = NativeIntegerInterval::try_from(*interval)
+                .map_err(|_| MaterialError::UnsupportedSite(site))?;
+            integer_words(span.lower(), span.upper(), &mut lane)?;
+        }
+        Shape::Scalar(ScalarLaw::Integral(Extent::Mathematical)) => {
+            return Err(MaterialError::RequiresBound(site));
+        }
+        Shape::Scalar(ScalarLaw::Fraction(domain)) => {
+            for interval in [domain.numerator(), domain.denominator()] {
+                let span = NativeIntegerInterval::try_from(interval)
+                    .map_err(|_| MaterialError::UnsupportedSite(site))?;
+                integer_words(span.lower(), span.upper(), &mut lane)?;
+            }
+        }
+        Shape::Scalar(ScalarLaw::Ieee(float)) => {
+            let maximum = match float.width() {
+                filament_exact::IeeeWidth::Binary32 => u64::from(u32::MAX),
+                filament_exact::IeeeWidth::Binary64 => u64::MAX,
+            };
+            lane(Domain::Unsigned {
+                minimum: 0,
+                maximum,
+            })?;
+        }
+        Shape::Scalar(ScalarLaw::Unicode(_)) => {
+            lane(Domain::Unicode)?;
+        }
+        Shape::Scalar(ScalarLaw::Octet) => {
+            lane(Domain::Unsigned {
+                minimum: 0,
+                maximum: 255,
+            })?;
+        }
+        Shape::Scalar(ScalarLaw::Uuid) => {
+            for _ in 0..2 {
+                lane(Domain::Unsigned {
+                    minimum: 0,
+                    maximum: u64::MAX,
+                })?;
+            }
+        }
+        Shape::Scalar(ScalarLaw::Timestamp) => {
+            integer_words(i128::MIN, i128::MAX, &mut lane)?;
+        }
+        Shape::Ref(_) | Shape::Population { .. } | Shape::Scalar(ScalarLaw::ClockReference) => {
+            return Err(MaterialError::UnsupportedSite(site));
+        }
+        Shape::Scalar(ScalarLaw::Quantity(_) | ScalarLaw::Decimal(_) | ScalarLaw::JsonAtom) => {
+            return Err(MaterialError::UnsupportedSite(site));
+        }
+    }
+    Ok(())
+}
+
+fn tag_domain(count: usize) -> Domain {
+    match count.checked_sub(1) {
+        Some(maximum) => Domain::Unsigned {
+            minimum: 0,
+            maximum: maximum as u64,
+        },
+        None => Domain::Never,
+    }
+}
+
+fn integer_words<'a>(
+    minimum: i128,
+    maximum: i128,
+    lane: &mut impl FnMut(Domain) -> Result<usize, MaterialError<'a>>,
+) -> Result<(), MaterialError<'a>> {
+    if let (Ok(minimum), Ok(maximum)) = (i64::try_from(minimum), i64::try_from(maximum)) {
+        lane(Domain::Signed { minimum, maximum })?;
+    } else {
+        let low = lane(Domain::Unsigned {
+            minimum: 0,
+            maximum: u64::MAX,
+        })?;
+        lane(Domain::SignedHigh {
+            low,
+            minimum,
+            maximum,
+        })?;
+    }
+    Ok(())
+}
