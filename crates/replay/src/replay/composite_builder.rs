@@ -1271,16 +1271,19 @@ mod tests {
         let original = compile(LEAF);
         let equivalent = compile(LEAF);
         let changed = compile(&LEAF.replace("x > 1", "x > 2"));
-        let strictly_read = |bytes, evidence| match read_checked_package_bounded(
-            bytes,
-            CheckedPackageReadLimits::bounded(),
-            evidence,
-            &bounds,
-            &storage,
-        ) {
-            CheckedPackageDispatchResult::AdmittedV2(package) => package,
-            other => panic!("the genuine FSL output must admit: {other:?}"),
-        };
+        let strictly_read =
+            |bytes: &[u8], evidence: &filament_contract_model::CheckedPackageEvidence| {
+                match read_checked_package_bounded(
+                    bytes,
+                    CheckedPackageReadLimits::bounded(),
+                    evidence,
+                    &bounds,
+                    &storage,
+                ) {
+                    CheckedPackageDispatchResult::AdmittedV2(package) => package,
+                    other => panic!("the genuine FSL output must admit: {other:?}"),
+                }
+            };
         let mut original_evidence = original.package().evidence().clone();
         original
             .package()
