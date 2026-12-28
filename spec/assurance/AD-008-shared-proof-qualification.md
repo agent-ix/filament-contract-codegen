@@ -47,6 +47,16 @@ primitive is combined with checked ingress and continuation evidence before
 a caller uses the row. Public stop and observation behavior remains part
 of the comparison where the operation exposes it.
 
+The reusable equivalence-row identity is the checked operation and law,
+covered typed domains, Exact production definition, emitted fragment and
+recipe, and proof dependencies. Keep the checked artifact and its separately
+attributed receipts with that row. Do not put arena-local `ProgramId`,
+authored occurrence or order, or a staged-source digest in the reusable row
+key. The concrete `PhysicalPlan` and launch record bind each admission and
+use to the current prepared program, positional law and sites, and actual
+staged source digest. Measurements remain separate evidence and may key by
+the reusable row and recipe.
+
 At Codegen `47652cb2` the pinned Verification Contracts catalog
 `e0ce4ffc` contains 198 operation identities, including 44 with explicit
 law entries. The [machine agreement baseline](../../docs/qualification/ir1773-machine-agreement-baseline.md)
