@@ -1728,12 +1728,14 @@ fn routed_proof_job_selects_the_original_local_protocol_target() {
     let model = crate::kani_obligations_symbolic_domains::model_document().to_string();
     let models = crate::model_packages([model.as_bytes()]);
     let compile = |selected: &str| {
+        let decoy = if selected == "Fill" { "Store" } else { "Fill" };
         let source = format!(
             r#"language "ix:native" edition "1-draft";
 profile v = "filament.model.complete/v1";
 profile p = "filament.protocol.finite-global/v1";
 model M = "ir268.test/domain";
 
+function decoy using v(): Boolean pure {{ protocol {decoy} }}
 function refers using v(): Boolean pure {{ protocol {selected} }}
 protocol Fill using p over (input: M::Node) on origin {{
     role Actor on M::Node;
@@ -1787,88 +1789,155 @@ protocol Store using p over (input: M::Node) on origin {{
     assert_eq!(admitted, independent);
     assert!(!std::ptr::eq(admitted.as_ref(), independent.as_ref()));
 
-    let select =
-        |package: &CheckedPackageV2, expected: &str, foreign: Option<&CheckedPackageV2>| {
-            use filament_contract_model::{CheckedNodeKind, ProtocolForm};
-            use fsl_package::proof::{Occurrence, ProofJob};
-            use fsl_package::{AnalysisView, BarePackage, ObligationIdentity};
+    let select = |package: &CheckedPackageV2,
+                  name: &str,
+                  expected: &str,
+                  foreign: Option<&CheckedPackageV2>| {
+        use filament_contract_model::{CheckedNodeKind, ProtocolForm};
+        use fsl_package::proof::{Occurrence, ProofJob};
+        use fsl_package::{AnalysisView, BarePackage, ObligationIdentity};
 
-            let carrier = package
-                .resolved_graph()
-                .nodes
-                .iter()
-                .find(|node| {
-                    package.node_kind(&node.node_id)
-                        == Some(CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference))
-                })
-                .expect("one checked reference carrier");
-            let occurrence =
-                Occurrence::from_checked(package, &carrier.node_id, &carrier.occurrences[0])
-                    .expect("the reference belongs to its admitted package");
-            let bare = BarePackage::new(package);
-            let function = bare
-                .value_function("refers")
-                .expect("the authored Boolean function");
-            let job = ProofJob::for_function(occurrence, &function, &bounds, &storage)
-                .expect("the exact original Boolean body supplies the proof");
-            let target = job
-                .target(&bounds, &storage)
-                .expect("the job's original target");
-            let key = bare
-                .node_key(occurrence.node(), &bounds, &storage)
-                .expect("reference key fits the original limits")
-                .expect("the carrier retains its structural key");
-            let routed = route(0, occurrence.node())
-                .with_checked_value_clause(
-                    function.node.clone(),
-                    ObligationIdentity::new(
-                        key,
-                        None,
-                        u32::try_from(occurrence.site().ordinal).unwrap(),
-                    ),
-                )
-                .with_requirement(filament_contract_codegen::RoutedRequirement {
-                    occurrence: filament_contract_codegen::RequirementOccurrence {
-                        node_id: occurrence.node().clone(),
-                        role: occurrence.site().role.clone(),
-                        ordinal: occurrence.site().ordinal,
-                    },
-                    result_bound: carrier.semantic_type.clone(),
-                    conversion_context: None,
-                    path_condition: Vec::new(),
-                });
-            let selected = routed
-                .check_proof_job(package, &job, &target, (&bounds, &storage))
-                .expect("Codegen accepts the original routed proof job");
-            let [selected] = selected.as_slice() else {
-                panic!("the original function reaches one checked protocol target");
-            };
-            assert!(std::ptr::eq(selected.carrier().package(), package));
-            assert!(std::ptr::eq(selected.carrier().original(), carrier));
-            assert_eq!(
-                selected
-                    .target()
-                    .declaration
-                    .as_ref()
-                    .unwrap()
-                    .qualified_name[0]
-                    .as_ref(),
-                expected
-            );
-            if let Some(foreign) = foreign {
-                assert!(matches!(
-                    routed.check_proof_job(foreign, &job, &target, (&bounds, &storage)),
-                    Err(filament_contract_codegen::RoutedProofRefusal::Package)
-                ));
-            }
-            package
-                .structural_key(&selected.target().node_id)
-                .unwrap()
-                .clone()
+        let bare = BarePackage::new(package);
+        let function = bare
+            .value_function(name)
+            .expect("the authored Boolean function");
+        let body = bare
+            .value_function_clause(&function, &bounds, &storage)
+            .expect("the selected body fits the original limits")
+            .expect("the selected function retains its checked body");
+        let body_key =
+            fsl_package::wire_id::try_structural_id_bounded(&body.node, &bounds, &storage)
+                .expect("the original body has a structural identity");
+        let carrier = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| package.structural_key(&node.node_id) == Some(&body_key))
+            .expect("the admitted graph retains the selected body");
+        assert_eq!(
+            package.node_kind(&carrier.node_id),
+            Some(CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference)),
+        );
+        let [site] = carrier.occurrences.as_slice() else {
+            panic!("the selected carrier has one authored reference");
         };
+        let occurrence = Occurrence::from_checked(package, &carrier.node_id, site)
+            .expect("the reference belongs to its admitted package");
+        let job = ProofJob::for_function(occurrence, &function, &bounds, &storage)
+            .expect("the exact original Boolean body supplies the proof");
+        let target = job
+            .target(&bounds, &storage)
+            .expect("the job's original target");
+        let obligation = ObligationIdentity::new(
+            body.node,
+            None,
+            u32::try_from(occurrence.site().ordinal).unwrap(),
+        );
+        let requirement = filament_contract_codegen::RoutedRequirement {
+            occurrence: filament_contract_codegen::RequirementOccurrence {
+                node_id: occurrence.node().clone(),
+                role: occurrence.site().role.clone(),
+                ordinal: occurrence.site().ordinal,
+            },
+            result_bound: carrier.semantic_type.clone(),
+            conversion_context: None,
+            path_condition: Vec::new(),
+        };
+        let routed = route(0, occurrence.node())
+            .with_checked_value_clause(function.node.clone(), obligation.clone())
+            .with_requirement(requirement.clone());
+        let selected = routed
+            .check_proof_job(package, &job, &target, (&bounds, &storage))
+            .expect("Codegen accepts the original routed proof job");
+        let [selected] = selected.as_slice() else {
+            panic!("the original function reaches one checked protocol target");
+        };
+        assert!(std::ptr::eq(selected.carrier().package(), package));
+        assert!(std::ptr::eq(selected.carrier().original(), carrier));
+        assert_eq!(
+            selected
+                .target()
+                .declaration
+                .as_ref()
+                .unwrap()
+                .qualified_name[0]
+                .as_ref(),
+            expected
+        );
+        if let Some(foreign) = foreign {
+            let mut wrong_site = requirement;
+            wrong_site.occurrence.ordinal += 1;
+            let wrong_site_route = routed.clone().with_requirement(wrong_site);
+            assert!(matches!(
+                wrong_site_route.check_proof_job(package, &job, &target, (&bounds, &storage)),
+                Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
+            ));
+
+            let decoy = bare
+                .value_function("decoy")
+                .expect("a distinct checked function");
+            let wrong_function_route = routed
+                .clone()
+                .with_checked_value_clause(decoy.node.clone(), obligation.clone());
+            assert!(matches!(
+                wrong_function_route.check_proof_job(package, &job, &target, (&bounds, &storage)),
+                Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
+            ));
+
+            let decoy_body = bare
+                .value_function_clause(&decoy, &bounds, &storage)
+                .unwrap()
+                .expect("the decoy's checked body");
+            assert_ne!(&decoy_body.node, obligation.node());
+            let wrong_obligation_route = routed.clone().with_checked_value_clause(
+                function.node.clone(),
+                ObligationIdentity::new(decoy_body.node.clone(), None, obligation.ordinal()),
+            );
+            assert!(matches!(
+                wrong_obligation_route.check_proof_job(package, &job, &target, (&bounds, &storage)),
+                Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
+            ));
+
+            let decoy_key = fsl_package::wire_id::try_structural_id_bounded(
+                &decoy_body.node,
+                &bounds,
+                &storage,
+            )
+            .unwrap();
+            let decoy_occurrence = Occurrence::from_checked(
+                package,
+                &decoy_key,
+                &filament_contract_model::CheckedOccurrence {
+                    role: CheckedOccurrenceRole::Expression,
+                    ordinal: 0,
+                },
+            )
+            .expect("the decoy's admitted reference occurrence");
+            let decoy_target = ProofJob::for_function(decoy_occurrence, &decoy, &bounds, &storage)
+                .expect("a genuine sibling proof job")
+                .target(&bounds, &storage)
+                .expect("a genuine sibling proof target");
+            assert!(matches!(
+                routed.check_proof_job(package, &job, &decoy_target, (&bounds, &storage)),
+                Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
+            ));
+
+            assert!(matches!(
+                routed.check_proof_job(foreign, &job, &target, (&bounds, &storage)),
+                Err(filament_contract_codegen::RoutedProofRefusal::Package)
+            ));
+        }
+        package
+            .structural_key(&selected.target().node_id)
+            .unwrap()
+            .clone()
+    };
+    let original_key = select(&admitted, "refers", "Fill", Some(&independent));
+    let opposite_key = select(&admitted, "decoy", "Store", None);
+    assert_ne!(original_key, opposite_key);
     assert_ne!(
-        select(&admitted, "Fill", Some(&independent)),
-        select(&changed_admission, "Store", None),
+        original_key,
+        select(&changed_admission, "refers", "Store", None)
     );
 }
 

@@ -22,8 +22,10 @@ use filament_contract_model::{
 };
 use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_foundation::eval_storage::LeasedVec;
-use fsl_package::proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget, ProtocolTarget};
-use fsl_package::ObligationIdentity;
+use fsl_package::proof::{
+    ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget, ProtocolTarget,
+};
+use fsl_package::{BarePackage, ObligationIdentity};
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -201,13 +203,15 @@ impl RoutedGenerationItem {
         let Some(requirement) = &self.requirement else {
             return Err(RoutedProofRefusal::Occurrence);
         };
-        match (original.source(), self.checked_value_clause.as_ref()) {
-            (ProofSource::Requirement(_), None) => {}
-            (ProofSource::Function(original), Some((routed, _)))
-                if package.structural_key(routed)
-                    == package.structural_key(&original.node_id) => {}
+        let function_obligation = match (original.source(), self.checked_value_clause.as_ref()) {
+            (ProofSource::Requirement(_), None) => None,
+            (ProofSource::Function(original), Some((routed, obligation)))
+                if package.structural_key(routed) == package.structural_key(&original.node_id) =>
+            {
+                Some(obligation)
+            }
             _ => return Err(RoutedProofRefusal::Occurrence),
-        }
+        };
         let key = package.structural_key(occurrence.node());
         if key.is_none()
             || package.structural_key(&self.node_id) != key
@@ -217,7 +221,22 @@ impl RoutedGenerationItem {
         {
             return Err(RoutedProofRefusal::Occurrence);
         }
-        original.protocol_targets(bounds, storage).map_err(Into::into)
+        if let Some(obligation) = function_obligation {
+            if obligation.model().is_some()
+                || obligation.occurrence_role().is_some()
+                || u64::from(obligation.ordinal()) != occurrence.site().ordinal
+                || BarePackage::new(package)
+                    .node_key(occurrence.node(), bounds, storage)
+                    .map_err(ProofSelectionRefusal::Stopped)?
+                    .as_ref()
+                    != Some(obligation.node())
+            {
+                return Err(RoutedProofRefusal::Occurrence);
+            }
+        }
+        original
+            .protocol_targets(bounds, storage)
+            .map_err(Into::into)
     }
 }
 
