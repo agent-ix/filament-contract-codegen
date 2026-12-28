@@ -117,7 +117,7 @@ impl<'member, 'program: 'member, Job> PreparedResolverPlan<'member, 'program, Jo
             ));
         };
         ensure_snapshot_identity(*original_source, source, operation.operation())?;
-        if !compiler.owns_source(original_source) || !compiler.names(original_resolved.item()) {
+        if !compiler.names(original_resolved.item()) {
             return Err(link_error(
                 ResolveCode::WrongSelection,
                 operation.operation(),
@@ -452,13 +452,14 @@ mod native_twin;
 
 #[cfg(test)]
 mod prepared_path_tests {
+    mod capture_fixture;
+
     use super::PreparedResolverPlan;
     use super::{bound_link, native_twin};
     use crate::kani::generate::rule_function::RuleFunctionLink;
+    use capture_fixture::{capture, package, selection, DEPENDENCY, MODULE};
     use filament_codegen_rule_function::{RangeFacts, ResolvedFunction};
     use filament_codegen_user_source::UserSourceSnapshot;
-    mod capture_fixture;
-    use capture_fixture::{capture, package, selection, DEPENDENCY, MODULE};
     use filament_contract_model::SelectedExactIdentities;
     use filament_contract_model::{CheckedOccurrenceRole, RequirementRecord};
     use filament_exact::{
@@ -557,7 +558,7 @@ mod prepared_path_tests {
         let source = package(MODULE, DEPENDENCY);
         let erased = package(MODULE, DEPENDENCY);
         let compilation = capture(&source, &erased).unwrap();
-        let compiler = super::CompilerReceipt::compare(compilation, &selection()).unwrap();
+        let compiler = super::CompilerReceipt::compare(&compilation, &selection()).unwrap();
         assert!(compiler.item_identity().ends_with("::deposit"));
         assert!(compiler
             .captures()
@@ -659,6 +660,22 @@ mod prepared_path_tests {
             invocation,
         };
         let prepared = prepare_member(&member, &execution, &storage).unwrap();
+        let decoy = super::CompilerReceipt::compare(
+            &compilation,
+            &[
+                "wallet".to_owned(),
+                "Decoy".to_owned(),
+                "deposit".to_owned(),
+            ],
+        )
+        .unwrap();
+        let refusal =
+            PreparedResolverPlan::resolve(&prepared, link, &decoy, &facts, &execution, &storage)
+                .unwrap_err();
+        assert_eq!(
+            refusal.code,
+            filament_codegen_rule_function::ResolveCode::WrongSelection
+        );
         let plan =
             PreparedResolverPlan::resolve(&prepared, link, &compiler, &facts, &execution, &storage)
                 .unwrap();
@@ -668,12 +685,6 @@ mod prepared_path_tests {
         let projection = emitter.emit(&material).unwrap();
         assert_eq!(projection.resolved().function, item);
         assert!(std::ptr::eq(projection.compiler_receipt(), &compiler));
-        assert!(!compiler.owns_source(&erased));
-        assert!(!compiler.names(&[
-            "wallet".to_owned(),
-            "Decoy".to_owned(),
-            "deposit".to_owned()
-        ]));
         assert_eq!(
             material.plan().invocation().unwrap().0.operation(),
             "deposit"

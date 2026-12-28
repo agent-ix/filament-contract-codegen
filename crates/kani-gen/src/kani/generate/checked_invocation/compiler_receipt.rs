@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Compiler item and erased Rust equivalence for the prepared resolver.
 
-use filament_codegen_user_source::{compiler::CapturedCompilations, UserSourceSnapshot};
+use filament_canonical::{sha256_with_domain, Limits, Sha256Digest};
+use filament_codegen_user_source::compiler::CapturedCompilations;
 use ix_trace_rs::implements;
 use quote::ToTokens;
 
@@ -20,6 +21,9 @@ pub enum CompilerReceiptError {
     /// The erased expansion changed Rust tokens.
     #[error("erased executable Rust tokens differ from production")]
     Tokens,
+    /// The erased token stream cannot be sealed within the receipt limit.
+    #[error("cannot seal erased Rust tokens: {0}")]
+    TokenDigest(#[source] filament_canonical::Error),
     /// The ordinary compiler resolved different executable Rust.
     #[error("erased typed MIR differs from production")]
     Mir,
@@ -30,16 +34,17 @@ pub enum CompilerReceiptError {
 /// Both the package owner and the compiler's local inherent item identity are retained.
 #[derive(Debug)]
 pub struct CompilerReceipt<'source> {
-    captures: CapturedCompilations<'source>,
+    captures: &'source CapturedCompilations<'source>,
     function: Vec<String>,
     item_identity: String,
+    tokens_sha256: Sha256Digest,
 }
 
 impl<'source> CompilerReceipt<'source> {
     /// Compare the two compiler-owned captures at the authored Rust path.
     #[implements("FR-059-AC-12", "FR-059-AC-13")]
     pub fn compare(
-        captures: CapturedCompilations<'source>,
+        captures: &'source CapturedCompilations<'source>,
         function: &[String],
     ) -> Result<Self, CompilerReceiptError> {
         let ordinary = captures.ordinary();
@@ -58,19 +63,24 @@ impl<'source> CompilerReceipt<'source> {
                 .map(|file| file.into_token_stream().to_string())
                 .map_err(|_| CompilerReceiptError::Expansion(name))
         };
-        if expanded_tokens("production", ordinary.expanded())?
-            != expanded_tokens("erased", erased.expanded())?
-        {
+        let tokens = expanded_tokens("production", ordinary.expanded())?;
+        if tokens != expanded_tokens("erased", erased.expanded())? {
             return Err(CompilerReceiptError::Tokens);
         }
         if !ordinary.same_mir(erased) {
             return Err(CompilerReceiptError::Mir);
         }
-        let item_identity = item_identity.to_owned();
+        let tokens_sha256 = sha256_with_domain(
+            b"filament-erased-rust-tokens-v1",
+            tokens.as_str(),
+            Limits::new(128 * 1024 * 1024),
+        )
+        .map_err(CompilerReceiptError::TokenDigest)?;
         Ok(Self {
             captures,
             function: function.to_vec(),
-            item_identity,
+            item_identity: item_identity.to_owned(),
+            tokens_sha256,
         })
     }
 
@@ -81,11 +91,12 @@ impl<'source> CompilerReceipt<'source> {
 
     /// Compiler observations and sealed input owners used for comparison.
     pub fn captures(&self) -> &CapturedCompilations<'source> {
-        &self.captures
+        self.captures
     }
 
-    pub(super) fn owns_source(&self, source: &UserSourceSnapshot) -> bool {
-        std::ptr::eq(self.captures.ordinary_source(), source)
+    /// Digest of the matching expanded Rust token stream.
+    pub fn tokens_sha256(&self) -> Sha256Digest {
+        self.tokens_sha256
     }
 
     pub(super) fn names(&self, function: &[String]) -> bool {
@@ -111,7 +122,7 @@ fn selected_identity<'a>(hir: &'a str, function: &[String]) -> Option<&'a str> {
     });
     let mut methods = owners.clone().filter_map(|(identity, body)| {
         let mut path = local_path(identity)?.split("::");
-        if !modules.iter().all(|module| path.next() == Some(module)) {
+        if !modules.iter().all(|module| path.next() == Some(*module)) {
             return None;
         }
         let implementation = path.next()?;

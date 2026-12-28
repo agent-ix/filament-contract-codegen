@@ -153,7 +153,7 @@ impl Installation {
             "RUSTC",
             "/toolchain/bin/rustc",
             "--setenv",
-            "RUST_INCREMENTAL",
+            "CARGO_INCREMENTAL",
             "0",
             "--setenv",
             "RUSTC_COLOR",

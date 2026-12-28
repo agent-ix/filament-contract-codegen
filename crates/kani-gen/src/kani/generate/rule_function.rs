@@ -88,10 +88,7 @@ impl RuleFunctionLink<'_> {
         self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
     }
 
-    pub(super) fn check_occurrence(
-        self,
-        occurrence: &RequirementOccurrence,
-    ) -> Result<(), ResolveError> {
+    fn check_occurrence(self, occurrence: &RequirementOccurrence) -> Result<(), ResolveError> {
         let origin = self.bound.item.origin();
         if origin.ordinal() != occurrence.ordinal
             || origin.role().as_str() != occurrence.role.as_wire()
