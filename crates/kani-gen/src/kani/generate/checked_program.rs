@@ -6,9 +6,9 @@ use filament_codegen_core::core::{
     artifact::Artifact,
     identity::HarnessPath,
     physical_layout::Domain,
-    proof_material::{KaniMaterial, MaterialError, draw_binding},
+    proof_material::{draw_binding, KaniMaterial, MaterialError},
 };
-use filament_exact::{Needed, PhysicalStop, Stop, StorageLease, Value, length_amount};
+use filament_exact::{length_amount, Needed, PhysicalStop, Stop, StorageLease, Value};
 use fsl_proof_ir::{
     goal::{EvidenceIdentity, GoalKind},
     law::{Law, OperationId},
@@ -28,11 +28,21 @@ use crate::kani::abi::{KaniSolver, KaniUnwind};
 
 /// The syntax artifact and the checked goal from which it was rendered.
 pub struct EmittedProgram {
-    /// The selected proof member's original goal identity.
-    pub goal: EvidenceIdentity,
-    /// The Rust artifact for the existing ordered Kani harness record.
-    pub rust: Artifact,
+    goal: EvidenceIdentity,
+    rust: Artifact,
     _source: StorageLease,
+}
+
+impl EmittedProgram {
+    /// The selected proof member's original goal identity.
+    pub const fn goal(&self) -> EvidenceIdentity {
+        self.goal
+    }
+
+    /// Borrow the Rust artifact while its original storage charge is live.
+    pub const fn rust(&self) -> &Artifact {
+        &self.rust
+    }
 }
 
 /// The shared Kani emitter over the planner's exact admitted material.
@@ -80,12 +90,11 @@ where
         let (bounds, storage) = plan.execution_scope();
         bounds.poll()?;
         let refusal = |code| Diagnostic::at(code, program.original());
-        if program.id() != plan.program() {
+        if program.id() != plan.program() || program.id() != self.goal.program() {
             return Err(refusal(DiagnosticCode::ForeignOwner).into());
         }
         let goal = program
-            .goals()
-            .find(|goal| goal.evidence() == self.goal)
+            .goal(self.goal.goal())
             .ok_or_else(|| refusal(DiagnosticCode::ForeignOwner))?;
         let missing = || refusal(DiagnosticCode::MissingMember);
         if program.blocks().len() != 1 {
@@ -151,10 +160,15 @@ where
                     let [(output, _)] = outputs else {
                         return Err(missing().into());
                     };
-                    let (representation, site) = plan
-                        .manifest()
-                        .find(|(representation, _)| representation.site() == instruction.site())
-                        .ok_or_else(missing)?;
+                    let mut selected = None;
+                    for (representation, site) in plan.manifest() {
+                        bounds.poll()?;
+                        if representation.site() == instruction.site() {
+                            selected = Some((representation, site));
+                            break;
+                        }
+                    }
+                    let (representation, site) = selected.ok_or_else(missing)?;
                     let range = site.draw.as_ref().ok_or_else(missing)?;
                     let [lane] = site.physical.slots().lanes() else {
                         return Err(missing().into());
