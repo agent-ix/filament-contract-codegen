@@ -3,7 +3,7 @@ domain "w01/proof-fixture";
 
 union DebitResult { success, short }
 object Wallet {
-  balance: Int[0,1000];
+  balance: Int[0,2000];
   audit: Int[0,1];
   operation debit(amount: Int[0,1000]): DebitResult modifies self.balance;
   operation deposit(amount: Int[0,1000]): Int[0,2000] modifies self.balance;
