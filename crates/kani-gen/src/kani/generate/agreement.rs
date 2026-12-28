@@ -197,6 +197,28 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-4")]
+    fn decimal_comparison_requires_matching_coefficient_scales() {
+        for (operation, symbol) in [("decimal.eq", "=="), ("decimal.ne", "!=")] {
+            assert_eq!(
+                decimal_comparison(
+                    operation,
+                    DecimalCoefficient::literal(1, 0),
+                    DecimalCoefficient::literal(10, 0),
+                ),
+                Some(format!("(1_i128 {symbol} 10_i128)"))
+            );
+            assert!(decimal_comparison(
+                operation,
+                DecimalCoefficient::literal(1, 0),
+                DecimalCoefficient::literal(10, 1),
+            )
+            .is_none());
+            assert!(expression(operation, &[(1, 1), (10, 10)], "a", "b").is_none());
+        }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-4")]
     fn multiplication_requires_every_corner_to_fit_the_proved_signed_domain() {
         let min = i128::from(i64::MIN);
         let max = i128::from(i64::MAX);
