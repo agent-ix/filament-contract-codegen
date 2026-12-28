@@ -119,6 +119,10 @@ impl VerusArtifact {
     pub fn generated_body(&self) -> Range<usize> {
         self.generated_body.clone()
     }
+    /// The admitted integer interval represented by the Rust field. The
+    /// generated proof is scoped to this range and makes no claim for values
+    /// outside it.
+    #[implements("FSpec-FR-350-AC-12")]
     pub fn representation(&self) -> &IntegerRepresentation {
         &self.representation
     }
@@ -149,7 +153,8 @@ impl VerusArtifact {
     "FR-059-AC-7",
     "FR-059-AC-8",
     "FSpec-FR-350-AC-7",
-    "FSpec-FR-350-AC-8"
+    "FSpec-FR-350-AC-8",
+    "FSpec-FR-350-AC-12"
 )]
 pub fn generate_verus_operation_contract(
     request: VerusGenerationRequest<'_>,

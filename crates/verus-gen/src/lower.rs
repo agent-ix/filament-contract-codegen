@@ -25,7 +25,9 @@ use crate::{
 
 pub(super) const RESULT: &str = "__filament_result";
 
-/// The complete model domain represented by the concrete Rust field.
+/// The complete, explicitly scoped model interval represented by the concrete
+/// Rust field. A generated Verus contract proves only for this interval; it
+/// does not establish a claim over mathematical integers outside it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IntegerRepresentation {
     pub model: String,
@@ -162,7 +164,7 @@ impl<'a, R: Rules> Projection<'a, R> {
     }
 
     /// Construct the narrow Unit-operation path from its checked declaration and frame export.
-    #[implements("FR-059-AC-8")]
+    #[implements("FR-059-AC-8", "FSpec-FR-350-AC-12")]
     pub(super) fn new_unit(
         clause: &'a CheckedStateClause,
         owner: &'a SourceCheckedGraph,
@@ -186,6 +188,19 @@ impl<'a, R: Rules> Projection<'a, R> {
         })?;
         let declaration = operation.declaration();
         let parameters = declaration.parameters();
+        if parameters
+            .iter()
+            .any(|(_, value_type)| matches!(value_type, ValueType::Integer))
+        {
+            return Err(unit_clause_refusal(
+                clause,
+                occurrence,
+                UnsupportedPrecondition::MathematicalIntegerReceiptRequired,
+                Unsupported::MathematicalIntegerReceiptRequired,
+                locus.clone(),
+            )
+            .into());
+        }
         if declaration.result().is_some()
             || !declaration.clock_parameters().is_empty()
             || declaration.clock_result()
@@ -550,7 +565,8 @@ impl<'a, R: Rules> Projection<'a, R> {
         "FR-059-AC-2",
         "FR-059-AC-3",
         "FR-059-AC-7",
-        "FSpec-FR-353-AC-6"
+        "FSpec-FR-353-AC-6",
+        "FSpec-FR-350-AC-12"
     )]
     fn project_field(
         &mut self,
@@ -563,8 +579,12 @@ impl<'a, R: Rules> Projection<'a, R> {
         {
             return Err(self.unsupported(node, Unsupported::Observation));
         }
-        let ValueType::Int(range) = node.value_type() else {
-            return Err(self.unsupported(node, Unsupported::InexactIntegerRepresentation));
+        let range = match node.value_type() {
+            ValueType::Int(range) => range,
+            ValueType::Integer => {
+                return Err(self.unsupported(node, Unsupported::MathematicalIntegerReceiptRequired));
+            }
+            _ => return Err(self.unsupported(node, Unsupported::InexactIntegerRepresentation)),
         };
         let locus = self
             .owner
@@ -727,7 +747,7 @@ fn unit_clause_refusal(
     }
 }
 
-#[implements("FR-059-AC-7")]
+#[implements("FR-059-AC-7", "FSpec-FR-350-AC-12")]
 fn precondition_reason(reason: Unsupported) -> UnsupportedPrecondition {
     match reason {
         Unsupported::Clause => UnsupportedPrecondition::Clause,
@@ -735,6 +755,9 @@ fn precondition_reason(reason: Unsupported) -> UnsupportedPrecondition {
         Unsupported::Observation => UnsupportedPrecondition::Observation,
         Unsupported::InexactIntegerRepresentation => {
             UnsupportedPrecondition::InexactIntegerRepresentation
+        }
+        Unsupported::MathematicalIntegerReceiptRequired => {
+            UnsupportedPrecondition::MathematicalIntegerReceiptRequired
         }
         Unsupported::ReceiverInhabitant => UnsupportedPrecondition::ReceiverInhabitant,
         Unsupported::RustStorage => UnsupportedPrecondition::InexactIntegerRepresentation,

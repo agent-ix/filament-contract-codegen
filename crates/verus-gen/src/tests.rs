@@ -243,6 +243,25 @@ fn package_from_withdrawal(source: &str) -> CheckedPackage {
 }
 
 fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) -> CheckedPackage {
+    let model = withdrawal_model_with_amount_lower(amount_lower);
+    package_from_withdrawal_model(source, &model)
+}
+
+fn withdrawal_model_with_unbounded_amount() -> Vec<u8> {
+    let mut model: serde_json::Value =
+        serde_json::from_slice(&withdrawal_model_with_amount_lower(0))
+            .expect("derived withdrawal SemanticIR");
+    let amount = model["types"]
+        .as_array_mut()
+        .expect("withdrawal types")
+        .iter_mut()
+        .find(|value| value["identity"] == "ix://test/bank/amount_range")
+        .expect("withdrawal amount type");
+    amount["constraints"] = serde_json::json!([]);
+    serde_json::to_vec(&model).expect("unbounded withdrawal SemanticIR")
+}
+
+fn package_from_withdrawal_model(source: &str, domain: &[u8]) -> CheckedPackage {
     let (bounds, storage) = request_owners();
     let identity = SourceIdentity::new("codegen", "verus-withdrawal");
     let parsed = fsl_cst::parse(
@@ -259,9 +278,8 @@ fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) ->
         parsed.diagnostics()
     );
     let built = fsl_forms::build_unit(&parsed).expect("build withdrawal unit");
-    let domain = withdrawal_model_with_amount_lower(amount_lower);
-    let inputs = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
-        .expect("model intake");
+    let inputs =
+        fsl_model_intake::package_input([domain], &bounds, &storage).expect("model intake");
     let models = fsl_semantics::model::intake::admit_unit(
         &built.selections().models,
         &inputs,
@@ -734,7 +752,12 @@ fn item_refusal(result: Result<VerusArtifact, VerusGenerationError>) -> VerusIte
     }
 }
 
-#[trace("FR-059-AC-1", "FR-059-AC-3", "FSpec-FR-350-AC-7")]
+#[trace(
+    "FR-059-AC-1",
+    "FR-059-AC-3",
+    "FSpec-FR-350-AC-7",
+    "FSpec-FR-350-AC-12"
+)]
 #[test]
 fn emits_only_the_selected_postcondition_on_the_original_body() {
     let directory = tempfile::tempdir().unwrap();
@@ -790,7 +813,75 @@ fn emits_only_the_selected_postcondition_on_the_original_body() {
     let exit = "(final(self).number as ::vstd::prelude::int)";
     assert!(rust.contains(&format!("requires (0int <= {entry} && {entry} <= 1000int)")));
     assert!(rust.contains(&format!("ensures (0int <= {exit} && {exit} <= 1000int)")));
+    assert!(rust.contains("((::vstd::prelude::old(self).number as ::vstd::prelude::int) + 1int)"));
     assert_eq!(rust.matches("ensures ").count(), 1);
+}
+
+#[trace("FSpec-FR-350-AC-12")]
+#[test]
+fn refuses_mathematical_integer_claim_without_a_matching_receipt() {
+    let relation = RELATION.replace("means Int[0, 1000]", "means Integer");
+    let clause = "(result implies self.versionNumber = pre(self.versionNumber) + 1) and
+                  (not result implies self.versionNumber = pre(self.versionNumber))";
+    let package = package_from(&unit(clause, &relation));
+    let selected = occurrence(&package, "VersionAdvances");
+    let bound = bindings(&package, &selected);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+
+    let refusal = item_refusal(generate_test(post_request(
+        &package, &selected, &bound, &root,
+    )));
+
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Postcondition {
+            reason: UnsupportedPostcondition::MathematicalIntegerReceiptRequired,
+            ..
+        }
+    ));
+    assert_eq!(
+        refusal.reason(),
+        Some("mathematical-integer-receipt-required")
+    );
+}
+
+#[trace("FSpec-FR-350-AC-12")]
+#[test]
+fn refuses_unbounded_integer_parameter_without_verified_receipt() {
+    let source = withdrawal_unit(
+        "amount <= self.balance",
+        "self.balance = pre(self.balance) - amount",
+    )
+    .replace(
+        "amount to \"amount\" means Int[0, 100]",
+        "amount to \"amount\" means Integer",
+    );
+    let domain = withdrawal_model_with_unbounded_amount();
+    let package = package_from_withdrawal_model(&source, &domain);
+    let post = occurrence(&package, "Debited");
+    let post_bindings = bindings(&package, &post);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("withdrawal.rs");
+
+    let refusal = item_refusal(generate_test(post_request(
+        &package,
+        &post,
+        &post_bindings,
+        &root,
+    )));
+
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::Postcondition {
+            reason: UnsupportedPostcondition::MathematicalIntegerReceiptRequired,
+            ..
+        }
+    ));
+    assert_eq!(
+        refusal.reason(),
+        Some("mathematical-integer-receipt-required")
+    );
 }
 
 #[trace("FR-059-AC-7")]

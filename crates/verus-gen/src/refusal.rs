@@ -57,6 +57,9 @@ pub enum UnsupportedPostcondition {
     Term,
     Observation,
     InexactIntegerRepresentation,
+    /// The model claim ranges over mathematical integers, but this route has
+    /// no verified arbitrary-precision receipt bound to the original claim.
+    MathematicalIntegerReceiptRequired,
     ReceiverInhabitant,
     RustStorage,
 }
@@ -72,6 +75,9 @@ pub enum UnsupportedPrecondition {
     Observation,
     /// The integer domain or projection cannot be represented exactly.
     InexactIntegerRepresentation,
+    /// The model claim ranges over mathematical integers, but this route has
+    /// no verified arbitrary-precision receipt bound to the original claim.
+    MathematicalIntegerReceiptRequired,
     /// The retained zero-valued receiver does not satisfy this precondition.
     ReceiverInhabitant,
 }
@@ -189,7 +195,7 @@ impl VerusItemRefusal {
     }
 
     /// A stable reason within an unsupported annotation form.
-    #[implements("FR-059-AC-7")]
+    #[implements("FR-059-AC-7", "FSpec-FR-350-AC-12")]
     pub fn reason(&self) -> Option<&'static str> {
         match self {
             Self::RustLoopInvariant { .. } => Some("rust-loop-addressing"),
@@ -200,6 +206,9 @@ impl VerusItemRefusal {
                 UnsupportedPrecondition::InexactIntegerRepresentation => {
                     "inexact-integer-representation"
                 }
+                UnsupportedPrecondition::MathematicalIntegerReceiptRequired => {
+                    "mathematical-integer-receipt-required"
+                }
                 UnsupportedPrecondition::ReceiverInhabitant => "receiver-inhabitant",
             }),
             Self::Postcondition { reason, .. } => Some(match reason {
@@ -208,6 +217,9 @@ impl VerusItemRefusal {
                 UnsupportedPostcondition::Observation => "unsupported-observation",
                 UnsupportedPostcondition::InexactIntegerRepresentation => {
                     "inexact-integer-representation"
+                }
+                UnsupportedPostcondition::MathematicalIntegerReceiptRequired => {
+                    "mathematical-integer-receipt-required"
                 }
                 UnsupportedPostcondition::ReceiverInhabitant => "receiver-inhabitant",
                 UnsupportedPostcondition::RustStorage => "unsupported-rust-storage",
