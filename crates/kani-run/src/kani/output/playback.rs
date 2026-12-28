@@ -472,8 +472,14 @@ fn concrete_entries(
     let outer = after_marker
         .find(VEC)
         .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMissing))?;
-    let (mut body, _) = bracketed(&after_marker[outer + VEC.len() - 1..])
+    let (mut body, suffix) = bracketed(&after_marker[outer + VEC.len() - 1..])
         .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMalformed))?;
+    let suffix = suffix
+        .strip_prefix(';')
+        .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMalformed))?;
+    if !suffix.trim().is_empty() {
+        return Err(failure(PlaybackRefusalCode::ConcreteValuesMalformed));
+    }
     let mut entries = Vec::new();
     while let Some(entry) = body.find(VEC) {
         if entries.len() >= max_values {
@@ -532,6 +538,27 @@ mod tests {
                 .code,
             PlaybackRefusalCode::CheckTextMissing
         );
+    }
+
+    #[trace("FR-016-AC-1", "TC-026")]
+    #[test]
+    fn assertion_reader_consumes_one_complete_bounded_transcript() {
+        let transcript = "/// Test generated for harness `m::h`\n/// Check for `assertion`: \"x\"\nlet concrete_vals: Vec<Vec<u8>> = vec![\n// true\nvec![1],\n];";
+        let bounded = format!("{transcript}  \n");
+        let playback = parse_assertion_playback(&bounded, "h", "m", 4096, 1)
+            .expect("one complete bounded transcript parses");
+        assert_eq!(playback.source_len, bounded.len());
+        assert_eq!(playback.entries.len(), 1);
+
+        for suffix in [" trailing", " vec![vec![2]];"] {
+            let ambiguous = format!("{transcript}{suffix}");
+            assert_eq!(
+                parse_assertion_playback(&ambiguous, "h", "m", 4096, 1)
+                    .expect_err("non-whitespace data after the outer vector refuses")
+                    .code,
+                PlaybackRefusalCode::ConcreteValuesMalformed
+            );
+        }
     }
 
     #[trace("FR-024-AC-13", "TC-035")]
