@@ -1937,7 +1937,7 @@ fn finish_single(
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
     check_report_members(&harness, report.as_deref(), check_sites)?;
-    let (mut run, exit_code, streams) = launch_evidence_with_preservation(
+    let (run, exit_code, streams) = launch_evidence_with_preservation(
         outcome,
         report.as_deref(),
         harness.kind,
@@ -1946,9 +1946,6 @@ fn finish_single(
             .playback_assertion()
             .map(|assertion| (harness.selection.as_str(), assertion)),
     )?;
-    if let Some(sites) = check_sites.program {
-        settle_program_checks(&mut run, sites);
-    }
     finish_reported_single(
         request,
         arguments,
@@ -1997,12 +1994,15 @@ fn check_report_members(
 fn finish_reported_single(
     request: &KaniExecutionRequest<'_>,
     arguments: Vec<String>,
-    run: ClassifiedRun,
+    mut run: ClassifiedRun,
     exit_code: Option<i32>,
     streams: Option<StreamView<'_>>,
     report: Option<&[u8]>,
     check_sites: &BoundCheckSites,
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
+    if let Some(sites) = check_sites.program {
+        settle_program_checks(&mut run, sites);
+    }
     let harness = request.harness.view();
     let exit_status = single_exit_status(&run, report);
     let record = Record::of(
