@@ -8,7 +8,7 @@ use filament_codegen_core::core::{
     physical_layout::Domain,
     proof_material::{KaniMaterial, MaterialError, draw_binding},
 };
-use filament_exact::Value;
+use filament_exact::{Needed, PhysicalStop, Stop, StorageLease, Value, length_amount};
 use fsl_proof_ir::{
     goal::{EvidenceIdentity, GoalKind},
     law::{Law, OperationId},
@@ -32,16 +32,7 @@ pub struct EmittedProgram {
     pub goal: EvidenceIdentity,
     /// The Rust artifact for the existing ordered Kani harness record.
     pub rust: Artifact,
-}
-
-/// Draw syntax produced by the material's checked physical layout.
-#[derive(Clone, Debug)]
-pub(super) struct MaterialDraws(String);
-
-impl MaterialDraws {
-    pub(super) fn as_str(&self) -> &str {
-        &self.0
-    }
+    _source: StorageLease,
 }
 
 /// The shared Kani emitter over the planner's exact admitted material.
@@ -86,7 +77,7 @@ where
     ) -> Result<EmittedProgram, ProofRefusal<'a>> {
         let program = material.program();
         let plan = material.plan();
-        let (bounds, _) = plan.execution_scope();
+        let (bounds, storage) = plan.execution_scope();
         bounds.poll()?;
         let refusal = |code| Diagnostic::at(code, program.original());
         if program.id() != plan.program() {
@@ -97,10 +88,7 @@ where
             .find(|goal| goal.evidence() == self.goal)
             .ok_or_else(|| refusal(DiagnosticCode::ForeignOwner))?;
         let missing = || refusal(DiagnosticCode::MissingMember);
-        if program.operation().is_some()
-            || goal.kind() != GoalKind::Truth
-            || program.blocks().len() != 1
-        {
+        if program.blocks().len() != 1 {
             return Err(missing().into());
         }
         let block = &program.blocks()[program.entry().ordinal() as usize];
@@ -110,15 +98,37 @@ where
         {
             return Err(refusal(DiagnosticCode::InvalidProgram).into());
         }
+        let capacity = || {
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            })
+        };
+        let count = block.body().len().checked_add(1).ok_or_else(capacity)?;
+        let slot_name_bytes = "cg_proof_".len() + u32::MAX.ilog10() as usize + 1;
+        // The straight-line statements hold at most a destination and one
+        // operand name. Assertion and cover text have one fixed message each.
+        let item = std::mem::size_of::<Statement>() + 2 * slot_name_bytes + '!'.len_utf8();
+        let scratch_bytes = count
+            .checked_mul(item)
+            .and_then(|body| {
+                body.checked_add(
+                    std::mem::size_of::<Cover>()
+                        + ASSERTION.len()
+                        + FEASIBILITY.len()
+                        + LABEL.len(),
+                )
+            })
+            .ok_or_else(capacity)?;
+        let _syntax = storage.reserve(length_amount(scratch_bytes))?;
         let mut body = Vec::new();
-        let mut draws = String::new();
-        plan.write_draws(&mut draws).map_err(|error| match error {
-            MaterialError::Proof(ProofRefusal::Stopped(stop)) => ProofRefusal::Stopped(stop),
-            _ => missing().into(),
+        body.try_reserve_exact(count).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: count * std::mem::size_of::<Statement>(),
+            })
         })?;
-        body.push(Statement::MaterialDraws(MaterialDraws(draws)));
+        body.push(Statement::MaterialDraws);
         let mut assertion = false;
-        let mut covers = Vec::new();
+        let mut cover = None;
         let bool_name = |slot| boolean_name(program, slot).ok_or_else(missing);
         let expression =
             |text| ExprText::new(text).map_err(|_| refusal(DiagnosticCode::InvalidProgram));
@@ -191,9 +201,12 @@ where
                     let [condition] = instruction.inputs() else {
                         return Err(missing().into());
                     };
-                    covers.push(Cover {
+                    if cover.is_some() {
+                        return Err(refusal(DiagnosticCode::DuplicateMember).into());
+                    }
+                    cover = Some(Cover {
                         condition: expression(bool_name(*condition)?)?,
-                        message: "the original proof goal has a reachable input".to_owned(),
+                        message: FEASIBILITY.to_owned(),
                     });
                     Statement::CoverHere
                 }
@@ -202,36 +215,62 @@ where
                         return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     }
                     assertion = true;
+                    let value = bool_name(goal.condition())?;
+                    let condition = match goal.kind() {
+                        GoalKind::Truth => value,
+                        // This printer admits only total Boolean operations
+                        // after physical validity checks. The selected value
+                        // is already bound when its completion is asserted.
+                        GoalKind::Definedness => format!("Some({value}).is_some()"),
+                    };
                     Statement::Assert {
-                        condition: expression(bool_name(goal.condition())?)?,
-                        message: "the selected checked proof assertion holds".to_owned(),
+                        condition: expression(condition)?,
+                        message: ASSERTION.to_owned(),
                     }
                 }
                 _ => return Err(missing().into()),
             };
             body.push(statement);
         }
-        if !assertion || covers.len() != 1 {
+        if !assertion {
             return Err(missing().into());
         }
+        let cover = cover.ok_or_else(missing)?;
         let spec = HarnessSpec::new_without_oracle(
-            "checked proof program".to_owned(),
+            LABEL.to_owned(),
             self.path.clone(),
             ProofKind::Proof,
             body,
-            covers,
+            vec![cover],
             self.unwind,
             self.solver,
         )
         .map_err(|_| refusal(DiagnosticCode::InvalidProgram))?;
-        let rust = render::render(&spec).map_err(|_| refusal(DiagnosticCode::InvalidProgram))?;
+        let (rust, source) = render::render_with_material(
+            &spec,
+            program.original(),
+            (bounds, storage),
+            |mut writer| {
+                plan.write_draws(&mut writer).map_err(|error| match error {
+                    MaterialError::Proof(ProofRefusal::Stopped(stop)) => {
+                        ProofRefusal::Stopped(stop)
+                    }
+                    _ => missing().into(),
+                })
+            },
+        )?;
         bounds.poll()?;
         Ok(EmittedProgram {
             goal: self.goal,
             rust,
+            _source: source,
         })
     }
 }
+
+const LABEL: &str = "checked proof program";
+const ASSERTION: &str = "the selected checked proof assertion holds";
+const FEASIBILITY: &str = "the original proof goal has a reachable input";
 
 fn boolean_name(program: &Program<'_>, slot: Slot) -> Option<String> {
     let shape = program.slot_shape(slot)?;
