@@ -87,7 +87,7 @@ fn recursive_optional_record_accepts_exact_depth_and_refuses_one_more() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     with_authored_depth(
-        "record List { head: Int[0, 9]; tail?: List; }",
+        "record List { head: Int[0, 9]; tail: List?; }",
         "entries: List",
         1,
         &bounds,
@@ -131,30 +131,69 @@ fn recursive_optional_record_accepts_exact_depth_and_refuses_one_more() {
 
 #[trace("FR-060-AC-4")]
 #[test]
-fn required_recursive_record_has_no_finite_draw() {
+fn active_recursive_child_has_no_draw_at_depth_zero() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     with_authored_depth(
-        "record Cycle { next: Cycle; }",
+        "record Cycle { next: Option<Cycle>; }",
         "cycle: Cycle",
-        1,
+        0,
         &bounds,
         &storage,
-        |_, plan| {
-            assert_eq!(plan.draw_count(), 1);
+        |program, plan| {
+            assert_eq!(plan.draw_count(), 2);
             let mut draws = String::new();
             plan.write_draws(&mut draws).unwrap();
             assert!(draws.contains("let cg_active_0: bool = true;"));
-            assert!(draws.contains("kani::assume((if cg_active_0 { false }"));
+            assert!(draws.contains("kani::assume((if cg_active_1 { false }"));
+            let base = [Word::I64(0), Word::I64(0)];
+            let playback = plan.validate_playback(&base).unwrap();
+            assert!(plan
+                .reify_draw(program, program.read_site_ids()[0], playback)
+                .is_ok());
             assert!(matches!(
-                plan.validate_playback(&[Word::I64(0)]),
+                plan.validate_playback(&[Word::I64(1), Word::I64(0)]),
                 Err(MaterialError::SiteLayout {
-                    cause: LayoutError::Domain { position: 0 },
+                    cause: LayoutError::Domain { position: 1 },
                     ..
                 })
             ));
         },
     );
+}
+
+#[trace("FR-060-AC-4")]
+#[test]
+fn a_required_cycle_refuses_during_original_source_assembly() {
+    use fsl_replay::{AdmittedRefusal, CompileRefusal};
+
+    let bounds = Bounds::new(limits(1 << 20), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let exec = Exec::route_root(&bounds, StorageOwner::new(storage, "test.required-cycle"));
+    let source = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "record Cycle { next: Cycle; }\n",
+        "function keep using v(cycle: Cycle): Boolean pure { true }\n",
+    );
+    let result = compile_admitted(
+        CompileRequest::new(
+            CompileUnit {
+                source: fsl_foundation::SourceIdentity::new("test", "required-cycle.native"),
+                package_name: "required-cycle".to_owned(),
+                path: "required-cycle.native",
+                bytes: source.as_bytes(),
+            },
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &exec,
+    );
+    assert!(matches!(result,
+        Err(AdmittedRefusal::Package(refusal)) if matches!(*refusal,
+            CompileRefusal::Assembly { regions, .. } if regions.len() == 1 && regions[0].is_some())));
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-4")]
@@ -210,7 +249,7 @@ fn authored_nominals_keep_presence_field_order_and_union_payloads() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     with_authored_reads(
-        "record R { amount: Int[0, 7]; flag?: Boolean; }\n\
+        "record R { amount: Int[0, 7]; flag: Boolean?; }\n\
          tuple Pair(Boolean, Int[0, 7]);\n\
          union Pick { Left(Int[0, 7]), Right(Boolean), Empty }",
         "r: R, p: Pair, u: Pick",
@@ -406,24 +445,24 @@ fn map_keys_reject_collisions_and_replay_original_physical_order() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     with_native_reads(
-        "entries: Map<Int[1, 3], Boolean>[0, 2]",
+        "entries: Map<Boolean, Int[1, 3]>[0, 2]",
         &bounds,
         &storage,
         |program, plan| {
             let site = program.read_site_ids()[0];
             let mut words = [
                 Word::I64(2),
+                Word::Boolean(true),
                 Word::I64(3),
                 Word::Boolean(false),
                 Word::I64(1),
-                Word::Boolean(true),
             ];
             let playback = plan.validate_playback(&words).unwrap();
             let value = plan.reify_draw(program, site, playback).unwrap();
             let Value::Map(entries) = &value else {
                 panic!("an original map")
             };
-            let [(Value::Integer(first), Value::Boolean(false)), (Value::Integer(second), Value::Boolean(true))] =
+            let [(Value::Boolean(true), Value::Integer(first)), (Value::Boolean(false), Value::Integer(second))] =
                 entries.entries()
             else {
                 panic!("the original two ordered key/value pairs");
@@ -432,7 +471,7 @@ fn map_keys_reject_collisions_and_replay_original_physical_order() {
             let mut packed = [Word::I64(0); 5];
             plan.observe(program, site, &value, &mut packed).unwrap();
             assert_eq!(packed, words);
-            words[3] = Word::I64(3);
+            words[3] = Word::Boolean(true);
             let playback = plan.validate_playback(&words).unwrap();
             assert!(matches!(
                 plan.reify_draw(program, site, playback),
