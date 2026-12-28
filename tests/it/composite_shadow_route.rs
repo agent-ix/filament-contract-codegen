@@ -76,11 +76,15 @@ fn copy_operands(operands: &[WitnessValue; 2]) -> [WitnessValue; 2] {
 /// A fixture over a context with these replay and stage limits.
 fn fixture_in(replay_limits: ReplayLimits, stage_limits: fsl_replay::StageLimits) -> Fixture {
     let corpus = corpus();
-    let compiled = fixture::compile(fixture::BOUNDED_CASE);
+    let compiled = fixture::acquire_source(
+        &fixture::source(fixture::BOUNDED_CASE),
+        stage_limits.clone(),
+        replay_limits,
+    );
     let context = filament_contract_codegen::OriginalCompositeEqContext::new(
         corpus.package.clone(),
-        ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
-        &source(),
+        ReplayPackage::read(compiled.context().package_bytes(), u64::MAX).unwrap(),
+        &compiled,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {

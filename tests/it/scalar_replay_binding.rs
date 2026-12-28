@@ -76,7 +76,7 @@ pub(super) fn context_with_cancel(
     OriginalScalarContext::new(
         fixture.checked.clone(),
         fixture.raw_package.clone(),
-        &source,
+        &fixture.emitted,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {

@@ -17,12 +17,11 @@ use filament_contract_model::{
     ContractSourceKeyV1,
 };
 use fsl_replay::{
-    compile_package, parity_obligation, DependencyInput, Domain, DomainKey, DomainKind,
-    EqualityOperator, FiniteBound, InconclusiveCause, Integer, NodeKey, OperandIdentity, Origin,
-    ParityArgument, ParityBoundRefusal, ParityPreimage, PathSegment, ProofBound, Refinement,
-    ReplayLimits, ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch,
-    SourceIdentity, StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow,
-    VerifiedShadowResult,
+    parity_obligation, DependencyInput, Domain, DomainKey, DomainKind, EqualityOperator,
+    FiniteBound, InconclusiveCause, Integer, NodeKey, OperandIdentity, Origin, ParityArgument,
+    ParityBoundRefusal, ParityPreimage, PathSegment, ProofBound, Refinement, ReplayLimits,
+    ReplayRefusal, ReplayRequest, ReplayTarget, ScalarIdentityMismatch, SourceIdentity,
+    StageLimits, SuppliedLibrary, TerminalValue, VerifiedShadow, VerifiedShadowResult,
 };
 use ix_trace_rs::trace;
 
@@ -125,6 +124,7 @@ fn inputs(source: &str) -> ReplayInputs {
 struct OriginalPackage {
     checked: CheckedPackageV2,
     raw: fsl_replay::ReplayPackage,
+    acquisition: std::sync::Arc<fsl_replay::CheckedClosureCompilation>,
 }
 impl std::ops::Deref for OriginalPackage {
     type Target = CheckedPackageV2;
@@ -135,12 +135,18 @@ impl std::ops::Deref for OriginalPackage {
 impl OriginalPackage {
     fn into_context(
         self,
-        source: &LockedSource,
         inputs: ReplayInputs,
         function: &str,
         limits: CheckedPackageReadLimits,
     ) -> Result<OriginalCompositeEqContext, CompositeBuildError> {
-        OriginalCompositeEqContext::new(self.checked, self.raw, source, inputs, function, limits)
+        OriginalCompositeEqContext::new(
+            self.checked,
+            self.raw,
+            &self.acquisition,
+            inputs,
+            function,
+            limits,
+        )
     }
 }
 
@@ -159,38 +165,54 @@ fn checked_with_dependencies(
     dependencies: &DependencyInput,
     evidence: &CheckedPackageEvidence,
 ) -> OriginalPackage {
-    read_checked(compiled(source, dependencies).package().bytes(), evidence)
+    let emitted = compiled(source, dependencies);
+    read_checked(&emitted, emitted.context().package_bytes(), evidence)
 }
 
-fn compiled(source: &str, dependencies: &DependencyInput) -> fsl_replay::EmittedUnit {
+fn compiled(
+    source: &str,
+    dependencies: &DependencyInput,
+) -> std::sync::Arc<fsl_replay::CheckedClosureCompilation> {
+    acquire(source, dependencies, StageLimits::default())
+}
+
+fn acquire(
+    source: &str,
+    dependencies: &DependencyInput,
+    stage_limits: StageLimits,
+) -> std::sync::Arc<fsl_replay::CheckedClosureCompilation> {
     let (bounds, storage) = key_owners();
     let exec = fsl_foundation::exec::Exec::route_root(
         &bounds,
         fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
     );
-    compile_package(
-        fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "original-eq.native"),
-                package_name: "original-eq".to_owned(),
-                path: "original-eq.native",
-                bytes: source.as_bytes(),
-            },
-            &crate::empty_model_packages(),
-            dependencies,
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ),
+    let acquisition = fsl_replay::acquire_checked_closure(
+        fsl_replay::CompileUnit {
+            source: SourceIdentity::new("test", "original-eq.native"),
+            package_name: "original-eq".to_owned(),
+            path: "original-eq.native",
+            bytes: source.as_bytes(),
+        },
+        &crate::empty_model_packages(),
+        dependencies,
+        stage_limits,
+        ReplayLimits::default(),
         &exec,
     )
-    .expect("fixture compiles through public FSL facade")
+    .expect("fixture compiles through public FSL facade");
+    std::sync::Arc::new(acquisition)
 }
 
-fn read_checked(bytes: &[u8], evidence: &CheckedPackageEvidence) -> OriginalPackage {
+fn read_checked(
+    acquisition: &std::sync::Arc<fsl_replay::CheckedClosureCompilation>,
+    bytes: &[u8],
+    evidence: &CheckedPackageEvidence,
+) -> OriginalPackage {
     match CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => OriginalPackage {
             checked: *package,
             raw: fsl_replay::ReplayPackage::read(bytes, u64::MAX).unwrap(),
+            acquisition: std::sync::Arc::clone(acquisition),
         },
         other => panic!("FSL fixture must admit in IR: {other:?}"),
     }
@@ -202,20 +224,20 @@ fn checked_with_extra_source(
     extra: &filament_contract_model::CheckedSourceRef,
 ) -> OriginalPackage {
     let compiled = compiled(source, &DependencyInput::default());
-    let mut wire: serde_json::Value = serde_json::from_slice(compiled.package().bytes()).unwrap();
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(compiled.context().package_bytes()).unwrap();
     wire["lock"]["sources"]
         .as_array_mut()
         .unwrap()
         .push(serde_json::to_value(extra).unwrap());
     let bytes =
         filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 20)).unwrap();
-    read_checked(&bytes, &evidence())
+    read_checked(&compiled, &bytes, &evidence())
 }
 
 fn context(package: OriginalPackage, function: &str) -> OriginalCompositeEqContext {
     package
         .into_context(
-            &inputs(SOURCE).source,
             inputs(SOURCE),
             function,
             CheckedPackageReadLimits::bounded(),
@@ -660,7 +682,6 @@ fn assert_ineligible_operator(extra: &str, function: &str, identity: &str) {
     let context = package
         .clone()
         .into_context(
-            &inputs(&source).source,
             inputs(&source),
             function,
             CheckedPackageReadLimits::bounded(),
@@ -912,7 +933,8 @@ fn first_child(
 /// the row rewritten to match.
 fn opt_none_with_inline_operand() -> OriginalPackage {
     let compiled = compiled(SOURCE, &DependencyInput::default());
-    let mut wire: serde_json::Value = serde_json::from_slice(compiled.package().bytes()).unwrap();
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(compiled.context().package_bytes()).unwrap();
     let is_none = |id: &serde_json::Value| {
         id["path"]
             .as_array()
@@ -1002,37 +1024,32 @@ fn opt_none_with_inline_operand() -> OriginalPackage {
     }
     let bytes =
         filament_canonical::to_vec(&wire, filament_canonical::Limits::new(1 << 22)).unwrap();
-    read_checked(&bytes, &evidence())
+    read_checked(&compiled, &bytes, &evidence())
 }
 
-/// An inline non-integer operand that IR's reader admits is refused by the owning projection and
-/// reaches the caller as `CompositeBuildError::Operands`, with no request and so no report.
-/// The control source spells the same comparison with a graph `none`, whose refusal is a
-/// different cause, so a conversion that rewrote every cause to `InlineNonInteger` fails.
+/// IR's owning projection reports an inline non-integer operand at its exact position.
+/// The replay adapter also requires the authentic emission before selecting any operand.
 #[trace("TC-048", "FR-033-AC-17")]
 #[test]
 fn inline_non_integer_operand_refuses_through_operands_without_a_request() {
     let inline = opt_none_with_inline_operand();
     let (node, occurrence) =
         application_with_operator(&inline, "opt_none", "filament.op.structural.eq");
-    let Err(refusal) = context(inline.clone(), "opt_none").request(
-        &node,
-        &occurrence,
-        EqualityOperator::Equal,
-        &[],
-    ) else {
-        panic!("inline none operand refuses")
-    };
     assert!(matches!(
-        refusal,
-        CompositeBuildError::Operands(ref cause) if matches!(
-            **cause,
-            CheckedCompositeOperandError::UnsupportedOperand {
-                ordinal: 1,
-                reason: CheckedUnsupportedCompositeOperand::InlineNonInteger,
-                ..
-            }
-        )
+        projected_operands(&inline, &node, &occurrence),
+        Err(CheckedCompositeOperandError::UnsupportedOperand {
+            ordinal: 1,
+            reason: CheckedUnsupportedCompositeOperand::InlineNonInteger,
+            ..
+        })
+    ));
+    assert!(matches!(
+        inline.into_context(
+            inputs(SOURCE),
+            "opt_none",
+            CheckedPackageReadLimits::bounded()
+        ),
+        Err(CompositeBuildError::ContextMismatch)
     ));
 
     let graph = checked(SOURCE);
@@ -1063,34 +1080,19 @@ fn wrong_source_refuses_before_invocation() {
     let mut wrong_source = inputs(SOURCE);
     wrong_source.source.bytes.push(b'\n');
     assert!(matches!(
-        original.into_context(
-            &inputs(SOURCE).source,
-            wrong_source,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        ),
+        original.into_context(wrong_source, "f", CheckedPackageReadLimits::bounded(),),
         Err(CompositeBuildError::SourceMismatch)
     ));
     let mut wrong_revision = inputs(SOURCE);
     wrong_revision.source.identity.push_str("-changed");
     assert!(matches!(
-        checked(SOURCE).into_context(
-            &inputs(SOURCE).source,
-            wrong_revision,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        ),
+        checked(SOURCE).into_context(wrong_revision, "f", CheckedPackageReadLimits::bounded(),),
         Err(CompositeBuildError::SourceMismatch)
     ));
     let changed_source = SOURCE.replace("Int[0, 9]", "Int[0, 8]");
     let another_package = checked(&changed_source);
     assert!(matches!(
-        another_package.into_context(
-            &inputs(&changed_source).source,
-            inputs(SOURCE),
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        ),
+        another_package.into_context(inputs(SOURCE), "f", CheckedPackageReadLimits::bounded(),),
         Err(CompositeBuildError::SourceMismatch)
     ));
 }
@@ -1102,8 +1104,10 @@ fn wrong_source_refuses_before_invocation() {
 fn different_semantic_package_refuses_before_invocation() {
     let original = checked(SOURCE);
     let changed_source = SOURCE.replace("Int[0, 9]", "Int[0, 8]");
-    let changed = checked_with_extra_source(&changed_source, &original.lock().sources[0]);
-    assert_ne!(changed.lock(), original.lock());
+    let changed = OriginalPackage {
+        checked: checked(&changed_source).checked,
+        ..original
+    };
     let (node, occurrence) = application(&changed, "f");
     assert!(matches!(
         context(changed, "f").request(&node, &occurrence, EqualityOperator::Equal, &[]),
@@ -1116,14 +1120,13 @@ fn different_semantic_package_refuses_before_invocation() {
 #[test]
 fn another_raw_emission_refuses_before_invocation() {
     let mut original = checked(SOURCE);
-    let (node, occurrence) = application(&original, "f");
     let substituted = checked(&SOURCE.replace("Int[0, 9]", "Int[0, 8]"));
     assert_ne!(
         original.raw, substituted.raw,
         "the changed domain changes emitted bytes"
     );
     original.raw = substituted.raw;
-    let result = context(original, "f").request(&node, &occurrence, EqualityOperator::Equal, &[]);
+    let result = original.into_context(inputs(SOURCE), "f", CheckedPackageReadLimits::bounded());
     assert!(
         matches!(&result, Err(CompositeBuildError::ContextMismatch)),
         "another raw emission must refuse at context binding: {:?}",
@@ -1143,20 +1146,14 @@ fn retained_selection_and_recompiled_context_mismatch_refuse() {
         source: retained.source.clone(),
     });
     assert!(matches!(
-        package.into_context(
-            &inputs(SOURCE).source,
-            retained,
-            "f",
-            CheckedPackageReadLimits::bounded()
-        ),
+        package.into_context(retained, "f", CheckedPackageReadLimits::bounded()),
         Err(CompositeBuildError::ContextMismatch)
     ));
     let extra = checked(&format!("{SOURCE}\n"));
     let changed = checked_with_extra_source(SOURCE, &extra.lock().sources[0]);
     assert_ne!(changed.lock(), checked(SOURCE).lock());
-    let (node, occurrence) = application(&changed, "f");
     assert!(matches!(
-        context(changed, "f").request(&node, &occurrence, EqualityOperator::Equal, &[]),
+        changed.into_context(inputs(SOURCE), "f", CheckedPackageReadLimits::bounded()),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }
@@ -1368,7 +1365,6 @@ fn tc_035_original_composite_packets_bind_distinct_real_occurrences() {
     assert_ne!(second.ordinal, 0);
     let context = package
         .into_context(
-            &inputs(REPEATED_SOURCE).source,
             inputs(REPEATED_SOURCE),
             "repeated",
             CheckedPackageReadLimits::bounded(),
@@ -1505,29 +1501,52 @@ fn unrelated_node_bound_reaches_binding_checked_fsl_refusal() {
     );
 }
 
-/// Original non-default stage limits reach FSL recompilation without substituting defaults.
+/// The sparse stage selection belongs to the original compile, even when
+/// substituting an explicit default would result in the same effective bound.
 #[trace("FR-033-AC-1", "TC-048")]
 #[test]
-fn original_stage_limit_stops_recompile_before_invocation() {
+fn original_stage_selection_rejects_substituted_sparse_defaults_before_projection() {
     let package = checked(SOURCE);
-    let (node, mut occurrence) = application(&package, "f");
-    occurrence.ordinal = u64::MAX;
     let mut retained = inputs(SOURCE);
     retained.stage_limits = retained
         .stage_limits
-        .with_named("s1.input_bytes", 1)
+        .with_named("s1.input_bytes", 1_048_576)
         .unwrap();
-    let context = package
-        .into_context(
-            &inputs(SOURCE).source,
-            retained,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        )
-        .unwrap();
-    assert!(
-        matches!(context.request(&node, &occurrence, EqualityOperator::Equal, &[]), Err(CompositeBuildError::Recompile(cause)) if matches!(*cause, fsl_replay::AdmittedRefusal::Resource(fsl_replay::AdmittedResource::StageLimit(_))))
+    let explicitly_staged = acquire(
+        SOURCE,
+        &DependencyInput::default(),
+        retained.stage_limits.clone(),
     );
+    assert_eq!(
+        package.acquisition.context().package_bytes(),
+        explicitly_staged.context().package_bytes()
+    );
+    assert!(matches!(
+        package.into_context(
+            inputs_with_stage(retained.stage_limits.clone()),
+            "f",
+            CheckedPackageReadLimits::bounded()
+        ),
+        Err(CompositeBuildError::ContextMismatch)
+    ));
+    let owning = read_checked(
+        &explicitly_staged,
+        explicitly_staged.context().package_bytes(),
+        &evidence(),
+    );
+    let context = owning
+        .into_context(retained, "f", CheckedPackageReadLimits::bounded())
+        .unwrap();
+    assert_eq!(
+        context.original_context().stage_limits(),
+        explicitly_staged.stage_limits()
+    );
+}
+
+fn inputs_with_stage(stage_limits: StageLimits) -> ReplayInputs {
+    let mut retained = inputs(SOURCE);
+    retained.stage_limits = stage_limits;
+    retained
 }
 
 /// The public encoder rejects duplicate bounds within an authentic parameter position.
@@ -1551,107 +1570,86 @@ fn duplicate_positional_bound_refuses_without_an_obligation() {
     ));
 }
 
-/// A retained imported root checks the original dependency and refuses a substituted graph.
-#[trace("FR-033-AC-1", "TC-048")]
+/// The retained root authenticates the direct and transitive source provision.
+#[trace("FR-033-AC-1", "TC-048", "FSpec-FR-323-AC-7")]
 #[test]
 fn original_imported_context_requires_its_locked_dependency_before_projection() {
-    let source = SOURCE.replace("record Q", "import \"test/eq-library\" as d;\nrecord Q");
-    let library = |comparison: &str| {
-        let bytes = format!("language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction big using v(x: Int[0, 9]): Boolean pure {{ {comparison} }}\n").into_bytes();
-        let source = LockedSource {
+    let mut source = SOURCE.replace("record Q", "import \"test/eq-library\" as d;\nrecord Q");
+    source.push_str("function testImport using v(x: Int[0, 9]): Boolean pure { d::big(x) }\n");
+    let library = |identity: &str, path: &str, body: &str| {
+        DependencyLock {
+        identity: identity.to_owned(),
+        refinement_internals: None,
+        source: LockedSource {
             authority: "test".to_owned(),
-            identity: "eq-library.native".to_owned(),
-            bytes,
-        };
-        let (bounds, storage) = key_owners();
-        let exec = fsl_foundation::exec::Exec::route_root(
-            &bounds,
-            fsl_foundation::exec::StorageOwner::new(storage, "storage.builder_bytes"),
-        );
-        let compiled = compile_package(
-            fsl_replay::CompileRequest::new(
-                fsl_replay::CompileUnit {
-                    source: SourceIdentity::new("test", "eq-library.native"),
-                    package_name: "test/eq-library".to_owned(),
-                    path: "eq-library.native",
-                    bytes: &source.bytes,
-                },
-                &crate::empty_model_packages(),
-                &DependencyInput::default(),
-                StageLimits::default(),
-                ReplayLimits::default(),
-            ),
-            &exec,
-        )
-        .unwrap();
-        let admitted = match CheckedPackageV2::read(
-            compiled.package().bytes(),
-            CheckedPackageReadLimits::bounded(),
-            &evidence(),
-        ) {
-            CheckedPackageV2ReadResult::Admitted(package) => OriginalPackage {
-                checked: *package,
-                raw: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
-            },
-            other => panic!("genuine library admits: {other:?}"),
-        };
-        (
-            DependencyLock {
-                refinement_internals: None,
-                identity: "test/eq-library".to_owned(),
-                source,
-            },
-            admitted,
-        )
+            identity: path.to_owned(),
+            bytes: format!(
+                "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\n{body}\n"
+            )
+            .into_bytes(),
+        },
+    }
     };
-    let (original_library, original_admitted) = library("x > 1");
-    let dependencies = DependencyInput::new(vec![SuppliedLibrary {
-        identity: original_library.identity.clone(),
-        source: SourceIdentity::new("test", "eq-library.native"),
-        path: "eq-library.native".to_owned(),
-        bytes: original_library.source.bytes.clone(),
-    }])
-    .unwrap();
-    let mut retained_evidence = evidence();
-    retained_evidence
-        .insert_dependency_package(original_library.identity.clone(), original_admitted.checked)
-        .expect("retain original equality library");
-    let package = checked_with_dependencies(&source, &dependencies, &retained_evidence);
+    let direct = library(
+        "test/eq-library",
+        "eq-library.native",
+        "import \"test/eq-leaf\" as leaf;\n\
+         function big using v(x: Int[0, 9]): Boolean pure { leaf::large(x) }",
+    );
+    let leaf = library(
+        "test/eq-leaf",
+        "eq-leaf.native",
+        "function large using v(x: Int[0, 9]): Boolean pure { x > 1 }",
+    );
+    let dependencies = |leaf: &DependencyLock| {
+        DependencyInput::new([&direct, leaf].map(|entry| SuppliedLibrary {
+            identity: entry.identity.clone(),
+            source: SourceIdentity::new(
+                entry.source.authority.as_str(),
+                entry.source.identity.as_str(),
+            ),
+            path: entry.source.identity.clone(),
+            bytes: entry.source.bytes.clone(),
+        }))
+        .unwrap()
+    };
+    let emitted = compiled(&source, &dependencies(&leaf));
+    let mut read_evidence = emitted.package().evidence().clone();
+    emitted
+        .package()
+        .supply_admitted_dependencies(&mut read_evidence, &key_owners().0)
+        .expect("the source acquisition retains the selected packages");
+    let package = read_checked(&emitted, emitted.context().package_bytes(), &read_evidence);
     let (node, occurrence) = application(&package, "f");
+    let read_limits = CheckedPackageReadLimits::bounded();
     assert!(matches!(
-        package.clone().into_context(
-            &inputs(&source).source,
-            inputs(&source),
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        ),
-        Err(CompositeBuildError::DependencyBytesMissing(identity))
-            if identity == original_library.identity
+        package.clone().into_context(inputs(&source), "f", read_limits),
+        Err(CompositeBuildError::DependencyBytesMissing(identity)) if identity == direct.identity
     ));
     let mut missing = inputs(&source);
-    let mut missing_library = original_library.clone();
-    missing_library.source.bytes.clear();
-    missing.dependencies.push(missing_library);
+    missing.dependencies.push(direct.clone());
     assert!(matches!(
-        package.clone().into_context(
-            &inputs(&source).source,
-            missing,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        ),
-        Err(CompositeBuildError::DependencyBytesMissing(identity))
-            if identity == original_library.identity
+        package.clone().into_context(missing, "f", read_limits),
+        Err(CompositeBuildError::DependencyBytesMissing(identity)) if identity == leaf.identity
     ));
-    let mut retained = inputs(&source);
-    retained.dependencies.push(original_library);
+
+    let mut empty_library = leaf.clone();
+    empty_library.source.bytes.clear();
+    let mut empty = inputs(&source);
+    empty.dependencies = vec![direct.clone(), empty_library];
+    assert!(matches!(
+        package.clone().into_context(empty, "f", read_limits),
+        Err(CompositeBuildError::DependencyBytesMissing(identity)) if identity == leaf.identity
+    ));
+
+    let retained = || {
+        let mut input = inputs(&source);
+        input.dependencies = vec![direct.clone(), leaf.clone()];
+        input
+    };
     let context = package
         .clone()
-        .into_context(
-            &inputs(&source).source,
-            retained,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        )
+        .into_context(retained(), "f", read_limits)
         .unwrap();
     assert_eq!(
         context.original_context().stage_limits(),
@@ -1661,21 +1659,31 @@ fn original_imported_context_requires_its_locked_dependency_before_projection() 
         .request(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the original imported dependency authorizes a checked request");
 
-    let (changed_library, _) = library("x > 2");
-    let mut changed = inputs(&source);
-    changed.dependencies.push(changed_library);
-    let mutated = package
-        .into_context(
-            &inputs(&source).source,
-            changed,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        )
+    let other_leaf = library(
+        &leaf.identity,
+        &leaf.source.identity,
+        "function large using v(x: Int[0, 9]): Boolean pure { x > 2 }",
+    );
+    let other = compiled(&source, &dependencies(&other_leaf));
+    let mut other_evidence = other.package().evidence().clone();
+    other
+        .package()
+        .supply_admitted_dependencies(&mut other_evidence, &key_owners().0)
         .unwrap();
-    let mut wrong_occurrence = occurrence;
-    wrong_occurrence.ordinal = u64::MAX;
+    let mut substituted = package.clone();
+    substituted.checked =
+        read_checked(&other, other.context().package_bytes(), &other_evidence).checked;
     assert!(matches!(
-        mutated.request(&node, &wrong_occurrence, EqualityOperator::Equal, &[],),
+        substituted.into_context(retained(), "f", read_limits),
+        Err(CompositeBuildError::ContextMismatch)
+    ));
+
+    let mut changed_library = leaf;
+    changed_library.source.bytes.push(b' ');
+    let mut changed = inputs(&source);
+    changed.dependencies = vec![direct, changed_library];
+    assert!(matches!(
+        package.into_context(changed, "f", read_limits),
         Err(CompositeBuildError::ContextMismatch)
     ));
 }
@@ -1705,7 +1713,7 @@ fn original_request_preserves_the_owning_reader_limit() {
     let mut read_limits = CheckedPackageReadLimits::bounded();
     read_limits.bytes = 1;
     let original = package
-        .into_context(&inputs(SOURCE).source, inputs(SOURCE), "f", read_limits)
+        .into_context(inputs(SOURCE), "f", read_limits)
         .expect("retaining already-admitted inputs does not re-read them");
     assert!(matches!(
         original.request(&node, &occurrence, EqualityOperator::Equal, &[]),
@@ -1717,20 +1725,25 @@ fn original_request_preserves_the_owning_reader_limit() {
 #[trace("FR-018-AC-35", "TC-029")]
 #[test]
 fn original_request_preserves_the_above_reader_resource_refusal() {
-    let package = checked(SOURCE);
-    let (node, occurrence) = application(&package, "f");
     let mut retained = inputs(SOURCE);
     retained.stage_limits = retained
         .stage_limits
-        .with_named("s1.input_bytes", u64::MAX)
+        .with_named("s1.input_bytes", 1_048_576)
         .unwrap();
+    let acquisition = acquire(
+        SOURCE,
+        &DependencyInput::default(),
+        retained.stage_limits.clone(),
+    );
+    let package = read_checked(
+        &acquisition,
+        acquisition.context().package_bytes(),
+        &evidence(),
+    );
+    let (node, occurrence) = application(&package, "f");
+    retained.replay_limits = ReplayLimits::default().with_input_bytes(1);
     let original = package
-        .into_context(
-            &inputs(SOURCE).source,
-            retained,
-            "f",
-            CheckedPackageReadLimits::bounded(),
-        )
+        .into_context(retained, "f", CheckedPackageReadLimits::bounded())
         .expect("retain authentic source before request-stage validation");
     assert!(
         matches!(original.request(&node, &occurrence, EqualityOperator::Equal, &[]),
@@ -1760,12 +1773,7 @@ fn retained_context_kr_families_preserve_complete_request_outputs_and_refused_si
             let (not_equal_node, not_equal_occurrence) =
                 application_with_operator(&package, "n", "filament.op.structural.ne");
             let retained = package
-                .into_context(
-                    &inputs(&source).source,
-                    inputs(&source),
-                    "f",
-                    CheckedPackageReadLimits::bounded(),
-                )
+                .into_context(inputs(&source), "f", CheckedPackageReadLimits::bounded())
                 .expect("authentic source supplies one retained context");
             let mut expected_in_context = None;
             for _ in 0..requests {

@@ -74,7 +74,7 @@ impl OriginalScalarContext {
     pub fn new(
         original: CheckedPackageV2,
         raw_package: fsl_replay_base::request::ReplayPackage,
-        original_source: &LockedSource,
+        original_acquisition: &fsl_replay::CheckedClosureCompilation,
         inputs: ReplayInputs,
         function: &str,
         read_limits: CheckedPackageReadLimits,
@@ -82,7 +82,7 @@ impl OriginalScalarContext {
         OriginalReplayContext::new(
             original,
             raw_package,
-            original_source,
+            original_acquisition,
             inputs,
             function,
             read_limits,

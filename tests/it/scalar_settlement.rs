@@ -658,7 +658,7 @@ fn small_input_context(fixture: &ReplayFixture) -> OriginalScalarContext {
     OriginalScalarContext::new(
         fixture.checked.clone(),
         fixture.raw_package.clone(),
-        &source,
+        &fixture.emitted,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
@@ -823,7 +823,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
     let unknown = OriginalScalarContext::new(
         fixture.checked.clone(),
         fixture.raw_package.clone(),
-        &source,
+        &fixture.emitted,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
