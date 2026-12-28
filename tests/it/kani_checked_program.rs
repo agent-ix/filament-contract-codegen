@@ -543,89 +543,145 @@ fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
 #[test]
 #[trace("FSpec-FR-840-AC-3")]
 fn checked_branch_reifies_only_the_reached_option_fault() {
-    with_imported_model(
-        model(),
-        r#"profile proof_value = "filament.value.complete/v1";"#,
-        r#"function guarded using proof_value(input: Option<Boolean>): Boolean pure {
+    use filament_contract_model::{CheckedPackageReadLimits, CheckedPackageV2ReadResult};
+    use filament_semantic_value::checking::CheckMode;
+    use fsl_package_read::{source_read::identity_rows, BareSupply};
+    use fsl_replay::{spine, DependencyInput, SourceIdentity, SpineLimits};
+
+    let source = r#"language "ix:native" edition "1-draft";
+        profile proof_value = "filament.value.complete/v1";
+        function guarded using proof_value(input: Option<Boolean>): Boolean pure {
             if present(input) then value(input) else true
         }
         function inverted using proof_value(input: Option<Boolean>): Boolean pure {
             if present(input) then true else value(input)
-        }"#,
-        1 << 26,
-        |bare, _, _, bounds, storage| {
-            let declarations = OriginalTypes(bare.identities().unwrap());
-            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
-            let invocation = Invocation::<(), ()>::InputsOnly;
-            for name in ["guarded", "inverted"] {
-                let rule = RuleKind::Value;
-                let (original, _, _) = checked_function_job(bare, name, rule, bounds, storage);
-                let types = SourceReadTypes::project(
-                    SourceSelection {
-                        origin: MemberOrigin::Function(original),
-                        original,
-                        rule,
-                        scope: &scope,
-                        invocation: &invocation,
-                    },
-                    &declarations,
-                    bounds,
-                    storage,
-                )
-                .unwrap();
-                let member = types.member().unwrap();
-                let prepared = prepare(&member, bounds, storage).unwrap();
-                let material = KaniMaterial::admit(&prepared).unwrap();
-                let program = material.program();
-                let goal = program.goals().next().unwrap();
-                let [read] = program.read_site_ids() else {
-                    panic!("the original Option argument has one read");
-                };
-                let playback = material
-                    .plan()
-                    .validate_playback(&[Word::I64(0), Word::Boolean(false)])
-                    .unwrap();
-                let result = goal
-                    .evaluate(|site, _| {
-                        assert_eq!(site, *read);
-                        Eval::Val(
-                            material.plan().reify_draw(program, site, playback).unwrap(),
-                            (),
-                        )
-                    })
-                    .unwrap();
-                let (projection_site, projection_law) = program
-                    .site_instructions()
-                    .find_map(|site| {
-                        let Op::Apply(law) = site.operation() else {
-                            return None;
-                        };
-                        let Law::Catalog(operation) = program.law(*law)? else {
-                            return None;
-                        };
-                        (operation.operation() == OperationId::OptionValue)
-                            .then_some((site.id(), *law))
-                    })
-                    .expect("the original payload projection has a checked site");
-                if name == "guarded" {
-                    assert!(matches!(result, Eval::Val(GoalValue::Truth(true), ())));
-                } else {
-                    assert!(matches!(
-                        result,
-                        Eval::Undefined(
-                            site,
-                            fsl_proof_ir::term::Cause::Semantic(
-                                law,
-                                filament_exact::SemanticStop::Undefined(
-                                    filament_exact::Undefined::NoneValue
-                                )
-                            )
-                        ) if site == projection_site && law == projection_law
-                    ));
-                }
-            }
-        },
+        }"#;
+    let bounds = &ExecutionBounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
     );
+    let storage = &StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 26);
+    let limits = SpineLimits::default();
+    let parsed = spine::parse(
+        &spine::ParseRequest {
+            source: &SourceIdentity::new("agent-ix", "checked-branch"),
+            path: "checked-branch.native",
+            bytes: source.as_bytes(),
+        },
+        limits.source,
+        bounds.cancel(),
+    )
+    .unwrap()
+    .into_value();
+    let models = spine::select(&parsed, &Default::default(), limits.model, bounds, storage)
+        .unwrap()
+        .into_value();
+    let checked = spine::check(
+        &parsed,
+        spine::UnitCheckOptions {
+            check_mode: Some(CheckMode::Kernel),
+            ..spine::UnitCheckOptions::new(
+                "checked-branch".to_owned(),
+                &models,
+                &DependencyInput::default(),
+                limits,
+                bounds,
+                storage,
+            )
+        },
+    )
+    .unwrap()
+    .into_value();
+    let emitted = spine::package(&checked, limits.package, bounds.cancel())
+        .unwrap()
+        .into_value();
+    let CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
+        emitted.package().bytes(),
+        CheckedPackageReadLimits::bounded(),
+        emitted.evidence(),
+    ) else {
+        panic!("the emitted Kernel-mode branch fixture admits");
+    };
+    let identities = identity_rows(emitted.emission(), &package, bounds, storage).unwrap();
+    let bare = BarePackage::new(&package)
+        .with_supply(
+            BareSupply {
+                identities: &identities,
+                equality: None,
+            },
+            bounds,
+            storage,
+        )
+        .unwrap();
+    let declarations = OriginalTypes(bare.identities().unwrap());
+    let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    for name in ["guarded", "inverted"] {
+        let rule = RuleKind::Value;
+        let (original, _, _) = checked_function_job(&bare, name, rule, bounds, storage);
+        let types = SourceReadTypes::project(
+            SourceSelection {
+                origin: MemberOrigin::Function(original),
+                original,
+                rule,
+                scope: &scope,
+                invocation: &invocation,
+            },
+            &declarations,
+            bounds,
+            storage,
+        )
+        .unwrap();
+        let member = types.member().unwrap();
+        let prepared = prepare(&member, bounds, storage).unwrap();
+        let material = KaniMaterial::admit(&prepared).unwrap();
+        let program = material.program();
+        let goal = program.goals().next().unwrap();
+        let [read] = program.read_site_ids() else {
+            panic!("the original Option argument has one read");
+        };
+        let playback = material
+            .plan()
+            .validate_playback(&[Word::I64(0), Word::Boolean(false)])
+            .unwrap();
+        let result = goal
+            .evaluate(|site, _| {
+                assert_eq!(site, *read);
+                Eval::Val(
+                    material.plan().reify_draw(program, site, playback).unwrap(),
+                    (),
+                )
+            })
+            .unwrap();
+        let (projection_site, projection_law) = program
+            .site_instructions()
+            .find_map(|site| {
+                let Op::Apply(law) = site.operation() else {
+                    return None;
+                };
+                let Law::Catalog(operation) = program.law(*law)? else {
+                    return None;
+                };
+                (operation.operation() == OperationId::OptionValue).then_some((site.id(), *law))
+            })
+            .expect("the original payload projection has a checked site");
+        if name == "guarded" {
+            assert!(matches!(result, Eval::Val(GoalValue::Truth(true), ())));
+        } else {
+            assert!(matches!(
+                result,
+                Eval::Undefined(
+                    site,
+                    fsl_proof_ir::term::Cause::Semantic(
+                        law,
+                        filament_exact::SemanticStop::Undefined(
+                            filament_exact::Undefined::NoneValue
+                        )
+                    )
+                ) if site == projection_site && law == projection_law
+            ));
+        }
+    }
 }
 
 #[test]
