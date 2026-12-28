@@ -452,10 +452,10 @@ fn tc_035_boolean_invariant_playback_keeps_the_typed_snapshot() {
     decode(&mut agrees, &true_playback).expect("the true draw decodes as Boolean");
     agrees.unread_values.push(("balance".to_owned(), 7.into()));
     let replay = StateClauseReplay::new_invariant(agrees).expect("the replay is built");
-    assert_eq!(
+    assert!(matches!(
         settled(&replay.replay().expect("the replay settles")).2,
-        Some(&DisagreementCause::Verdicts),
-    );
+        Some(DisagreementCause::Verdicts { .. }),
+    ));
 }
 
 /// The `balance`/`audit` twin: `Account.balance: Int[-1, 1000]`, unread `audit: Int[0, 1000]`,
