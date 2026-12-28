@@ -387,6 +387,102 @@ fn installed_kani_runs_the_checked_full_width_decimal_let() {
     );
 }
 
+#[trace("FR-060-AC-6")]
+#[test]
+#[ignore = "kani lane: serial fixed-scale Decimal controls on installed Kani"]
+fn installed_kani_proves_and_replays_fixed_scale_decimal_controls() {
+    let prepare = |condition| {
+        let input = fixture(&format!(
+            "function Growth using v(amount: Decimal[0,1;0,0;exact]): Boolean pure {{ {condition} }}"
+        ));
+        let harness = harness_in_proof_envelope(&input);
+        let scope = harness.identity.value_clause.as_ref().unwrap();
+        let [parameter] = scope.decimal_parameters.as_slice() else {
+            panic!("the original fixed-scale Decimal parameter");
+        };
+        assert_eq!(parameter.parameter_name, "amount");
+        assert_eq!(parameter.coefficient_min, "0");
+        assert_eq!(parameter.coefficient_max, "1");
+        assert_eq!(parameter.scale, 0);
+        let [low, high] = harness.identity.arguments.as_slice() else {
+            panic!("the original coefficient uses a low and high word");
+        };
+        assert_eq!(
+            parameter.coefficient_words,
+            [low.identifier.clone(), high.identifier.clone()]
+        );
+        harness
+    };
+    let healthy = prepare("(amount = 0.0) or (amount = 1.0)");
+    let mutant = prepare("amount = 0.0");
+    let healthy_crate = ScratchCrate::new("d0", &healthy.rust.contents, None);
+    let mutant_crate = ScratchCrate::new("d1", &mutant.rust.contents, None);
+    let verified = run_installed(&healthy_crate, &healthy);
+    let falsified = run_installed(&mutant_crate, &mutant);
+    assert_eq!(
+        verified.evidence.outcome,
+        KaniRunOutcome::Verified,
+        "the fixed-scale Decimal mutant returned {:?}",
+        falsified.evidence.outcome
+    );
+    assert_eq!(verified.evidence.kind, Some(ObligationKind::ValueClause));
+    assert_eq!(
+        verified.evidence.value_clause,
+        healthy.identity.value_clause
+    );
+    assert_eq!(
+        falsified.evidence.value_clause,
+        mutant.identity.value_clause
+    );
+
+    let transcript =
+        assert_two_phase_structure(&falsified, &mutant, V2_VALUE_CLAUSE_ASSERTION_MESSAGE);
+    let limits = WitnessDecodeLimits {
+        bytes: 1 << 20,
+        values: 2,
+    };
+    let playback = parse_assertion_playback(
+        transcript,
+        mutant.identity.harness_symbol.as_str(),
+        mutant.identity.module_symbol.as_str(),
+        limits.bytes,
+        limits.values,
+    )
+    .expect("the Decimal mutant yields a concrete witness");
+    assert_eq!(
+        super::decode_v2_clause_falsification_with_test_owners(&mutant, &playback, limits).unwrap(),
+        [(
+            "amount".to_owned(),
+            WitnessValue::Decimal {
+                coefficient: filament_exact::Integer::from(1_i64),
+                scale: filament_exact::Integer::from(0_i64),
+            },
+        )]
+    );
+    let words = playback
+        .entries
+        .iter()
+        .map(|(_, bytes)| format!("vec!{bytes:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let appended = format!(
+        r#"
+    #[test]
+    #[should_panic(expected = {V2_VALUE_CLAUSE_ASSERTION_MESSAGE:?})]
+    fn replay_decimal_witness() {{
+        kani::concrete_playback_run(vec![{words}], prove_value_clause);
+    }}
+"#
+    );
+    assert_installed_playback(
+        &mutant_crate,
+        &mutant,
+        "replay_decimal_witness",
+        "decimal-playback",
+        &appended,
+    );
+}
+
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-6")]
 #[test]
 fn unused_parameters_keep_their_declared_order_and_full_domains() {
@@ -760,29 +856,41 @@ fn assert_installed_mixed_controls(
     }}
 "#
     );
+    assert_installed_playback(
+        &scratch,
+        &broken,
+        "replay_value_clause_true_255",
+        &format!("ir1674-{route}-playback"),
+        &appended,
+    );
+}
+
+fn assert_installed_playback(
+    scratch: &ScratchCrate,
+    harness: &KaniV2ClauseObligationHarness,
+    name: &str,
+    target: &str,
+    appended: &str,
+) {
     fs::write(
         scratch.directory.path.join("src/lib.rs"),
-        append_inside_module(&broken.rust.contents, &appended),
+        append_inside_module(&harness.rust.contents, appended),
     )
     .unwrap();
     let installation = KaniInstallation::discover().expect("installed cargo-kani");
-    let test_name = format!(
-        "{}::replay_value_clause_true_255",
-        broken.identity.module_symbol
-    );
+    let test_name = format!("{}::{name}", harness.identity.module_symbol);
     let replay = execute_kani_concrete_playback(
         &KaniExecutionRequest {
             cancel: &filament_exact::Cancel::new(),
             installation: &installation,
-            harness: (&broken).into(),
+            harness: harness.into(),
             crate_directory: &scratch.directory.path,
-            target_directory: &PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("ir1674-{route}-playback")),
+            target_directory: &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(target),
             home_directory: None,
         },
         &KaniConcretePlayback {
             test_name: &test_name,
-            appended_test: &appended,
+            appended_test: appended,
         },
     )
     .expect("concrete playback executes");
