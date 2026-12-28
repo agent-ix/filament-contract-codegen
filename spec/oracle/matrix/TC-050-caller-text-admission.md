@@ -163,3 +163,17 @@ the measured implementation. The W02 IR-837 amendment retires Meter totals
 and log comparisons. The current test retains generated-versus-direct
 admission, storage denial, the twelve symbolic profiles and bounds, and the
 mutation control.
+
+## W02 installed resource measurement
+
+Titan request q7373/r46798 exercised the installed Kani 0.68.0 and CBMC 6.11.0
+with Exact `30c0bb54640dcb4a8c64aff3e66fa6b01f5628e3`, the Cadical solver,
+unwind 8 and the published 300 s and 1 GiB per-obligation limits. The scratch
+dependency check resolved one Exact source and passed. Each of the twelve
+baseline profile and bound pairs, the widened NFC `[1,1]` mutation and the
+restored NFC `[1,1]` case returned `Inconclusive { reason: MemoryExhausted }`.
+Per-run process-group RSS peaks ranged from 1,084,121,088 to 1,090,600,960
+bytes. The nested cgroup recorded a peak of 1,073,741,824 bytes.
+
+FR-035 AC-4 and AC-5 still require successful installed evidence at the
+published limits.
