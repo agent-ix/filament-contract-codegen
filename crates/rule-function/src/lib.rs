@@ -800,7 +800,7 @@ fn require_binding_evidence(
 #[cfg(test)]
 mod binding_evidence_tests {
     use super::*;
-    use fsl_semantics::check::{FrameBindingAdapters, ObjectBindingAdapters, RustPath};
+    use fsl_semantics::check::RustPath;
     use ix_trace_rs::trace;
 
     fn binding() -> (ObjectBinding, FrameBinding, filament_exact::Identifier) {
@@ -825,13 +825,13 @@ mod binding_evidence_tests {
             rust_type: RustPath::new("Wallet"),
             identity: None,
             fields: BTreeMap::new(),
-            adapters: ObjectBindingAdapters::default(),
+            adapters: Default::default(),
         };
         let frame = FrameBinding {
             function: RustPath::new("Wallet::debit"),
             receiver: RustReceiver::SelfValue,
             parameters: BTreeMap::new(),
-            adapters: FrameBindingAdapters::default(),
+            adapters: Default::default(),
         };
         (object, frame, field)
     }
