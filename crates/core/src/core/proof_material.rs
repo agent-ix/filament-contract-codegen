@@ -5,13 +5,13 @@ use std::{fmt::Write as _, marker::PhantomData, mem::size_of, ops::Range};
 
 use filament_contract_model::{ExactTypeProjection, ExactTypeProjectionBoundedError};
 use filament_exact::{
-    Bounds, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Rational, Stop, StorageBudget,
-    StorageLease, Timestamp, Uuid, Value,
+    Bounds, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
+    QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value,
 };
 use fsl_proof_ir::{
     inventory::ProofTool,
     rule::RuleKind,
-    shape::{Declarations, ScalarLaw, Shape},
+    shape::{Declarations, QuantityDomain, ScalarLaw, Shape},
     term::{
         original_reads, prepare_member, BoundId, Bounds as ProofBounds, CheckedOperation,
         Diagnostic, DiagnosticCode, Encoding, Invocation, Material, MemberOrigin, MemberSource,
@@ -23,9 +23,11 @@ use fsl_proof_ir::{
 };
 use ix_trace_rs::implements;
 
-use super::physical_layout::{Domain, Lane, LayoutError, Signed128, Word};
+use super::physical_layout::{Domain, Lane, LayoutError, Primitive, Signed128, Word};
 
+mod decode;
 mod finite;
+mod observe;
 pub use finite::{FiniteLayout, NodeLayout};
 
 /// A preparation, layout or replay refusal at the original checked site.
@@ -40,6 +42,7 @@ pub enum MaterialError<'a> {
     Transport(TransportError),
     UnsupportedSite(SiteId),
     NoncanonicalSite(SiteId),
+    EmitSite(SiteId),
     RequiresBound(SiteId),
     Projection {
         original: Occurrence<'a>,
@@ -411,6 +414,43 @@ where
         self.representations.iter().zip(&self.sites)
     }
 
+    /// Emit physical Kani draws and their validity into the current artifact writer.
+    ///
+    /// Each name's numeric suffix is its concrete playback position.
+    #[implements("FR-025-AC-24", "FR-060-AC-6")]
+    pub fn write_draws(&self, writer: &mut impl std::fmt::Write) -> Result<(), MaterialError<'a>> {
+        for (representation, site) in self.manifest() {
+            self.bounds.poll()?;
+            let Some(draw) = &site.draw else { continue };
+            let start = draw.start;
+            let binding = |index| format!("cg_draw_{}", start + index);
+            let activation = |index| format!("cg_active_{}", start + index);
+            for (index, lane) in site.physical.slots().lanes().iter().enumerate() {
+                self.bounds.poll()?;
+                let refusal = || MaterialError::EmitSite(representation.site());
+                let validity = site
+                    .physical
+                    .slots()
+                    .rust_validity(index, binding, activation)
+                    .ok_or_else(refusal)?;
+                let ty = match lane.domain.primitive() {
+                    Primitive::Boolean => "bool",
+                    Primitive::I64 => "i64",
+                };
+                writeln!(
+                    writer,
+                    "let {}: {ty} = kani::any();\nlet {}: bool = {};\nkani::assume({});",
+                    binding(index),
+                    activation(index),
+                    validity.active,
+                    validity.value,
+                )
+                .map_err(|_| refusal())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Validate the complete physical vector before asking FSL to admit any reconstructed site.
     pub fn validate_playback<'value>(
         &self,
@@ -461,20 +501,16 @@ where
             .draw
             .as_ref()
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, program.original()))?;
-        let shape = program
-            .shape(original.shape())
-            .ok_or(MaterialError::UnsupportedSite(site))?;
         let layout = &self.sites[site.ordinal() as usize].physical;
-        let value = decode_scalar(
-            shape,
-            layout.slots().lanes(),
-            &playback.words[range.clone()],
+        debug_assert_eq!(layout.nodes()[0].shape, original.shape());
+        decode::decode(
+            program,
+            layout,
             site,
+            &playback.words[range.clone()],
             self.bounds,
             self.storage,
-        )?;
-        transport::decode(program, original.shape(), value, self.bounds, self.storage)
-            .map_err(MaterialError::Transport)
+        )
     }
 
     /// Convert an original checked scalar observation to its physical lanes.
@@ -497,28 +533,15 @@ where
             transport::admit(program, original.shape(), value, self.bounds, self.storage)
                 .map_err(MaterialError::Transport)?;
         let layout = &self.sites[site.ordinal() as usize].physical;
-        let expected = layout.slots().lanes().len();
-        if words.len() != expected {
-            return Err(MaterialError::SiteLayout {
-                site,
-                cause: LayoutError::Arity {
-                    expected,
-                    provided: words.len(),
-                },
-            });
-        }
-        let mut scratch = [Word::I64(0); 4];
-        let staged = scratch
-            .get_mut(..expected)
-            .ok_or(MaterialError::UnsupportedSite(site))?;
-        encode_scalar(admitted.exact(), layout.slots().lanes(), staged)
-            .ok_or(MaterialError::UnsupportedSite(site))?;
-        layout
-            .slots()
-            .validate(staged, self.bounds)
-            .map_err(|cause| MaterialError::SiteLayout { site, cause })?;
-        words.copy_from_slice(staged);
-        Ok(())
+        observe::observe(
+            program,
+            &admitted,
+            layout,
+            site,
+            words,
+            self.bounds,
+            self.storage,
+        )
     }
 }
 
@@ -577,23 +600,38 @@ fn decode_scalar<'a>(
             decode_integer(words).ok_or_else(invalid)?,
         ))),
         (Shape::Scalar(ScalarLaw::Fraction(_)), _) => {
-            let numerator_len = if matches!(
-                lanes.first().map(|lane| lane.domain),
-                Some(Domain::Signed { .. })
-            ) {
-                1
-            } else {
-                2
+            decode_rational(lanes, words, site, bounds, storage).map(Value::Rational)
+        }
+        (Shape::Scalar(ScalarLaw::Quantity(QuantityDomain::Carrier(carried))), _) => {
+            let magnitude = match carried.carrier() {
+                QuantityCarrier::Integer { .. } => Rational::from_parts(
+                    &Integer::from(decode_integer(words).ok_or_else(invalid)?),
+                    &Integer::from(1i64),
+                    bounds,
+                    storage,
+                )?,
+                QuantityCarrier::Rational(_) => {
+                    decode_rational(lanes, words, site, bounds, storage)?
+                }
+                QuantityCarrier::Decimal(_) => return Err(MaterialError::UnsupportedSite(site)),
             };
-            let (numerator, denominator) =
-                words.split_at_checked(numerator_len).ok_or_else(invalid)?;
-            let numerator = Integer::from(decode_integer(numerator).ok_or_else(invalid)?);
-            let denominator = Integer::from(decode_integer(denominator).ok_or_else(invalid)?);
-            let rational = Rational::from_parts(&numerator, &denominator, bounds, storage)?;
-            if rational.numerator() != &numerator || rational.denominator() != &denominator {
-                return Err(invalid());
-            }
-            Ok(Value::Rational(rational))
+            Ok(Value::Quantity(Quantity::new(
+                magnitude,
+                carried.unit().clone(),
+            )))
+        }
+        (Shape::Tag(declaration), [Word::I64(rank)]) => {
+            let rank = u32::try_from(*rank).map_err(|_| invalid())?;
+            let variant = declaration
+                .variants()
+                .nth(rank as usize)
+                .ok_or_else(invalid)?;
+            Ok(Value::Enum(EnumMember::construct(
+                variant.clone(),
+                rank,
+                bounds,
+                storage,
+            )?))
         }
         (Shape::Scalar(ScalarLaw::Ieee(float)), [Word::I64(bits)]) => {
             let bits = bits.cast_unsigned();
@@ -625,20 +663,55 @@ fn decode_scalar<'a>(
     }
 }
 
-fn encode_scalar(value: &Value, lanes: &[Lane], words: &mut [Word]) -> Option<()> {
+fn decode_rational<'a>(
+    lanes: &[Lane],
+    words: &[Word],
+    site: SiteId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Rational, MaterialError<'a>> {
+    let invalid = || MaterialError::NoncanonicalSite(site);
+    let numerator_len = if matches!(
+        lanes.first().map(|lane| lane.domain),
+        Some(Domain::Signed { .. })
+    ) {
+        1
+    } else {
+        2
+    };
+    let (numerator, denominator) = words.split_at_checked(numerator_len).ok_or_else(invalid)?;
+    let numerator = Integer::from(decode_integer(numerator).ok_or_else(invalid)?);
+    let denominator = Integer::from(decode_integer(denominator).ok_or_else(invalid)?);
+    let rational = Rational::from_parts(&numerator, &denominator, bounds, storage)?;
+    if rational.numerator() != &numerator || rational.denominator() != &denominator {
+        return Err(invalid());
+    }
+    Ok(rational)
+}
+
+fn encode_scalar(
+    shape: &Shape<'_>,
+    value: &Value,
+    lanes: &[Lane],
+    words: &mut [Word],
+) -> Option<()> {
     match (value, words) {
         (Value::Boolean(value), [word]) => *word = Word::Boolean(*value),
         (Value::Integer(value), words) => encode_integer(signed_word(value)?, words)?,
-        (Value::Rational(value), words) => {
-            let numerator_len = if matches!(lanes.first()?.domain, Domain::Signed { .. }) {
-                1
-            } else {
-                2
+        (Value::Rational(value), words) => encode_rational(value, lanes, words)?,
+        (Value::Quantity(value), words) => {
+            let Shape::Scalar(ScalarLaw::Quantity(QuantityDomain::Carrier(carried))) = shape else {
+                return None;
             };
-            let (numerator, denominator) = words.split_at_mut_checked(numerator_len)?;
-            encode_integer(signed_word(value.numerator())?, numerator)?;
-            encode_integer(signed_word(value.denominator())?, denominator)?;
+            match carried.carrier() {
+                QuantityCarrier::Integer { .. } => {
+                    encode_integer(signed_word(value.magnitude().numerator())?, words)?
+                }
+                QuantityCarrier::Rational(_) => encode_rational(value.magnitude(), lanes, words)?,
+                QuantityCarrier::Decimal(_) => return None,
+            }
         }
+        (Value::Enum(value), [word]) => *word = Word::I64(i64::from(value.rank())),
         (Value::Float(value), [word]) => *word = Word::I64(value.bits().cast_signed()),
         (Value::Timestamp(value), words) => encode_integer(value.nanoseconds(), words)?,
         (Value::Uuid(value), [first, last]) => {
@@ -649,6 +722,17 @@ fn encode_scalar(value: &Value, lanes: &[Lane], words: &mut [Word]) -> Option<()
         _ => return None,
     }
     Some(())
+}
+
+fn encode_rational(value: &Rational, lanes: &[Lane], words: &mut [Word]) -> Option<()> {
+    let numerator_len = if matches!(lanes.first()?.domain, Domain::Signed { .. }) {
+        1
+    } else {
+        2
+    };
+    let (numerator, denominator) = words.split_at_mut_checked(numerator_len)?;
+    encode_integer(signed_word(value.numerator())?, numerator)?;
+    encode_integer(signed_word(value.denominator())?, denominator)
 }
 
 fn decode_integer(words: &[Word]) -> Option<i128> {

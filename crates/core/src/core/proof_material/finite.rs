@@ -3,9 +3,9 @@
 
 use std::{mem::size_of, ops::Range};
 
-use filament_exact::{Bounds, NativeIntegerInterval, StorageBudget, StorageLease};
+use filament_exact::{Bounds, NativeIntegerInterval, QuantityCarrier, StorageBudget, StorageLease};
 use fsl_proof_ir::{
-    shape::{Extent, Presence, ScalarLaw, Shape, Size},
+    shape::{Extent, Presence, QuantityDomain, ScalarLaw, Shape, Size},
     term::{Program, ShapeId, SiteId},
     visit::{self, Edge},
 };
@@ -20,8 +20,10 @@ pub struct NodeLayout {
     pub parent: Option<usize>,
     pub edge: Option<Edge>,
     pub index: u64,
+    pub activity: Activity,
     /// The separate lane of a field whose presence is variable.
     pub presence: Option<usize>,
+    pub presence_kind: Presence,
     pub words: Range<usize>,
     /// The end of this node's subtree in physical preorder.
     pub subtree_end: usize,
@@ -84,6 +86,15 @@ impl FiniteLayout {
 
     pub fn nodes(&self) -> &[NodeLayout] {
         &self.nodes
+    }
+
+    pub fn children(&self, parent: usize) -> impl Iterator<Item = (usize, &NodeLayout)> {
+        let end = self.nodes[parent].subtree_end;
+        std::iter::successors((parent + 1 < end).then_some(parent + 1), move |child| {
+            let next = self.nodes[*child].subtree_end;
+            (next < end).then_some(next)
+        })
+        .map(|position| (position, &self.nodes[position]))
     }
 }
 
@@ -297,7 +308,9 @@ fn enter<'a>(
         parent,
         edge: child.edge,
         index: child.index,
+        activity,
         presence,
+        presence_kind: child.presence,
         words: first_word..output.words,
         subtree_end: output.nodes,
     })?;
@@ -446,6 +459,28 @@ fn own_words<'a>(
                 integer_words(span.lower(), span.upper(), &mut lane)?;
             }
         }
+        Shape::Scalar(ScalarLaw::Quantity(QuantityDomain::Carrier(quantity))) => {
+            match quantity.carrier() {
+                QuantityCarrier::Integer { domain, .. } => {
+                    let span = NativeIntegerInterval::try_from(domain)
+                        .map_err(|_| MaterialError::UnsupportedSite(site))?;
+                    integer_words(span.lower(), span.upper(), &mut lane)?;
+                }
+                QuantityCarrier::Rational(domain) => {
+                    for interval in [domain.numerator(), domain.denominator()] {
+                        let span = NativeIntegerInterval::try_from(interval)
+                            .map_err(|_| MaterialError::UnsupportedSite(site))?;
+                        integer_words(span.lower(), span.upper(), &mut lane)?;
+                    }
+                }
+                QuantityCarrier::Decimal(_) => return Err(MaterialError::UnsupportedSite(site)),
+            }
+        }
+        Shape::Scalar(ScalarLaw::Quantity(
+            QuantityDomain::Unit(_) | QuantityDomain::Bounded(_),
+        )) => {
+            return Err(MaterialError::RequiresBound(site));
+        }
         Shape::Scalar(ScalarLaw::Ieee(float)) => {
             let maximum = match float.width() {
                 filament_exact::IeeeWidth::Binary32 => u64::from(u32::MAX),
@@ -479,7 +514,7 @@ fn own_words<'a>(
         Shape::Ref(_) | Shape::Population { .. } | Shape::Scalar(ScalarLaw::ClockReference) => {
             return Err(MaterialError::UnsupportedSite(site));
         }
-        Shape::Scalar(ScalarLaw::Quantity(_) | ScalarLaw::Decimal(_) | ScalarLaw::JsonAtom) => {
+        Shape::Scalar(ScalarLaw::Decimal(_) | ScalarLaw::JsonAtom) => {
             return Err(MaterialError::UnsupportedSite(site));
         }
     }

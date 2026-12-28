@@ -291,14 +291,11 @@ impl PhysicalSlots {
     pub fn rust_validity(
         &self,
         position: usize,
-        bindings: &[&str],
-        activations: &[&str],
+        binding: impl Fn(usize) -> String,
+        activation: impl Fn(usize) -> String,
     ) -> Option<RustValidity> {
-        if bindings.len() != self.lanes.len() || activations.len() != self.lanes.len() {
-            return None;
-        }
         let lane = self.lanes.get(position)?;
-        let word = bindings[position];
+        let word = binding(position);
         let active = match lane.activity {
             Activity::Always => "true".to_owned(),
             Activity::When {
@@ -306,8 +303,8 @@ impl PhysicalSlots {
                 minimum,
                 maximum,
             } => {
-                let selector = bindings[controller];
-                let controller_active = activations[controller];
+                let selector = binding(controller);
+                let controller_active = activation(controller);
                 let range = match self.lanes[controller].domain {
                     Domain::Signed { .. } => {
                         format!("(({selector}) >= {minimum}_i64 && ({selector}) <= {maximum}_i64)")
@@ -339,7 +336,7 @@ impl PhysicalSlots {
                 minimum,
                 maximum,
             } => {
-                let joined = Signed128::rust_join(bindings[low], word);
+                let joined = Signed128::rust_join(&binding(low), &word);
                 format!("({joined} >= {minimum}_i128 && {joined} <= {maximum}_i128)")
             }
         };
@@ -347,7 +344,7 @@ impl PhysicalSlots {
             Primitive::Boolean => format!("!({word})"),
             Primitive::I64 => format!("(({word}) == 0_i64)"),
         };
-        let activation = activations[position];
+        let activation = activation(position);
         Some(RustValidity {
             active,
             value: format!("(if {activation} {{ {domain} }} else {{ {padding} }})"),
@@ -380,7 +377,7 @@ impl PhysicalSlots {
             if word.primitive() != lane.domain.primitive() {
                 return Err(LayoutError::Primitive { position });
             }
-            if self.active(position, &word_at, bounds)? {
+            if self.activity_holds(lane.activity, &word_at, bounds)? {
                 if !lane.domain.admits(word, &word_at) {
                     return Err(LayoutError::Domain { position });
                 }
@@ -391,9 +388,26 @@ impl PhysicalSlots {
         Ok(())
     }
 
-    fn active(
+    /// Whether a planned composite node is active in this site's physical vector.
+    pub fn node_active(
         &self,
-        mut position: usize,
+        activity: Activity,
+        words: &[Word],
+        bounds: &Bounds,
+    ) -> Result<bool, LayoutError> {
+        if words.len() != self.lanes.len() {
+            return Err(LayoutError::Arity {
+                expected: self.lanes.len(),
+                provided: words.len(),
+            });
+        }
+        self.activity_holds(activity, &|position| words[position], bounds)
+            .map_err(Into::into)
+    }
+
+    fn activity_holds(
+        &self,
+        mut activity: Activity,
         word_at: &impl Fn(usize) -> Word,
         bounds: &Bounds,
     ) -> Result<bool, Stop> {
@@ -401,14 +415,17 @@ impl PhysicalSlots {
             controller,
             minimum,
             maximum,
-        } = self.lanes[position].activity
+        } = activity
         {
             bounds.poll()?;
-            let selector = self.lanes[controller].domain.selector(word_at(controller));
+            let Some(lane) = self.lanes.get(controller) else {
+                return Ok(false);
+            };
+            let selector = lane.domain.selector(word_at(controller));
             if !selector.is_some_and(|value| (minimum..=maximum).contains(&value)) {
                 return Ok(false);
             }
-            position = controller;
+            activity = lane.activity;
         }
         Ok(true)
     }
@@ -499,7 +516,11 @@ mod tests {
         let other_arm = [Word::Boolean(true), Word::I64(2), Word::I64(0)];
         assert_eq!(slots.validate(&other_arm, &bounds), Ok(()));
         let source = slots
-            .rust_validity(2, &["present", "tag", "payload"], &["p", "t", "v"])
+            .rust_validity(
+                2,
+                |index| ["present", "tag", "payload"][index].to_owned(),
+                |index| ["p", "t", "v"][index].to_owned(),
+            )
             .expect("the same indexed layout emits a payload guard");
         assert_eq!(
             source.active,
