@@ -193,6 +193,7 @@ fn assert_generated(
         &positions,
         &[route],
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),

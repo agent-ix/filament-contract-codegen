@@ -1,12 +1,14 @@
 //! Print a sealed proof member with the current Kani harness renderer.
 
-use std::{marker::PhantomData, sync::Arc};
+use std::{marker::PhantomData, ops::Range, sync::Arc};
 
 use filament_codegen_core::core::{
     artifact::Artifact,
     identity::HarnessPath,
-    physical_layout::{Activity, Domain, Primitive},
-    proof_material::{draw_binding, KaniMaterial, MaterialError, SiteLayout},
+    physical_layout::{Activity, Domain, Primitive, Signed128},
+    proof_material::{
+        draw_binding, signed_word, IntegerOffset, KaniMaterial, MaterialError, SiteLayout,
+    },
 };
 use filament_contract_model::ContractSourceV1;
 use filament_exact::{length_amount, Needed, PhysicalStop, Stop, StorageLease, Value, ValueType};
@@ -339,7 +341,7 @@ where
         boolean_draws
             .try_reserve_exact(count)
             .map_err(|_| allocation(draw_bytes))?;
-        let mut raw_draw: Option<RawIdentityDraw> = None;
+        let mut physical_draw: Option<PlaybackDraw> = None;
         for (position, lane) in plan.draw_lanes() {
             bounds.poll()?;
             let identifier = draw_binding(position);
@@ -351,10 +353,11 @@ where
                 Domain::Signed { minimum, maximum } => (minimum, maximum),
                 domain => {
                     // Keep the admitted geometry for the remaining words of this draw.
-                    if !raw_draw.is_some_and(|draw| (draw.start..draw.end).contains(&position)) {
-                        raw_draw = raw_identity_draw(program, position, plan.manifest(), bounds)?;
+                    if !physical_draw.is_some_and(|draw| (draw.start..draw.end).contains(&position))
+                    {
+                        physical_draw = playback_draw(program, position, plan.manifest(), bounds)?;
                     }
-                    if let Some(draw) = raw_draw {
+                    if let Some(draw) = physical_draw {
                         draw.playback_bounds(position)
                     } else if let Domain::Unsigned {
                         minimum: 0,
@@ -476,12 +479,25 @@ where
         let mut assertion = false;
         let mut cover = None;
         let bool_name = |slot| boolean_name(program, slot).ok_or_else(missing);
+        let int_name = |slot: Slot| {
+            is_integer(program, slot)
+                .then(|| format!("cg_proof_{}", slot.ordinal()))
+                .ok_or_else(missing)
+        };
         let expression =
             |text| ExprText::new(text).map_err(|_| refusal(DiagnosticCode::InvalidProgram));
         let bool_binding = |slot, value| {
             Ok::<_, Diagnostic<'a>>(Statement::Let(LetBinding {
                 name: bool_name(slot)?,
                 ty: Some(LetType::Boolean),
+                mutable: false,
+                init: Init::Expression(expression(value)?),
+            }))
+        };
+        let int_binding = |slot, value| {
+            Ok::<_, Diagnostic<'a>>(Statement::Let(LetBinding {
+                name: int_name(slot)?,
+                ty: Some(LetType::I128),
                 mutable: false,
                 init: Init::Expression(expression(value)?),
             }))
@@ -712,29 +728,56 @@ where
                     if representation.slots() != [*output] {
                         return Err(missing().into());
                     }
-                    if !matches!(
+                    if is_integer(program, *output) {
+                        let (draw, offset) = integer_offset_layout(program, representation, site)
+                            .ok_or_else(missing)?;
+                        statements.reserve_item_with_names(6)?;
+                        let minimum = offset.minimum();
+                        // The material admits the unsigned offset before it is decoded here.
+                        let value = match draw.len() {
+                            0 => format!("{minimum}_i128"),
+                            1 => format!(
+                                "({minimum}_i128).wrapping_add_unsigned(({} as u64) as u128)",
+                                draw_binding(draw.start)
+                            ),
+                            2 => {
+                                let low = draw_binding(draw.start);
+                                let high = draw_binding(draw.start + 1);
+                                let joined = Signed128::rust_join(&low, &high);
+                                format!("({minimum}_i128).wrapping_add_unsigned({joined} as u128)")
+                            }
+                            _ => return Err(missing().into()),
+                        };
+                        int_binding(*output, value)?
+                    } else if matches!(
                         program.slot_shape(*output).and_then(|id| program.shape(id)),
                         Some(Shape::Bool)
                     ) {
+                        let [lane] = site.physical.slots().lanes() else {
+                            return Err(missing().into());
+                        };
+                        if range.len() != 1 || lane.domain != Domain::Boolean {
+                            return Err(missing().into());
+                        }
+                        binding(draw_binding(range.start))?
+                    } else {
                         // The material still draws and validates this original
-                        // input. This Boolean printer only needs local names
+                        // input. The printer only needs local names
                         // for the slots its supported instructions consume.
                         continue;
                     }
-                    let [lane] = site.physical.slots().lanes() else {
-                        return Err(missing().into());
-                    };
-                    if range.len() != 1 || lane.domain != Domain::Boolean {
-                        return Err(missing().into());
+                }
+                Op::Const(id) => match program.constant(*id) {
+                    Some(Value::Boolean(value)) => binding(value.to_string())?,
+                    Some(Value::Integer(value)) => {
+                        let [(output, _)] = outputs else {
+                            return Err(missing().into());
+                        };
+                        let value = signed_word(value).ok_or_else(missing)?;
+                        int_binding(*output, format!("{value}_i128"))?
                     }
-                    binding(draw_binding(range.start))?
-                }
-                Op::Const(id) => {
-                    let Some(Value::Boolean(value)) = program.constant(*id) else {
-                        return Err(missing().into());
-                    };
-                    binding(value.to_string())?
-                }
+                    _ => return Err(missing().into()),
+                },
                 Op::Construct(shape) => {
                     let [(output, output_shape)] = outputs else {
                         return Err(missing().into());
@@ -852,6 +895,30 @@ where
                                 "{} {comparison} {}",
                                 bool_name(*left)?,
                                 bool_name(*right)?
+                            ))?
+                        }
+                        (
+                            operation @ (OperationId::IntegerEq
+                            | OperationId::IntegerNe
+                            | OperationId::IntegerLt
+                            | OperationId::IntegerLe
+                            | OperationId::IntegerGt
+                            | OperationId::IntegerGe),
+                            [left, right],
+                        ) => {
+                            let comparison = match operation {
+                                OperationId::IntegerEq => "==",
+                                OperationId::IntegerNe => "!=",
+                                OperationId::IntegerLt => "<",
+                                OperationId::IntegerLe => "<=",
+                                OperationId::IntegerGt => ">",
+                                OperationId::IntegerGe => ">=",
+                                _ => return Err(missing().into()),
+                            };
+                            binding(format!(
+                                "{} {comparison} {}",
+                                int_name(*left)?,
+                                int_name(*right)?
                             ))?
                         }
                         (
@@ -1105,7 +1172,7 @@ where
                     let value = bool_name(goal.condition())?;
                     let condition = match goal.kind() {
                         GoalKind::Truth => value,
-                        // This printer admits only total Boolean operations
+                        // The operations printed here are total
                         // after physical validity checks. The selected value
                         // is already bound when its completion is asserted.
                         GoalKind::Definedness => format!("Some({value}).is_some()"),
@@ -1218,6 +1285,36 @@ fn boolean_name(program: &Program<'_>, slot: Slot) -> Option<String> {
         .then(|| format!("cg_proof_{}", slot.ordinal()))
 }
 
+fn is_integer(program: &Program<'_>, slot: Slot) -> bool {
+    matches!(
+        program
+            .slot_shape(slot)
+            .and_then(|shape| program.shape(shape)),
+        Some(Shape::Scalar(ScalarLaw::Integral(_)))
+    )
+}
+
+fn integer_offset_layout<'plan>(
+    program: &Program<'_>,
+    representation: &Representation,
+    site: &'plan SiteLayout,
+) -> Option<(&'plan Range<usize>, &'plan IntegerOffset)> {
+    let [slot] = representation.slots() else {
+        return None;
+    };
+    let [root] = site.physical.nodes() else {
+        return None;
+    };
+    let range = site.draw.as_ref()?;
+    let offset = root.integer_offset()?;
+    (slot.site() == Some(representation.site())
+        && program.slot_shape(*slot) == Some(root.shape)
+        && root.activity == Activity::Always
+        && offset.words() == (0..range.len())
+        && range.len() == site.physical.slots().lanes().len())
+    .then_some((range, offset))
+}
+
 fn case_name(output: Slot, index: usize) -> String {
     format!("cg_proof_{}_case_{index}", output.ordinal())
 }
@@ -1255,15 +1352,15 @@ fn raw_identity_shape(
 }
 
 #[derive(Clone, Copy)]
-struct RawIdentityDraw {
+struct PlaybackDraw {
     start: usize,
     end: usize,
-    string_byte_limit: Option<i64>,
+    first_word_maximum: Option<i64>,
 }
 
-impl RawIdentityDraw {
+impl PlaybackDraw {
     fn playback_bounds(self, position: usize) -> (i64, i64) {
-        match self.string_byte_limit {
+        match self.first_word_maximum {
             Some(limit) if position == self.start => (0, limit),
             _ => (i64::MIN, i64::MAX),
         }
@@ -1275,7 +1372,7 @@ fn raw_identity_layout<'plan>(
     representation: &Representation,
     site: &'plan SiteLayout,
     bounds: &filament_exact::Bounds,
-) -> Result<Option<RawIdentityDraw>, Stop> {
+) -> Result<Option<PlaybackDraw>, Stop> {
     let [slot] = representation.slots() else {
         return Ok(None);
     };
@@ -1303,10 +1400,10 @@ fn raw_identity_layout<'plan>(
     }
     Ok(
         raw_identity_code(&site.physical, root, kind, bounds)?.map(|string_byte_limit| {
-            RawIdentityDraw {
+            PlaybackDraw {
                 start: range.start,
                 end: range.end,
-                string_byte_limit,
+                first_word_maximum: string_byte_limit,
             }
         }),
     )
@@ -1380,12 +1477,12 @@ fn raw_identity_code(
     Ok(Some(string_byte_limit))
 }
 
-fn raw_identity_draw<'plan>(
+fn playback_draw<'plan>(
     program: &Program<'_>,
     position: usize,
     manifest: impl Iterator<Item = (&'plan Representation, &'plan SiteLayout)>,
     bounds: &filament_exact::Bounds,
-) -> Result<Option<RawIdentityDraw>, Stop> {
+) -> Result<Option<PlaybackDraw>, Stop> {
     for (representation, site) in manifest {
         bounds.poll()?;
         if site
@@ -1393,6 +1490,13 @@ fn raw_identity_draw<'plan>(
             .as_ref()
             .is_some_and(|draw| draw.contains(&position))
         {
+            if let Some((range, offset)) = integer_offset_layout(program, representation, site) {
+                return Ok(Some(PlaybackDraw {
+                    start: range.start,
+                    end: range.end,
+                    first_word_maximum: i64::try_from(offset.maximum_offset()).ok(),
+                }));
+            }
             if let Some(draw) = raw_identity_layout(program, representation, site, bounds)? {
                 return Ok(Some(draw));
             }
@@ -1420,10 +1524,10 @@ fn raw_identity_draw<'plan>(
                         return Ok(None);
                     };
                     return Ok(raw_identity_code(physical, node, kind, bounds)?.map(
-                        |string_byte_limit| RawIdentityDraw {
+                        |string_byte_limit| PlaybackDraw {
                             start: range.start + node.words.start,
                             end: range.start + node.words.end,
-                            string_byte_limit,
+                            first_word_maximum: string_byte_limit,
                         },
                     ));
                 }

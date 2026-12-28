@@ -19,10 +19,13 @@ use std::{
 
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageV2, CheckedTerm, ContractPackageV1, ContractSourceV1,
+    SelectedExactIdentities,
 };
 use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_foundation::eval_storage::LeasedVec;
-use fsl_package::proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProtocolTarget};
+use fsl_package::proof::{
+    ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget, ProtocolTarget,
+};
 use fsl_package::{BarePackage, ObligationIdentity};
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
@@ -35,6 +38,7 @@ use crate::{
         PackageItem, PackageItems, PackageRequestError,
     },
     core::identity::{HarnessPath, HarnessSymbol},
+    core::proof_material::RuleKind,
     core::requirement::{
         RequirementOccurrence, RequirementRecordMismatch, RequirementRecords, RoutedRequirement,
     },
@@ -45,7 +49,8 @@ use crate::{
     },
     kani::generate::{
         checked_rule::{
-            CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
+            CheckedProgramLoan, CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind,
+            SelectedCheckedRule,
         },
         context::GenerationContext,
     },
@@ -107,7 +112,7 @@ pub enum RoutedProofRefusal {
     /// The two selections refer to different admitted packages.
     #[error("the proof job belongs to a different admitted package")]
     Package,
-    /// The original node, source occurrence or both differ.
+    /// The original node, source occurrence or proof role differs.
     #[error("the proof job belongs to a different checked occurrence")]
     Occurrence,
     /// The checked reader refused the original selection.
@@ -229,6 +234,48 @@ impl RoutedGenerationItem {
             .protocol_targets(bounds, storage)
             .map_err(Into::into)
     }
+
+    /// Retain the reader's proof and selected identities for this exact routed item.
+    pub fn loan_proof_job<'a>(
+        &'a self,
+        package: &'a CheckedPackageV2,
+        original: &'a ProofJob<'a>,
+        identities: &'a SelectedExactIdentities,
+        owner: (&'a Bounds, &'a StorageBudget),
+    ) -> Result<(GenerationProof<'a>, LeasedVec<ProtocolTarget<'a>>), RoutedProofRefusal> {
+        let targets = self.check_proof_job(package, original, owner)?;
+        if self.kind != BackendKind::Kani
+            || self.checked_value_clause.is_none()
+            || !matches!(
+                original.target(owner.0, owner.1)?,
+                ProofTarget::Rule {
+                    kind: RuleKind::Value,
+                    call: None,
+                    ..
+                }
+            )
+        {
+            return Err(RoutedProofRefusal::Occurrence);
+        }
+        Ok((
+            GenerationProof {
+                routed: self,
+                loan: CheckedProgramLoan {
+                    original,
+                    identities,
+                    owner,
+                },
+            },
+            targets,
+        ))
+    }
+}
+
+/// The original checked proof retained for one exact routed Generate item.
+#[derive(Clone, Copy, Debug)]
+pub struct GenerationProof<'a> {
+    routed: &'a RoutedGenerationItem,
+    loan: CheckedProgramLoan<'a>,
 }
 
 /// The Kani generation context. Its fields have FR-015's meanings.
@@ -250,6 +297,8 @@ pub struct KaniGenerationContext<'a> {
 pub struct GenerationContexts<'a> {
     /// The Kani context.
     pub kani: Option<KaniGenerationContext<'a>>,
+    /// Reader-owned proof selections for this generation request.
+    pub proof_jobs: &'a [GenerationProof<'a>],
 }
 
 impl GenerationContexts<'_> {
@@ -933,6 +982,22 @@ fn generate_routed_with_integer_policy(
         ))
     });
     refuse_inconsistent_routing(&ordered, contexts)?;
+    let mut lent = BTreeMap::new();
+    for proof in contexts.proof_jobs {
+        let request_index = proof.routed.request_index;
+        let selected = ordered
+            .binary_search_by_key(&request_index, |item| item.request_index)
+            .ok()
+            .map(|position| ordered[position]);
+        if !std::ptr::eq(proof.loan.original.original().package(), source)
+            || selected.is_none_or(|item| !std::ptr::eq(item, proof.routed))
+            || lent.insert(request_index, proof.loan).is_some()
+        {
+            return Err(RoutedGenerationError::Package(
+                PackageRequestError::Position { request_index },
+            ));
+        }
+    }
     let package_items = PackageItems::new(
         source,
         package,
@@ -1060,7 +1125,7 @@ fn generate_routed_with_integer_policy(
                     package,
                     positions,
                     &group,
-                    contexts,
+                    (contexts.kani, &lent),
                     native,
                     admitted_context,
                 )?;
@@ -1360,11 +1425,15 @@ fn generate_kani(
     package: &ContractPackageV1,
     positions: &[ContractRequestPosition],
     group: &[&RoutedGenerationItem],
-    contexts: &GenerationContexts<'_>,
+    inputs: (
+        Option<KaniGenerationContext<'_>>,
+        &BTreeMap<usize, CheckedProgramLoan<'_>>,
+    ),
     native: bool,
     admitted_context: Option<&crate::replay::AdmittedContext>,
 ) -> Result<KaniArmOutput, RoutedGenerationError> {
-    let Some(context) = contexts.kani else {
+    let (context, proof_jobs) = inputs;
+    let Some(context) = context else {
         return Err(RoutedGenerationError::MissingKindContext {
             kind: BackendKind::Kani,
         });
@@ -1403,6 +1472,7 @@ fn generate_kani(
                 return Ok(rule.with_inputs(CheckedRuleInputs::ValueClause {
                     declaration,
                     obligation,
+                    proof: proof_jobs.get(&item.request_index).copied(),
                 }));
             }
             let (Some((_, result_selection)), Some(oracles), Some(claim_index)) = (

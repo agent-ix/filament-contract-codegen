@@ -13,16 +13,22 @@ use crate::{
             decimal_clause_parameter, integer_bound, read_value_clause, union_members,
             ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
         },
-        physical_layout::{Domain, PhysicalSlots},
+        physical_layout::{Domain, LayoutError, PhysicalSlots},
+        proof_material::{
+            prepare, Invocation, KaniMaterial, MaterialError, MemberOrigin, Occurrence,
+            ProofRefusal, RuleKind, SourceNominalBindings, SourceReadTypes, SourceSelection,
+        },
         requirement::RequirementOccurrence,
     },
     kani::{
         abi::{KaniPrimitiveType, KaniSolver, SCALAR_HARNESS_LIMITS},
         census::{dependency_readiness, ProofExecutionState},
         generate::{
+            checked_program::KaniProgramEmitter,
+            checked_rule::{CheckedProgramLoan, CheckedRuleInputs, SelectedCheckedRule},
             context::GenerationContext,
             outcome::{
-                InvalidObligationItem, KaniObligationError, KaniObligationRequest,
+                InvalidObligationItem, KaniObligationError, KaniObligationRequest, ObligationItem,
                 UnsupportedObligation,
             },
             record::{harness_path, record},
@@ -48,7 +54,10 @@ use filament_contract_model::{
     CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm, ContractSourceV1, ScalarTypeForm,
     Stop,
 };
+use fsl_package::proof::{ProofSelectionRefusal, ProofSource, ProofTarget};
 use fsl_package::ObligationIdentity;
+use fsl_proof_ir::term::Bounds as ProofBounds;
+use fsl_proof_ir::transport::TransportError;
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
@@ -713,21 +722,186 @@ impl ValueClausePlan {
         package: ContractSourceV1,
         obligation: &ObligationIdentity,
     ) -> Result<LoweredValueClause, UnsupportedObligation> {
-        let preimage = preimage_value(&(&package, occurrence, &self.declaration))
-            .map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let digest = content_digest(&preimage).map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let suffix = digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let module = module(&package, occurrence, &self.declaration)?;
         Ok(LoweredValueClause {
             plan: self,
             occurrence: occurrence.clone(),
             package,
             obligation: obligation.clone(),
-            module: format!("kob_value_clause_{suffix}"),
+            module,
         })
     }
+}
+
+fn module(
+    package: &ContractSourceV1,
+    occurrence: &RequirementOccurrence,
+    declaration: &CheckedNodeId,
+) -> Result<String, UnsupportedObligation> {
+    let preimage = preimage_value(&(package, occurrence, declaration))
+        .map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let digest = content_digest(&preimage).map_err(|_| UnsupportedObligation::RenderFailed)?;
+    let suffix = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Ok(format!("kob_value_clause_{suffix}"))
+}
+
+pub(in crate::kani::generate) fn render_checked_program(
+    context: &mut GenerationContext,
+    index: usize,
+    request: &KaniObligationRequest<'_>,
+) -> Result<Result<KaniV2ClauseObligationHarness, UnsupportedObligation>, KaniObligationError> {
+    let Some(ObligationItem::BoundCheckedRule {
+        rule,
+        inputs:
+            CheckedRuleInputs::ValueClause {
+                declaration,
+                obligation,
+                proof: Some(proof),
+            },
+    }) = request.items.get(index)
+    else {
+        return Ok(Err(UnsupportedObligation::RenderFailed));
+    };
+    context
+        .poll_cancellation(index, "render checked value-clause program")
+        .map_err(KaniObligationError::Stopped)?;
+    let package = ContractSourceV1 {
+        name: rule.package.name().into(),
+        lock: rule.package.lock().clone(),
+    };
+    let path = match module(&package, rule.occurrence, declaration)
+        .and_then(|name| harness_path(&name, HARNESS))
+    {
+        Ok(path) => path,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    match emit_checked_program(*rule, *proof, declaration, obligation, request, path) {
+        Ok(harness) => Ok(Ok(harness)),
+        Err(ProgramRefusal::Stopped(stop)) => Err(KaniObligationError::Stopped(stop)),
+        Err(ProgramRefusal::Ineligible) => Ok(Err(UnsupportedObligation::CheckedRule {
+            kind: rule.kind,
+            name: rule.name.to_owned(),
+            occurrence: Box::new(rule.occurrence.clone()),
+        })),
+    }
+}
+
+enum ProgramRefusal {
+    Stopped(Stop),
+    Ineligible,
+}
+
+impl From<ProofRefusal<'_>> for ProgramRefusal {
+    fn from(refusal: ProofRefusal<'_>) -> Self {
+        match refusal {
+            ProofRefusal::Stopped(stop) => Self::Stopped(stop),
+            ProofRefusal::Admission(_) => Self::Ineligible,
+        }
+    }
+}
+
+impl From<MaterialError<'_>> for ProgramRefusal {
+    fn from(error: MaterialError<'_>) -> Self {
+        match error {
+            MaterialError::Proof(refusal) => refusal.into(),
+            MaterialError::Layout(LayoutError::Stopped(stop))
+            | MaterialError::SiteLayout {
+                cause: LayoutError::Stopped(stop),
+                ..
+            }
+            | MaterialError::Transport(TransportError::Stopped(stop)) => Self::Stopped(stop),
+            _ => Self::Ineligible,
+        }
+    }
+}
+
+fn emit_checked_program(
+    rule: SelectedCheckedRule<'_>,
+    proof: CheckedProgramLoan<'_>,
+    selected_declaration: &CheckedNodeId,
+    obligation: &ObligationIdentity,
+    request: &KaniObligationRequest<'_>,
+    path: crate::core::identity::HarnessPath,
+) -> Result<KaniV2ClauseObligationHarness, ProgramRefusal> {
+    let (bounds, storage) = proof.owner;
+    let selected = proof.original.original();
+    if !std::ptr::eq(selected.package(), rule.package)
+        || selected.site().role != rule.occurrence.role
+        || selected.site().ordinal != rule.occurrence.ordinal
+    {
+        return Err(ProgramRefusal::Ineligible);
+    }
+    let target = proof
+        .original
+        .target(bounds, storage)
+        .map_err(|error| match error {
+            ProofSelectionRefusal::Stopped(stop) => ProgramRefusal::Stopped(stop),
+            _ => ProgramRefusal::Ineligible,
+        })?;
+    let ProofTarget::Rule {
+        kind: RuleKind::Value,
+        call: None,
+        ..
+    } = target
+    else {
+        return Err(ProgramRefusal::Ineligible);
+    };
+    let ProofSource::Function(declaration) = proof.original.source() else {
+        return Err(ProgramRefusal::Ineligible);
+    };
+    let declaration_key = rule.package.structural_key(&declaration.node_id);
+    if declaration_key.is_none()
+        || declaration_key != rule.package.structural_key(selected_declaration)
+    {
+        return Err(ProgramRefusal::Ineligible);
+    }
+    let mut sites = declaration
+        .occurrences
+        .iter()
+        .filter(|site| site.role == filament_contract_model::CheckedOccurrenceRole::Declaration);
+    let site = sites.next().ok_or(ProgramRefusal::Ineligible)?;
+    if sites.next().is_some() {
+        return Err(ProgramRefusal::Ineligible);
+    }
+    let original = Occurrence::from_checked(rule.package, &declaration.node_id, site)
+        .ok_or(ProgramRefusal::Ineligible)?;
+    let bindings = SourceNominalBindings::admit(original, proof.identities, bounds, storage)?;
+    let views = bindings.views().map_err(ProgramRefusal::Stopped)?;
+    let declarations = views.declarations();
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None)
+        .map_err(|_| ProgramRefusal::Ineligible)?;
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    let types = SourceReadTypes::project(
+        SourceSelection {
+            origin: MemberOrigin::Function(original),
+            original,
+            rule: RuleKind::Value,
+            scope: &scope,
+            invocation: &invocation,
+        },
+        &declarations,
+        bounds,
+        storage,
+    )?;
+    let member = types.member()?;
+    let prepared = prepare(&member, bounds, storage)?;
+    let material = KaniMaterial::admit(&prepared)?;
+    let goal = material
+        .program()
+        .goals()
+        .next()
+        .ok_or(ProgramRefusal::Ineligible)?;
+    KaniProgramEmitter::new(goal.evidence(), path, request.unwind, KaniSolver::Cadical)
+        .emit_harness(
+            &material,
+            proof.original,
+            obligation.clone(),
+            request.ceilings,
+        )
+        .map_err(Into::into)
 }
 
 pub(in crate::kani::generate) fn render_with_context(

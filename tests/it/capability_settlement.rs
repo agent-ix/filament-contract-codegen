@@ -2539,6 +2539,7 @@ fn kani_selected_division_settles_and_renders() {
         positions,
         &[routed],
         &filament_contract_codegen::GenerationContexts {
+            proof_jobs: &[],
             kani: Some(filament_contract_codegen::KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
@@ -2615,6 +2616,7 @@ fn kani_selected_division_settles_and_renders() {
             positions,
             &[plain_route],
             &filament_contract_codegen::GenerationContexts {
+                proof_jobs: &[],
                 kani: Some(filament_contract_codegen::KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
                     unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),

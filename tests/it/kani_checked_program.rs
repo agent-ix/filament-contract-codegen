@@ -200,6 +200,137 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
 }
 
 #[test]
+#[trace("FR-015-AC-196", "FR-060-AC-4")]
+fn checked_integer_comparisons_decode_original_offset_words() {
+    let minimum = i128::MIN;
+    let maximum = i128::MAX;
+    let declarations = format!(
+        "function equal using proof_value(n: Int[0, 0]): Boolean pure {{ n = 0 }}
+        function unequal using proof_value(n: Int[-2, 9]): Boolean pure {{ n != 9 }}
+        function less using proof_value(n: Int[{minimum}, {maximum}]): Boolean pure {{ n < 0 }}
+        function at_most using proof_value(n: Int[0, 9]): Boolean pure {{ n <= 9 }}
+        function greater using proof_value(n: Int[{minimum}, {maximum}]): Boolean pure {{ n > 0 }}
+        function at_least using proof_value(n: Int[-2, 9]): Boolean pure {{ n >= 0 }}"
+    );
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        &declarations,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            for (name, operation, operator, lower, limit, words, literal) in [
+                ("equal", OperationId::IntegerEq, "==", 0, 0, 0, 0),
+                ("unequal", OperationId::IntegerNe, "!=", -2, 11, 1, 9),
+                (
+                    "less",
+                    OperationId::IntegerLt,
+                    "<",
+                    minimum,
+                    u128::MAX,
+                    2,
+                    0,
+                ),
+                ("at_most", OperationId::IntegerLe, "<=", 0, 9, 1, 9),
+                (
+                    "greater",
+                    OperationId::IntegerGt,
+                    ">",
+                    minimum,
+                    u128::MAX,
+                    2,
+                    0,
+                ),
+                ("at_least", OperationId::IntegerGe, ">=", -2, 11, 1, 0),
+            ] {
+                let (original, job, obligation) =
+                    checked_function_job(bare, name, RuleKind::Value, bounds, storage);
+                let declarations = OriginalTypes(bare.identities().unwrap());
+                let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+                let invocation = Invocation::<(), ()>::InputsOnly;
+                let types = SourceReadTypes::project(
+                    SourceSelection {
+                        origin: MemberOrigin::Function(original),
+                        original,
+                        rule: RuleKind::Value,
+                        scope: &scope,
+                        invocation: &invocation,
+                    },
+                    &declarations,
+                    bounds,
+                    storage,
+                )
+                .unwrap();
+                let member = types.member().unwrap();
+                let prepared = prepare(&member, bounds, storage).unwrap();
+                let material = KaniMaterial::admit(&prepared).unwrap();
+                let program = material.program();
+                let goal = program.goals().next().unwrap();
+                let entry = &program.blocks()[program.entry().ordinal() as usize];
+                let applied = entry.body().iter().find(|instruction| {
+                    matches!(instruction.operation(), Op::Apply(law)
+                        if matches!(program.law(*law), Some(Law::Catalog(law)) if law.operation() == operation))
+                }).unwrap();
+                let [left, right] = applied.inputs() else {
+                    panic!("binary checked integer comparison")
+                };
+                let (_, site) = material
+                    .plan()
+                    .manifest()
+                    .find(|(representation, _)| representation.slots() == [*left])
+                    .unwrap();
+                let offset = site.physical.nodes()[0].integer_offset().unwrap();
+                assert_eq!(offset.minimum(), lower);
+                assert_eq!(offset.maximum_offset(), limit);
+                assert_eq!(site.draw, Some(0..words));
+                let mut emitter = KaniProgramEmitter::new(
+                    goal.evidence(),
+                    harness_path(),
+                    KaniUnwind::Explicit(1),
+                    KaniSolver::Cadical,
+                );
+                let harness = emitter
+                    .emit_harness(
+                        &material,
+                        &job,
+                        obligation,
+                        ProofCeilings {
+                            memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                            wall_clock: Duration::from_secs(120),
+                        },
+                    )
+                    .unwrap();
+                let source = &harness.rust.contents;
+                let lhs = format!("cg_proof_{}", left.ordinal());
+                let rhs = format!("cg_proof_{}", right.ordinal());
+                match words {
+                    0 => assert!(source.contains(&format!("let {lhs}: i128 = {lower}_i128;"))),
+                    1 => assert!(source.contains(&format!(
+                        "let {lhs}: i128 = ({lower}_i128).wrapping_add_unsigned((cg_draw_0 as u64) as u128);"
+                    ))),
+                    2 => assert!(source.contains(&format!(
+                        "let {lhs}: i128 = ({lower}_i128).wrapping_add_unsigned(((((cg_draw_1) as i128) << 64) | (((cg_draw_0) as u64) as i128)) as u128);"
+                    ))),
+                    _ => unreachable!("integer offsets have at most two words"),
+                }
+                assert!(source.contains(&format!("let {rhs}: i128 = {literal}_i128;")));
+                assert!(source.contains(&format!(" = {lhs} {operator} {rhs};")));
+                assert_eq!(source.matches("kani::any").count(), words);
+                assert_eq!(harness.identity.arguments.len(), words);
+                for (position, argument) in harness.identity.arguments.iter().enumerate() {
+                    assert_eq!(argument.identifier, draw_binding(position));
+                    let expected = match i64::try_from(limit) {
+                        Ok(limit) => (0, limit),
+                        Err(_) => (i64::MIN, i64::MAX),
+                    };
+                    assert_eq!((argument.minimum, argument.maximum), expected);
+                }
+                assert!(harness.has_valid_provenance());
+            }
+        },
+    );
+}
+
+#[test]
 #[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
     with_imported_model(
@@ -1034,7 +1165,6 @@ fn run_installed_checked_harness(
 ) -> KaniExecutionEvidence {
     let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
     let directory = &scratch.path;
-    fs::create_dir(directory.join("src")).unwrap();
     fs::write(
         directory.join("Cargo.toml"),
         concat!(

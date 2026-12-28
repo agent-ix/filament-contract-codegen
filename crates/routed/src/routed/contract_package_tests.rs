@@ -286,6 +286,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let contexts = GenerationContexts {
+            proof_jobs: &[],
             kani: contexts.kani.map(|kani| KaniGenerationContext {
                 requirement_records: &records,
                 ..kani
@@ -2201,6 +2202,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             let contexts = GenerationContexts {
+                proof_jobs: &[],
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::kani::identity::ProofCeilings {
                         memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024)
@@ -2724,6 +2726,7 @@ mod tests {
             &before_excluded,
             &[route_after_excluded],
             &GenerationContexts {
+                proof_jobs: &[],
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::kani::identity::ProofCeilings {
                         memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024).expect("nonzero"),
@@ -2783,6 +2786,7 @@ mod tests {
                 &cross_context,
                 &changed_routes,
                 &GenerationContexts {
+                    proof_jobs: &[],
                     kani: Some(KaniGenerationContext {
                         ceilings: crate::kani::identity::ProofCeilings {
                             memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024)
@@ -2806,6 +2810,7 @@ mod tests {
             &positions,
             &routes,
             &GenerationContexts {
+                proof_jobs: &[],
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::kani::identity::ProofCeilings {
                         memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024)
@@ -3646,6 +3651,7 @@ mod tests {
                 .clone(),
         )];
         let contexts = GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: crate::kani::identity::ProofCeilings {
                     memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024)
@@ -4836,6 +4842,7 @@ mod tests {
             other => panic!("the temporal package must admit: {other:?}"),
         };
         let contexts = GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: crate::kani::identity::ProofCeilings {
                     memory_bytes: std::num::NonZeroU64::new(64 * 1024 * 1024)

@@ -1,6 +1,10 @@
 //! Checked rule-family selection at the Kani generation boundary.
 
-use filament_contract_model::{CheckedNodeId, CheckedPackageV2, ContractSourceV1};
+use filament_contract_model::{
+    CheckedNodeId, CheckedPackageV2, ContractSourceV1, SelectedExactIdentities,
+};
+use filament_exact::{Bounds, StorageBudget};
+use fsl_package::proof::ProofJob;
 use fsl_package::ObligationIdentity;
 use serde::Serialize;
 
@@ -113,6 +117,8 @@ pub enum CheckedRuleInputs<'a> {
         declaration: &'a CheckedNodeId,
         /// The producer-issued identity attached to the value-clause proof.
         obligation: &'a ObligationIdentity,
+        /// The original checked job and its admission resources, when retained by Generate.
+        proof: Option<CheckedProgramLoan<'a>>,
     },
     /// The checked operation's frame effects.
     Frame {
@@ -135,6 +141,17 @@ pub enum CheckedRuleInputs<'a> {
         /// The argument path locating the expression within the clause.
         argument_path: &'a [usize],
     },
+}
+
+/// The checked reader's original selection and the resources it was admitted under.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckedProgramLoan<'a> {
+    /// The original job from the Generate dispatch.
+    pub original: &'a ProofJob<'a>,
+    /// The exact type identities retained during checked package admission.
+    pub identities: &'a SelectedExactIdentities,
+    /// The original request bounds and storage owner.
+    pub owner: (&'a Bounds, &'a StorageBudget),
 }
 
 /// Checked selection retained at the original position in the generation result.

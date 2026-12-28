@@ -108,6 +108,7 @@ pub fn with_records<'a>(
     records: &'a RequirementRecords,
 ) -> GenerationContexts<'a> {
     GenerationContexts {
+        proof_jobs: contexts.proof_jobs,
         kani: contexts.kani.map(|kani| KaniGenerationContext {
             requirement_records: records,
             ..kani

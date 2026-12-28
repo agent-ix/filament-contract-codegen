@@ -278,6 +278,7 @@ pub(super) fn replay_fixture_with_division_law(
         &positions,
         &[route],
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
@@ -406,6 +407,7 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
         &positions,
         &[route],
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),

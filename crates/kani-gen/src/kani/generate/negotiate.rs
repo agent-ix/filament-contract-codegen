@@ -630,7 +630,9 @@ fn negotiate_integer_policy(
                     }
                     Err(reason) => ObligationDisposition::Unsupported { reason },
                 },
-                outcome @ (Outcome::LoweredV2Clause(_) | Outcome::LoweredValueClause(_)) => {
+                outcome @ (Outcome::LoweredV2Clause(_)
+                | Outcome::LoweredValueClause(_)
+                | Outcome::CheckedValueProgram) => {
                     match outcome.render_clause(context, index, request)? {
                         Ok(harness) => {
                             let symbol = harness.identity.harness_symbol.clone();
@@ -1101,6 +1103,8 @@ enum Outcome {
     /// One retained invariant item that fans out to one harness per checked operation.
     LoweredInvariant(Vec<LoweredV2Clause>),
     LoweredValueClause(Box<value::LoweredValueClause>),
+    /// The same value-clause member will be rendered from its original checked program.
+    CheckedValueProgram,
     /// A `StateFrame` item that yielded its harness.
     StateFrame(Box<StateFrameHarness>),
     /// A `StateFrame` item the engine refused. The refusal is held, not its record, so the item
@@ -1128,6 +1132,7 @@ impl Outcome {
             Self::LoweredValueClause(lowered) => {
                 value::render_with_context(context, index, request, &lowered)
             }
+            Self::CheckedValueProgram => value::render_checked_program(context, index, request),
             _ => Ok(Err(UnsupportedObligation::RenderFailed)),
         }
     }
@@ -1148,6 +1153,7 @@ impl Outcome {
             | Self::LoweredV2Clause(_)
             | Self::LoweredInvariant(_)
             | Self::LoweredValueClause(_)
+            | Self::CheckedValueProgram
             | Self::StateFrame(_)
             | Self::RequiresBound(_)
             | Self::Unsupported(_) => false,
@@ -1188,7 +1194,9 @@ impl Outcome {
                     Err(reason) => ObligationDisposition::Unsupported { reason },
                 }
             }
-            outcome @ (Self::LoweredV2Clause(_) | Self::LoweredValueClause(_)) => {
+            outcome @ (Self::LoweredV2Clause(_)
+            | Self::LoweredValueClause(_)
+            | Self::CheckedValueProgram) => {
                 match outcome.render_clause(context, index, request)? {
                     Ok(harness) => {
                         supported_without_harness(harness.identity.harness_symbol.as_str())
@@ -1452,12 +1460,14 @@ fn dispatch_checked_rule<'a>(
             CheckedRuleInputs::ValueClause {
                 declaration,
                 obligation,
+                proof,
             },
         ) => {
             return classify_checked_value_clause(
                 rule,
                 declaration,
                 obligation,
+                proof.is_some(),
                 checked_lookups,
                 decider,
                 context,
@@ -1533,6 +1543,7 @@ fn classify_checked_value_clause<'a>(
     rule: SelectedCheckedRule<'a>,
     declaration: &CheckedNodeId,
     obligation: &ObligationIdentity,
+    has_original_proof: bool,
     lookups: &mut CheckedLookups<'a>,
     decider: &dyn TractabilityDecider,
     context: &mut GenerationContext,
@@ -1579,13 +1590,17 @@ fn classify_checked_value_clause<'a>(
         name: rule.package.name().into(),
         lock: rule.package.lock().clone(),
     };
-    state.outcome = match value::lower(lookup, source, declaration, decider, context, index)? {
-        Ok(plan) => match plan.bind(rule.occurrence, package.clone(), obligation) {
-            Ok(lowered) => Outcome::LoweredValueClause(Box::new(lowered)),
-            Err(refusal) => Outcome::Unsupported(refusal),
-        },
-        Err(value::ValueClauseRefusal::Invalid(refusal)) => Outcome::Invalid(refusal),
-        Err(value::ValueClauseRefusal::Unsupported(refusal)) => Outcome::Unsupported(refusal),
+    state.outcome = if has_original_proof {
+        Outcome::CheckedValueProgram
+    } else {
+        match value::lower(lookup, source, declaration, decider, context, index)? {
+            Ok(plan) => match plan.bind(rule.occurrence, package.clone(), obligation) {
+                Ok(lowered) => Outcome::LoweredValueClause(Box::new(lowered)),
+                Err(refusal) => Outcome::Unsupported(refusal),
+            },
+            Err(value::ValueClauseRefusal::Invalid(refusal)) => Outcome::Invalid(refusal),
+            Err(value::ValueClauseRefusal::Unsupported(refusal)) => Outcome::Unsupported(refusal),
+        }
     };
     state.identity = Some(ItemIdentity::V2Clause {
         package,
@@ -2970,6 +2985,7 @@ pub fn classify_scalar_form<'a>(
         | Outcome::LoweredV2Clause(_)
         | Outcome::LoweredInvariant(_)
         | Outcome::LoweredValueClause(_)
+        | Outcome::CheckedValueProgram
         | Outcome::LoweredGraph(_)
         | Outcome::StateFrame(_)
         | Outcome::StateFrameRefused(_) => {

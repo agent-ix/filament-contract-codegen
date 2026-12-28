@@ -171,6 +171,7 @@ fn native_fixture() -> Fixture {
         &positions,
         &[route],
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings_with_wall_clock(Duration::from_secs(600)),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),

@@ -1063,7 +1063,8 @@ fn uuid_text(first: i64, last: i64) -> [u8; 36] {
     text
 }
 
-fn signed_word(value: &Integer) -> Option<i128> {
+/// Convert an Exact integer to a signed native word when it fits in `i128`.
+pub fn signed_word(value: &Integer) -> Option<i128> {
     if let Some(unsigned) = value.to_u64() {
         return Some(i128::from(unsigned));
     }

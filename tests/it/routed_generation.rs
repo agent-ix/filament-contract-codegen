@@ -611,6 +611,7 @@ fn routed_item_constructor_refuses_mismatched_and_unknown_linked_descriptors() {
 
 pub(crate) fn kani_context(_subject_path: &str, unwind: u32) -> GenerationContexts<'_> {
     GenerationContexts {
+        proof_jobs: &[],
         kani: Some(KaniGenerationContext {
             ceilings: crate::common::proof_ceilings::proof_ceilings(),
             unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(unwind),
@@ -956,7 +957,10 @@ fn tc_033_duplicate_index_and_missing_context_refuse_the_call() {
             &valid_input.package,
             &valid_input.positions,
             &valid,
-            &GenerationContexts { kani: None }
+            &GenerationContexts {
+                kani: None,
+                proof_jobs: &[]
+            }
         ),
         Err(RoutedGenerationError::MissingKindContext {
             kind: BackendKind::Kani
@@ -969,7 +973,10 @@ fn tc_033_duplicate_index_and_missing_context_refuse_the_call() {
             &duplicate_input.package,
             &duplicate_input.positions,
             &duplicated,
-            &GenerationContexts { kani: None }
+            &GenerationContexts {
+                kani: None,
+                proof_jobs: &[]
+            }
         ),
         Err(RoutedGenerationError::DuplicateRequestIndex { request_index: 1 })
     );
@@ -1059,7 +1066,10 @@ fn tc_033_an_empty_routed_set_returns_an_empty_result() {
     let fixture = fixture();
     let input = admitted_routing_input(&fixture.package, &[]);
     for contexts in [
-        GenerationContexts { kani: None },
+        GenerationContexts {
+            kani: None,
+            proof_jobs: &[],
+        },
         kani_context("crate::subject", 1),
     ] {
         let generation = generate_routed(
@@ -1933,6 +1943,65 @@ protocol Store using p over (input: M::Node) on origin {{
     assert_ne!(
         original_key,
         select(&changed_admission, "refers", "Store", None)
+    );
+}
+
+#[test]
+#[trace("FSpec-FR-840-AC-6", "FR-015-AC-196")]
+fn a_named_value_proof_loan_refuses_the_same_occurrences_completion_job() {
+    use fsl_package::proof::{Occurrence, ProofJob};
+    use fsl_package::{AnalysisView, ObligationIdentity};
+
+    super::kani_population_material::with_imported_model(
+        super::kani_population_material::model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        "function selected using proof_value(input: Boolean): Boolean pure { not input }",
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            let package = bare.package();
+            let function = bare.value_function("selected").unwrap();
+            let body = bare
+                .value_function_clause(&function, bounds, storage)
+                .unwrap()
+                .unwrap();
+            let claim = body.named_value_occurrence(bounds).unwrap().unwrap();
+            let node =
+                fsl_package::wire_id::try_structural_id_bounded(claim.node(), bounds, storage)
+                    .unwrap();
+            let site = filament_contract_model::CheckedOccurrence {
+                role: CheckedOccurrenceRole::from_wire(claim.origin().role().as_str()).unwrap(),
+                ordinal: claim.origin().ordinal(),
+            };
+            let occurrence = Occurrence::from_checked(package, &node, &site).unwrap();
+            let validity =
+                ProofJob::for_function_value_validity(occurrence, &function, bounds, storage)
+                    .unwrap();
+            let completion =
+                ProofJob::for_function(occurrence, &function, bounds, storage).unwrap();
+            let route = route(0, &node)
+                .with_checked_value_clause(
+                    function.node,
+                    ObligationIdentity::from_claim_occurrence(claim).unwrap(),
+                )
+                .with_requirement(filament_contract_codegen::RoutedRequirement {
+                    occurrence: filament_contract_codegen::RequirementOccurrence {
+                        node_id: node,
+                        role: site.role,
+                        ordinal: site.ordinal,
+                    },
+                    result_bound: occurrence.original().semantic_type.clone(),
+                    conversion_context: None,
+                    path_condition: Vec::new(),
+                });
+            let identities = bare.identities().unwrap();
+            assert!(route
+                .loan_proof_job(package, &validity, identities, (bounds, storage))
+                .is_ok());
+            assert!(matches!(
+                route.loan_proof_job(package, &completion, identities, (bounds, storage)),
+                Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
+            ));
+        },
     );
 }
 
@@ -3618,6 +3687,7 @@ fn persisted_routed_generation_restores_only_matching_authority() {
         wall_clock: current_ceilings.wall_clock,
     };
     let changed_limits = GenerationContexts {
+        proof_jobs: &[],
         kani: Some(KaniGenerationContext {
             ceilings: changed_ceilings,
             unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),

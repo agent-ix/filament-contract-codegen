@@ -60,7 +60,7 @@ pub use filament_codegen_replay::replay::{
 #[cfg(test)]
 pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
-    KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
+    GenerationProof, KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
     RoutedItemConstructionError, RoutedItemOutput, RoutedProofRefusal,
 };

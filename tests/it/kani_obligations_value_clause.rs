@@ -166,6 +166,7 @@ impl Fixture {
                 items: &[rule.with_inputs(CheckedRuleInputs::ValueClause {
                     declaration,
                     obligation: &self.obligation,
+                    proof: None,
                 })],
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(4),
                 ceilings,

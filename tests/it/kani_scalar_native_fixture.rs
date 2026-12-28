@@ -187,6 +187,7 @@ fn scalar_with_policy(
         )
         .with_requirement(requirement)],
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: proof_ceilings_with_wall_clock(wall_clock),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),

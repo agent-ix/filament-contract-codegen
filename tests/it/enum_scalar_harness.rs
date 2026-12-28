@@ -225,6 +225,7 @@ impl Corpus {
             .collect::<Vec<_>>();
         let records = filament_contract_codegen::RequirementRecords::new(records);
         let contexts = filament_contract_codegen::GenerationContexts {
+            proof_jobs: &[],
             kani: Some(filament_contract_codegen::KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),

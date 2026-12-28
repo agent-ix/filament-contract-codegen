@@ -419,6 +419,7 @@ impl Scenario {
             &self.positions,
             routed,
             &GenerationContexts {
+                proof_jobs: &[],
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
                     unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
@@ -992,6 +993,7 @@ fn not_applicable_items_with_records_are_refused() {
             &positions,
             &[item],
             &GenerationContexts {
+                proof_jobs: &[],
                 kani: Some(KaniGenerationContext {
                     ceilings: crate::common::proof_ceilings::proof_ceilings(),
                     unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
@@ -1045,6 +1047,7 @@ fn not_applicable_items_with_records_are_refused() {
         }],
         &[control],
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(1),
@@ -1944,6 +1947,7 @@ pub(crate) fn ac35_native_harness(
         &scenario.positions,
         &scenario.valid(),
         &GenerationContexts {
+            proof_jobs: &[],
             kani: Some(KaniGenerationContext {
                 ceilings: crate::common::proof_ceilings::proof_ceilings(),
                 unwind: filament_contract_codegen::kani::abi::KaniUnwind::Explicit(3),
