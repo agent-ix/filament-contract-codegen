@@ -429,7 +429,7 @@ where
     type Out = EmittedProgram;
     type Plan = KaniMaterial<'plan, 'source, Job, Snapshot, Abi>;
 
-    #[implements("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
+    #[implements("FR-015-AC-196", "FR-015-AC-192", "FR-015-AC-193")]
     fn emit<'a>(
         &mut self,
         material: &Material<'_, 'a, Self::Plan>,

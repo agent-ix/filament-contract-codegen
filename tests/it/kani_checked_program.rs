@@ -51,7 +51,7 @@ fn harness_path() -> HarnessPath {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-015-AC-192")]
+#[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_union_case_prints_the_original_selected_payload_arms() {
     with_imported_model(
         model(),
@@ -200,7 +200,7 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-015-AC-192")]
+#[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
     with_imported_model(
         model(),
@@ -275,7 +275,7 @@ fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-015-AC-192")]
+#[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
     with_imported_model(
         model(),
@@ -373,7 +373,7 @@ fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-060-AC-4")]
+#[trace("FR-015-AC-196", "FR-060-AC-4")]
 fn checked_uuid_and_timestamp_equality_uses_both_original_raw_words() {
     with_imported_model(
         model(),
@@ -540,7 +540,7 @@ fn checked_uuid_and_timestamp_equality_uses_both_original_raw_words() {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-060-AC-4", "FR-060-AC-6")]
+#[trace("FR-015-AC-196", "FR-060-AC-4", "FR-060-AC-6")]
 fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
     with_imported_model(
         model(),
@@ -780,14 +780,14 @@ fn checked_function_job<'a>(
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
+#[trace("FR-015-AC-196", "FR-015-AC-192", "FR-015-AC-193")]
 fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
     checked_false_value_control(RuleKind::Function, false);
     checked_false_value_control(RuleKind::Value, false);
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-015-AC-193", "TC-025")]
+#[trace("FR-015-AC-196", "FR-015-AC-193", "TC-025")]
 #[ignore = "requires the installed Kani backend"]
 fn checked_program_runs_both_original_proof_roles_serially() {
     checked_false_value_control(RuleKind::Function, true);
@@ -1132,7 +1132,7 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
+#[trace("FR-015-AC-196", "FR-015-AC-192", "FR-015-AC-193")]
 fn checked_false_precondition_keeps_its_vacuous_premise_cover() {
     with_proof_observation(
         "pre Impossible using v on M::Node::visit { false }",
