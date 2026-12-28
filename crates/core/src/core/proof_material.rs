@@ -385,6 +385,21 @@ where
         Self::admit_in_scope(member, None, false)
     }
 
+    /// Admit value-clause proof draws at the checked fixed scales.
+    ///
+    /// Replay reifies each draw at its declared scale. The emitter must
+    /// decline Decimal operations with no agreement on this representation.
+    #[implements("FR-060-AC-6")]
+    pub fn admit_fixed_scale_value_clause(
+        member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
+    ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
+        let program = member.program();
+        if program.kind() != RuleKind::Value {
+            return Err(Diagnostic::at(DiagnosticCode::MissingMember, program.original()).into());
+        }
+        Self::admit_in_scope(member, None, true)
+    }
+
     /// Use declared relationship capacities from this member's original admitted observation.
     pub fn admit_observed(
         member: &'program PreparedMember<'a, Job, Snapshot, Abi>,

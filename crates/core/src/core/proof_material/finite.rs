@@ -53,6 +53,11 @@ impl NodeLayout {
             _ => None,
         }
     }
+
+    /// The checked scale of an admitted two-word coefficient draw.
+    pub fn fixed_decimal_scale(&self) -> Option<u32> {
+        self.native.as_ref()?.fixed_decimal_scale()
+    }
 }
 
 /// Exact sized lane allocation for one original site.

@@ -211,10 +211,5 @@ pub fn function_scalar_inputs(
 }
 
 fn decimal_scale(layout: &FiniteLayout) -> Option<u32> {
-    layout
-        .nodes()
-        .first()?
-        .native
-        .as_ref()?
-        .fixed_decimal_scale()
+    layout.nodes().first()?.fixed_decimal_scale()
 }

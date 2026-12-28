@@ -5,12 +5,9 @@ use filament_exact::{Bounds, Decimal, Integer, Stop, StorageBudget};
 use ix_trace_rs::implements;
 
 use super::{ClauseInputSide, ClauseLeaf, ClauseTerm};
-use crate::{
-    core::rust_literal::i128_literal,
-    kani::{
-        generate::agreement::{self, DecimalCoefficient},
-        identity::ValueClauseDecimalParameter,
-    },
+use crate::kani::{
+    generate::agreement::{self, DecimalCoefficient},
+    identity::ValueClauseDecimalParameter,
 };
 
 pub(super) struct Comparison<'a> {
@@ -98,8 +95,8 @@ impl<'a> Comparison<'a> {
                 let Ok(coefficient) = coefficient.parse::<i128>() else {
                     return Ok(None);
                 };
-                let coefficient = if scale == *original {
-                    coefficient
+                if scale == *original {
+                    Ok(Some(DecimalCoefficient::literal(coefficient, scale)))
                 } else if scale == 0 {
                     let literal = Decimal::from_coefficient(
                         Integer::from(coefficient),
@@ -107,25 +104,10 @@ impl<'a> Comparison<'a> {
                         self.bounds,
                         self.storage,
                     )?;
-                    let pair = literal.normalized();
-                    if pair.scale() != 0 {
-                        return Ok(None);
-                    }
-                    let text = pair
-                        .coefficient()
-                        .to_decimal_text(self.bounds, self.storage)?;
-                    let Ok(coefficient) = text.as_str().parse::<i128>() else {
-                        return Ok(None);
-                    };
-                    coefficient
+                    DecimalCoefficient::from_literal(&literal, scale, self.bounds, self.storage)
                 } else {
-                    return Ok(None);
-                };
-                Ok(Some(DecimalCoefficient {
-                    interval: (coefficient, coefficient),
-                    scale,
-                    expression: i128_literal(coefficient),
-                }))
+                    Ok(None)
+                }
             }
             _ => Ok(None),
         }

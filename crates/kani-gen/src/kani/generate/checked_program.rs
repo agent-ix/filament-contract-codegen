@@ -41,6 +41,7 @@ use crate::kani::{
     },
 };
 
+mod decimal;
 mod sum;
 
 /// The syntax artifact and the checked goal from which it was rendered.
@@ -652,22 +653,29 @@ where
                             bounds,
                             missing(),
                         )?)
-                    } else if raw_identity_kind(program, *output).is_some() {
+                    } else if raw_identity_kind(program, *output).is_some()
+                        || decimal::is_decimal(program, *output)
+                    {
                         let mut selected = None;
                         for (representation, site) in plan.manifest() {
                             bounds.poll()?;
                             if representation.site() == instruction.site() {
-                                if raw_identity_layout(program, representation, site, bounds)?
-                                    .is_some()
+                                if decimal::draw(program, representation, site).is_some()
+                                    || raw_identity_layout(program, representation, site, bounds)?
+                                        .is_some()
                                 {
                                     selected = Some(site);
                                 }
                                 break;
                             }
                         }
-                        Some(selected.ok_or_else(|| {
-                            Diagnostic::at(DiagnosticCode::MissingMember, instruction.origin())
-                        })?)
+                        if decimal::is_decimal(program, *output) {
+                            selected
+                        } else {
+                            Some(selected.ok_or_else(|| {
+                                Diagnostic::at(DiagnosticCode::MissingMember, instruction.origin())
+                            })?)
+                        }
                     } else {
                         None
                     };
@@ -727,10 +735,12 @@ where
                     binding(draw_binding(range.start))?
                 }
                 Op::Const(id) => {
-                    let Some(Value::Boolean(value)) = program.constant(*id) else {
-                        return Err(missing().into());
-                    };
-                    binding(value.to_string())?
+                    match program.constant(*id) {
+                        Some(Value::Boolean(value)) => binding(value.to_string())?,
+                        // Decimal equality reads this original constant through its output slot.
+                        Some(Value::Decimal(_)) => continue,
+                        _ => return Err(missing().into()),
+                    }
                 }
                 Op::Construct(shape) => {
                     let [(output, output_shape)] = outputs else {
@@ -831,6 +841,10 @@ where
                         return Err(missing().into());
                     }
                     match (law.operation(), instruction.inputs()) {
+                        (OperationId::DecimalEq, [left, right]) => binding(
+                            decimal::equality(program, *left, *right, &packed, bounds, storage)?
+                                .ok_or_else(missing)?,
+                        )?,
                         (OperationId::BooleanNot, [operand]) => {
                             binding(format!("!{}", bool_name(*operand)?))?
                         }
@@ -1327,6 +1341,12 @@ fn raw_identity_draw<'plan>(
             .as_ref()
             .is_some_and(|draw| draw.contains(&position))
         {
+            if let Some(range) = decimal::draw(program, representation, site) {
+                return Ok(Some(RawIdentityDraw {
+                    range,
+                    string_byte_limit: None,
+                }));
+            }
             return raw_identity_layout(program, representation, site, bounds);
         }
     }

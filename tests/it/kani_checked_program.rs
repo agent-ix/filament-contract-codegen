@@ -51,6 +51,104 @@ fn harness_path() -> HarnessPath {
 }
 
 #[test]
+#[trace("FR-038-AC-4", "FR-060-AC-6")]
+fn checked_decimal_equality_uses_the_original_program_coefficient() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function inspect using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
+            amount = 1.0
+        }"#,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            let rule = RuleKind::Value;
+            let (original, job, obligation) =
+                checked_function_job(bare, "inspect", rule, bounds, storage);
+            let declarations = OriginalTypes(bare.identities().unwrap());
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            let types = SourceReadTypes::project(
+                SourceSelection {
+                    origin: MemberOrigin::Function(original),
+                    original,
+                    rule,
+                    scope: &scope,
+                    invocation: &invocation,
+                },
+                &declarations,
+                bounds,
+                storage,
+            )
+            .unwrap();
+            let member = types.member().unwrap();
+            let prepared = prepare(&member, bounds, storage).unwrap();
+            let material = KaniMaterial::admit_fixed_scale_value_clause(&prepared).unwrap();
+            let program = material.program();
+            let equality = program
+                .site_instructions()
+                .find(|instruction| {
+                    matches!(instruction.operation(), Op::Apply(id) if matches!(
+                        program.law(*id),
+                        Some(Law::Catalog(law)) if law.operation() == OperationId::DecimalEq
+                    ))
+                })
+                .expect("original checked Decimal equality");
+            let [input, literal] = equality.inputs() else {
+                panic!("expected the original Decimal operands");
+            };
+            let (_, layout) = material
+                .plan()
+                .manifest()
+                .find(|(representation, _)| representation.slots() == [*input])
+                .expect("original Decimal input");
+            assert_eq!(layout.draw, Some(0..2));
+            assert_eq!(layout.physical.nodes()[0].fixed_decimal_scale(), Some(0));
+            assert!(program.site_instructions().any(|instruction| {
+                matches!(instruction.operation(), Op::Const(_))
+                    && matches!(instruction.outputs(), [(slot, _)] if slot == literal)
+            }));
+            let goal = program.goals().next().unwrap();
+            let mut emitter = KaniProgramEmitter::new(
+                goal.evidence(),
+                harness_path(),
+                KaniUnwind::Explicit(4),
+                KaniSolver::Cadical,
+            );
+            let harness = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(300),
+                    },
+                )
+                .unwrap();
+            assert_eq!(harness.identity.arguments.len(), 2);
+            assert!(harness.rust.contents.contains(" == 1_i128"));
+            assert!(!harness.rust.contents.contains("Decimal::from_coefficient"));
+
+            for (coefficient, expected) in [(0, false), (1, true)] {
+                let words = [Word::I64(coefficient), Word::I64(0)];
+                let candidate = material.plan().validate_playback(&words).unwrap();
+                let native = goal.evaluate(|site, _| {
+                    let value = material
+                        .plan()
+                        .reify_draw(program, site, candidate)
+                        .expect("the original Decimal input");
+                    Eval::Val(value, ())
+                });
+                assert!(matches!(
+                    native.unwrap(),
+                    Eval::Val(GoalValue::Truth(observed), ()) if observed == expected
+                ));
+            }
+        },
+    );
+}
+
+#[test]
 #[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_union_case_prints_the_original_selected_payload_arms() {
     with_imported_model(

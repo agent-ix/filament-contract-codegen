@@ -5,7 +5,10 @@
 #[path = "machine.rs"]
 mod renderer;
 
+use filament_exact::{Bounds, Decimal, Stop, StorageBudget};
 use ix_trace_rs::implements;
+
+use crate::core::rust_literal::i128_literal;
 
 type Interval = (i128, i128);
 #[path = "proof_table.rs"]
@@ -66,6 +69,38 @@ pub(super) struct DecimalCoefficient {
     pub interval: Interval,
     pub scale: u32,
     pub expression: String,
+}
+
+impl DecimalCoefficient {
+    pub(super) fn literal(coefficient: i128, scale: u32) -> Self {
+        Self {
+            interval: (coefficient, coefficient),
+            scale,
+            expression: i128_literal(coefficient),
+        }
+    }
+
+    /// Read the retained pair or Exact's normalized literal when the draw has scale zero.
+    pub(super) fn from_literal(
+        value: &Decimal,
+        scale: u32,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<Self>, Stop> {
+        let pair = if value.representation().scale() == scale {
+            value.representation()
+        } else if scale == 0 && value.normalized().scale() == 0 {
+            value.normalized()
+        } else {
+            return Ok(None);
+        };
+        let text = pair.coefficient().to_decimal_text(bounds, storage)?;
+        Ok(text
+            .as_str()
+            .parse::<i128>()
+            .ok()
+            .map(|coefficient| Self::literal(coefficient, scale)))
+    }
 }
 
 #[implements("FR-038-AC-4")]
