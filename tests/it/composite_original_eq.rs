@@ -1659,6 +1659,25 @@ fn original_imported_context_requires_its_locked_dependency_before_projection() 
         .request(&node, &occurrence, EqualityOperator::Equal, &[])
         .expect("the original imported dependency authorizes a checked request");
 
+    let foreign = compiled(&source, &dependencies(&leaf));
+    assert_eq!(
+        foreign.context().package_bytes(),
+        emitted.context().package_bytes()
+    );
+    let mut foreign_evidence = foreign.package().evidence().clone();
+    foreign
+        .package()
+        .supply_admitted_dependencies(&mut foreign_evidence, &key_owners().0)
+        .unwrap();
+    let mut foreign_admission = package.clone();
+    foreign_admission.checked =
+        read_checked(&foreign, foreign.context().package_bytes(), &foreign_evidence).checked;
+    assert_eq!(foreign_admission.checked, package.checked);
+    assert!(matches!(
+        foreign_admission.into_context(retained(), "f", read_limits),
+        Err(CompositeBuildError::ContextMismatch)
+    ));
+
     let other_leaf = library(
         &leaf.identity,
         &leaf.source.identity,

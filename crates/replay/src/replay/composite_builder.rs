@@ -1126,7 +1126,7 @@ fn check_dependency_provision<C>(
             let admitted = emission.admitted_dependency(&library).ok_or_else(|| {
                 CompositeBuildError::DependencyBytesMissing(input.identity.clone())
             })?;
-            if package != admitted.as_ref() {
+            if !std::ptr::eq(package, admitted.as_ref()) {
                 return Err(CompositeBuildError::ContextMismatch);
             }
             if seen.as_slice().contains(&index) {
