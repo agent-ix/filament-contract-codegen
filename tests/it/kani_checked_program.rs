@@ -53,6 +53,17 @@ fn harness_path() -> HarnessPath {
 #[test]
 #[trace("FR-038-AC-4", "FR-060-AC-6")]
 fn checked_decimal_equality_uses_the_original_program_coefficient() {
+    checked_decimal_programs(false);
+}
+
+#[test]
+#[trace("FR-038-AC-4", "FR-060-AC-6")]
+#[ignore = "requires the installed Kani backend"]
+fn checked_decimal_program_runs_fixed_scale_proof_and_native_replay() {
+    checked_decimal_programs(true);
+}
+
+fn checked_decimal_programs(run_backend: bool) {
     with_imported_model(
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
@@ -61,13 +72,32 @@ fn checked_decimal_equality_uses_the_original_program_coefficient() {
         }
         function unequal using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
             amount != 1.0
+        }
+        function healthy using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
+            (amount = 0.0) or (amount = 1.0)
+        }
+        function mutant using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
+            amount = 0.0
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
-            for (name, operation, symbol, unequal) in [
-                ("equal", OperationId::DecimalEq, "==", false),
-                ("unequal", OperationId::DecimalNe, "!=", true),
-            ] {
+            let cases = if run_backend {
+                [
+                    ("healthy", OperationId::DecimalEq, "== 0_i128", [true, true]),
+                    ("mutant", OperationId::DecimalEq, "== 0_i128", [true, false]),
+                ]
+            } else {
+                [
+                    ("equal", OperationId::DecimalEq, "== 1_i128", [false, true]),
+                    (
+                        "unequal",
+                        OperationId::DecimalNe,
+                        "!= 1_i128",
+                        [true, false],
+                    ),
+                ]
+            };
+            for (name, operation, comparison, expected) in cases {
                 let rule = RuleKind::Value;
                 let (original, job, obligation) =
                     checked_function_job(bare, name, rule, bounds, storage);
@@ -133,12 +163,11 @@ fn checked_decimal_equality_uses_the_original_program_coefficient() {
                     )
                     .unwrap();
                 assert_eq!(harness.identity.arguments.len(), 2);
-                assert!(harness.rust.contents.contains(&format!(" {symbol} 1_i128")));
+                assert!(harness.rust.contents.contains(comparison));
                 assert!(!harness.rust.contents.contains("Decimal::from_coefficient"));
 
-                for (coefficient, expected) in [(0, false), (1, true)] {
-                    let words = [Word::I64(coefficient), Word::I64(0)];
-                    let candidate = material.plan().validate_playback(&words).unwrap();
+                let native_truth = |words| {
+                    let candidate = material.plan().validate_playback(words).unwrap();
                     let native = goal.evaluate(|site, _| {
                         let value = material
                             .plan()
@@ -146,10 +175,64 @@ fn checked_decimal_equality_uses_the_original_program_coefficient() {
                             .expect("the original Decimal input");
                         Eval::Val(value, ())
                     });
-                    assert!(matches!(
-                        native.unwrap(),
-                        Eval::Val(GoalValue::Truth(observed), ()) if observed == (expected ^ unequal)
-                    ));
+                    let Eval::Val(GoalValue::Truth(observed), ()) = native.unwrap() else {
+                        panic!("the original Decimal comparison returns Boolean");
+                    };
+                    observed
+                };
+                for (coefficient, expected) in [0, 1].into_iter().zip(expected) {
+                    assert_eq!(
+                        native_truth(&[Word::I64(coefficient), Word::I64(0)]),
+                        expected
+                    );
+                }
+                if run_backend {
+                    let evidence = run_installed_checked_harness(&harness, bounds);
+                    let receipts = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                        .join("ir259-decimal-program");
+                    fs::create_dir_all(&receipts).unwrap();
+                    fs::write(
+                        receipts.join(format!("{name}.evidence.json")),
+                        serde_json::to_vec_pretty(&evidence).unwrap(),
+                    )
+                    .unwrap();
+                    if name == "healthy" {
+                        assert_eq!(evidence.outcome, KaniRunOutcome::Verified);
+                    } else {
+                        let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
+                            panic!("the authored Decimal mutant must fail: {evidence:?}");
+                        };
+                        let limits = WitnessDecodeLimits {
+                            bytes: 8192,
+                            values: 2,
+                        };
+                        let playback = parse_assertion_playback(
+                            counterexample,
+                            harness.identity.harness_symbol.as_str(),
+                            harness.identity.module_symbol.as_str(),
+                            limits.bytes,
+                            limits.values,
+                        )
+                        .unwrap();
+                        let exec = Exec::route_root(
+                            bounds,
+                            StorageOwner::new(storage.clone(), "test.decimal_program"),
+                        );
+                        let witness =
+                            decode_v2_clause_falsification(&harness, &playback, limits, &exec)
+                                .unwrap();
+                        let [(_, WitnessValue::Integer(low)), (_, WitnessValue::Integer(high))] =
+                            witness.as_slice()
+                        else {
+                            panic!("the original two Decimal coefficient words");
+                        };
+                        let words = [
+                            Word::I64(i64::try_from(*low).unwrap()),
+                            Word::I64(i64::try_from(*high).unwrap()),
+                        ];
+                        assert_eq!(words, [Word::I64(1), Word::I64(0)]);
+                        assert!(!native_truth(&words));
+                    }
                 }
             }
         },
