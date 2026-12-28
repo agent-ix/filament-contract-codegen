@@ -74,11 +74,12 @@ Codegen SHALL resolve the authored receiver and method in the ordinary
 compiler's expanded items and confirm their compiler identity in both
 compilations. It SHALL compare complete expanded token streams and typed MIR
 for the compilation unit, and require equality of the dependency inputs.
-The prepared resolver SHALL compare the authored and expanded ABI projections
-independently of source spelling and spans. It and its emitter SHALL retain
-the opaque comparison receipt for the exact sealed source and selected item.
-A receipt for a different snapshot, method, dependency graph or erased
-implementation SHALL give no prepared result.
+Qualification of the prepared resolver SHALL compare the authored and
+expanded ABI projections independently of source spelling and spans. The
+qualification result SHALL retain the opaque comparison receipt and the
+source projection for the exact sealed source and selected item. A receipt
+for a different snapshot, method, dependency graph or erased implementation
+SHALL give no qualification result.
 
 The Driver source owner SHALL bind the production source, resolved dependency
 and generated-input closure, and complete build profile to the admitted
@@ -86,7 +87,9 @@ invocation. The Verus artifact producer SHALL authenticate the sealed erasure
 against the exact emitted artifact received by the verification runner.
 Production proof credit requires both producer bindings. The local capture
 compares two candidate inputs under a fixed host, default-feature development
-profile. Its prepared resolver and emitter are compiled only for qualification
+profile. The public prepared resolver and emitter continue to expose
+source-only projections without proof credit. The compiler comparison of
+those projections and prepared material is compiled only for qualification
 tests until the production handoffs exist.
 
 ## Inputs
@@ -386,7 +389,7 @@ remains open for this delivery.
 | FR-059-AC-11 | A linked Verus operation-contract item is accepted only from the same prepared member and source snapshot used by the Kani adapter. An independently supplied `VerusGenerationRequest`, repeated live-source read, caller-provided expected result, or Verus-only target resolution cannot produce a proof-bearing artifact. The adapter retains its named refusal and stop distinctions, and an unproved Verus obligation provides no replay input or proof credit. | Test and Inspection |
 | FR-059-AC-12 | The qualification comparison uses a verified sealed source with an exact lock and captured dependency inputs. An ordinary library with an out-of-line module, an import, a derive and a declarative macro reaches compiler expansion. A missing lock, absent external dependency or changed dependency content refuses capture or comparison. A change to a file read by a dependency across package boundaries refuses comparison even when that dependency directory is unchanged. | Test |
 | FR-059-AC-13 | The expanded receiver and method agree with the compiler item identity. Equal tokens and typed MIR produce a comparison receipt for the exact source and selected item. A changed selected body, changed callee or substituted method gives no receipt for the original selection. The diagnostic comparison carries no authority to prove an artifact without both producer bindings. | Test and Inspection |
-| FR-059-AC-14 | The qualification resolver and emitter require and retain the ordinary Rust comparison receipt for their own source and method. Distinct authored and expanded source text and spans are admitted when the ABI projections agree. A receipt for an equal-byte but foreign source owner or a different named method is refused. | Test |
+| FR-059-AC-14 | The public prepared resolver and emitter expose the source-only projection with compiler verification unset. Qualification compares that prepared material with the ordinary Rust comparison receipt for its exact source and method. Distinct authored and expanded source text and spans are admitted when the ABI projections agree. A receipt for an equal-byte but foreign source owner or a different named method is refused. | Test |
 
 ## Dependencies
 
