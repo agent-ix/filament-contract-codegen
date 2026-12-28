@@ -61,6 +61,32 @@ pub(super) fn expression(op: &str, operands: &[Interval], a: &str, b: &str) -> O
     renderer::expression(key, a, b)
 }
 
+/// A checked coefficient at one statically determined scale.
+pub(super) struct DecimalCoefficient {
+    pub interval: Interval,
+    pub scale: u32,
+    pub expression: String,
+}
+
+#[implements("FR-038-AC-4")]
+pub(super) fn decimal_equality(
+    left: DecimalCoefficient,
+    right: DecimalCoefficient,
+) -> Option<String> {
+    const OPERATION: &str = "decimal.eq";
+    if left.scale != right.scale
+        || [left.interval, right.interval]
+            .into_iter()
+            .any(|(lower, upper)| lower > upper)
+        || !PROOFS
+            .iter()
+            .any(|&(key, domain, _)| key == OPERATION && domain == Domain::DecimalCoefficients)
+    {
+        return None;
+    }
+    renderer::expression(OPERATION, &left.expression, &right.expression)
+}
+
 #[implements("FR-015-AC-182")]
 pub(super) fn inclusive_membership(value: &str, minimum: &str, maximum: &str) -> String {
     renderer::inclusive_membership(value, minimum, maximum)

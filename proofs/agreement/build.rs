@@ -21,7 +21,7 @@ fn main() {
         let wrong = match domain {
             Domain::Add => format!("({expr} ^ 1)"),
             Domain::I128Unary | Domain::Narrow => format!("({expr} ^ 1_i128)"),
-            Domain::Bool | Domain::I128 => format!("!{expr}"),
+            Domain::Bool | Domain::I128 | Domain::DecimalCoefficients => format!("!{expr}"),
             _ => panic!("no deliberate mutant for {op} in {domain:?}"),
         };
         let body = obligation(op, *domain, &wrong);
@@ -63,6 +63,16 @@ fn composite_equality_step_obligation(expression: &str) -> String {
 
 fn obligation(op: &str, domain: Domain, expr: &str) -> String {
     match (op, domain) {
+        ("decimal.eq", Domain::DecimalCoefficients) => format!(
+            r#"
+            let a: i128 = kani::any();
+            let b: i128 = kani::any();
+            let scale: u32 = kani::any();
+            let exact = kani_decimal::same_scale_equality(a, b, scale);
+            assert!(exact == {expr}, "machine agrees with Exact");
+            kani::cover!(a == b);
+            kani::cover!(a != b);"#
+        ),
         ("integer.mul", Domain::I64Product) => format!(
             r#"
             let x:i64 = kani::any();

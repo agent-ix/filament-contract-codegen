@@ -1,9 +1,9 @@
 //! Bounded Boolean clauses over source callable parameters.
 
 use super::{
-    append_arithmetic_probes, binding, expression, native_expected_expression, native_term,
-    refuse_clause_features, unsupported_condition_operator, ArithmeticProbe, ClauseRefusal,
-    NativeBinding, NativeTerm,
+    append_arithmetic_probes, binding, expression, native_expected_expression,
+    native_term_with_view_and_helpers, refuse_clause_features, unsupported_condition_operator,
+    value_decimal, ArithmeticProbe, ClauseRefusal, FunctionHelpers, NativeBinding, NativeTerm,
 };
 use crate::{
     core::{
@@ -148,6 +148,7 @@ fn selected_operation_widths(
 fn can_inline(term: &ClauseTerm) -> bool {
     match term {
         ClauseTerm::Boolean(_) | ClauseTerm::Integer(_) | ClauseTerm::Input(_) => true,
+        ClauseTerm::DecimalEquality { .. } => true,
         ClauseTerm::Operation { arguments, .. } => arguments.iter().all(can_inline),
         _ => false,
     }
@@ -627,12 +628,33 @@ fn plan(
         .map(|input| NativeBinding::parameter(&input.declared_name, &input.name))
         .collect::<Vec<_>>();
     let mut arithmetic = Vec::new();
+    let mut helpers = FunctionHelpers {
+        decimal_comparison: scalar_draws
+            .as_ref()
+            .map(|_| value_decimal::Comparison::new(&decimal_parameters, bounds, storage)),
+        ..Default::default()
+    };
     let machine_expression = if can_inline(&expression_term) {
-        native_term(&expression_term, &bindings, &[], &mut arithmetic, &mut None)
-            .and_then(NativeTerm::boolean)
+        native_term_with_view_and_helpers(
+            &expression_term,
+            &bindings,
+            &[],
+            &mut arithmetic,
+            &mut None,
+            None,
+            None,
+            &mut helpers,
+        )
+        .and_then(NativeTerm::boolean)
     } else {
         None
     };
+    if let Some(stop) = helpers
+        .decimal_comparison
+        .and_then(value_decimal::Comparison::stop)
+    {
+        return Err(ValueClauseReadError::Stopped(stop));
+    }
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
         oracle,
@@ -912,7 +934,13 @@ fn render_proof(
         let value = if use_oracle {
             Signed128::rust_join(&format!("{low}.value()"), &format!("{high}.value()"))
         } else {
-            Signed128::rust_join(low, high)
+            let value = value_decimal::coefficient_name(decimal);
+            body.push(binding(
+                &value,
+                Init::Expression(expression(Signed128::rust_join(low, high))?),
+                false,
+            ));
+            value
         };
         let (minimum, maximum) = decimal_draw_range(plan, decimal)?;
         let (minimum, maximum) = (i128_literal(minimum), i128_literal(maximum));

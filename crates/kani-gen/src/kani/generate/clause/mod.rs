@@ -6,6 +6,7 @@ mod link;
 pub(super) mod preservation;
 mod union;
 pub(super) mod value;
+mod value_decimal;
 
 #[cfg(test)]
 #[allow(dead_code, clippy::duplicate_mod)]
@@ -5386,13 +5387,14 @@ enum NativeTerm {
 }
 
 #[derive(Default)]
-struct FunctionHelpers {
+struct FunctionHelpers<'a> {
     source: BTreeMap<(String, CheckedNodeId), (String, String)>,
     integer_bounds: BTreeMap<(String, CheckedNodeId), (i128, i128)>,
     recursion_unwind: Option<u32>,
+    decimal_comparison: Option<value_decimal::Comparison<'a>>,
 }
 
-impl FunctionHelpers {
+impl FunctionHelpers<'_> {
     fn rendered_source(&self) -> String {
         self.source
             .values()

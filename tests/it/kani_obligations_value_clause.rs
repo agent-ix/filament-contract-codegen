@@ -426,6 +426,7 @@ fn installed_kani_proves_and_replays_fixed_scale_decimal_controls() {
             parameter.coefficient_words,
             [low.identifier.clone(), high.identifier.clone()]
         );
+        assert_fixed_scale_coefficient_source(&harness);
         harness
     };
     let healthy = prepare("(amount = 0.0) or (amount = 1.0)");
@@ -507,6 +508,36 @@ fn installed_kani_proves_and_replays_fixed_scale_decimal_controls() {
         "decimal-playback",
         &appended,
     );
+}
+
+fn assert_fixed_scale_coefficient_source(harness: &KaniV2ClauseObligationHarness) {
+    let rust = &harness.rust.contents;
+    assert_eq!(harness.identity.oracle_symbol, "clause_holds");
+    assert!(rust.contains("kani::assume(decimal_domain_0)"), "{rust}");
+    assert!(rust.contains(" == 0_i128"), "{rust}");
+    assert!(!rust.contains("oracle_clause"), "{rust}");
+    assert!(!rust.contains("Decimal::from_coefficient"), "{rust}");
+}
+
+#[trace("FR-038-AC-4", "FR-060-AC-6")]
+#[test]
+fn fixed_scale_decimal_equality_checks_original_coefficient_draws() {
+    let admitted = fixture(
+        "function Growth using v(amount: Decimal[0,1;0,0;exact]): Boolean pure {
+          (amount = 0.0) or (amount = 1.0) }",
+    );
+    let harness = harness_in_proof_envelope(&admitted);
+    assert_fixed_scale_coefficient_source(&harness);
+    assert!(harness.rust.contents.contains(" == 1_i128"));
+    assert!(harness.rust.contents.contains("||"));
+
+    let mixed = fixture(
+        "function Growth using v(a: Decimal[0,1;0,0;exact], b: Decimal[0,10;1,1;exact]):
+           Boolean pure { a = b }",
+    );
+    let fallback = harness_in_proof_envelope(&mixed);
+    assert_eq!(fallback.identity.oracle_symbol, "oracle_clause");
+    assert!(fallback.rust.contents.contains("rt::planned_equality"));
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-6")]

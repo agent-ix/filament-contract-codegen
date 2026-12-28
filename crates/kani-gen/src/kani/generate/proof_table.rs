@@ -3,6 +3,7 @@
 pub enum Domain {
     Bool,
     I128,
+    DecimalCoefficients,
     I128Unary,
     Narrow,
     Add,
@@ -24,6 +25,7 @@ pub const PROOFS: &[(&str, Domain, &str)] = &[
     ("integer.ge", Domain::I128, "ge"),
     ("integer.eq", Domain::I128, "eq"),
     ("integer.ne", Domain::I128, "ne"),
+    ("decimal.eq", Domain::DecimalCoefficients, "decimal_eq"),
     ("numeric.convert", Domain::I128Unary, "convert"),
     ("numeric.narrow", Domain::Narrow, "narrow"),
     ("boolean.eq", Domain::Bool, "boolean_eq"),
@@ -39,6 +41,7 @@ pub const CONTROLS: &[(&str, &str)] = &[
     ("integer.add", "bad_add"),
     ("integer.lt", "bad_lt"),
     ("boolean.and", "boolean_bad_and"),
+    ("decimal.eq", "bad_decimal_eq"),
     ("numeric.convert", "bad_convert"),
     ("numeric.narrow", "bad_narrow"),
 ];

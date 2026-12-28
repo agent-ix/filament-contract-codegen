@@ -34,8 +34,12 @@ fn visit(
         ClauseTerm::IntegerDivision { .. }
         | ClauseTerm::DecimalLiteral { .. }
         | ClauseTerm::DecimalInput { .. }
-        | ClauseTerm::DecimalArithmetic { .. }
-        | ClauseTerm::DecimalEquality { .. } => None,
+        | ClauseTerm::DecimalArithmetic { .. } => None,
+        ClauseTerm::DecimalEquality { left, right } => helpers
+            .decimal_comparison
+            .as_mut()?
+            .render(left, right)
+            .map(NativeTerm::Boolean),
         ClauseTerm::RecursionBound {
             function_name,
             result_boolean,

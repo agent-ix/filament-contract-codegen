@@ -13,7 +13,7 @@ pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
         "integer.le" => "<=",
         "integer.gt" => ">",
         "integer.ge" => ">=",
-        "integer.eq" | "boolean.eq" => "==",
+        "integer.eq" | "boolean.eq" | "decimal.eq" => "==",
         "integer.ne" | "boolean.ne" => "!=",
         "boolean.and" => "&&",
         "boolean.or" => "||",
