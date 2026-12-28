@@ -743,7 +743,7 @@ fn checked_unwind<'a>(
     let mut count = 0usize;
     for instruction in program.site_instructions() {
         bounds.poll()?;
-        if let Op::Iterate(id) = instruction.operation() {
+        if let Op::Iterate(id, _) = instruction.operation() {
             if program
                 .bound(id.ordinal())
                 .is_none_or(|(original, _)| original != *id)
@@ -759,7 +759,7 @@ fn checked_unwind<'a>(
     if count != 0 {
         for instruction in program.site_instructions() {
             bounds.poll()?;
-            if let Op::Iterate(id) = instruction.operation() {
+            if let Op::Iterate(id, _) = instruction.operation() {
                 unwind.push(*id);
             }
         }

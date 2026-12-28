@@ -4,9 +4,10 @@ use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
     SelectedExactIdentities,
 };
-use filament_exact::{Cancel, CancelCause, StorageClass, ValueLimits};
+use filament_exact::{Cancel, CancelCause, CardinalityBound, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package_read::source_read::{EvaluationWitnessSupplier, SourceWitnessSupplier};
+use fsl_proof_ir::shape::Size;
 use ix_trace_rs::trace;
 
 use super::scalar_inputs::NativeDeclarations;
@@ -253,4 +254,75 @@ fn cancelled_material_refuses_to_emit_even_without_draws() {
         ));
         assert_eq!(artifact, "retained");
     });
+}
+
+#[trace("FR-060-AC-1")]
+#[test]
+fn quantified_collection_keeps_its_checked_unwind_and_site_free_element() {
+    let bounds = Bounds::new(native_tests::limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let (package, identities) = compiled_function(
+        r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+function allFlags using v(flags: Sequence<Boolean>[0, 3]): Boolean pure {
+    forall(flag in flags: flag)
+}
+"#,
+        &bounds,
+        &storage,
+    );
+    let original = original_function(&package, "allFlags");
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    let declarations = NativeDeclarations(identities);
+    let types = SourceReadTypes::project(
+        SourceSelection {
+            original,
+            origin: MemberOrigin::Function(original),
+            rule: RuleKind::Function,
+            scope: &scope,
+            invocation: &invocation,
+        },
+        &declarations,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let source = types.member().unwrap();
+    let prepared = prepare(&source, &bounds, &storage).unwrap();
+    let material = KaniMaterial::admit(&prepared).unwrap();
+    let program = material.program();
+    let plan = material.plan();
+    let iteration = program
+        .blocks()
+        .iter()
+        .flat_map(|block| block.body())
+        .find(|instruction| matches!(instruction.operation(), Op::Iterate(..)))
+        .expect("the authored quantifier lowers to iteration");
+    let Op::Iterate(bound, _) = iteration.operation() else {
+        unreachable!()
+    };
+    assert_eq!(plan.unwind(), &[*bound]);
+    assert_eq!(
+        program.bound(bound.ordinal()),
+        Some((*bound, Size::Finite(CardinalityBound::at_most(3))))
+    );
+    let [(child, captures)] = iteration.children() else {
+        panic!("one child region binds the collection element");
+    };
+    let parameters = program.blocks()[child.ordinal() as usize].params();
+    assert_eq!(parameters.len(), captures.len() + 1);
+    let (element, _) = parameters[captures.len()];
+    assert!(element.site().is_none());
+    let body_return = plan
+        .site_instructions()
+        .find(|instruction| {
+            instruction.block() == *child && matches!(instruction.operation(), Op::Return)
+        })
+        .expect("the original body returns its bound element");
+    assert_eq!(body_return.inputs(), &[element]);
+    assert!(body_return.outputs().is_empty());
+    assert!(plan
+        .manifest()
+        .all(|(representation, _)| !representation.slots().contains(&element)));
 }
