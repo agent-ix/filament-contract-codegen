@@ -26,11 +26,12 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 thiserror = "2"
 
 [dev-dependencies]
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "a97e8588e82a6dc4341c675df913b0d3363f9386" }
 filament-process-runner = { path = "../../process-runner" }
 filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "be182ea885637e6cea5152fb66f8a3693a717bc7" }
 fsl-cst.workspace = true
-fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "e9e3a0c1e81a6168506c72db423349af48e72dfc" }
-fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "e9e3a0c1e81a6168506c72db423349af48e72dfc" }
+fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "c53a6114f6faeadefd339f83eeef9aebee0f4ebb" }
+fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "c53a6114f6faeadefd339f83eeef9aebee0f4ebb" }
 fsl-model-intake.workspace = true
 serde_json = "1.0.151"
 tempfile = "3.27.0"

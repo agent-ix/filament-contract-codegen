@@ -28,6 +28,11 @@ use proc_macro2::{TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
+#[cfg(target_os = "linux")]
+mod confined;
+#[cfg(target_os = "linux")]
+pub use confined::{run_confined_verus, ConfinedVerusFailure, ConfinedVerusRequest, VerusPremise};
+
 /// Verus release accepted by this runner.
 pub const SUPPORTED_VERUS_VERSION: &str = "0.2026.11.02.8bf68ee";
 /// Rust toolchain selected by this Verus release.
@@ -57,6 +62,18 @@ struct ArtifactSource<'a> {
     source_sha256: &'a [u8; 32],
     function: &'a [String],
     generated_source: &'a str,
+}
+
+/// A tool completion whose transport owns the bounded capture until the
+/// version or verification parser finishes borrowing its streams.
+trait PhaseCompletion {
+    fn streams(&self) -> Result<(Option<i32>, &[u8], &[u8]), VerusRunOutcome>;
+}
+
+impl PhaseCompletion for (Option<i32>, Vec<u8>, Vec<u8>) {
+    fn streams(&self) -> Result<(Option<i32>, &[u8], &[u8]), VerusRunOutcome> {
+        Ok((self.0, &self.1, &self.2))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,7 +202,7 @@ fn run_source_with(
     artifact: ArtifactSource<'_>,
     limits: RunLimits,
     cancel: Cancel,
-    mut execute: impl FnMut(
+    execute: impl FnMut(
         &Path,
         Vec<OsString>,
         RunLimits,
@@ -196,6 +213,87 @@ fn run_source_with(
     let Some(deadline) = now().checked_add(limits.wall_clock) else {
         return refused("caller wall-clock duration cannot be represented as a deadline");
     };
+    run_source_until(
+        executable,
+        artifact,
+        limits,
+        cancel,
+        deadline,
+        LegacyExecutor(execute),
+        now,
+    )
+}
+
+trait VerusExecutor {
+    type Source;
+    type Completion: PhaseCompletion;
+
+    fn stage_before_probes(&self) -> bool {
+        false
+    }
+    fn stage(&mut self, bytes: &[u8]) -> Result<Self::Source, VerusRunOutcome>;
+    fn source_arguments(&self, source: &Self::Source) -> Vec<OsString>;
+    fn execute(
+        &mut self,
+        executable: &Path,
+        arguments: Vec<OsString>,
+        limits: RunLimits,
+        cancel: Cancel,
+        source: Option<&Self::Source>,
+    ) -> Result<Self::Completion, VerusRunOutcome>;
+}
+
+struct LegacyExecutor<F>(F);
+
+impl<F> VerusExecutor for LegacyExecutor<F>
+where
+    F: FnMut(
+        &Path,
+        Vec<OsString>,
+        RunLimits,
+        Cancel,
+    ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome>,
+{
+    type Source = tempfile::TempDir;
+    type Completion = (Option<i32>, Vec<u8>, Vec<u8>);
+
+    fn stage_before_probes(&self) -> bool {
+        true
+    }
+
+    fn stage(&mut self, bytes: &[u8]) -> Result<Self::Source, VerusRunOutcome> {
+        stage_artifact(bytes).map_err(|error| VerusRunOutcome::Refused {
+            reason: format!("could not stage generated artifact: {error}"),
+        })
+    }
+
+    fn source_arguments(&self, source: &Self::Source) -> Vec<OsString> {
+        vec![source.path().join("lib.rs").into_os_string()]
+    }
+
+    fn execute(
+        &mut self,
+        executable: &Path,
+        arguments: Vec<OsString>,
+        limits: RunLimits,
+        cancel: Cancel,
+        _: Option<&Self::Source>,
+    ) -> Result<Self::Completion, VerusRunOutcome> {
+        (self.0)(executable, arguments, limits, cancel)
+    }
+}
+
+/// All installed phases share the deadline selected by their caller.
+#[implements("FR-059-AC-10")]
+fn run_source_until(
+    executable: PathBuf,
+    artifact: ArtifactSource<'_>,
+    limits: RunLimits,
+    cancel: Cancel,
+    deadline: Instant,
+    mut executor: impl VerusExecutor,
+    mut now: impl FnMut() -> Instant,
+) -> VerusRunResult {
     let function = artifact.function;
     let Some(verify_module) = VerifyModuleSelection::from_function(function) else {
         return refused("generator artifact has an invalid Rust target");
@@ -219,31 +317,41 @@ fn run_source_with(
     if let Err(reason) = validate_user_source(source) {
         return refused(reason);
     }
-    let staged = match stage_artifact(artifact.generated_source.as_bytes()) {
-        Ok(staged) => staged,
-        Err(error) => return refused(format!("could not stage generated artifact: {error}")),
+    let staged = if executor.stage_before_probes() {
+        match executor.stage(artifact.generated_source.as_bytes()) {
+            Ok(source) => Some(source),
+            Err(outcome) => {
+                return VerusRunResult {
+                    record: None,
+                    outcome,
+                }
+            }
+        }
+    } else {
+        None
     };
-    let lib = staged.path().join("lib.rs");
     let generated_source_sha256: [u8; 32] =
         Sha256::digest(artifact.generated_source.as_bytes()).into();
     let supported = supported_verus_versions();
     let mut observation = || {
-        let (probe_code, probe_out, probe_err) = execute(
+        let completion = executor.execute(
             &executable,
             vec![OsString::from("--version")],
             with_remaining_at(limits, deadline, now()),
             cancel.clone(),
+            None,
         )?;
+        let (probe_code, probe_out, probe_err) = completion.streams()?;
         if probe_code != Some(0) {
             return Err(VerusRunOutcome::Refused {
                 reason: "Verus version probe did not exit successfully".into(),
             });
         }
-        parse_verus_versions(&probe_out).ok_or_else(|| VerusRunOutcome::Refused {
+        parse_verus_versions(probe_out).ok_or_else(|| VerusRunOutcome::Refused {
             reason: format!(
                 "unrecognized Verus version response: stdout={:?}, stderr={:?}",
-                String::from_utf8_lossy(&probe_out),
-                String::from_utf8_lossy(&probe_err)
+                String::from_utf8_lossy(probe_out),
+                String::from_utf8_lossy(probe_err)
             ),
         })
     };
@@ -305,25 +413,6 @@ fn run_source_with(
         return refused("artifact source changed during the version probe");
     }
 
-    let mut arguments = vec![
-        lib.clone().into_os_string(),
-        OsString::from("--crate-type=lib"),
-        OsString::from("--edition=2021"),
-        OsString::from("--num-threads"),
-        OsString::from("1"),
-    ];
-    match &verify_module {
-        VerifyModuleSelection::CrateRoot => arguments.push(OsString::from("--verify-root")),
-        VerifyModuleSelection::InlineModule(module) => {
-            arguments.push(OsString::from("--verify-only-module"));
-            arguments.push(OsString::from(module));
-        }
-    }
-    arguments.extend([
-        OsString::from("--verify-function"),
-        OsString::from(target.rsplit("::").next().unwrap_or_default()),
-        OsString::from("--output-json"),
-    ]);
     match confirm_selected_version(selection, observation()) {
         Ok(_versions) => {}
         Err(VersionCheckError::Probe { source, .. }) => {
@@ -369,6 +458,32 @@ fn run_source_with(
     if <[u8; 32]>::from(Sha256::digest(&source_after_final_probe)) != *artifact.source_sha256 {
         return refused("artifact source changed during final version probe");
     }
+    let staged =
+        match staged.map_or_else(|| executor.stage(artifact.generated_source.as_bytes()), Ok) {
+            Ok(staged) => staged,
+            Err(outcome) => {
+                return VerusRunResult {
+                    record: None,
+                    outcome,
+                }
+            }
+        };
+    let mut arguments = executor.source_arguments(&staged);
+    let lib = PathBuf::from(&arguments[0]);
+    arguments
+        .extend(["--crate-type=lib", "--edition=2021", "--num-threads", "1"].map(OsString::from));
+    match &verify_module {
+        VerifyModuleSelection::CrateRoot => arguments.push(OsString::from("--verify-root")),
+        VerifyModuleSelection::InlineModule(module) => {
+            arguments.push(OsString::from("--verify-only-module"));
+            arguments.push(OsString::from(module));
+        }
+    }
+    arguments.extend([
+        OsString::from("--verify-function"),
+        OsString::from(target.rsplit("::").next().unwrap_or_default()),
+        OsString::from("--output-json"),
+    ]);
     let record = VerusRunRecord {
         version,
         rust_toolchain,
@@ -379,22 +494,26 @@ fn run_source_with(
         original_source_sha256: *artifact.source_sha256,
         generated_source_sha256,
     };
-    let run = execute(
+    let run = executor.execute(
         &executable,
         arguments,
         with_remaining_at(limits, deadline, now()),
         cancel,
+        Some(&staged),
     );
     let outcome = match run {
-        Ok((exit_code, stdout, stderr)) => classify_verification_completion(
-            exit_code,
-            &stdout,
-            &stderr,
-            &verify_module,
-            &target,
-            &lib,
-            artifact.generated_source,
-        ),
+        Ok(completion) => match completion.streams() {
+            Ok((exit_code, stdout, stderr)) => classify_verification_completion(
+                exit_code,
+                stdout,
+                stderr,
+                &verify_module,
+                &target,
+                &lib,
+                artifact.generated_source,
+            ),
+            Err(outcome) => outcome,
+        },
         Err(outcome) => outcome,
     };
     VerusRunResult {
@@ -1327,9 +1446,9 @@ abstraction A using v {
         let generated =
             "pub mod store { pub struct Version; impl Version { fn attempt_update() {} } }";
         let start = Instant::now();
-        let elapsed = Cell::new(Duration::ZERO);
+        let elapsed = Cell::new(Duration::from_secs(10));
         let mut observed = Vec::new();
-        let result = run_source_with(
+        let result = run_source_until(
             executable(),
             ArtifactSource {
                 source_path: &path,
@@ -1339,37 +1458,40 @@ abstraction A using v {
             },
             limits(Duration::from_secs(60)),
             Cancel::new(),
-            |_, args, limits, _| {
-                observed.push((args.clone(), limits.wall_clock));
-                if args == [OsString::from("--version")] {
-                    elapsed.set(Duration::from_secs(30));
-                    Ok((
+            start + Duration::from_secs(60),
+            LegacyExecutor(
+                |_: &Path, args: Vec<OsString>, limits: RunLimits, _: Cancel| {
+                    observed.push((args.clone(), limits.wall_clock));
+                    if args == [OsString::from("--version")] {
+                        elapsed.set(Duration::from_secs(30));
+                        Ok((
                         Some(0),
                         format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(),
                         vec![],
                     ))
-                } else {
-                    let staged = PathBuf::from(&args[0]);
-                    assert_ne!(staged, path);
-                    assert_eq!(fs::read(&staged).unwrap(), generated.as_bytes());
-                    assert!(args.windows(2).any(|w| {
-                        w == [
-                            OsString::from("--verify-only-module"),
-                            OsString::from("store"),
-                        ]
-                    }));
-                    assert!(args.windows(2).any(|w| w
-                        == [
-                            OsString::from("--verify-function"),
-                            OsString::from("attempt_update")
-                        ]));
-                    Ok((Some(0), output_json(1, 0, false), vec![]))
-                }
-            },
+                    } else {
+                        let staged = PathBuf::from(&args[0]);
+                        assert_ne!(staged, path);
+                        assert_eq!(fs::read(&staged).unwrap(), generated.as_bytes());
+                        assert!(args.windows(2).any(|w| {
+                            w == [
+                                OsString::from("--verify-only-module"),
+                                OsString::from("store"),
+                            ]
+                        }));
+                        assert!(args.windows(2).any(|w| w
+                            == [
+                                OsString::from("--verify-function"),
+                                OsString::from("attempt_update")
+                            ]));
+                        Ok((Some(0), output_json(1, 0, false), vec![]))
+                    }
+                },
+            ),
             || start + elapsed.get(),
         );
         assert_eq!(result.outcome, VerusRunOutcome::Proved);
-        assert_eq!(observed[0].1, Duration::from_secs(60));
+        assert_eq!(observed[0].1, Duration::from_secs(50));
         assert_eq!(observed[1].1, Duration::from_secs(30));
         assert_eq!(observed[2].1, Duration::from_secs(30));
         assert_eq!(observed.len(), 3, "two version probes precede proof launch");
@@ -1415,6 +1537,77 @@ abstraction A using v {
         );
         assert_eq!(version_probes, 2);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn verifier_stages_only_after_both_version_observations() {
+        struct StageWitness {
+            probes: u8,
+        }
+        impl VerusExecutor for StageWitness {
+            type Source = Vec<u8>;
+            type Completion = (Option<i32>, Vec<u8>, Vec<u8>);
+
+            fn stage(&mut self, generated: &[u8]) -> Result<Self::Source, VerusRunOutcome> {
+                assert_eq!(self.probes, 2);
+                Ok(generated.to_vec())
+            }
+
+            fn source_arguments(&self, _: &Self::Source) -> Vec<OsString> {
+                vec![
+                    "/proc/self/fd/39".into(),
+                    "--crate-name".into(),
+                    "lib".into(),
+                ]
+            }
+
+            fn execute(
+                &mut self,
+                _: &Path,
+                args: Vec<OsString>,
+                _: RunLimits,
+                _: Cancel,
+                source: Option<&Self::Source>,
+            ) -> Result<Self::Completion, VerusRunOutcome> {
+                if args == [OsString::from("--version")] {
+                    assert!(source.is_none());
+                    self.probes += 1;
+                    return Ok((Some(0), format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(), vec![]));
+                }
+                assert_eq!(args[0], "/proc/self/fd/39");
+                assert_eq!(args[1], "--crate-name");
+                assert_eq!(args[2], "lib");
+                assert_eq!(source.unwrap(), b"fn f() {}");
+                let mut result: serde_json::Value =
+                    serde_json::from_slice(&output_json(1, 0, false)).unwrap();
+                result["func-details"]["lib::root::f"] = serde_json::json!({
+                    "obligation_proof_notes": [],
+                    "failed_proof_notes": []
+                });
+                Ok((Some(0), serde_json::to_vec(&result).unwrap(), vec![]))
+            }
+        }
+
+        let (path, digest) = fixture("fn f() {}\n");
+        let function = vec!["root".into(), "f".into()];
+        let started = Instant::now();
+        let result = run_source_until(
+            executable(),
+            ArtifactSource {
+                source_path: &path,
+                source_sha256: &digest,
+                function: &function,
+                generated_source: "fn f() {}",
+            },
+            limits(Duration::from_secs(10)),
+            Cancel::new(),
+            started + Duration::from_secs(10),
+            StageWitness { probes: 0 },
+            || started,
+        );
+        assert_eq!(result.outcome, VerusRunOutcome::Proved);
+        assert_eq!(result.record.unwrap().arguments[0], "/proc/self/fd/39");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2652,8 +2845,16 @@ fn execute(
             .map_err(|error| VerusRunOutcome::Refused {
                 reason: format!("bounded process failed: {error}"),
             })?;
-    match run.outcome {
-        ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
+    classify_installed_phase(run.outcome, run.stdout, run.stderr)
+}
+
+fn classify_installed_phase(
+    outcome: ProcessOutcome,
+    stdout: Option<Vec<u8>>,
+    stderr: Option<Vec<u8>>,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
+    match outcome {
+        ProcessOutcome::Completed { exit_code, .. } => match (stdout, stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),
             _ => Err(VerusRunOutcome::Stopped {
                 cause: VerusStopCause::OutputUnread {

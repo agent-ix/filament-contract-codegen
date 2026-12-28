@@ -166,6 +166,11 @@ impl KaniInstallation {
         self.deadline
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_launch_observer(&self) -> bool {
+        self.observer.is_some()
+    }
+
     #[implements("FR-017-AC-69")]
     pub(super) fn observe(&self, capture: KaniLaunchCapture<'_>) -> io::Result<()> {
         match &self.observer {
