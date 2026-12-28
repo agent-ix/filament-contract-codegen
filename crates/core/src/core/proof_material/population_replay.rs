@@ -2,8 +2,9 @@
 //! Re-admit physical population evidence through the original FSL model owner.
 
 use filament_exact::{Bounds, Stop, StopRecord, StorageBudget, StorageLease, Value};
+use fsl_package_read::evaluation_view::AdmittedProtocolObservation;
 use fsl_package_read::{
-    AdmittedProtocolObservation, BarePackage, EnvironmentRelationship, EnvironmentRelationshipEnd,
+    BarePackage, EnvironmentRelationship, EnvironmentRelationshipEnd,
     EnvironmentRelationshipInstance, NativeFieldReference, NativeSnapshotCandidate,
     NativeSnapshotField, NativeSnapshotObject, NativeSnapshotPopulation, ProofFieldLookupFailure,
     ProofPopulationField, ProofPopulationScope, ProofSnapshotAdmission,
