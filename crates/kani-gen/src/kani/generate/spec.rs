@@ -1,7 +1,6 @@
 //! Validated, private harness descriptions (FR-015).
 
 use super::outcome::{UnsupportedObligation, MAX_OBLIGATION_UNWIND};
-use super::checked_program::MaterialDraws;
 use crate::oracle::clause::V2ClauseOracle;
 use crate::{
     core::identity::HarnessPath,
@@ -199,23 +198,23 @@ pub(super) enum Argument {
     BorrowMut(String),
 }
 
-impl Argument {
-    pub(super) fn render(&self) -> String {
+impl std::fmt::Display for Argument {
+    fn fmt(&self, into: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Value(name) => name.to_owned(),
+            Self::Value(name) => into.write_str(name),
             Self::BooleanOutcomeClosure(name) => {
-                format!("|_, _| rt::Outcome::Completed({name})")
+                write!(into, "|_, _| rt::Outcome::Completed({name})")
             }
-            Self::Borrow(name) => format!("&{name}"),
-            Self::BorrowTupleField { base, index } => format!("&{base}.{index}"),
-            Self::BorrowMut(name) => format!("&mut {name}"),
+            Self::Borrow(name) => write!(into, "&{name}"),
+            Self::BorrowTupleField { base, index } => write!(into, "&{base}.{index}"),
+            Self::BorrowMut(name) => write!(into, "&mut {name}"),
         }
     }
 }
 #[derive(Clone, Debug)]
 pub(super) enum Statement {
     /// The draws and validity bindings rendered by the admitted material.
-    MaterialDraws(MaterialDraws),
+    MaterialDraws,
     Input {
         name: String,
         ty: KaniPrimitiveType,
@@ -628,13 +627,13 @@ impl HarnessSpec {
         let mut called = false;
         let mut covered = false;
         let mut names = BTreeSet::new();
-        let material_draws = matches!(body.first(), Some(Statement::MaterialDraws(_)));
+        let material_draws = matches!(body.first(), Some(Statement::MaterialDraws));
         for (position, statement) in body.iter().enumerate() {
             match statement {
-                Statement::MaterialDraws(_) if position != 0 => {
+                Statement::MaterialDraws if position != 0 => {
                     return Err(HarnessSpecError::InputAfterCall);
                 }
-                Statement::MaterialDraws(_) => {}
+                Statement::MaterialDraws => {}
                 Statement::Input {
                     name,
                     ty,

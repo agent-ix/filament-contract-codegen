@@ -3,12 +3,20 @@
 mod collection_operation;
 pub(super) mod constrained;
 pub(super) mod shadow;
+mod source;
+
+use std::fmt::{self, Write};
+
+use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
+use fsl_proof_ir::term::{Diagnostic, DiagnosticCode, Occurrence, ProofRefusal};
+
+use self::source::Source;
 
 use super::{
     outcome::UnsupportedObligation,
     spec::{
-        Argument, CollectionElement, CollectionSpec, FrameAssertion, FrameSpec, HarnessShape,
-        HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement,
+        CollectionElement, CollectionSpec, FrameAssertion, FrameSpec, HarnessShape, HarnessSpec,
+        Init, LetBinding, LetType, ProofKind, Statement,
     },
 };
 use crate::{
@@ -21,7 +29,13 @@ use crate::{
 
 /// The statement that draws one symbolic primitive.
 pub(super) fn draw_statement(name: &str, ty: KaniPrimitiveType) -> String {
-    format!("let {name}: {} = kani::any();", ty.source_name())
+    let mut statement = String::new();
+    write_draw(&mut statement, name, ty).expect("formatting into a String succeeds");
+    statement
+}
+
+fn write_draw(source: &mut impl Write, name: &str, ty: KaniPrimitiveType) -> fmt::Result {
+    write!(source, "let {name}: {} = kani::any();", ty.source_name())
 }
 
 /// Whether a line of emitted source draws a symbolic value.
@@ -29,13 +43,7 @@ pub(super) fn is_draw_statement(line: &str) -> bool {
     line.contains("kani::any")
 }
 
-fn line(source: &mut String, text: &str) {
-    for part in text.split('\n') {
-        source.push_str(part);
-        source.push('\n');
-    }
-}
-fn binding(source: &mut String, binding: &LetBinding) {
+fn binding(source: &mut impl Write, binding: &LetBinding) -> fmt::Result {
     let mutable = if binding.mutable { "mut " } else { "" };
     let ty = match binding.ty {
         None => "",
@@ -44,31 +52,27 @@ fn binding(source: &mut String, binding: &LetBinding) {
         Some(LetType::Boolean) => ": bool",
         Some(LetType::Unit) => ": ()",
     };
-    let init = match &binding.init {
-        Init::Expression(expression) => expression.as_str().to_owned(),
+    write!(source, "let {mutable}{}{ty} = ", binding.name)?;
+    match &binding.init {
+        Init::Expression(expression) => writeln!(source, "{};", expression.as_str()),
         Init::ExecutionOwner {
             limits,
             storage_bytes,
         } => {
-            let mut value_limits = "rt::ValueLimits {\n".to_owned();
+            source.write_str("(rt::Bounds::new(rt::ValueLimits {\n")?;
             for (name, value) in scalar_limit_fields(limits) {
-                let literal = if value == u64::MAX {
-                    "u64::MAX".to_owned()
+                if value == u64::MAX {
+                    writeln!(source, "{name}: u64::MAX,")?;
                 } else {
-                    value.to_string()
-                };
-                value_limits.push_str(&format!("{name}: {literal},\n"));
+                    writeln!(source, "{name}: {value},")?;
+                }
             }
-            value_limits.push('}');
-            format!(
-                "(rt::Bounds::new({value_limits}, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes}))"
+            writeln!(
+                source,
+                "}}, rt::Cancel::new()), rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes}));"
             )
         }
-    };
-    line(
-        source,
-        &format!("let {mutable}{}{ty} = {init};", binding.name),
-    );
+    }
 }
 fn literal(ty: KaniPrimitiveType, value: i128) -> Result<String, UnsupportedObligation> {
     match ty {
@@ -82,12 +86,12 @@ fn literal(ty: KaniPrimitiveType, value: i128) -> Result<String, UnsupportedObli
 }
 pub(super) fn render(spec: &HarnessSpec) -> Result<Artifact, UnsupportedObligation> {
     match spec.shape() {
-        HarnessShape::Statements {
-            label,
-            oracle_source,
-            proof,
-            body,
-        } => render_statements(spec, label, oracle_source, *proof, body),
+        HarnessShape::Statements { .. } => render_statement_artifact(spec, Source::legacy(), None)
+            .map(|(artifact, _)| artifact)
+            .map_err(|failure| match failure {
+                StatementFailure::Unsupported(reason) => reason,
+                _ => UnsupportedObligation::RenderFailed,
+            }),
         HarnessShape::Collection(collection) => render_collection(spec, collection),
         HarnessShape::CollectionOperation(operation) => {
             collection_operation::render(spec, operation)
@@ -99,6 +103,29 @@ pub(super) fn render(spec: &HarnessSpec) -> Result<Artifact, UnsupportedObligati
         } => constrained::render(identity, conditions)
             .map_err(|reason| UnsupportedObligation::ConstrainedMethod { reason }),
     }
+}
+
+pub(super) fn render_with_material<'a>(
+    spec: &HarnessSpec,
+    original: Occurrence<'a>,
+    (bounds, storage): (&Bounds, &StorageBudget),
+    mut draws: impl FnMut(&mut dyn Write) -> Result<(), ProofRefusal<'a>>,
+) -> Result<(Artifact, StorageLease), ProofRefusal<'a>> {
+    let (artifact, lease) =
+        render_statement_artifact(spec, Source::scoped(bounds, storage)?, Some(&mut draws))
+            .map_err(|failure| match failure {
+                StatementFailure::Draws(refusal) => refusal,
+                StatementFailure::Stopped(stop) => ProofRefusal::Stopped(stop),
+                StatementFailure::Unsupported(UnsupportedObligation::ResourceLimitExceeded {
+                    ..
+                }) => Diagnostic::at(DiagnosticCode::Capacity, original).into(),
+                StatementFailure::Unsupported(_) | StatementFailure::Formatting => {
+                    Diagnostic::at(DiagnosticCode::InvalidProgram, original).into()
+                }
+            })?;
+    bounds.poll()?;
+    let lease = lease.ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, original))?;
+    Ok((artifact, lease))
 }
 
 fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, UnsupportedObligation> {
@@ -209,188 +236,211 @@ fn render_frame(spec: &HarnessSpec, frame: &FrameSpec) -> Result<Artifact, Unsup
     ))
 }
 
-fn render_statements(
+type Draws<'a, 'callback> = dyn FnMut(&mut dyn Write) -> Result<(), ProofRefusal<'a>> + 'callback;
+
+enum StatementFailure<'a> {
+    Unsupported(UnsupportedObligation),
+    Draws(ProofRefusal<'a>),
+    Stopped(Stop),
+    Formatting,
+}
+
+impl From<UnsupportedObligation> for StatementFailure<'_> {
+    fn from(reason: UnsupportedObligation) -> Self {
+        Self::Unsupported(reason)
+    }
+}
+
+impl From<fmt::Error> for StatementFailure<'_> {
+    fn from(_: fmt::Error) -> Self {
+        Self::Formatting
+    }
+}
+
+fn render_statement_artifact<'a>(
     spec: &HarnessSpec,
-    label: &str,
-    oracle_source: &str,
-    proof: ProofKind,
-    body: &[Statement],
-) -> Result<Artifact, UnsupportedObligation> {
+    mut source: Source<'_>,
+    draws: Option<&mut Draws<'a, '_>>,
+) -> Result<(Artifact, Option<StorageLease>), StatementFailure<'a>> {
+    let rendered = render_statements(spec, &mut source, draws);
+    // fmt::Write cannot return the caller's Stop. Read the writer's failure
+    // even if a draw producer already translated fmt::Error into a refusal.
+    if let Some(stop) = source.take_stop() {
+        return Err(StatementFailure::Stopped(stop));
+    }
+    if source.bytes() > MAX_GENERATED_SOURCE_BYTES {
+        return Err(UnsupportedObligation::ResourceLimitExceeded {
+            bytes: source.bytes(),
+        }
+        .into());
+    }
+    rendered?;
+    let (contents, lease) = source.into_parts();
+    syn::parse_file(&contents).map_err(|error| UnsupportedObligation::InvalidGeneratedSyntax {
+        error: error.to_string(),
+    })?;
+    Ok((
+        Artifact::new(format!("src/generated/{}.rs", spec.path().module), contents),
+        lease,
+    ))
+}
+
+fn render_statements<'a>(
+    spec: &HarnessSpec,
+    source: &mut Source<'_>,
+    mut draws: Option<&mut Draws<'a, '_>>,
+) -> Result<(), StatementFailure<'a>> {
+    let HarnessShape::Statements {
+        label,
+        oracle_source,
+        proof,
+        body,
+    } = spec.shape()
+    else {
+        return Err(UnsupportedObligation::RenderFailed.into());
+    };
+    if draws.is_some() != matches!(body.first(), Some(Statement::MaterialDraws)) {
+        return Err(UnsupportedObligation::RenderFailed.into());
+    }
     let path = spec.path();
-    let mut source = format!(
+    write!(
+        source,
         "// SPDX-License-Identifier: MIT OR Apache-2.0\n// @generated by filament-contract-codegen. Do not edit.\n// Obligation: {}\n\n{}\n#[cfg(kani)]\nmod {} {{\nuse super::*;\n\n",
         label, oracle_source, path.module
-    );
+    )?;
     if body
         .iter()
         .any(|statement| matches!(statement, Statement::SubjectImplicationCall))
     {
         let expected = super::agreement::expression("boolean.implies", &[], "left", "right")
             .ok_or(UnsupportedObligation::RenderFailed)?;
-        line(
-            &mut source,
-            &format!(
-                "#[inline(never)]\nfn subject_boolean_implication(left: bool, right: bool) -> bool {{\nlet subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);\nsubject\n}}\n#[inline(never)]\nfn expected_boolean_implication(left: bool, right: bool) -> bool {{\n{expected}\n}}"
-            ),
-        );
+        writeln!(
+            source,
+            "#[inline(never)]\nfn subject_boolean_implication(left: bool, right: bool) -> bool {{\nlet subject = filament_contract_runtime::operators::implies_short_circuit(left, || right);\nsubject\n}}\n#[inline(never)]\nfn expected_boolean_implication(left: bool, right: bool) -> bool {{\n{expected}\n}}",
+        )?;
     }
     match proof {
-        ProofKind::Proof => source.push_str("#[kani::proof]\n"),
+        ProofKind::Proof => source.write_str("#[kani::proof]\n")?,
     }
-    source.push_str(&format!("fn {}() {{\n", path.harness));
-    let mut forgotten = Vec::new();
+    writeln!(source, "fn {}() {{", path.harness)?;
     let mut covered = false;
     let mut mark_return_assertions = false;
     for statement in body {
         match statement {
-            Statement::MaterialDraws(draws) => line(&mut source, draws.as_str()),
+            Statement::MaterialDraws => {
+                let write_draws = draws.take().ok_or(UnsupportedObligation::RenderFailed)?;
+                write_draws(source).map_err(StatementFailure::Draws)?;
+            }
             Statement::Input {
                 name,
                 ty,
                 domain: (minimum, maximum),
                 then,
             } => {
-                line(&mut source, &format!("        {}", draw_statement(name, *ty)));
-                line(
-                    &mut source,
-                    &format!(
-                        "kani::assume({name} >= {} && {name} <= {});",
-                        literal(*ty, *minimum)?,
-                        literal(*ty, *maximum)?
-                    ),
-                );
+                source.write_str("        ")?;
+                write_draw(source, name, *ty)?;
+                source.write_char('\n')?;
+                writeln!(
+                    source,
+                    "kani::assume({name} >= {} && {name} <= {});",
+                    literal(*ty, *minimum)?,
+                    literal(*ty, *maximum)?
+                )?;
                 for item in then {
-                    binding(&mut source, item);
+                    binding(source, item)?;
                 }
             }
-            Statement::Assume { condition } => line(
-                &mut source,
-                &format!("kani::assume({});", condition.as_str()),
-            ),
-            Statement::Let(item) => binding(&mut source, item),
-            Statement::Call {
-                result,
-                callee,
-                args,
-            } => {
-                let args = args
-                    .iter()
-                    .map(Argument::render)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                line(&mut source, &format!("let {result} = {callee}({args});"));
+            Statement::Assume { condition } => writeln!(
+                source, "kani::assume({});", condition.as_str()
+            )?,
+            Statement::Let(item) => binding(source, item)?,
+            Statement::Call { result, callee, args } => {
+                write!(source, "let {result} = {callee}(")?;
+                if let Some((first, rest)) = args.split_first() {
+                    write!(source, "{first}")?;
+                    for argument in rest {
+                        write!(source, ", {argument}")?;
+                    }
+                }
+                source.write_str(");\n")?;
             }
-            Statement::SubjectImplicationCall => line(
-                &mut source,
-                "let subject = subject_boolean_implication(left, right);\nlet expected = expected_boolean_implication(left, right);\nassert!(subject == expected, \"the compiled implication subject must equal the independent expectation\");\nassert!(matches!(&outcome, Ok(rt::Outcome::Completed(value)) if *value == expected), \"the implication oracle must equal the independent expectation\");",
-            ),
-            Statement::Assert { condition, message } => line(
-                &mut source,
-                &format!("assert!({}, \"{message}\");", condition.as_str()),
-            ),
+            Statement::SubjectImplicationCall => source.write_str(
+                "let subject = subject_boolean_implication(left, right);\nlet expected = expected_boolean_implication(left, right);\nassert!(subject == expected, \"the compiled implication subject must equal the independent expectation\");\nassert!(matches!(&outcome, Ok(rt::Outcome::Completed(value)) if *value == expected), \"the implication oracle must equal the independent expectation\");\n",
+            )?,
+            Statement::Assert { condition, message }
+            | Statement::ProducedResultDomainAssert { condition, message } => writeln!(
+                source, "assert!({}, \"{message}\");", condition.as_str()
+            )?,
             Statement::CoverHere => {
-                line(
-                    &mut source,
-                    &format!(
-                        "kani::cover!({}, \"{}\");",
-                        spec.cover().condition.as_str(),
-                        spec.cover().message,
-                    ),
-                );
+                writeln!(
+                    source,
+                    "kani::cover!({}, \"{}\");",
+                    spec.cover().condition.as_str(),
+                    spec.cover().message,
+                )?;
                 covered = true;
             }
             Statement::SuccessfulReturnCover => {
-                line(
-                    &mut source,
-                    &format!(
-                        "kani::cover!(!check_preservation && subject_result.is_ok(), {:?});",
-                        super::clause::PRESERVATION_RESULT_COVER
-                    ),
-                );
+                writeln!(
+                    source,
+                    "kani::cover!(!check_preservation && subject_result.is_ok(), {:?});",
+                    super::clause::PRESERVATION_RESULT_COVER
+                )?;
                 mark_return_assertions = true;
             }
-            Statement::ProducedResultDomainAssert { condition, message } => line(
-                &mut source,
-                &format!("assert!({}, \"{message}\");", condition.as_str()),
-            ),
             Statement::FallibleResultAssert { condition, message } => {
                 if mark_return_assertions {
-                    line(&mut source, super::clause::FALLIBLE_RESULT_ASSERTION_MARKER);
+                    writeln!(source, "{}", super::clause::FALLIBLE_RESULT_ASSERTION_MARKER)?;
                 }
-                line(
-                    &mut source,
-                    &format!("assert!({}, \"{message}\");", condition.as_str()),
-                );
+                writeln!(source, "assert!({}, \"{message}\");", condition.as_str())?;
             }
-            Statement::Forget(name) => forgotten.push(name.as_str()),
+            Statement::Forget(_) => {}
             Statement::ConditionalProbe { condition, body } => {
-                line(&mut source, &format!("if {} {{", condition.as_str()));
+                writeln!(source, "if {} {{", condition.as_str())?;
                 for item in body {
                     match item {
-                        Statement::Let(binding) => self::binding(&mut source, binding),
-                        Statement::Assert { condition, message } => line(
-                            &mut source,
-                            &format!("assert!({}, \"{message}\");", condition.as_str()),
-                        ),
+                        Statement::Let(item) => binding(source, item)?,
+                        Statement::Assert { condition, message } => writeln!(
+                            source, "assert!({}, \"{message}\");", condition.as_str()
+                        )?,
                         Statement::Forget(name) => {
-                            line(&mut source, &format!("core::mem::forget({name});"));
+                            writeln!(source, "core::mem::forget({name});")?;
                         }
-                        _ => {
-                            return Err(UnsupportedObligation::InvalidGeneratedSyntax {
-                                error: "invalid conditional probe statement".to_owned(),
-                            });
-                        }
+                        _ => return Err(UnsupportedObligation::InvalidGeneratedSyntax {
+                            error: "invalid conditional probe statement".to_owned(),
+                        }.into()),
                     }
                 }
-                line(&mut source, "}");
+                source.write_str("}\n")?;
             }
         }
     }
-    if covered {
-        for name in forgotten {
-            line(&mut source, &format!("core::mem::forget({name});"));
-        }
-    } else if forgotten.is_empty() {
-        line(
-            &mut source,
-            &format!(
-                "kani::cover!({}, \"{}\");",
-                spec.cover().condition.as_str(),
-                spec.cover().message
-            ),
-        );
-    } else {
-        // The cover stays the last statement. Its condition is read into a plain `bool` before
-        // the fat runtime values are forgotten, so the cover observes them and no drop glue of
-        // a symbolic-discriminant value is part of the proof.
-        line(
-            &mut source,
-            &format!(
-                "let cover_reached: bool = {};",
-                spec.cover().condition.as_str()
-            ),
-        );
-        for name in forgotten {
-            line(&mut source, &format!("core::mem::forget({name});"));
-        }
-        line(
-            &mut source,
-            &format!("kani::cover!(cover_reached, \"{}\");", spec.cover().message),
-        );
+    let mut forgotten = body
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Forget(name) => Some(name),
+            _ => None,
+        })
+        .peekable();
+    let mut cover_condition = spec.cover().condition.as_str();
+    if !covered && forgotten.peek().is_some() {
+        // The cover stays last, with its condition captured before forgetting
+        // the fat runtime values, so no symbolic drop glue enters the proof.
+        writeln!(source, "let cover_reached: bool = {cover_condition};")?;
+        cover_condition = "cover_reached";
     }
-    source.push_str("}\n}\n");
-    if source.len() > MAX_GENERATED_SOURCE_BYTES {
-        return Err(UnsupportedObligation::ResourceLimitExceeded {
-            bytes: source.len(),
-        });
+    for name in forgotten {
+        writeln!(source, "core::mem::forget({name});")?;
     }
-    syn::parse_file(&source).map_err(|error| UnsupportedObligation::InvalidGeneratedSyntax {
-        error: error.to_string(),
-    })?;
-    Ok(Artifact::new(
-        format!("src/generated/{}.rs", path.module),
-        source,
-    ))
+    if !covered {
+        writeln!(
+            source,
+            "kani::cover!({cover_condition}, \"{}\");",
+            spec.cover().message
+        )?;
+    }
+    source.write_str("}\n}\n")?;
+    Ok(())
 }
 
 fn render_collection(
@@ -560,7 +610,8 @@ pub(super) mod tests {
                     storage_bytes: crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES,
                 },
             },
-        );
+        )
+        .unwrap();
 
         let fields = source
             .strip_prefix("let execution_owner = (rt::Bounds::new(rt::ValueLimits {\n")
