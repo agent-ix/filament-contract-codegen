@@ -261,7 +261,8 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
 fn installed_kani_runs_the_checked_full_width_decimal_let() {
     let input = fixture(FULL_WIDTH_DECIMAL);
     let harness = full_width_decimal_harness(&input);
-    let scratch = ScratchCrate::new("checked-decimal-width-kani", &harness.rust.contents, None);
+    // Kani appends the mangled harness symbol to the Cargo output stem.
+    let scratch = ScratchCrate::new("d128", &harness.rust.contents, None);
     let run = run_installed(&scratch, &harness);
     assert!(
         matches!(
