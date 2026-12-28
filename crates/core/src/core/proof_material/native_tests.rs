@@ -109,6 +109,18 @@ fn native_text_keeps_the_original_and_normalized_payloads() {
                 .unwrap());
         },
     );
+
+    let binary = TextType::new(3, 3, TextProfile::BinaryUtf8).unwrap();
+    let currency = TextPayload::construct("€", None, &bounds, &storage).unwrap();
+    let Outcome::Completed(currency) = admit_text(&currency, &binary, &bounds, &storage) else {
+        panic!("the original binary Text domain measures UTF-8 bytes");
+    };
+    round_trip_native_value(
+        "text: Text[3, 3; binary-utf8]",
+        &Value::Text(currency),
+        &bounds,
+        &storage,
+    );
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
@@ -140,6 +152,9 @@ fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
         assert!(matches!(plan.reify_draw(program, site, typed),
             Err(MaterialError::NoncanonicalSite(refused)) if refused == site));
     });
+    let top_level =
+        Value::JsonObject(JsonObject::from_json_text("3.0", &bounds, &storage).unwrap());
+    round_trip_native_value("doc: JsonObject", &top_level, &bounds, &storage);
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
