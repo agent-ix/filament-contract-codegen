@@ -4,6 +4,41 @@ use filament_exact::{FieldValue, Integer};
 
 use super::{native_tests::*, *};
 
+#[trace("FR-060-AC-1")]
+#[test]
+fn nominal_declarations_from_a_separately_admitted_package_refuse() {
+    let bounds = Bounds::new(limits(1 << 20), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let source = concat!(
+        "language \"ix:native\" edition \"1-draft\";\n",
+        "profile v = \"filament.value.complete/v1\";\n",
+        "record R { ok: Boolean; }\n",
+        "function keep using v(x: R): Boolean pure { true }\n",
+    );
+    let (original_package, identities) = compiled_function(source, &bounds, &storage);
+    let (other_package, _) = compiled_function(source, &bounds, &storage);
+    let original = original_function(&original_package, "keep");
+    let foreign = original_function(&other_package, "keep");
+    let bindings = SourceNominalBindings::admit(original, &identities, &bounds, &storage).unwrap();
+    let views = bindings.views().unwrap();
+    let declarations = views.declarations();
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    let original_request = SourceSelection {
+        original: foreign,
+        origin: MemberOrigin::Function(foreign),
+        rule: RuleKind::Function,
+        scope: &scope,
+        invocation: &invocation,
+    };
+    let types = SourceReadTypes::project(original_request, &declarations, &bounds, &storage)
+        .expect("the independent read has equal structural keys");
+    let member = types.member().unwrap();
+    assert!(matches!(prepare(&member, &bounds, &storage),
+        Err(MaterialError::Proof(ProofRefusal::Admission(diagnostic)))
+            if diagnostic.code() == DiagnosticCode::ForeignOwner));
+}
+
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
 fn checked_enum_draw_uses_admitted_variants_and_rejects_the_spare_tag() {
