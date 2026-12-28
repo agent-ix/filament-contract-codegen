@@ -484,6 +484,18 @@ fn integer_range_view(types: &[Value], type_ref: &Value) -> Option<String> {
 }
 
 impl Twin {
+    /// Add an authored abstraction declaration to the checked source unit.
+    pub fn with_abstraction_source(mut self, abstraction: &str) -> Self {
+        let unit = String::from_utf8(self.unit).expect("native unit is UTF-8");
+        let (language, body) = unit.split_once('\n').expect("fixture language header");
+        let (profile, abstraction) = abstraction
+            .trim_start()
+            .split_once('\n')
+            .expect("linked fixture has a profile and an abstraction");
+        self.unit = format!("{language}\n{profile}\n{body}\n{abstraction}").into_bytes();
+        self
+    }
+
     /// Builds the twin.
     pub fn new() -> Self {
         Self::build(&model::GRANTED, &CLAUSES, 0)
@@ -3159,10 +3171,9 @@ impl Twin {
             dependencies: Vec::<DependencyLock>::new(),
             bounds,
             storage,
-            stage_limits: std::collections::BTreeMap::from([(
-                "s1.input_bytes".to_owned(),
-                DEFAULT_REPLAY_INPUT_BYTES,
-            )]),
+            stage_limits: StageLimits::default()
+                .with_named("s1.input_bytes", DEFAULT_REPLAY_INPUT_BYTES)
+                .unwrap(),
             supplied_limits: None,
             declared_domains: Vec::new(),
             replay_limits: ReplayLimits::default(),

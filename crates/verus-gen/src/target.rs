@@ -7,7 +7,7 @@ use filament_codegen_core::core::artifact::{Artifact, MAX_GENERATED_SOURCE_BYTES
 use filament_codegen_rule_function::{
     resolve, IntegerRange, RangeFacts, ResolveCode, ResolvedFunction,
 };
-use filament_exact::{Bounds, StorageBudget};
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
 use fsl_foundation::source::provenance::SourceRegion;
 use fsl_package::BoundItem;
 use ix_trace_rs::implements;
@@ -26,6 +26,7 @@ pub(super) struct Annotated {
     pub source_body: Range<usize>,
     pub generated_body: Range<usize>,
     pub inhabitant: ReceiverInhabitant,
+    pub retained_artifact: Option<StorageLease>,
 }
 
 #[implements(
@@ -46,6 +47,8 @@ pub(super) fn annotate(
     bounds: &Bounds,
     storage: &StorageBudget,
     rules: &impl Rules,
+    entry: crate::VerusEntryWitness,
+    retain_artifact: bool,
 ) -> Result<Annotated, VerusGenerationError> {
     let mut range_facts = RangeFacts::default();
     let representation = &field.representation;
@@ -94,7 +97,7 @@ pub(super) fn annotate(
         );
     }
     let return_type = resolved.return_type.as_ref();
-    let inhabitant = checked_inhabitant(root, &resolved, field)?;
+    let inhabitant = checked_inhabitant(root, &resolved, field, entry)?;
 
     let representation = &field.representation;
     let entry = lower::read_entry(&representation.rust_field);
@@ -121,7 +124,11 @@ pub(super) fn annotate(
     let return_binding = return_type
         .map(|_| format!("({}: bool)", lower::RESULT))
         .unwrap_or_default();
-    let (contents, generated_body) = splice(
+    let file_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(&invalid_function)?;
+    let (contents, generated_body, retained_artifact) = splice(
         &resolved.source,
         Edits {
             receiver: resolved.receiver_span.clone(),
@@ -132,19 +139,17 @@ pub(super) fn annotate(
             specifications: &specifications,
             unit_parameter: field.parameter.is_some(),
         },
+        retain_artifact.then_some((storage, file_name.len())),
     )
-    .ok_or_else(invalid_function)?;
-    if contents.len() > MAX_GENERATED_SOURCE_BYTES {
-        return Err(VerusItemRefusal::SourceTooLarge {
+    .map_err(|failure| match failure {
+        SpliceFailure::Invalid => invalid_function().into(),
+        SpliceFailure::TooLarge => VerusItemRefusal::SourceTooLarge {
             path: root.to_owned(),
             limit: MAX_GENERATED_SOURCE_BYTES,
         }
-        .into());
-    }
-    let file_name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(invalid_function)?;
+        .into(),
+        SpliceFailure::Stopped(stop) => VerusGenerationError::Stopped(stop),
+    })?;
     Ok(Annotated {
         rust: Artifact::new(file_name, contents),
         function: resolved.function,
@@ -152,6 +157,7 @@ pub(super) fn annotate(
         source_body: original_body,
         generated_body,
         inhabitant,
+        retained_artifact,
     })
 }
 
@@ -160,6 +166,7 @@ fn checked_inhabitant(
     root: &Path,
     resolved: &ResolvedFunction,
     field: &lower::Field<'_>,
+    entry: crate::VerusEntryWitness,
 ) -> Result<ReceiverInhabitant, VerusItemRefusal> {
     let range = &field.representation;
     let field_name = &range.rust_field;
@@ -180,21 +187,24 @@ fn checked_inhabitant(
             return Err(unsupported(Unsupported::InexactIntegerRepresentation));
         }
     }
+    let parameter_in_range = match (&field.parameter, entry.parameter) {
+        (Some(parameter), Some(value)) => (parameter.lower..=parameter.upper).contains(&value),
+        (None, None) => true,
+        _ => false,
+    };
     if !resolved.single_field_receiver
-        || !(range.lower..=range.upper).contains(&0)
-        || !field
-            .parameter
-            .iter()
-            .all(lower::IntegerParameter::admits_zero)
+        || !(range.lower..=range.upper).contains(&entry.receiver)
+        || !parameter_in_range
     {
         return Err(unsupported(Unsupported::ReceiverInhabitant));
     }
     Ok(ReceiverInhabitant {
         initializer: format!(
-            "{} {{ {field_name}: 0_i{bits} }}",
-            resolved.receiver.join("::")
+            "{} {{ {field_name}: {}_i{bits} }}",
+            resolved.receiver.join("::"),
+            entry.receiver
         ),
-        model_value: 0,
+        model_value: entry.receiver,
     })
 }
 
@@ -216,7 +226,17 @@ struct Edits<'a> {
 }
 
 #[implements("FR-059-AC-1")]
-fn splice(source: &str, edits: Edits<'_>) -> Option<(String, Range<usize>)> {
+enum SpliceFailure {
+    Invalid,
+    TooLarge,
+    Stopped(Stop),
+}
+
+fn splice(
+    source: &str,
+    edits: Edits<'_>,
+    retained: Option<(&StorageBudget, usize)>,
+) -> Result<(String, Range<usize>, Option<StorageLease>), SpliceFailure> {
     let Edits {
         receiver,
         implementation,
@@ -249,11 +269,45 @@ fn splice(source: &str, edits: Edits<'_>) -> Option<(String, Range<usize>)> {
         patches.push((return_type, return_binding));
     }
     patches.sort_by_key(|(span, _)| span.start);
-    let mut contents = String::with_capacity(source.len());
+    let mut expected_bytes = 0_usize;
+    let mut cursor = 0;
+    for (span, replacement) in &patches {
+        let unchanged = source
+            .get(cursor..span.start)
+            .ok_or(SpliceFailure::Invalid)?;
+        source.get(span.clone()).ok_or(SpliceFailure::Invalid)?;
+        expected_bytes = expected_bytes
+            .checked_add(unchanged.len())
+            .and_then(|bytes| bytes.checked_add(replacement.len()))
+            .ok_or(SpliceFailure::TooLarge)?;
+        cursor = span.end;
+    }
+    expected_bytes = expected_bytes
+        .checked_add(source.len() - cursor)
+        .ok_or(SpliceFailure::TooLarge)?;
+    if expected_bytes > MAX_GENERATED_SOURCE_BYTES {
+        return Err(SpliceFailure::TooLarge);
+    }
+    let retained_artifact = retained
+        .map(|(storage, path_bytes)| {
+            let bytes = expected_bytes
+                .checked_add(path_bytes)
+                .ok_or(SpliceFailure::TooLarge)?;
+            storage
+                .reserve(bytes as u64)
+                .map_err(SpliceFailure::Stopped)
+        })
+        .transpose()?;
+    let mut contents = String::new();
+    contents.try_reserve_exact(expected_bytes).map_err(|_| {
+        SpliceFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: expected_bytes,
+        }))
+    })?;
     let mut start = 0;
     let mut generated_body = None;
     for (span, replacement) in patches {
-        contents.push_str(source.get(start..span.start)?);
+        contents.push_str(&source[start..span.start]);
         contents.push_str(replacement);
         if span.start == body.start {
             let offset = contents.len();
@@ -261,8 +315,11 @@ fn splice(source: &str, edits: Edits<'_>) -> Option<(String, Range<usize>)> {
         }
         start = span.end;
     }
-    contents.push_str(source.get(start..)?);
-    let generated_body = generated_body?;
-    (contents.get(generated_body.clone())? == source.get(body)?)
-        .then_some((contents, generated_body))
+    contents.push_str(&source[start..]);
+    let generated_body = generated_body.ok_or(SpliceFailure::Invalid)?;
+    let original_body = source.get(body).ok_or(SpliceFailure::Invalid)?;
+    if contents.get(generated_body.clone()) != Some(original_body) {
+        return Err(SpliceFailure::Invalid);
+    }
+    Ok((contents, generated_body, retained_artifact))
 }

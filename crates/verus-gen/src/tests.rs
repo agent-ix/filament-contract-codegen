@@ -11,6 +11,12 @@ use sha2::Digest;
 use super::*;
 
 mod proof;
+#[path = "../../../tests/common/verus_withdrawal.rs"]
+mod withdrawal;
+use withdrawal::{
+    native_withdrawal_precondition, package_from_withdrawal,
+    package_from_withdrawal_with_amount_lower, withdrawal_implementation, withdrawal_unit,
+};
 
 const MODEL_PATH: &str =
     "proposals/conformance-corpus-v1/fixtures/frame-replay-structural/model.semantic-ir.json";
@@ -178,121 +184,6 @@ fn package_from_identity_with_models(
     )
     .expect("checked ConfigVersion unit");
     CheckedPackage::link(graph)
-}
-
-fn withdrawal_unit(pre: &str, post: &str) -> String {
-    format!(
-        r#"language "ix:native" edition "1-draft";
-profile v = "filament.model.complete/v1";
-model Bank = "test/bank";
-pre CanAfford using v on Bank::Account::withdraw {{ {pre} }}
-post Debited using v on Bank::Account::withdraw {{ {post} }}
-abstraction A using v {{
-    type Bank::Account to "store::Account" {{ balance to "balance" means Int[0, 100]; }};
-    population Bank::accounts to "store::accounts";
-    operation Bank::Account::withdraw to "store::Account::withdraw" receiver "self" (amount to "amount" means Int[0, 100]);
-}}"#
-    )
-}
-
-fn withdrawal_model_with_amount_lower(amount_lower: i64) -> Vec<u8> {
-    use serde_json::{json, Value};
-    let package = "test/bank";
-    let account = "ix://test/bank/Account";
-    let population = "ix://test/bank/accounts";
-    let range = |name: &str, min: i64, max: i64| {
-        let identity = format!("ix://test/bank/{name}_range");
-        json!({
-            "identity": identity,
-            "displayName": identity,
-            "kind": {"module": package, "name": "value_type"},
-            "roles": [], "origin": {"generated": {"generatorIdentity": identity, "generatorVersion": "1.0.0", "inputIdentities": [identity]}},
-            "extensions": [], "unknownPolicy": "reject", "scalar": "integer",
-            "constraints": [
-                {"identity": format!("{identity}/constraints/min"), "keyword": "min", "operands": {"value": min.to_string()}, "appliesTo": "ix://filament/native/Integer", "diagnosticCode": "bound.min", "origin": {"generated": {"generatorIdentity": identity, "generatorVersion": "1.0.0", "inputIdentities": [identity]}}},
-                {"identity": format!("{identity}/constraints/max"), "keyword": "max", "operands": {"value": max.to_string()}, "appliesTo": "ix://filament/native/Integer", "diagnosticCode": "bound.max", "origin": {"generated": {"generatorIdentity": identity, "generatorVersion": "1.0.0", "inputIdentities": [identity]}}}
-            ]
-        })
-    };
-    let mut account_type: Value = json!({
-        "identity": account, "displayName": account,
-        "kind": {"module": package, "name": "object_type"}, "roles": [],
-        "origin": {"generated": {"generatorIdentity": account, "generatorVersion": "1.0.0", "inputIdentities": [account]}},
-        "constraints": [], "extensions": [], "unknownPolicy": "reject", "supertypes": [],
-        "fields": [{"identity": format!("{account}/balance"), "name": "balance", "typeRef": "ix://test/bank/balance_range", "presence": "required", "nullable": false, "defaultKind": "none", "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}, "origin": {"generated": {"generatorIdentity": account, "generatorVersion": "1.0.0", "inputIdentities": [account]}}}],
-        "operations": [{"identity": format!("{account}/withdraw"), "name": "withdraw", "params": [{"identity": format!("{account}/withdraw/amount"), "name": "amount", "typeRef": "ix://test/bank/amount_range", "presence": "required", "nullable": false, "defaultKind": "none", "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}, "origin": {"generated": {"generatorIdentity": account, "generatorVersion": "1.0.0", "inputIdentities": [account]}}}], "pre": [], "post": [], "origin": {"source": {"sourceIdentity": "ix://test/bank/spec", "path": "spec.fspec", "startLine": 1, "startColumn": 1}}, "frame": {"modifies": [format!("{account}/balance")], "creates": [], "deletes": []}}]
-    });
-    account_type["operations"][0]["params"][0]["typeRef"] = json!("ix://test/bank/amount_range");
-    json!({
-        "contractVersion": "2.0.0", "canonicalization": {"algorithm": "rfc8785-v1"},
-        "source": {"identity": "ix://test/bank/spec", "version": "1.0.0", "dialect": "spec-bundle"},
-        "package": {"identity": package, "version": "1.0.0", "mappingVersions": [], "profileVersions": []},
-        "occurrences": [], "extensions": [],
-        "constructs": [
-            {"kind": {"module": package, "name": "object_type"}, "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record", "members": {}, "meaning": "filament.meaning.model.object-type/v1"}},
-            {"kind": {"module": package, "name": "population"}, "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record", "members": {}, "meaning": "filament.meaning.model.population/v1"}},
-            {"kind": {"module": package, "name": "value_type"}, "moduleVersion": "1.0.0", "construct": {"identity": "none", "shape": "record", "members": {}, "meaning": "filament.meaning.model.value-type/v1"}}
-        ],
-        "types": [range("balance", 0, 100), range("amount", amount_lower, 100), account_type],
-        "populations": [{"identity": population, "displayName": population, "kind": {"module": package, "name": "population"}, "members": [account], "extent": "closed", "origin": {"generated": {"generatorIdentity": population, "generatorVersion": "1.0.0", "inputIdentities": [population]}}}]
-    }).to_string().into_bytes()
-}
-
-fn package_from_withdrawal(source: &str) -> CheckedPackage {
-    package_from_withdrawal_with_amount_lower(source, 0)
-}
-
-fn package_from_withdrawal_with_amount_lower(source: &str, amount_lower: i64) -> CheckedPackage {
-    let (bounds, storage) = request_owners();
-    let identity = SourceIdentity::new("codegen", "verus-withdrawal");
-    let parsed = fsl_cst::parse(
-        &fsl_cst::ParserContext::new(),
-        identity,
-        "withdrawal.native",
-        source.as_bytes(),
-        fsl_cst::SyntaxLimits::default(),
-    )
-    .expect("parse withdrawal source");
-    assert!(
-        parsed.diagnostics().is_empty(),
-        "{:?}",
-        parsed.diagnostics()
-    );
-    let built = fsl_forms::build_unit(&parsed).expect("build withdrawal unit");
-    let domain = withdrawal_model_with_amount_lower(amount_lower);
-    let inputs = fsl_model_intake::package_input([domain.as_slice()], &bounds, &storage)
-        .expect("model intake");
-    let models = fsl_semantics::model::intake::admit_unit(
-        &built.selections().models,
-        &inputs,
-        fsl_semantics::model::accounting::ModelNormalizationLimits::default(),
-        &bounds,
-        &storage,
-    )
-    .expect("admit withdrawal model");
-    let graph = PackageDeclarations::assemble(
-        parsed.source().reference().clone(),
-        "verus-withdrawal".to_owned(),
-        built,
-        models,
-        Vec::new(),
-        &bounds,
-        &storage,
-    )
-    .expect("assemble withdrawal package")
-    .check(
-        CheckMode::Linked,
-        CheckingLimits::default(),
-        &fsl_eval::value::S6aRewardEvaluator,
-    )
-    .expect("check withdrawal package");
-    CheckedPackage::link(graph)
-}
-
-fn withdrawal_implementation(body: &str) -> String {
-    format!(
-        "pub mod store {{ pub struct Account {{ pub balance: i64 }} impl Account {{ pub fn withdraw(&mut self, amount: i64) {{ {body} }} }} }}"
-    )
 }
 
 fn fixture() -> &'static CheckedPackage {
@@ -502,11 +393,147 @@ fn shared_rule_function_resolver_retains_width_model_range_and_assumptions() {
     assert_eq!(resolved.fields[0].model_range, Some(field_range));
     assert!(resolved.parameters.is_empty());
     assert_eq!(resolved.return_type.as_deref(), Some("bool"));
+    let object_views = bound
+        .value_views
+        .iter()
+        .find_map(|(key, views)| {
+            matches!(key, fsl_semantics::check::AbstractionKey::Object(_)).then_some(views)
+        })
+        .expect("checked object value views");
+    let frame_views = bound
+        .value_views
+        .iter()
+        .find_map(|(key, views)| {
+            matches!(key, fsl_semantics::check::AbstractionKey::Frame(_)).then_some(views)
+        })
+        .expect("checked frame value views");
+    assert_eq!(resolved.value_views.fields, object_views.fields);
+    assert_eq!(resolved.value_views.parameters, frame_views.parameters);
+    assert_eq!(resolved.value_views.result, frame_views.result);
+    // Value-view entries are sparse: a missing member entry is the checked
+    // identity mapping. The resolver must retain every explicit entry.
+    assert_eq!(resolved.value_views.fields.len(), object_views.fields.len());
     assert_eq!(resolved.assumed_ranges, [field_range]);
     assert!(resolved.mutable_receiver);
     let artifact = generate_test(post_request(&package, &selected, &bound, &root))
         .expect("Verus generation uses the shared resolver for a narrow Rust field");
     assert!(artifact.inhabitant().initializer.contains("number: 0_i16"));
+}
+
+#[trace("FSpec-FR-451-AC-1", "FSpec-TC-412")]
+#[test]
+fn shared_rule_function_resolver_refuses_missing_checked_view_binding_rows() {
+    let package = fixture();
+    let selected = occurrence(&package, "VersionAdvances");
+    let original = bindings(&package, &selected);
+    for missing in [bound_object_key(&original), bound_frame_key(&original)] {
+        let mut bound = original.clone();
+        bound.value_views.retain(|(key, _)| key != &missing);
+        let error = resolve_fixture_binding(&bound).expect_err("every binding needs a view row");
+        assert_eq!(
+            error.code,
+            filament_codegen_rule_function::ResolveCode::InvalidDomain
+        );
+    }
+}
+
+#[trace("FSpec-FR-451-AC-1", "FSpec-TC-412")]
+#[test]
+fn shared_rule_function_resolver_refuses_unbound_field_and_parameter_view_keys() {
+    let package = fixture();
+    let selected = occurrence(&package, "VersionAdvances");
+    let mut field_bound = bindings(&package, &selected);
+    let field_key = field_bound
+        .value_views
+        .iter()
+        .find_map(|(key, views)| {
+            matches!(key, fsl_semantics::check::AbstractionKey::Object(_))
+                .then(|| views.fields.keys().next().cloned())
+                .flatten()
+        })
+        .expect("fixture has an explicitly typed field view");
+    let (_, object) = field_bound
+        .bindings
+        .iter_mut()
+        .find(|(key, _)| matches!(key, fsl_semantics::check::AbstractionKey::Object(_)))
+        .expect("checked object binding");
+    let fsl_semantics::check::CheckedBinding::Object(object) = object else {
+        panic!("object key has object binding");
+    };
+    object.fields.remove(&field_key);
+    let error = resolve_fixture_binding(&field_bound).expect_err("unbound field view key refused");
+    assert_eq!(
+        error.code,
+        filament_codegen_rule_function::ResolveCode::InvalidDomain
+    );
+
+    let mut parameter_bound = bindings(&package, &selected);
+    let field_view = parameter_bound
+        .value_views
+        .iter()
+        .find_map(|(key, views)| {
+            matches!(key, fsl_semantics::check::AbstractionKey::Object(_))
+                .then(|| {
+                    views
+                        .fields
+                        .iter()
+                        .next()
+                        .map(|(name, view)| (name.clone(), view.clone()))
+                })
+                .flatten()
+        })
+        .expect("fixture has an explicitly typed field view");
+    let (_, frame_views) = parameter_bound
+        .value_views
+        .iter_mut()
+        .find(|(key, _)| matches!(key, fsl_semantics::check::AbstractionKey::Frame(_)))
+        .expect("checked frame view row");
+    frame_views.parameters.insert(field_view.0, field_view.1);
+    let error =
+        resolve_fixture_binding(&parameter_bound).expect_err("unbound parameter view key refused");
+    assert_eq!(
+        error.code,
+        filament_codegen_rule_function::ResolveCode::InvalidDomain
+    );
+}
+
+fn bound_object_key(bound: &BoundItem) -> fsl_semantics::check::AbstractionKey {
+    bound
+        .bindings
+        .iter()
+        .find_map(|(key, _)| match key {
+            fsl_semantics::check::AbstractionKey::Object(_) => Some(key.clone()),
+            _ => None,
+        })
+        .expect("checked object key")
+}
+
+fn bound_frame_key(bound: &BoundItem) -> fsl_semantics::check::AbstractionKey {
+    bound
+        .bindings
+        .iter()
+        .find_map(|(key, _)| match key {
+            fsl_semantics::check::AbstractionKey::Frame(_) => Some(key.clone()),
+            _ => None,
+        })
+        .expect("checked frame key")
+}
+
+fn resolve_fixture_binding(
+    bound: &BoundItem,
+) -> Result<
+    filament_codegen_rule_function::ResolvedFunction,
+    filament_codegen_rule_function::ResolveError,
+> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    fs::write(
+        &root,
+        "pub mod store { pub struct Version { pub number: i16 } impl Version { pub fn attempt_update(&mut self) -> bool { true } } }",
+    )
+    .unwrap();
+    let (bounds, storage) = rule_link_owner();
+    filament_codegen_rule_function::resolve(bound, &root, &Default::default(), &bounds, &storage)
 }
 
 #[trace("FR-059-AC-8")]
@@ -689,6 +716,60 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
             ..
         }
     ));
+    let (bounds, storage) = request_owners();
+    let accepted = VerusEntryWitness {
+        receiver: 19,
+        parameter: Some(3),
+    };
+    assert!(native_withdrawal_precondition(
+        &outside_zero,
+        &pre,
+        accepted,
+        &bounds,
+        &storage
+    ));
+    assert!(!native_withdrawal_precondition(
+        &outside_zero,
+        &pre,
+        VerusEntryWitness {
+            receiver: 2,
+            parameter: Some(3)
+        },
+        &bounds,
+        &storage
+    ));
+    let candidate = render_unvalidated_verus_at_entry(
+        post_request_with_pre(
+            &outside_zero,
+            &post,
+            &post_bindings,
+            &pre,
+            &pre_bindings,
+            &root,
+        ),
+        accepted,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    assert!(candidate.owns_package(&outside_zero));
+    assert_eq!(candidate.occurrence(), &post);
+    assert_eq!(candidate.requires_occurrence(), Some(&pre));
+    assert_eq!(candidate.inhabitant().model_value, 19);
+    assert!(candidate
+        .inhabitant()
+        .initializer
+        .contains("balance: 19_i64"));
+    assert_eq!(candidate.parameter_witness(), Some(3));
+    assert!(candidate
+        .rust()
+        .contents
+        .contains("1int <= (amount as ::vstd::prelude::int)"));
+    assert!(candidate
+        .rust()
+        .contents
+        .contains("<= (::vstd::prelude::old(self).balance as ::vstd::prelude::int)"));
+    assert!(candidate.rust().contents.contains("== ((::vstd::prelude::old(self).balance as ::vstd::prelude::int) - (amount as ::vstd::prelude::int))"));
 }
 
 #[trace("FR-059-AC-8")]

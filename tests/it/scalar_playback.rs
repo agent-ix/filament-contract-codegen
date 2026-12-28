@@ -16,7 +16,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CheckedTerm, ContractDependencies, ContractOccurrenceKeyV1,
     ContractPackageReadResult, ContractPackageWireV1,
 };
-use fsl_replay::{compile_package, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
+use fsl_replay::{CheckedClosureCompilation, DependencyInput, ReplayLimits, SourceIdentity, StageLimits};
 use ix_trace_rs::trace;
 
 fn decode_from_transcript(
@@ -45,6 +45,7 @@ pub(super) struct ReplayFixture {
     pub harness: KaniScalarObligationHarness,
     pub checked: CheckedPackageV2,
     pub raw_package: fsl_replay::ReplayPackage,
+    pub emitted: CheckedClosureCompilation,
     pub source: String,
     pub artifacts: Vec<filament_contract_codegen::Artifact>,
 }
@@ -56,6 +57,31 @@ fn harness(
     expression: &str,
 ) -> KaniScalarObligationHarness {
     replay_fixture(operation, parameters, result, expression).harness
+}
+
+fn acquire_source(
+    source: &str,
+    division: Option<&fsl_replay::AdmittedIntegerDivision>,
+    exec: &fsl_foundation::exec::Exec<'_>,
+) -> CheckedClosureCompilation {
+    let unit = fsl_replay::CompileUnit {
+        source: SourceIdentity::new("test", "scalar-playback.native"),
+        package_name: "scalar-playback".to_owned(),
+        path: "scalar-playback.native",
+        bytes: source.as_bytes(),
+    };
+    let models = crate::empty_model_packages();
+    let dependencies = DependencyInput::default();
+    let stages = StageLimits::default();
+    let limits = ReplayLimits::default();
+    match division {
+        Some(law) => fsl_replay::acquire_checked_closure_with_integer_division(
+            unit, &models, &dependencies, law, stages, limits, exec,
+        ),
+        None => fsl_replay::acquire_checked_closure(
+            unit, &models, &dependencies, stages, limits, exec,
+        ),
+    }.expect("FSL acquires the authored scalar source")
 }
 
 pub(super) fn replay_fixture(
@@ -117,29 +143,11 @@ pub(super) fn replay_fixture_with_division_law(
         fsl_replay::admit_integer_division(&[role.reference()], None)
             .expect("the test compiler admits its selected division role")
     });
-    let compiled = compile_package(
-        fsl_replay::CompileRequest {
-            integer_division: division.as_ref(),
-            ..fsl_replay::CompileRequest::new(
-                fsl_replay::CompileUnit {
-                    source: SourceIdentity::new("test", "scalar-playback.native"),
-                    package_name: "scalar-playback".to_owned(),
-                    path: "scalar-playback.native",
-                    bytes: source.as_bytes(),
-                },
-                &crate::empty_model_packages(),
-                &DependencyInput::default(),
-                StageLimits::default(),
-                ReplayLimits::default(),
-            )
-        },
-        &exec,
-    )
-    .expect("FSL compiles the authored scalar source");
+    let compiled = acquire_source(&source, division.as_ref(), &exec);
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let checked = match CheckedPackageV2::read(
-        compiled.package().bytes(),
+        compiled.context().package_bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -291,7 +299,8 @@ pub(super) fn replay_fixture_with_division_law(
     ReplayFixture {
         harness: (**harness).clone(),
         checked: *checked,
-        raw_package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
+        raw_package: fsl_replay::ReplayPackage::read(compiled.context().package_bytes(), u64::MAX).unwrap(),
+        emitted: compiled,
         source,
         artifacts: generated
             .oracle_artifacts
@@ -314,26 +323,11 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
         ),
     );
     let source = "language \"ix:native\" edition \"1-draft\";\nprofile v = \"filament.value.complete/v1\";\nfunction subject using v(p: Boolean, q: Boolean): Boolean pure { p implies q }\n".to_owned();
-    let compiled = compile_package(
-        fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "scalar-playback.native"),
-                package_name: "scalar-playback".to_owned(),
-                path: "scalar-playback.native",
-                bytes: source.as_bytes(),
-            },
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ),
-        &exec,
-    )
-    .expect("FSL compiles the authored source");
+    let compiled = acquire_source(&source, None, &exec);
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let checked = match CheckedPackageV2::read(
-        compiled.package().bytes(),
+        compiled.context().package_bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) {
@@ -433,7 +427,8 @@ pub(super) fn routed_implies_fixture() -> ReplayFixture {
     ReplayFixture {
         harness: (**harness).clone(),
         checked: *checked,
-        raw_package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
+        raw_package: fsl_replay::ReplayPackage::read(compiled.context().package_bytes(), u64::MAX).unwrap(),
+        emitted: compiled,
         source,
         artifacts: generated
             .oracle_artifacts

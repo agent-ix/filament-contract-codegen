@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compiler;
 mod manifest;
 mod tree;
 

@@ -1,8 +1,8 @@
 //! Checked model domains and the shared Rust implementation link for a clause call.
 
 use filament_codegen_rule_function::{
-    AggregatePassing, IntegerRange, RangeFacts, ResolveCode, ResolveError, ResolvedAggregate,
-    ResolvedPreservationFunction,
+    record_layout, AggregatePassing, IntegerRange, RangeFacts, ResolveCode, ResolveError,
+    ResolvedAggregate, ResolvedPreservationFunction,
 };
 use filament_contract_model::{
     CheckedMemberType, CheckedMemberTypeView, CheckedModelFieldReadError,
@@ -10,6 +10,7 @@ use filament_contract_model::{
     NativeJoinLocusSource,
 };
 use filament_exact::{Bounds, StorageBudget};
+use fsl_semantics::check::ValueView;
 use ix_trace_rs::implements;
 
 use super::invariant::{self, Budget, InvariantFacts, InvariantField, LinkedInvariant};
@@ -294,9 +295,15 @@ impl LinkedClause {
                         parameter_node_id: Some(id), parameter_slot: Some(checked_slot), ..
                     } if Some(id) == parameter.node_id.as_ref() && *checked_slot == slot)
                 });
+                let view = resolved
+                    .value_views
+                    .parameters
+                    .iter()
+                    .find(|(name, _)| name.as_str() == parameter.name)
+                    .map(|(_, view)| view);
                 let union = match (union_group, rust.union.as_ref()) {
                     (Some(group), Some(rust_union)) => {
-                        Some(NominalUnion::bind(group, rust_union).ok_or_else(|| {
+                        Some(NominalUnion::bind(group, rust_union, view).ok_or_else(|| {
                             refuse(ResolveCode::UnsupportedParameterAbi, &parameter.name)
                         })?)
                     }
@@ -319,6 +326,7 @@ impl LinkedClause {
                             declaration,
                             *reference,
                             rust.aggregate.as_ref(),
+                            view,
                             &invariant_facts,
                             slot,
                             budget,
@@ -341,6 +349,7 @@ impl LinkedClause {
                             declaration,
                             false,
                             rust.aggregate.as_ref(),
+                            view,
                             &invariant_facts,
                             slot,
                             budget,
@@ -442,11 +451,12 @@ impl LinkedClause {
             })
             .collect::<Result<Vec<_>, UnsupportedObligation>>()?;
         let result_union = match (union_result, resolved.return_union.as_ref()) {
-            (Some(group), Some(rust_union)) if selection.error_type.is_none() => {
-                Some(NominalUnion::bind(group, rust_union).ok_or_else(|| {
-                    refuse(ResolveCode::UnsupportedResultAbi, &signature.operation)
-                })?)
-            }
+            (Some(group), Some(rust_union)) if selection.error_type.is_none() => Some(
+                NominalUnion::bind(group, rust_union, resolved.value_views.result.as_ref())
+                    .ok_or_else(|| {
+                        refuse(ResolveCode::UnsupportedResultAbi, &signature.operation)
+                    })?,
+            ),
             (None, None) => None,
             _ => {
                 return Err(refuse(
@@ -473,6 +483,7 @@ impl LinkedClause {
                     declaration,
                     *reference,
                     resolved.return_aggregate.as_ref(),
+                    resolved.value_views.result.as_ref(),
                     &invariant_facts,
                     TypeInvariantSlot::Result,
                     budget,
@@ -1504,12 +1515,14 @@ fn link_aggregate(
     declaration: &CheckedNodeId,
     reference: bool,
     rust: Option<&ResolvedAggregate>,
+    view: Option<&ValueView>,
     invariants: &InvariantFacts<'_>,
     slot: TypeInvariantSlot,
     budget: &mut Budget<'_>,
 ) -> Result<Option<Aggregate>, TypeInvariantRefusal> {
     if let Some(rust) = rust.filter(|rust| reference == (rust.passing != AggregatePassing::Value)) {
-        if let Some(fields) = aggregate_fields(package, declaration, reference, rust, budget)? {
+        if let Some(fields) = aggregate_fields(package, declaration, reference, rust, view, budget)?
+        {
             return Ok(Some(Aggregate {
                 path: crate_path(&rust.path),
                 passing: rust.passing,
@@ -1527,6 +1540,7 @@ fn aggregate_fields(
     declaration: &CheckedNodeId,
     reference: bool,
     rust: &ResolvedAggregate,
+    view: Option<&ValueView>,
     budget: &mut Budget<'_>,
 ) -> Result<Option<Vec<Field>>, TypeInvariantRefusal> {
     let locus = NativeJoinLocus {
@@ -1570,7 +1584,10 @@ fn aggregate_fields(
             })
             .collect()
     };
-    if model.len() != rust.fields.len() {
+    let Ok(layout) = record_layout(rust, view) else {
+        return Ok(None);
+    };
+    if model.len() != layout.len() {
         return Ok(None);
     }
     let mut fields = Vec::new();
@@ -1578,15 +1595,8 @@ fn aggregate_fields(
         let Some(member) = member.filter(|_| !optional) else {
             return Ok(None);
         };
-        let mut selected = None;
-        for field in &rust.fields {
-            invariant::poll_cancellation(budget)?;
-            if field.rust_name == name {
-                selected = Some(field);
-                break;
-            }
-        }
-        let Some(rust_field) = selected else {
+        invariant::poll_cancellation(budget)?;
+        let Some(rust_field) = layout.get(name) else {
             return Ok(None);
         };
         let range = match (

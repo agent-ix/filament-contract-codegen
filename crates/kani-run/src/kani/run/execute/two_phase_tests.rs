@@ -318,7 +318,12 @@ fn the_witness_phase_falsifies_with_its_playback_under_the_literal_vectors() {
     assert_eq!(proof.arguments, calls[0]);
     assert_eq!(evidence.arguments, calls[1]);
     assert_eq!(proof.ceilings, evidence.ceilings);
-    assert_eq!(proof.ceilings, harness.identity.ceilings);
+    assert!(harness.identity.ceilings.memory_bytes > KANI_MEMORY_LIMIT);
+    assert_eq!(proof.ceilings.memory_bytes, KANI_MEMORY_LIMIT);
+    assert_eq!(
+        proof.ceilings.wall_clock,
+        harness.identity.ceilings.wall_clock
+    );
     assert_eq!(proof.harness_path, evidence.harness_path);
     assert_eq!(
         proof.outcome,
@@ -495,7 +500,12 @@ fn a_witness_phase_is_stopped_at_the_unchanged_wall_clock_ceiling() {
             "{name}"
         );
         assert_eq!(stand_in.calls().len(), 2, "{name}: no third launch");
-        assert_eq!(evidence.ceilings, harness.identity.ceilings, "{name}");
+        assert!(harness.identity.ceilings.memory_bytes > KANI_MEMORY_LIMIT);
+        assert_eq!(evidence.ceilings.memory_bytes, KANI_MEMORY_LIMIT, "{name}");
+        assert_eq!(
+            evidence.ceilings.wall_clock, harness.identity.ceilings.wall_clock,
+            "{name}"
+        );
         assert_eq!(
             evidence.proof_phase.as_deref().unwrap().ceilings,
             evidence.ceilings,
@@ -566,7 +576,12 @@ fn a_witness_report_stating_out_of_memory_is_failed_without_counterexample() {
         serde_json::json!({ "kind": "out_of_memory" })
     );
     assert_eq!(stand_in.calls().len(), 2, "no third launch");
-    assert_eq!(evidence.ceilings, harness.identity.ceilings);
+    assert!(harness.identity.ceilings.memory_bytes > KANI_MEMORY_LIMIT);
+    assert_eq!(evidence.ceilings.memory_bytes, KANI_MEMORY_LIMIT);
+    assert_eq!(
+        evidence.ceilings.wall_clock,
+        harness.identity.ceilings.wall_clock
+    );
     assert_eq!(
         evidence.proof_phase.as_deref().unwrap().ceilings,
         evidence.ceilings

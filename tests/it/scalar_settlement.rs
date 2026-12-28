@@ -22,7 +22,6 @@ use fsl_replay::{
     OperatorParityReport, OperatorParityResult, ReplayLimits, Std001Code, TerminalValue,
 };
 use ix_trace_rs::trace;
-use std::collections::BTreeMap;
 
 fn falsified() -> KaniRunOutcome {
     KaniRunOutcome::Falsified {
@@ -659,7 +658,7 @@ fn small_input_context(fixture: &ReplayFixture) -> OriginalScalarContext {
     OriginalScalarContext::new(
         fixture.checked.clone(),
         fixture.raw_package.clone(),
-        &source,
+        &fixture.emitted,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
@@ -685,7 +684,7 @@ fn small_input_context(fixture: &ReplayFixture) -> OriginalScalarContext {
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
             )),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default().with_input_bytes(1),
@@ -824,7 +823,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
     let unknown = OriginalScalarContext::new(
         fixture.checked.clone(),
         fixture.raw_package.clone(),
-        &source,
+        &fixture.emitted,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
@@ -850,7 +849,7 @@ fn step_13_each_reachable_setup_error_is_classified_and_pairs_as_specified() {
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
             )),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),

@@ -109,9 +109,14 @@ pub(super) struct Projection<'a, R> {
     locus: &'a SourceRegion,
     field: Option<Field<'a>>,
     precondition: Option<OccurrenceKey>,
-    precondition_holds_for_zero: Option<bool>,
+    precondition_comparison: Option<PreconditionComparison>,
     rules: &'a R,
     parameter: Option<(usize, String, i64, i64)>,
+}
+
+enum PreconditionComparison {
+    FieldBelow(i64),
+    ParameterAtMostField,
 }
 
 pub(super) struct LoweredPrecondition {
@@ -155,7 +160,7 @@ impl<'a, R: Rules> Projection<'a, R> {
             locus,
             field: None,
             precondition: None,
-            precondition_holds_for_zero: None,
+            precondition_comparison: None,
             rules,
             parameter: None,
         })
@@ -263,7 +268,7 @@ impl<'a, R: Rules> Projection<'a, R> {
             precondition: (clause.kind()
                 == filament_semantic_value::temporal::StateClauseKind::Precondition)
                 .then(|| occurrence.clone()),
-            precondition_holds_for_zero: None,
+            precondition_comparison: None,
             rules,
             parameter: Some((1, rust_name, lower, upper)),
         })
@@ -314,7 +319,7 @@ impl<'a, R: Rules> Projection<'a, R> {
             locus,
             field: None,
             precondition: Some(occurrence.clone()),
-            precondition_holds_for_zero: None,
+            precondition_comparison: None,
             rules,
             parameter: None,
         })
@@ -338,15 +343,19 @@ impl<'a, R: Rules> Projection<'a, R> {
             .owner
             .region(&root_location)
             .unwrap_or_else(|| self.locus.clone());
-        let holds_for_zero = self.precondition_holds_for_zero;
+        let comparison = self.precondition_comparison.take();
         let field = self.into_field()?;
-        let Some(holds_for_zero) = holds_for_zero else {
+        let Some(comparison) = comparison else {
             return Err(precondition_refusal(
                 &occurrence,
                 UnsupportedPrecondition::Clause,
                 root_locus,
             )
             .into());
+        };
+        let holds_for_zero = match comparison {
+            PreconditionComparison::FieldBelow(limit) => 0 < limit,
+            PreconditionComparison::ParameterAtMostField => true,
         };
         Ok(LoweredPrecondition {
             field: field.representation,
@@ -404,7 +413,8 @@ impl<'a, R: Rules> Projection<'a, R> {
                 let right_value = integer_literal(node.at(*right), self.bounds, self.storage)?
                     .ok_or_else(|| self.unsupported(node, Unsupported::Term))?;
                 let left = self.term(node.at(*left), observation)?;
-                self.precondition_holds_for_zero = Some(0_i64 < right_value);
+                self.precondition_comparison =
+                    Some(PreconditionComparison::FieldBelow(right_value));
                 (Rule::LessThan, format!("({left} < {right_value}int)"))
             }
             NodeKind::Order(OrderingOperator::LessOrEqual, OrderedKind::Integers, left, right)
@@ -423,8 +433,7 @@ impl<'a, R: Rules> Projection<'a, R> {
                 {
                     return Err(self.unsupported(node, Unsupported::Term));
                 }
-                // `amount <= balance` holds at the zero witness.
-                self.precondition_holds_for_zero = Some(true);
+                self.precondition_comparison = Some(PreconditionComparison::ParameterAtMostField);
                 let left = self.term(node.at(*left), observation)?;
                 let right = self.term(node.at(*right), observation)?;
                 (Rule::LessOrEqual, format!("({left} <= {right})"))
