@@ -117,13 +117,16 @@ pub fn generate_caller_text_kani_harness(
         return Err(CallerTextRefusal::RequiresBound);
     }
     let profile = declared_type.profile();
-    let module = format!(
-        "caller_text_{}_{}_{}",
+    let domain = format!(
+        "{}_{}_{}",
         profile.as_str().replace('-', "_"),
         bounds[0],
         bounds[1]
     );
-    let harness_path = super::record::harness_path(&module, "admission_agrees")
+    let module = format!("caller_text_{domain}");
+    // Kani's concrete playback names the original function with its bare symbol.
+    let function = format!("admit_{domain}");
+    let harness_path = super::record::harness_path(&module, &function)
         .map_err(|_| CallerTextRefusal::RenderFailed)?
         .to_string();
     let solver = KaniSolver::Cadical;
@@ -146,6 +149,7 @@ pub fn generate_caller_text_kani_harness(
     };
     let oracle = generate_caller_text_oracle(declared_type);
     let body = include_str!("caller_text_harness.rs.in")
+        .replace("__HARNESS__", &function)
         .replace("__PROFILE__", profile_source(profile))
         .replace("__MIN__", &bounds[0].to_string())
         .replace("__MAX__", &bounds[1].to_string())
@@ -170,10 +174,15 @@ pub fn generate_caller_text_kani_harness(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use ix_trace_rs::trace;
+
     use super::*;
 
     #[test]
     fn generates_all_declared_profiles_and_bounds_with_one_final_cover() {
+        let mut functions = BTreeSet::new();
         for profile in TextProfile::ALL {
             for (minimum, maximum) in [(0, 8), (1, 1)] {
                 let harness = generate_caller_text_kani_harness(
@@ -183,6 +192,12 @@ mod tests {
                 .unwrap();
                 let source = &harness.rust.contents;
                 let identity = &harness.identity;
+                let (_, function) = identity.harness_path.rsplit_once("::").unwrap();
+                assert!(source.contains(&format!("pub fn {function}()")));
+                assert!(
+                    functions.insert(function.to_owned()),
+                    "repeated bare function {function}"
+                );
                 assert_eq!(identity.bounds, [minimum, maximum]);
                 assert_eq!(identity.profile, profile.as_str());
                 assert_eq!(source.matches("kani::any()").count(), 3);
@@ -200,6 +215,12 @@ mod tests {
                     .contains(identity.harness_path.as_str()));
             }
         }
+        assert_eq!(functions.len(), 12);
+    }
+
+    #[test]
+    #[trace("TC-050", "FR-035-AC-6")]
+    fn refuses_unsupported_payload_class_and_bounds() {
         let input = TextType::new(1, 1, TextProfile::Nfc).unwrap();
         assert!(matches!(
             generate_caller_text_kani_harness(input, "anything"),

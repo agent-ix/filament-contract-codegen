@@ -252,9 +252,10 @@ fn caller_text_single_binds_identity_assertion_cover_and_source() {
             .outcome,
         inconclusive(KaniInconclusiveReason::MissingCoverSummary)
     );
+    let (_, function) = identity.harness_path.rsplit_once("::").unwrap();
     assert!(matches!(
         finish(report_at(
-            "foreign::admission_agrees",
+            &format!("foreign::{function}"),
             "Success",
             &[passed, covered]
         )),
@@ -286,7 +287,12 @@ fn caller_text_single_binds_identity_assertion_cover_and_source() {
     ));
 }
 
-fn caller_text_console(heading: &str, original_harness: &str, message: &str) -> String {
+fn caller_text_console(
+    heading: &str,
+    original_harness: &str,
+    callee: &str,
+    message: &str,
+) -> String {
     format!(
         "Concrete playback unit test for `{heading}`:\n```\n\
          /// Test generated for harness `{original_harness}`\n\
@@ -296,7 +302,7 @@ fn caller_text_console(heading: &str, original_harness: &str, message: &str) -> 
          // 2\nvec![2, 0, 0, 0, 0, 0, 0, 0],\n\
          // 0\nvec![0, 0, 0, 0, 0, 0, 0, 0],\n\
          // 0\nvec![0, 0, 0, 0, 0, 0, 0, 0],\n\
-         ];\nkani::concrete_playback_run(concrete_vals, admission_agrees);\n}}\n```\n"
+         ];\nkani::concrete_playback_run(concrete_vals, {callee});\n}}\n```\n"
     )
 }
 
@@ -307,6 +313,8 @@ fn caller_text_batch_holds_failed_member_for_its_own_playback() {
     let mutant = caller_text_harness(1).wrong_admission_for_test();
     let correct_path = &correct.identity().harness_path;
     let mutant_path = &mutant.identity().harness_path;
+    let (_, correct_callee) = correct_path.rsplit_once("::").unwrap();
+    let (_, mutant_callee) = mutant_path.rsplit_once("::").unwrap();
     let library = format!("{}\n{}", correct.rust().contents, mutant.rust().contents);
     let report = |harness: &CallerTextHarness, status, assertion| {
         let source = &harness.rust().contents;
@@ -333,25 +341,42 @@ fn caller_text_batch_holds_failed_member_for_its_own_playback() {
     for (name, console, falsified) in [
         (
             "matched",
-            caller_text_console(mutant_path, mutant_path, CALLER_TEXT_ASSERTION),
+            caller_text_console(
+                mutant_path,
+                mutant_path,
+                mutant_callee,
+                CALLER_TEXT_ASSERTION,
+            ),
             true,
         ),
         (
             "foreign",
-            caller_text_console(mutant_path, correct_path, CALLER_TEXT_ASSERTION),
+            caller_text_console(
+                mutant_path,
+                correct_path,
+                mutant_callee,
+                CALLER_TEXT_ASSERTION,
+            ),
             false,
         ),
         (
             "foreign-callee",
-            caller_text_console(mutant_path, mutant_path, CALLER_TEXT_ASSERTION).replace(
-                "concrete_playback_run(concrete_vals, admission_agrees)",
-                &format!("concrete_playback_run(concrete_vals, crate::{correct_path})"),
+            caller_text_console(
+                mutant_path,
+                mutant_path,
+                correct_callee,
+                CALLER_TEXT_ASSERTION,
             ),
             false,
         ),
         (
             "wrong-assertion",
-            caller_text_console(mutant_path, mutant_path, "a different assertion"),
+            caller_text_console(
+                mutant_path,
+                mutant_path,
+                mutant_callee,
+                "a different assertion",
+            ),
             false,
         ),
         ("no-playback", String::new(), false),

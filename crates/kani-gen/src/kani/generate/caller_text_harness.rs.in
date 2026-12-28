@@ -9,7 +9,7 @@ fn scalar_bytes(index: usize) -> ([u8; 4], usize) {
 }
 
 #[kani::proof]
-pub fn admission_agrees() {
+pub fn __HARNESS__() {
     let length: i64 = kani::any();
     let first: i64 = kani::any();
     let second: i64 = kani::any();
