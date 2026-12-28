@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Render authored checked obligations through the ordinary Kani writer.
 
-use std::{fs, num::NonZeroU64, time::Duration};
+use std::{
+    fs,
+    num::NonZeroU64,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use filament_codegen_core::core::{
     identity::HarnessPath,
@@ -18,21 +23,30 @@ use filament_codegen_kani_gen::kani::{
 };
 use filament_contract_codegen::{
     execute_kani_obligation,
-    kani::output::playback::{
-        parse_assertion_playback, Playback, RenderedValue, WitnessDecodeLimits,
+    kani::{
+        output::playback::{
+            parse_assertion_playback, Playback, RenderedValue, WitnessDecodeLimits,
+        },
+        run::{
+            capture::{KaniLaunchCapture, KaniLaunchObserver, KaniLaunchPhase},
+            launch::LaunchOutcome,
+        },
     },
     replay::witness::decode_v2_clause_falsification,
     KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
     KaniV2ClauseObligationHarness,
 };
-use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole, RequirementRecord};
-use filament_exact::{Bounds as ExecutionBounds, StorageBudget};
+use filament_contract_model::{
+    CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2, RequirementRecord,
+    SelectedExactIdentities,
+};
+use filament_exact::{Bounds as ExecutionBounds, NodeKey, PopulationId, StorageBudget, ValueType};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
     goal::{GoalKind, GoalValue},
     law::{Law, OperationId},
-    shape::Shape,
+    shape::{Declarations, DomainSite, Nominal, ReferenceDomain, Shape},
     term::{Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
     visit::Edge,
 };
@@ -58,7 +72,7 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"union Flag { Empty, Present(Boolean), Invert(Boolean) }
         function inspect using proof_value(flag: Flag): Boolean pure {
-            case flag { Invert(value): not value; Empty: false; Present(value): value; }
+            case flag { Invert(inverted): not inverted; Empty: false; Present(shown): shown; }
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
@@ -205,8 +219,8 @@ fn checked_integer_comparisons_decode_original_offset_words() {
     let minimum = i128::MIN;
     let maximum = i128::MAX;
     let declarations = format!(
-        "function equal using proof_value(n: Int[0, 0]): Boolean pure {{ n = 0 }}
-        function unequal using proof_value(z: Boolean, n: Int[-2, 9]): Boolean pure {{ n != 9 }}
+        "function equal using proof_value(n: Int[0, 0], m: Int[0, 0]): Boolean pure {{ n = m }}
+        function unequal using proof_value(z: Boolean, n: Int[-2, 9], m: Int[-2, 9]): Boolean pure {{ n != m }}
         function less using proof_value(n: Int[{minimum}, {maximum}]): Boolean pure {{ n < 0 }}
         function at_most using proof_value(n: Int[0, 9]): Boolean pure {{ n <= 9 }}
         function greater using proof_value(n: Int[{minimum}, {maximum}]): Boolean pure {{ n > 0 }}
@@ -273,17 +287,30 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                 let [left, right] = applied.inputs() else {
                     panic!("binary checked integer comparison")
                 };
-                let (_, site) = material
-                    .plan()
-                    .manifest()
-                    .find(|(representation, _)| representation.slots() == [*left])
-                    .unwrap();
+                let layout = |slot| {
+                    material
+                        .plan()
+                        .manifest()
+                        .find(|(representation, _)| representation.slots() == [slot])
+                        .map(|(_, site)| site)
+                        .unwrap()
+                };
+                let site = layout(*left);
                 let offset = site.physical.nodes()[0].integer_offset().unwrap();
                 assert_eq!(offset.minimum(), lower);
                 assert_eq!(offset.maximum_offset(), limit);
                 let first_integer_draw = usize::from(name == "unequal");
-                let draw_count = first_integer_draw + words;
-                assert_eq!(site.draw, Some(first_integer_draw..draw_count));
+                let sibling = matches!(operation, OperationId::IntegerEq | OperationId::IntegerNe);
+                let draw_end = first_integer_draw + words;
+                assert_eq!(site.draw, Some(first_integer_draw..draw_end));
+                let draw_count = draw_end + if sibling { words } else { 0 };
+                if sibling {
+                    let site = layout(*right);
+                    let offset = site.physical.nodes()[0].integer_offset().unwrap();
+                    assert_eq!(offset.minimum(), lower);
+                    assert_eq!(offset.maximum_offset(), limit);
+                    assert_eq!(site.draw, Some(draw_end..draw_count));
+                }
                 let mut emitter = KaniProgramEmitter::new(
                     goal.evidence(),
                     harness_path(),
@@ -316,7 +343,14 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                     ))),
                     _ => unreachable!("integer offsets have at most two words"),
                 }
-                assert!(source.contains(&format!("let {rhs}: i128 = {literal}_i128;")));
+                if sibling && words == 1 {
+                    let right_draw = draw_binding(draw_end);
+                    assert!(source.contains(&format!(
+                        "let {rhs}: i128 = ({lower}_i128).wrapping_add_unsigned(({right_draw} as u64) as u128);"
+                    )));
+                } else {
+                    assert!(source.contains(&format!("let {rhs}: i128 = {literal}_i128;")));
+                }
                 assert!(source.contains(&format!(" = ({lhs} {operator} {rhs});")));
                 assert_eq!(source.matches("kani::any").count(), draw_count);
                 assert_eq!(harness.identity.arguments.len(), draw_count);
@@ -344,14 +378,20 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                             bounds: SymbolicBounds::Boolean,
                         });
                     }
+                    let domain = SymbolicBounds::Integer {
+                        minimum: i64::try_from(lower).unwrap(),
+                        maximum: i64::try_from(lower.checked_add_unsigned(limit).unwrap()).unwrap(),
+                    };
                     expected.push(SymbolicArgumentBounds {
                         identifier: "n".to_owned(),
-                        bounds: SymbolicBounds::Integer {
-                            minimum: i64::try_from(lower).unwrap(),
-                            maximum: i64::try_from(lower.checked_add_unsigned(limit).unwrap())
-                                .unwrap(),
-                        },
+                        bounds: domain.clone(),
                     });
+                    if sibling {
+                        expected.push(SymbolicArgumentBounds {
+                            identifier: "m".to_owned(),
+                            bounds: domain,
+                        });
+                    }
                     assert_eq!(scope.parameters, expected);
                     let record: serde_json::Value =
                         serde_json::from_str(&harness.record.contents).unwrap();
@@ -450,8 +490,8 @@ fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"union Inner { No, Yes(Boolean) }
         union Outer { Empty, Nested(Inner) }
-        function inspect using proof_value(value: Outer): Boolean pure {
-            case value {
+        function inspect using proof_value(choice: Outer): Boolean pure {
+            case choice {
                 Nested(child): case child { Yes(bit): bit; No: false; };
                 Empty: true;
             }
@@ -1054,7 +1094,32 @@ fn constructor_copies_boolean_payload_after_a_multiword_sibling() {
             )
             .unwrap();
             let views = bindings.views().unwrap();
-            let declarations = views.declarations();
+            let package = original.package();
+            let wrapper = package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .find(|node| {
+                    node.declaration
+                        .as_ref()
+                        .and_then(|declaration| declaration.qualified_name.last())
+                        .is_some_and(|name| name.as_ref() == "Wrapper")
+                })
+                .expect("the authored Wrapper declaration");
+            let wrapper_type = package
+                .project_exact_type_bounded(
+                    &wrapper.node_id,
+                    bare.identities().unwrap(),
+                    &bounds,
+                    storage,
+                )
+                .unwrap();
+            let declarations = ConstructorTypeLoan {
+                package,
+                declaration: &wrapper.node_id,
+                domain: wrapper_type.value_type(),
+                declarations: views.declarations(),
+            };
             let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
             let invocation = Invocation::<(), ()>::InputsOnly;
             let types = SourceReadTypes::project(
@@ -1141,6 +1206,49 @@ fn constructor_copies_boolean_payload_after_a_multiword_sibling() {
     );
 }
 
+struct ConstructorTypeLoan<'a, D> {
+    package: &'a CheckedPackageV2,
+    declaration: &'a CheckedNodeId,
+    domain: &'a ValueType,
+    declarations: D,
+}
+
+impl<'a, D: Declarations<'a>> Declarations<'a> for ConstructorTypeLoan<'a, D> {
+    fn exact_identities(&self) -> &SelectedExactIdentities {
+        self.declarations.exact_identities()
+    }
+
+    fn inferred_type(
+        &self,
+        package: &'a CheckedPackageV2,
+        subject: &CheckedNodeId,
+    ) -> Option<&'a ValueType> {
+        if !std::ptr::eq(self.package, package) {
+            return None;
+        }
+        let key = package.structural_key(subject)?;
+        std::ptr::eq(key, package.structural_key(self.declaration)?).then_some(self.domain)
+    }
+
+    fn nominal(&self, key: &NodeKey) -> Option<Nominal<'a>> {
+        self.declarations.nominal(key)
+    }
+
+    fn reference(
+        &self,
+        site: DomainSite<'_, 'a>,
+    ) -> Result<Option<ReferenceDomain<'a>>, ProofRefusal<'a>> {
+        self.declarations.reference(site)
+    }
+
+    fn population(
+        &self,
+        site: DomainSite<'_, 'a>,
+    ) -> Result<Option<(&'a ValueType, &'a PopulationId)>, ProofRefusal<'a>> {
+        self.declarations.population(site)
+    }
+}
+
 fn checked_function_job<'a>(
     bare: &BarePackage<'a>,
     name: &str,
@@ -1199,6 +1307,7 @@ fn checked_program_runs_both_original_proof_roles_serially() {
 fn run_installed_checked_harness(
     executable: &KaniV2ClauseObligationHarness,
     bounds: &ExecutionBounds,
+    observer: Option<Arc<dyn KaniLaunchObserver>>,
 ) -> KaniExecutionEvidence {
     let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
     let directory = &scratch.path;
@@ -1212,6 +1321,10 @@ fn run_installed_checked_harness(
     .unwrap();
     fs::write(directory.join("src/lib.rs"), &executable.rust.contents).unwrap();
     let installation = KaniInstallation::discover().expect("installed Kani");
+    let installation = match observer {
+        Some(observer) => installation.with_launch_observer(observer),
+        None => installation,
+    };
     execute_kani_obligation(&KaniExecutionRequest {
         cancel: bounds.cancel(),
         installation: &installation,
@@ -1221,6 +1334,42 @@ fn run_installed_checked_harness(
         home_directory: None,
     })
     .unwrap()
+}
+
+#[derive(Debug, Default)]
+struct WitnessExcerpt(Mutex<Option<(Vec<u8>, Vec<u8>)>>);
+
+impl KaniLaunchObserver for WitnessExcerpt {
+    fn observe(&self, launch: KaniLaunchCapture<'_>) -> std::io::Result<()> {
+        if launch.phase != KaniLaunchPhase::Witness {
+            return Ok(());
+        }
+        if let LaunchOutcome::Completed { streams, .. } = launch.outcome {
+            *self.0.lock().unwrap() = Some((
+                playback_excerpt(&streams.stdout),
+                playback_excerpt(&streams.stderr),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn playback_excerpt(output: &[u8]) -> Vec<u8> {
+    const START: &[u8] = b"Concrete playback unit test";
+    const MAX_BYTES: usize = 4_096;
+    const MAX_LINES: usize = 64;
+    let start = output
+        .windows(START.len())
+        .position(|window| window == START)
+        .unwrap_or_else(|| output.len().saturating_sub(MAX_BYTES));
+    let available = &output[start..];
+    let available = &available[..available.len().min(MAX_BYTES)];
+    let len: usize = available
+        .split_inclusive(|byte| *byte == b'\n')
+        .take(MAX_LINES)
+        .map(<[u8]>::len)
+        .sum();
+    available[..len].to_vec()
 }
 
 fn checked_string_runs_original_equality_and_mutant() {
@@ -1284,13 +1433,25 @@ fn checked_string_runs_original_equality_and_mutant() {
                         },
                     )
                     .unwrap();
-                let evidence = run_installed_checked_harness(&executable, &bounds);
+                let excerpt = Arc::new(WitnessExcerpt::default());
+                let observer =
+                    (!should_verify).then(|| Arc::clone(&excerpt) as Arc<dyn KaniLaunchObserver>);
+                let evidence = run_installed_checked_harness(&executable, &bounds, observer);
                 if should_verify {
                     assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
                     continue;
                 }
                 let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
-                    panic!("the authored String mutant must fail: {evidence:?}");
+                    let capture = excerpt.0.lock().unwrap();
+                    let Some((stdout, stderr)) = capture.as_ref() else {
+                        panic!("the authored String mutant must fail: {:?}. No completed witness streams.", evidence.outcome);
+                    };
+                    let stdout = String::from_utf8_lossy(stdout);
+                    let stderr = String::from_utf8_lossy(stderr);
+                    panic!(
+                        "the authored String mutant must fail: {:?}\nWitness stdout excerpt:\n{stdout}\nWitness stderr excerpt:\n{stderr}",
+                        evidence.outcome,
+                    );
                 };
                 let limits = WitnessDecodeLimits {
                     bytes: 8192,
@@ -1473,7 +1634,7 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
                 "cg_witness_assertion_mismatch",
             );
             if run_backend {
-                let evidence = run_installed_checked_harness(&executable, bounds);
+                let evidence = run_installed_checked_harness(&executable, bounds, None);
                 match goal_kind {
                     GoalKind::Definedness => {
                         assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
@@ -1536,7 +1697,12 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
 fn checked_false_precondition_keeps_its_vacuous_premise_cover() {
     with_proof_observation(
         "pre Impossible using v on M::Node::visit { false }",
-        |bare, observation, _, bounds, storage| {
+        |bare, observation, _, original_bounds, storage| {
+            // Use the existing proof owner's text limits to bound observed key draws.
+            let mut limits = *original_bounds.limits();
+            limits.text_input_bytes = 128;
+            limits.text_scalars = 128;
+            let bounds = &ExecutionBounds::new(limits, original_bounds.cancel().clone());
             let package = bare.package();
             let requirement = package
                 .requirement_items()
