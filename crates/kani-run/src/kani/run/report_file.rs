@@ -20,7 +20,7 @@ static REPORT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// Most bytes of the exported report this module reads. A report larger than this is refused,
 /// never truncated: a truncated report is not JSON, and reading part of one would invent a
 /// verdict.
-const REPORT_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const REPORT_LIMIT: usize = 16 * 1024 * 1024;
 
 pub(super) fn fresh_report_path(target_directory: &Path) -> PathBuf {
     let sequence = REPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);

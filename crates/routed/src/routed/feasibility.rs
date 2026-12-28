@@ -79,7 +79,8 @@ pub fn run_after_feasibility<'premise, 'budget, Premise: ?Sized, Witness, Eviden
 
 /// One decision sequence for either an original supervisor or its confined
 /// worker. The resource owner supplies its own first-stop operation.
-pub(super) fn apply_feasibility<Request, Witness, Evidence, Output, ReachedStop>(
+#[doc(hidden)]
+pub fn apply_feasibility<Request, Witness, Evidence, Output, ReachedStop>(
     request: &Request,
     poll: impl Fn() -> Result<(), ReachedStop>,
     latch: impl Fn(StopRecord) -> ReachedStop,

@@ -178,6 +178,21 @@ pub struct VerusEntryWitness {
 pub struct UnvalidatedVerusArtifact(VerusArtifact);
 
 impl UnvalidatedVerusArtifact {
+    /// The original library file retained for verification-time freshness.
+    pub fn library_root(&self) -> &Path {
+        self.0.library_root()
+    }
+
+    /// The generator's digest of the original library bytes.
+    pub fn source_sha256(&self) -> &[u8; 32] {
+        self.0.source_sha256()
+    }
+
+    /// The selected generated function path.
+    pub fn function(&self) -> &[String] {
+        self.0.function()
+    }
+
     /// Whether this artifact retains the original checked owner.
     pub fn owns_package(&self, package: &CheckedPackage) -> bool {
         self.0.owns_package(package)

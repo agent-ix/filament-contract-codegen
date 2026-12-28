@@ -27,7 +27,7 @@ use super::{
 };
 
 /// The wall-clock budget of the version probe.
-const PROBE_BUDGET: Duration = Duration::from_secs(60);
+pub(super) const PROBE_BUDGET: Duration = Duration::from_secs(60);
 
 /// Kani release installed and accepted by Codegen.
 pub const PINNED_KANI_VERSION: &str = env!("KANI_VERSION");
@@ -116,7 +116,7 @@ impl KaniToolVersions {
         }
     }
 
-    fn from_version_set(versions: &ToolVersionSet) -> Self {
+    pub(super) fn from_version_set(versions: &ToolVersionSet) -> Self {
         let release = |component: &str| {
             versions
                 .versions()
@@ -243,7 +243,7 @@ fn probe_version(
     classify_version_probe(launch, budget, caller_deadline_limited)
 }
 
-fn installed_version_command(installation: &KaniInstallation) -> Command {
+pub(super) fn installed_version_command(installation: &KaniInstallation) -> Command {
     let mut command = Command::new(&installation.launcher);
     command.arg("--version");
     command.current_dir(
@@ -483,7 +483,7 @@ fn observation_of(versions: ToolVersionSet) -> KaniToolVersionObservation {
 }
 
 #[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
-fn parse_version_set(text: &str) -> Option<ToolVersionSet> {
+pub(super) fn parse_version_set(text: &str) -> Option<ToolVersionSet> {
     fn release<'a>(text: &'a str, prefix: &str, annotation: &str) -> Option<&'a str> {
         let matches = text
             .lines()

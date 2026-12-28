@@ -36,6 +36,7 @@ filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-i
 filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "a97e8588e82a6dc4341c675df913b0d3363f9386" }
 thiserror = "2"
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
+filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cfb946c3e551d4753a7ece85a4ed9703fb2092c2", features = ["unix-launch"] }
 
 [dev-dependencies]
 filament-codegen-core = { workspace = true, features = ["test-support"] }

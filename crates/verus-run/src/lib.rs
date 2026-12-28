@@ -28,6 +28,11 @@ use proc_macro2::{TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
 use syn::visit::Visit;
 
+#[cfg(target_os = "linux")]
+mod confined;
+#[cfg(target_os = "linux")]
+pub use confined::{run_confined_verus, ConfinedVerusFailure, ConfinedVerusRequest, VerusPremise};
+
 /// Verus release accepted by this runner.
 pub const SUPPORTED_VERUS_VERSION: &str = "0.2026.11.02.8bf68ee";
 /// Rust toolchain selected by this Verus release.

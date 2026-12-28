@@ -28,6 +28,14 @@ use filament_exact::Cancel;
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+#[cfg(target_os = "linux")]
+mod confined;
+#[cfg(target_os = "linux")]
+pub use confined::{
+    execute_confined_kani, execute_confined_playback, ConfinedKaniFailure, ConfinedKaniReport,
+    ConfinedPlayback,
+};
+
 use crate::kani::{
     abi::KaniSolver,
     classify::{
