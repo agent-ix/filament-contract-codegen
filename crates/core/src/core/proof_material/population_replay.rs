@@ -54,7 +54,7 @@ impl<'program, 'a, Job, Snapshot, Abi> KaniMaterial<'program, 'a, Job, Snapshot,
 where
     Job: MemberSource<'a, Snapshot, Abi>,
 {
-    /// Re-admit the physical populations and check their exact round trip.
+    /// Re-admit every population draw in manifest order and check its exact round trip.
     #[implements("FR-060-AC-6")]
     pub fn replay_population(
         &self,
@@ -76,37 +76,39 @@ where
             .population
             .filter(|scope| program.id() == self.program && scope.owns_program(program))
             .ok_or_else(foreign)?;
-        if placements.is_empty() {
-            return Err(MaterialError::from(Diagnostic::at(
+        let missing = || {
+            MaterialError::from(Diagnostic::at(
                 DiagnosticCode::MissingMember,
                 program.original(),
             ))
-            .into());
-        }
+        };
         let (bounds, storage) = scope.execution();
         let (mut populations, _lease) = funded_capacity(placements.len(), storage)?;
-        let mut previous = None;
-        for placement in placements {
+        let mut remaining = placements.iter();
+        for (representation, layout) in self.manifest() {
             bounds.poll()?;
-            let site = placement.site;
-            let ordinal = site.ordinal();
-            if previous.is_some_and(|previous| previous >= ordinal)
-                || self
-                    .representations
-                    .get(ordinal as usize)
-                    .is_none_or(|entry| entry.site() != site)
-            {
-                return Err(MaterialError::NoncanonicalSite(site).into());
+            if layout.draw.is_none() || !layout.physical.contains_population() {
+                continue;
             }
-            previous = Some(ordinal);
+            let placement = remaining.next().ok_or_else(missing)?;
+            let site = representation.site();
+            if placement.site != site {
+                return Err(MaterialError::NoncanonicalSite(placement.site).into());
+            }
             populations.push(decode_population(
                 program,
-                &self.sites[ordinal as usize].physical,
+                &layout.physical,
                 site,
                 placement.words,
                 scope,
                 (bounds, storage),
             )?);
+        }
+        if let Some(extra) = remaining.next() {
+            return Err(MaterialError::NoncanonicalSite(extra.site).into());
+        }
+        if populations.is_empty() {
+            return Err(missing().into());
         }
         let outcome = readmit(program, bare, scope, &populations)?;
         if let ProofSnapshotAdmission::Admitted(candidate) = &outcome {
