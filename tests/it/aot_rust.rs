@@ -21,7 +21,7 @@ use fsl_package::{
     V2ReadLimits,
 };
 use fsl_plan::aot::{Projection, ProjectionError, ReaderInput};
-use fsl_plan::{coverage, lower, CallKind, Instr, Machine, Root, Terminator};
+use fsl_plan::{CallKind, Instr, Machine, Terminator};
 use fsl_semantics::check::PackageDeclarations;
 use fsl_semantics::library::bundle::DefinitionCatalog;
 use fsl_semantics::library::LibraryName;
@@ -98,11 +98,8 @@ fn lower_entry(
         .expect("checked occurrences")
         .find(|(_, _, location)| *location == function.body().location())
         .expect("body selection");
-    let lowered =
-        lower(graph, &[Root::Function(index)], coverage(), meter).expect("lower checked entry");
-    let selected = *lowered.roots[0].as_ref().expect("covered shared plan");
     let occurrence = OccurrenceKey::new(node, origin);
-    let projection = Projection::freeze_source(lowered, &[(&occurrence, selected)], read, wire)
+    let projection = Projection::lower_source(&[(&occurrence, index)], read, wire, meter)
         .expect("freeze checked projection");
     (projection, occurrence)
 }
