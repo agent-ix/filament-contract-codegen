@@ -191,9 +191,12 @@ fn a_required_cycle_refuses_during_original_source_assembly() {
         ),
         &exec,
     );
-    assert!(matches!(result,
-        Err(AdmittedRefusal::Package(refusal)) if matches!(*refusal,
-            CompileRefusal::Assembly { regions, .. } if regions.len() == 1 && regions[0].is_some())));
+    let Err(AdmittedRefusal::Package(refusal)) = result else {
+        panic!("the original source assembly refuses the cycle");
+    };
+    assert_eq!(refusal.cause(), Some("type-mismatch"));
+    assert!(matches!(*refusal,
+        CompileRefusal::Assembly { refusal } if matches!(refusal.regions(), [Some(_)])));
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-4")]
