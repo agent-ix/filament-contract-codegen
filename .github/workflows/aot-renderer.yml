@@ -57,12 +57,19 @@ jobs:
         env:
           FSL_AOT_SMOKE_CRATE: ${{ runner.temp }}/fsl-aot-smoke
 
+      - name: Resolve the pinned generated-runtime profile
+        run: |
+          mkdir -p "${{ runner.temp }}/cg-aot-runtime-profile/src"
+          cp tests/fixtures/aot-runtime-profile/Cargo.toml "${{ runner.temp }}/cg-aot-runtime-profile/Cargo.toml"
+          cp tests/fixtures/aot-runtime-profile/src/lib.rs "${{ runner.temp }}/cg-aot-runtime-profile/src/lib.rs"
+          cargo generate-lockfile --manifest-path "${{ runner.temp }}/cg-aot-runtime-profile/Cargo.toml"
+
       - name: Materialize the Codegen AOT crate from the FSL fixture
         run: cargo test --locked -j 4 --test it aot_rust::materializes_renderer_archive_for_the_independent_child_check -- --ignored --test-threads=4
         env:
           CG_AOT_FSL_FIXTURE: ${{ runner.temp }}/fsl-aot-smoke
           CG_AOT_SMOKE_CRATE: ${{ runner.temp }}/cg-aot-smoke
-          CG_AOT_RUNTIME_PROFILE: ${{ runner.temp }}/fsl-aot-smoke
+          CG_AOT_RUNTIME_PROFILE: ${{ runner.temp }}/cg-aot-runtime-profile
           CG_AOT_RUNTIME_REVISION: 186b689677df6ef48bf270dc318235ce04247e56
 
       - name: Format the emitted crate

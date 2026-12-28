@@ -1,0 +1,20 @@
+[package]
+name = "generated-aot-runtime-profile"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
+
+[dependencies]
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "e8897cebc5b07cc14c9e21c30a9f40157479c07d" }
+filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "5aaea304a7a86393af10a3cdfde79a024e888659" }
+filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "7a19c3cb5911c4724c40b6d6b19c1c26752c8cd2" }
+fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "186b689677df6ef48bf270dc318235ce04247e56" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "186b689677df6ef48bf270dc318235ce04247e56" }
+fsl-package = { version = "0.4.2", git = "https://github.com/agent-ix/filament-spec-language", rev = "186b689677df6ef48bf270dc318235ce04247e56" }
+fsl-plan = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "186b689677df6ef48bf270dc318235ce04247e56" }
+fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "186b689677df6ef48bf270dc318235ce04247e56" }
