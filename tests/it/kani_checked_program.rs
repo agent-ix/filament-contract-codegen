@@ -201,7 +201,7 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
             }
             assert_eq!(
                 source.matches("kani::any").count(),
-                material.plan().draw_count(),
+                material.plan().draw_count() + 1,
             );
         },
     );
@@ -211,6 +211,16 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
     let mut lines = contents.lines().skip_while(|line| !line.starts_with(first));
     assert!(lines.next().is_some(), "missing statement {first}");
     assert!(lines.next().is_some_and(|line| line.starts_with(second)));
+}
+
+fn playback_boolean(value: bool) -> (RenderedValue, Vec<u8>) {
+    (
+        RenderedValue {
+            boolean: Some(value),
+            integer: None,
+        },
+        vec![u8::from(value)],
+    )
 }
 
 #[test]
@@ -375,7 +385,7 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                     assert!(source.contains(&format!("let {rhs}: i128 = {literal}_i128;")));
                 }
                 assert!(source.contains(&format!(" = ({lhs} {operator} {rhs});")));
-                assert_eq!(source.matches("kani::any").count(), draw_count);
+                assert_eq!(source.matches("kani::any").count(), draw_count + 1);
                 assert_eq!(harness.identity.arguments.len(), draw_count);
                 for (position, argument) in harness.identity.arguments.iter().enumerate() {
                     assert_eq!(argument.identifier, draw_binding(position));
@@ -483,7 +493,7 @@ fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
                 .unwrap();
             let source = &artifact.rust.contents;
             syn::parse_file(source).expect("the original presence branch is valid Rust");
-            assert_eq!(source.matches("kani::any").count(), 2);
+            assert_eq!(source.matches("kani::any").count(), 3);
             let [site] = program.read_site_ids() else {
                 panic!("guarded function has one original Option input");
             };
@@ -597,7 +607,7 @@ fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
             );
             assert_eq!(
                 source.matches("kani::any").count(),
-                material.plan().draw_count()
+                material.plan().draw_count() + 1
             );
         },
     );
@@ -672,7 +682,7 @@ fn checked_uuid_and_timestamp_equality_uses_both_original_raw_words() {
                 assert!(executable.has_valid_provenance());
                 let source = &executable.rust.contents;
                 syn::parse_file(source).expect("word comparison is valid Rust");
-                assert_eq!(source.matches("kani::any").count(), 4);
+                assert_eq!(source.matches("kani::any").count(), 5);
                 let equality = format!(
                     "cg_proof_{l}_0 == cg_proof_{r}_0 && cg_proof_{l}_1 == cg_proof_{r}_1",
                     l = left.ordinal(),
@@ -731,6 +741,7 @@ fn checked_uuid_and_timestamp_equality_uses_both_original_raw_words() {
                                         word.to_le_bytes().to_vec(),
                                     )
                                 })
+                                .chain([playback_boolean(true)])
                                 .collect(),
                         };
                         let decoded = decode_v2_clause_falsification(
@@ -738,7 +749,7 @@ fn checked_uuid_and_timestamp_equality_uses_both_original_raw_words() {
                             &playback,
                             WitnessDecodeLimits {
                                 bytes: 1024,
-                                values: 4,
+                                values: 5,
                             },
                             &exec,
                         )
@@ -846,7 +857,7 @@ fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
                 assert!(executable.has_valid_provenance());
                 let source = &executable.rust.contents;
                 syn::parse_file(source).expect("the shared String writer emits valid Rust");
-                assert_eq!(source.matches("kani::any()").count(), 6);
+                assert_eq!(source.matches("kani::any()").count(), 7);
                 assert_eq!(source.matches("cg_string_utf8.admits(3_u64)").count(), 2);
                 let accumulator = format!("cg_proof_{}_equal", output.ordinal());
                 for word in 0..3 {
@@ -929,6 +940,7 @@ fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
                                         raw.to_le_bytes().to_vec(),
                                     )
                                 })
+                                .chain([playback_boolean(true)])
                                 .collect(),
                         };
                         let values = decode_v2_clause_falsification(
@@ -936,7 +948,7 @@ fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
                             &playback,
                             WitnessDecodeLimits {
                                 bytes: 1024,
-                                values: 6,
+                                values: 7,
                             },
                             &exec,
                         )
@@ -1478,7 +1490,7 @@ fn checked_string_runs_original_equality_and_mutant() {
                 };
                 let limits = WitnessDecodeLimits {
                     bytes: 8192,
-                    values: material.plan().draw_count(),
+                    values: material.plan().draw_count() + 1,
                 };
                 let playback = parse_assertion_playback(
                     counterexample,
@@ -1577,19 +1589,20 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
             assert!(contents.contains("} else {"));
             assert!(contents.contains(" = !cg_proof_"));
             assert!(contents.contains(" == cg_proof_"));
+            let selector = checks.assertion_selector();
             match goal_kind {
                 GoalKind::Definedness => assert_statement_order(
                     contents,
-                    &format!("kani::cover!(Some(cg_proof_{condition}).is_some()"),
-                    &format!("assert!(Some(cg_proof_{condition}).is_some()"),
+                    &format!("kani::cover!(!{selector} && (Some(cg_proof_{condition}).is_some())"),
+                    &format!("assert!(!{selector} || (Some(cg_proof_{condition}).is_some())"),
                 ),
                 GoalKind::Truth => assert_statement_order(
                     contents,
-                    &format!("kani::cover!(Some(cg_proof_{condition}).is_some()"),
-                    &format!("assert!(cg_proof_{condition},"),
+                    &format!("kani::cover!(!{selector} && (Some(cg_proof_{condition}).is_some())"),
+                    &format!("assert!(!{selector} || (cg_proof_{condition}),"),
                 ),
             }
-            assert_eq!(contents.matches("kani::any").count(), 1);
+            assert_eq!(contents.matches("kani::any").count(), 2);
 
             let ceilings = ProofCeilings {
                 memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
@@ -1631,17 +1644,11 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
                 harness: "checked_program::check",
                 check_text: "",
                 check_clause: &message,
-                entries: vec![(
-                    RenderedValue {
-                        boolean: Some(true),
-                        integer: None,
-                    },
-                    vec![1],
-                )],
+                entries: vec![playback_boolean(true), playback_boolean(true)],
             };
             let limits = WitnessDecodeLimits {
                 bytes: 1024,
-                values: 1,
+                values: 2,
             };
             assert_eq!(
                 decode_v2_clause_falsification(&executable, &playback, limits, &exec)
@@ -1649,6 +1656,14 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
                     .len(),
                 1,
             );
+            playback.entries[1] = playback_boolean(false);
+            assert_eq!(
+                decode_v2_clause_falsification(&executable, &playback, limits, &exec)
+                    .unwrap_err()
+                    .code,
+                "cg_witness_assertion_mismatch",
+            );
+            playback.entries[1] = playback_boolean(true);
             playback.check_clause = ": \"\"another assertion\"\"\n";
             assert_eq!(
                 decode_v2_clause_falsification(&executable, &playback, limits, &exec)
@@ -1668,7 +1683,7 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
                         };
                         let limits = WitnessDecodeLimits {
                             bytes: 8192,
-                            values: 1,
+                            values: 2,
                         };
                         let playback = parse_assertion_playback(
                             counterexample,
@@ -1782,11 +1797,12 @@ fn checked_false_precondition_keeps_its_vacuous_premise_cover() {
             assert_eq!(checks.assertion_line() + 1, checks.cover_line());
             let contents = &emitted.rust().contents;
             let condition = goal.condition().ordinal();
+            let selector = checks.assertion_selector();
             assert!(contents.contains(&format!("let cg_proof_{condition}: bool = false;")));
             assert_statement_order(
                 contents,
-                &format!("assert!(Some(cg_proof_{condition}).is_some()"),
-                &format!("kani::cover!(cg_proof_{condition},"),
+                &format!("assert!(!{selector} || (Some(cg_proof_{condition}).is_some())"),
+                &format!("kani::cover!(!{selector} && (cg_proof_{condition}),"),
             );
         },
     );

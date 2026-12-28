@@ -196,7 +196,8 @@ pub fn decode_v2_clause_falsification(
             identity.module_symbol.as_str(),
         ));
     }
-    if let Some(checks) = harness.program_checks() {
+    let program_checks = harness.program_checks();
+    if let Some(checks) = program_checks {
         let message = checks.assertion_message();
         if !playback.matches_generated_assertion_message(message)
             && !playback.matches_generated_postcondition(message)
@@ -224,7 +225,7 @@ pub fn decode_v2_clause_falsification(
     if identity.collection_operation.is_some() {
         return collection_operation::decode(identity, playback, limits);
     }
-    if harness.program_checks().is_none()
+    if program_checks.is_none()
         && identity.value_clause.is_some()
         && !playback.matches_generated_assertion_message(V2_VALUE_CLAUSE_ASSERTION_MESSAGE)
     {
@@ -260,6 +261,7 @@ pub fn decode_v2_clause_falsification(
             )
         }))
         .collect::<Vec<_>>();
+    let selector = program_checks.map(|checks| checks.assertion_selector());
     let bindings = drawn
         .iter()
         .map(|(identifier, _, _, primitive)| ObligationBinding {
@@ -269,14 +271,33 @@ pub fn decode_v2_clause_falsification(
             integer_bounds: None,
             dependencies: Vec::new(),
         })
+        .chain(selector.map(|name| ObligationBinding {
+            identifier: name.to_owned(),
+            role: KaniBindingRole::Argument,
+            primitive_type: KaniPrimitiveType::Boolean,
+            integer_bounds: None,
+            dependencies: Vec::new(),
+        }))
         .collect::<Vec<_>>();
-    let decoded = decode_falsification(
+    let mut decoded = decode_falsification(
         identity.harness_symbol.as_str(),
         identity.module_symbol.as_str(),
         &bindings,
         playback,
         limits,
     )?;
+    if let Some(selector) = selector {
+        match decoded.pop() {
+            Some((name, WitnessValue::Boolean(true))) if name == selector => {}
+            _ => {
+                return Err(DecodeFailure::new(
+                    "cg_witness_assertion_mismatch",
+                    selector,
+                    identity.module_symbol.as_str(),
+                ));
+            }
+        }
+    }
     for ((name, value), (_, minimum, maximum, primitive)) in decoded.iter().zip(&drawn) {
         let (domain, word) = match (primitive, value) {
             (KaniPrimitiveType::Boolean, WitnessValue::Boolean(value)) => {

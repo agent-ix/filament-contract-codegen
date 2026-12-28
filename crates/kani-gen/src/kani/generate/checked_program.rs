@@ -43,7 +43,7 @@ use super::{
     spec::{Cover, ExprText, HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement},
 };
 use crate::kani::{
-    abi::{adapter_options, witness_options, KaniSolver, KaniUnwind},
+    abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
     census::{dependency_readiness, ProofExecutionState},
     identity::{
         KaniV2ClauseObligationHarness, ObligationKind, ProofCeilings, ScalarIntegerRepresentation,
@@ -105,6 +105,11 @@ impl ProgramChecks {
     /// The text of this assertion in Kani's concrete playback.
     pub const fn assertion_message(self) -> &'static str {
         ASSERTION
+    }
+
+    /// The final Kani-only draw, which must select the assertion in playback.
+    pub const fn assertion_selector(self) -> &'static str {
+        ASSERTION_SELECTOR
     }
 }
 
@@ -599,6 +604,15 @@ where
         let mut packed = sum::Bindings::new(storage)?;
         statements.reserve_item()?;
         statements.body.push(Statement::MaterialDraws);
+        // Kani coalesces cover and assertion playback with identical draws.
+        // Each original valuation still reaches both checks in separate executions.
+        statements.reserve_item()?;
+        statements.body.push(Statement::Input {
+            name: ASSERTION_SELECTOR.to_owned(),
+            ty: KaniPrimitiveType::Boolean,
+            domain: (0, 1),
+            then: Vec::new(),
+        });
         // Each enclosing region can retain a continuation, an alternate arm
         // and a return. A cyclic block graph cannot be printed as Rust scopes.
         let stack_limit = program
@@ -1293,7 +1307,9 @@ where
                     };
                     cover = Some((
                         Cover {
-                            condition: expression(condition)?,
+                            condition: expression(format!(
+                                "!{ASSERTION_SELECTOR} && ({condition})"
+                            ))?,
                             message: message.to_owned(),
                         },
                         *role,
@@ -1314,7 +1330,7 @@ where
                         GoalKind::Definedness => format!("Some({value}).is_some()"),
                     };
                     Statement::Assert {
-                        condition: expression(condition)?,
+                        condition: expression(format!("!{ASSERTION_SELECTOR} || ({condition})"))?,
                         message: ASSERTION.to_owned(),
                     }
                 }
@@ -1363,6 +1379,7 @@ where
 
 const LABEL: &str = "checked proof program";
 const ASSERTION: &str = "the selected checked proof assertion holds";
+const ASSERTION_SELECTOR: &str = "cg_selected_assertion";
 const FEASIBILITY: &str = "the original proof goal has a reachable input";
 const PREMISE: &str = "the original precondition is true for an admitted input";
 
