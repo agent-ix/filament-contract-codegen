@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Confined ordinary Rust capture from sealed Cargo packages.
+//! Confined comparison inputs for ordinary Rust from sealed Cargo packages.
+//!
+//! The capture records the compilation it ran under its fixed local profile.
+//! Production proof use requires the Driver's admitted build identity and the
+//! Verus artifact producer's authenticated erasure of the exact verifier input.
 
 mod installation;
 
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     ffi::OsString,
     num::{NonZeroU64, NonZeroUsize},
     path::{Component, Path},
@@ -18,7 +22,7 @@ use filament_process_runner::process::{
 use ix_trace_rs::implements;
 use serde_json::Value;
 
-use crate::{digest, SnapshotDigest, SnapshotError, UserSourceSnapshot};
+use crate::{SnapshotDigest, SnapshotError, UserSourceSnapshot};
 use installation::Installation;
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -112,19 +116,19 @@ pub struct CompilerCapture {
     graph: Value,
     manifest: Vec<u8>,
     lock: Vec<u8>,
-    dependencies: BTreeMap<String, SnapshotDigest>,
+    dependency_source_mount: Option<SnapshotDigest>,
     expanded: String,
     hir: String,
     mir: String,
 }
 
 impl CompilerCapture {
-    /// Cargo's full graph and all captured dependency-package bytes match.
+    /// Cargo's full graph and the source mount accessible to local dependencies match.
     pub fn same_dependencies(&self, other: &Self) -> bool {
         self.graph == other.graph
             && self.manifest == other.manifest
             && self.lock == other.lock
-            && self.dependencies == other.dependencies
+            && self.dependency_source_mount == other.dependency_source_mount
     }
 
     /// rustc's ordinary expanded compilation unit.
@@ -143,35 +147,35 @@ impl CompilerCapture {
     }
 }
 
-/// Two compiler captures kept with the sealed snapshots from which they were derived.
+/// Two diagnostic compiler captures kept with their sealed input snapshots.
 #[derive(Debug)]
 pub struct CapturedCompilations<'a> {
     ordinary_source: &'a UserSourceSnapshot,
-    erased_source: &'a UserSourceSnapshot,
+    candidate_source: &'a UserSourceSnapshot,
     ordinary: CompilerCapture,
-    erased: CompilerCapture,
+    candidate: CompilerCapture,
     installation: CompilerIdentity,
 }
 
 impl<'a> CapturedCompilations<'a> {
-    /// Original sealed library package.
+    /// Reference sealed library package.
     pub fn ordinary_source(&self) -> &'a UserSourceSnapshot {
         self.ordinary_source
     }
 
-    /// Sealed ordinary Rust package produced by erasure.
-    pub fn erased_source(&self) -> &'a UserSourceSnapshot {
-        self.erased_source
+    /// Sealed ordinary Rust package supplied as a candidate erasure.
+    pub fn candidate_source(&self) -> &'a UserSourceSnapshot {
+        self.candidate_source
     }
 
-    /// Observations from the original production package.
+    /// Observations from the reference package.
     pub fn ordinary(&self) -> &CompilerCapture {
         &self.ordinary
     }
 
-    /// Observations from the erased package.
-    pub fn erased(&self) -> &CompilerCapture {
-        &self.erased
+    /// Observations from the candidate package.
+    pub fn candidate(&self) -> &CompilerCapture {
+        &self.candidate
     }
 
     /// Exact toolchain used for both observations.
@@ -180,14 +184,16 @@ impl<'a> CapturedCompilations<'a> {
     }
 }
 
-/// Capture production and erased compilations using a single selected Rust installation.
+/// Capture two sealed Rust packages using a single selected Rust installation.
 ///
-/// The installation directory is the sysroot containing actual Cargo and rustc binaries.
-/// The caller selects that installation and supplies a sealed erasure from its artifact producer.
+/// The installation directory is the sysroot containing actual Cargo and rustc
+/// binaries. A proof consumer needs two further producer inputs: the Driver's
+/// admitted build and dependency inputs, and the Verus artifact producer's
+/// authenticated erasure of the verifier's exact artifact.
 #[implements("FR-059-AC-12", "FR-059-AC-13")]
 pub fn capture_compilations<'a>(
     ordinary: &'a UserSourceSnapshot,
-    erased: &'a UserSourceSnapshot,
+    candidate: &'a UserSourceSnapshot,
     toolchain: &Path,
     limits: CaptureLimits<'_>,
 ) -> Result<CapturedCompilations<'a>, CaptureError> {
@@ -200,7 +206,7 @@ pub fn capture_compilations<'a>(
     };
     check_limits(limits, "source integrity")?;
     validate(ordinary)?;
-    validate(erased)?;
+    validate(candidate)?;
     let install = Installation::read(toolchain).map_err(CaptureError::Installation)?;
     let files_sha256 = install.fingerprint(limits)?;
     let cargo = install.run(ordinary, limits, "Cargo version", CARGO, &["-vV"], false)?;
@@ -214,19 +220,19 @@ pub fn capture_compilations<'a>(
         )));
     }
     let ordinary_capture = capture(ordinary, &install, limits)?;
-    let erased_capture = capture(erased, &install, limits)?;
+    let candidate_capture = capture(candidate, &install, limits)?;
     let after = Installation::read(toolchain).map_err(CaptureError::Installation)?;
     if after.fingerprint(limits)? != files_sha256 {
         return Err(CaptureError::InstallationChanged);
     }
     validate(ordinary)?;
-    validate(erased)?;
+    validate(candidate)?;
     check_limits(limits, "source integrity")?;
     Ok(CapturedCompilations {
         ordinary_source: ordinary,
-        erased_source: erased,
+        candidate_source: candidate,
         ordinary: ordinary_capture,
-        erased: erased_capture,
+        candidate: candidate_capture,
         installation: CompilerIdentity {
             cargo,
             rustc,
@@ -287,7 +293,7 @@ fn capture(
     })?;
     let graph: Value = serde_json::from_str(&metadata)
         .map_err(|error| CaptureError::Dependency(error.to_string()))?;
-    let dependencies = dependency_inputs(&graph, source)?;
+    let dependency_source_mount = dependency_inputs(&graph, source)?;
     let manifest = std::fs::read(source.directory().join("Cargo.toml"))
         .map_err(|error| CaptureError::Dependency(error.to_string()))?;
     let lock = source.lockfile().ok_or(CaptureError::MissingLock)?.to_vec();
@@ -337,7 +343,7 @@ fn capture(
         graph,
         manifest,
         lock,
-        dependencies,
+        dependency_source_mount,
         expanded,
         hir,
         mir,
@@ -347,7 +353,7 @@ fn capture(
 fn dependency_inputs(
     graph: &Value,
     source: &UserSourceSnapshot,
-) -> Result<BTreeMap<String, SnapshotDigest>, CaptureError> {
+) -> Result<Option<SnapshotDigest>, CaptureError> {
     let malformed = || CaptureError::Dependency("incomplete Cargo metadata".to_owned());
     let root = graph["resolve"]["root"].as_str().ok_or_else(malformed)?;
     let packages = graph["packages"].as_array().ok_or_else(malformed)?;
@@ -359,7 +365,7 @@ fn dependency_inputs(
             "expected one workspace member".to_owned(),
         ));
     }
-    let mut inputs = BTreeMap::new();
+    let mut admitted = BTreeSet::new();
     for package in packages {
         let id = package["id"].as_str().ok_or_else(malformed)?;
         let manifest = package["manifest_path"].as_str().ok_or_else(malformed)?;
@@ -367,7 +373,7 @@ fn dependency_inputs(
         if targets.iter().any(has_uncaptured_target) || !package["links"].is_null() {
             return Err(CaptureError::GeneratedInput(id.to_owned()));
         }
-        let directory = Path::new(manifest)
+        Path::new(manifest)
             .strip_prefix(SOURCE)
             .ok()
             .filter(|path| {
@@ -381,15 +387,25 @@ fn dependency_inputs(
             .ok_or_else(|| {
                 CaptureError::Dependency(format!("package outside captured input: {id}"))
             })?;
-        if id != root
-            && inputs
-                .insert(id.to_owned(), digest(&source.directory().join(directory))?)
-                .is_some()
-        {
+        if !admitted.insert(id) {
             return Err(malformed());
         }
     }
-    Ok(inputs)
+    let resolved = graph["resolve"]["nodes"].as_array().ok_or_else(malformed)?;
+    if !admitted.contains(root)
+        || resolved.len() != admitted.len()
+        || resolved
+            .iter()
+            .map(|node| node["id"].as_str())
+            .collect::<Option<BTreeSet<_>>>()
+            .as_ref()
+            != Some(&admitted)
+    {
+        return Err(malformed());
+    }
+    // rustc can read sibling and root-package source files through this mount,
+    // for example through include_bytes!. Seal the whole visible input tree.
+    Ok((admitted.len() > 1).then(|| source.digest()))
 }
 
 fn has_uncaptured_target(target: &Value) -> bool {

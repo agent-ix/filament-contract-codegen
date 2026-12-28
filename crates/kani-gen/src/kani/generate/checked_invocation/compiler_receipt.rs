@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Compiler item and erased Rust equivalence for the prepared resolver.
+//! Compiler item and candidate erasure comparison for resolver qualification.
 
 use filament_canonical::{sha256_with_domain, Limits, Sha256Digest};
 use filament_codegen_user_source::{compiler::CapturedCompilations, SnapshotError};
@@ -29,9 +29,9 @@ pub enum CompilerReceiptError {
     Mir,
 }
 
-/// Opaque evidence that both sealed packages compile to the same Rust for this selection.
+/// Opaque qualification evidence that two sealed inputs compile to the same Rust.
 ///
-/// Both the package owner and the compiler's local inherent item identity are retained.
+/// The production Driver and Verus artifact producer own proof authorization.
 #[derive(Debug)]
 pub struct CompilerReceipt<'source> {
     captures: &'source CapturedCompilations<'source>,
@@ -48,7 +48,7 @@ impl<'source> CompilerReceipt<'source> {
         function: &[String],
     ) -> Result<Self, CompilerReceiptError> {
         let ordinary = captures.ordinary();
-        let erased = captures.erased();
+        let erased = captures.candidate();
         if !ordinary.same_dependencies(erased) {
             return Err(CompilerReceiptError::Dependencies);
         }
@@ -105,7 +105,7 @@ impl<'source> CompilerReceipt<'source> {
 
     pub(super) fn verify_sources(&self) -> Result<(), SnapshotError> {
         self.captures.ordinary_source().verify()?;
-        self.captures.erased_source().verify()
+        self.captures.candidate_source().verify()
     }
 }
 

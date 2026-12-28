@@ -2,9 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use filament_codegen_rule_function::resolve_expanded;
 use filament_codegen_rule_function::{
-    resolve_expanded, resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange,
-    RangeFacts, ResolveCode, ResolveError, ResolvedFunction, ResolvedPreservationFunction,
+    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
+    ResolveError, ResolvedFunction, ResolvedPreservationFunction,
 };
 use filament_contract_model::{CheckedModelOperation, CheckedNodeId, CheckedPackageV2};
 use fsl_package::BoundItem;
@@ -112,6 +114,7 @@ impl RuleFunctionLink<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn resolve_expansion_for_occurrence(
         self,
         package: &CheckedPackageV2,

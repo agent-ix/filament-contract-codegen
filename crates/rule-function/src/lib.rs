@@ -152,6 +152,72 @@ pub struct ResolvedFunction {
     pub receiver_field_count: usize,
 }
 
+/// The bound operation identity and Rust ABI independent of source locations.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ResolvedFunctionAbi<'a> {
+    model_operation: &'a str,
+    declaring_object: &'a filament_exact::NodeKey,
+    receiver_object: &'a filament_exact::NodeKey,
+    function: &'a [String],
+    receiver: &'a [String],
+    fields: &'a [ResolvedField],
+    parameters: &'a [ResolvedParameter],
+    value_views: &'a BindingValueViews,
+    return_type: Option<&'a str>,
+    return_aggregate: Option<&'a ResolvedAggregate>,
+    return_union: Option<&'a ResolvedUnion>,
+    assumed_ranges: &'a [IntegerRange],
+    mutable_receiver: bool,
+    single_field_receiver: bool,
+    receiver_field_count: usize,
+}
+
+impl ResolvedFunction {
+    /// Project the checked binding and Rust ABI for authored and expanded resolution.
+    #[implements("FR-059-AC-14")]
+    pub fn abi(&self) -> ResolvedFunctionAbi<'_> {
+        let Self {
+            model_operation,
+            declaring_object,
+            receiver_object,
+            function,
+            receiver,
+            fields,
+            parameters,
+            value_views,
+            return_type,
+            return_aggregate,
+            return_union,
+            assumed_ranges,
+            source: _,
+            receiver_span: _,
+            implementation_span: _,
+            body_span: _,
+            return_type_span: _,
+            mutable_receiver,
+            single_field_receiver,
+            receiver_field_count,
+        } = self;
+        ResolvedFunctionAbi {
+            model_operation,
+            declaring_object,
+            receiver_object,
+            function,
+            receiver,
+            fields,
+            parameters,
+            value_views,
+            return_type: return_type.as_deref(),
+            return_aggregate: return_aggregate.as_ref(),
+            return_union: return_union.as_ref(),
+            assumed_ranges,
+            mutable_receiver: *mutable_receiver,
+            single_field_receiver: *single_field_receiver,
+            receiver_field_count: *receiver_field_count,
+        }
+    }
+}
+
 /// Why a link from an FSL rule to Rust could not be resolved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
