@@ -1941,7 +1941,11 @@ pub struct KaniContractRunSetIdentity {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KaniContractRunSetMemberRole {
     /// This harness proves the exact generated contract named by `contract_identity`.
-    ContractProof { contract_identity: String },
+    ContractProof {
+        contract_identity: String,
+        /// Checked modifies/alias-frame identity that this proof receipt covers.
+        alias_frame_identity: String,
+    },
     /// This caller uses the listed exact contract proofs at one or more call sites.
     Caller {
         /// Exact dependencies of the caller's abstracted call sites.
@@ -1959,6 +1963,8 @@ pub struct KaniContractCallBinding {
     /// Composite identity of the checked callee, contract occurrence, ordered signature and
     /// exact generated contract bytes/effect bindings.
     pub contract_identity: String,
+    /// Exact checked alias/frame contract whose write-set is authorized at this occurrence.
+    pub alias_frame_identity: String,
     /// Exact contract-proof harness path expected in this same report.
     pub proof_harness: String,
 }
@@ -1970,6 +1976,8 @@ pub struct KaniContractRunSetMember {
     pub harness_path: String,
     /// Checked declaration, clause, caller/call-site and ordered-signature identity.
     pub checked_identity: String,
+    /// Complete producer inventory of affected occurrences for a caller; empty for other roles.
+    pub affected_call_sites: Vec<String>,
     /// The harness's role in the contract/caller proof relationship.
     pub role: KaniContractRunSetMemberRole,
     // Only the in-crate generated-input producer may create inventory entries.
@@ -2009,6 +2017,12 @@ pub enum KaniContractRunSetInvalidity {
     EmptyIdentity,
     /// A caller's call-site entry disagrees with its exact proof harness binding.
     CallSiteContractMismatch { call_site: String },
+    /// The caller occurrence and callee receipt disagree on the checked alias/frame contract.
+    CallSiteFrameMismatch { call_site: String },
+    /// The call-site receipt list is not exactly the sealed affected-occurrence inventory.
+    CallSiteInventoryMismatch { caller_harness: String },
+    /// Members in a complete invocation must use the same explicit unwind bound.
+    UnwindMismatch,
 }
 
 /// Whether all exact contract prerequisites for one caller succeeded in this run set.
@@ -2050,10 +2064,27 @@ pub struct KaniContractCallerGate {
     pub caller_harness: String,
     /// The exact contract identities required at the caller's call sites.
     pub required_contracts: Vec<String>,
+    /// One receipt per affected call-site occurrence, including repeated calls to one callee.
+    pub call_sites: Vec<KaniContractCallSiteGate>,
     /// The caller's raw Kani result from this same invocation, not its aggregate proof status.
     pub raw_caller_outcome: KaniRunOutcome,
     /// Whether every matching proof harness succeeded in this same invocation.
     pub gate: KaniContractProofGate,
+}
+
+/// Exact per-occurrence callee receipt used by a caller gate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractCallSiteGate {
+    /// Checked occurrence identity, retained without deduplication.
+    pub call_site: String,
+    /// Exact contract identity proven in this invocation.
+    pub contract_identity: String,
+    /// Exact alias/frame identity proven for this call occurrence.
+    pub alias_frame_identity: String,
+    /// The receipt harness that supplied the result.
+    pub proof_harness: String,
+    /// Whether that exact proof receipt verified in this invocation.
+    pub verified: bool,
 }
 
 /// A typed validation failure before a paired run is launched.
@@ -2294,8 +2325,13 @@ fn validate_contract_run_set(
             ));
         }
         match &member.role {
-            KaniContractRunSetMemberRole::ContractProof { contract_identity } => {
+            KaniContractRunSetMemberRole::ContractProof {
+                contract_identity,
+                alias_frame_identity,
+            } => {
                 if contract_identity.is_empty()
+                    || alias_frame_identity.is_empty()
+                    || !member.affected_call_sites.is_empty()
                     || proof_by_contract
                         .insert(contract_identity.as_str(), member.harness_path.as_str())
                         .is_some()
@@ -2314,14 +2350,40 @@ fn validate_contract_run_set(
                     || call_sites.iter().any(|call_site| {
                         call_site.call_site.is_empty()
                             || call_site.contract_identity.is_empty()
+                            || call_site.alias_frame_identity.is_empty()
                             || call_site.proof_harness.is_empty()
                             || !call_sites_seen.insert(call_site.call_site.as_str())
                     })
                 {
                     return Err(invalid(KaniContractRunSetInvalidity::EmptyIdentity));
                 }
+                let receipt_sites: HashSet<_> =
+                    call_sites.iter().map(|call_site| call_site.call_site.as_str()).collect();
+                let inventory_sites: HashSet<_> = member
+                    .affected_call_sites
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                if receipt_sites.len() != call_sites.len()
+                    || inventory_sites.len() != member.affected_call_sites.len()
+                    || receipt_sites != inventory_sites
+                {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteInventoryMismatch {
+                            caller_harness: member.harness_path.clone(),
+                        },
+                    ));
+                }
             }
-            KaniContractRunSetMemberRole::Other => {}
+            KaniContractRunSetMemberRole::Other => {
+                if !member.affected_call_sites.is_empty() {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteInventoryMismatch {
+                            caller_harness: member.harness_path.clone(),
+                        },
+                    ));
+                }
+            }
         }
         if !contract_selection_is_exact(request) {
             return Err(invalid(
@@ -2350,6 +2412,37 @@ fn validate_contract_run_set(
                         },
                     ));
                 }
+                let proof_member = run_set.members.iter().find(|candidate| {
+                    matches!(
+                        &candidate.role,
+                        KaniContractRunSetMemberRole::ContractProof {
+                            contract_identity,
+                            ..
+                        }
+                            if contract_identity == &call_site.contract_identity
+                    )
+                });
+                let Some(proof_member) = proof_member else {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::MissingContractProof {
+                            contract_identity: call_site.contract_identity.clone(),
+                        },
+                    ));
+                };
+                let KaniContractRunSetMemberRole::ContractProof {
+                    alias_frame_identity,
+                    ..
+                } = &proof_member.role
+                else {
+                    unreachable!("proof lookup selects contract proof roles")
+                };
+                if alias_frame_identity != &call_site.alias_frame_identity {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteFrameMismatch {
+                            call_site: call_site.call_site.clone(),
+                        },
+                    ));
+                }
             }
         }
     }
@@ -2359,6 +2452,14 @@ fn validate_contract_run_set(
     let Some(first) = run_set.requests.first() else {
         return Err(invalid(KaniContractRunSetInvalidity::MissingRole));
     };
+    if run_set
+        .requests
+        .iter()
+        .skip(1)
+        .any(|request| request.harness.view().unwind != first.harness.view().unwind)
+    {
+        return Err(invalid(KaniContractRunSetInvalidity::UnwindMismatch));
+    }
     if run_set
         .requests
         .iter()
@@ -2506,13 +2607,20 @@ fn attach_run_set_gates(
     run_set: &KaniContractRunSetRequest<'_>,
     mut evidence: KaniContractRunSetEvidence,
 ) -> KaniContractRunSetEvidence {
-    let proofs: HashMap<&str, bool> = evidence
+    let proofs: HashMap<&str, (&str, &str, bool)> = evidence
         .members
         .iter()
         .filter_map(|member| match &member.binding.role {
-            KaniContractRunSetMemberRole::ContractProof { contract_identity } => Some((
+            KaniContractRunSetMemberRole::ContractProof {
+                contract_identity,
+                alias_frame_identity,
+            } => Some((
                 contract_identity.as_str(),
-                matches!(member.execution.outcome, KaniRunOutcome::Verified),
+                (
+                    member.binding.harness_path.as_str(),
+                    alias_frame_identity.as_str(),
+                    matches!(member.execution.outcome, KaniRunOutcome::Verified),
+                ),
             )),
             KaniContractRunSetMemberRole::Caller { .. } | KaniContractRunSetMemberRole::Other => {
                 None
@@ -2533,12 +2641,29 @@ fn attach_run_set_gates(
                     required_contracts.push(call_site.contract_identity.clone());
                 }
             }
-            let all_succeeded = required_contracts
+            let call_site_receipts: Vec<_> = call_sites
                 .iter()
-                .all(|contract| proofs.get(contract.as_str()) == Some(&true));
+                .map(|call_site| {
+                    let proof = proofs.get(call_site.contract_identity.as_str());
+                    let (proof_harness, alias_frame_identity, verified) =
+                        proof.copied().unwrap_or(("", "", false));
+                    KaniContractCallSiteGate {
+                        call_site: call_site.call_site.clone(),
+                        contract_identity: call_site.contract_identity.clone(),
+                        alias_frame_identity: call_site.alias_frame_identity.clone(),
+                        proof_harness: proof_harness.to_owned(),
+                        verified: proof_harness == call_site.proof_harness
+                            && alias_frame_identity == call_site.alias_frame_identity
+                            && verified,
+                    }
+                })
+                .collect();
+            let all_succeeded = !call_site_receipts.is_empty()
+                && call_site_receipts.iter().all(|receipt| receipt.verified);
             Some(KaniContractCallerGate {
                 caller_harness: binding.harness_path.clone(),
                 required_contracts: required_contracts.clone(),
+                call_sites: call_site_receipts,
                 raw_caller_outcome: result.execution.outcome.clone(),
                 gate: if all_succeeded {
                     KaniContractProofGate::PrerequisitesSucceeded {
@@ -3461,17 +3586,30 @@ mod tests {
             KaniContractRunSetMember {
                 harness_path: caller_path,
                 checked_identity: "caller-and-call-sites".into(),
+                affected_call_sites: vec![
+                    "call-site-a".into(),
+                    "call-site-b".into(),
+                    "call-site-a-repeat".into(),
+                ],
                 role: KaniContractRunSetMemberRole::Caller {
                     call_sites: vec![
                         KaniContractCallBinding {
                             call_site: "call-site-a".into(),
                             contract_identity: "exact-contract-a".into(),
+                            alias_frame_identity: "frame-a".into(),
                             proof_harness: proof_a_path.clone(),
                         },
                         KaniContractCallBinding {
                             call_site: "call-site-b".into(),
                             contract_identity: "exact-contract-b".into(),
+                            alias_frame_identity: "frame-b".into(),
                             proof_harness: proof_b_path.clone(),
+                        },
+                        KaniContractCallBinding {
+                            call_site: "call-site-a-repeat".into(),
+                            contract_identity: "exact-contract-a".into(),
+                            alias_frame_identity: "frame-a".into(),
+                            proof_harness: proof_a_path.clone(),
                         },
                     ],
                 },
@@ -3480,22 +3618,27 @@ mod tests {
             KaniContractRunSetMember {
                 harness_path: proof_b_path,
                 checked_identity: "checked-contract-b".into(),
+                affected_call_sites: Vec::new(),
                 role: KaniContractRunSetMemberRole::ContractProof {
                     contract_identity: "exact-contract-b".into(),
+                    alias_frame_identity: "frame-b".into(),
                 },
                 producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: path(unrelated),
                 checked_identity: "unrelated-generated-harness".into(),
+                affected_call_sites: Vec::new(),
                 role: KaniContractRunSetMemberRole::Other,
                 producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: proof_a_path,
                 checked_identity: "checked-contract-a".into(),
+                affected_call_sites: Vec::new(),
                 role: KaniContractRunSetMemberRole::ContractProof {
                     contract_identity: "exact-contract-a".into(),
+                    alias_frame_identity: "frame-a".into(),
                 },
                 producer_seal: (),
             },
@@ -3579,10 +3722,12 @@ mod tests {
             KaniContractRunSetMember {
                 harness_path: path(caller),
                 checked_identity: "checked caller and call site".into(),
+                affected_call_sites: vec!["caller::step(x)".into()],
                 role: KaniContractRunSetMemberRole::Caller {
                     call_sites: vec![KaniContractCallBinding {
                         call_site: "caller::step(x)".into(),
                         contract_identity: contract_identity.to_owned(),
+                        alias_frame_identity: "step-modifies-frame".into(),
                         proof_harness: path(proof),
                     }],
                 },
@@ -3591,14 +3736,17 @@ mod tests {
             KaniContractRunSetMember {
                 harness_path: path(proof),
                 checked_identity: "checked step declaration and postcondition".into(),
+                affected_call_sites: Vec::new(),
                 role: KaniContractRunSetMemberRole::ContractProof {
                     contract_identity: contract_identity.to_owned(),
+                    alias_frame_identity: "step-modifies-frame".into(),
                 },
                 producer_seal: (),
             },
             KaniContractRunSetMember {
                 harness_path: path(unrelated),
                 checked_identity: "unrelated harness in generated crate".into(),
+                affected_call_sites: Vec::new(),
                 role: KaniContractRunSetMemberRole::Other,
                 producer_seal: (),
             },
@@ -3804,6 +3952,22 @@ mod tests {
                 contracts: vec!["exact-contract-a".into(), "exact-contract-b".into()]
             }
         );
+        assert_eq!(caller_gate.call_sites.len(), 3);
+        assert!(
+            caller_gate
+                .call_sites
+                .iter()
+                .all(|receipt| receipt.verified)
+        );
+        assert_eq!(
+            caller_gate
+                .call_sites
+                .iter()
+                .map(|receipt| receipt.call_site.as_str())
+                .collect::<Vec<_>>(),
+            ["call-site-a", "call-site-b", "call-site-a-repeat"],
+            "callee receipts retain every call-site occurrence"
+        );
         assert_eq!(
             evidence.members.len(),
             4,
@@ -3871,6 +4035,16 @@ mod tests {
                 contracts: vec!["exact-contract-a".into(), "exact-contract-b".into()]
             }
         );
+        assert_eq!(caller_gate.call_sites.len(), 3);
+        assert_eq!(
+            caller_gate
+                .call_sites
+                .iter()
+                .filter(|receipt| receipt.verified)
+                .count(),
+            2,
+            "one failed callee receipt blocks only its associated call site"
+        );
     }
 
     #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
@@ -3881,6 +4055,7 @@ mod tests {
         let proof_b = member("proof_b_only", "run", 4);
         let unrelated = member("unrelated_only", "run", 4);
         let mut members = contract_run_set_members(&caller, &proof_a, &proof_b, &unrelated);
+        let original_members = members.clone();
         let stand_in = StandIn::verifying("contract-run-set-caller-only");
         stand_in.containing(&[&caller]);
         let request = stand_in.request(&caller, T);
@@ -3931,6 +4106,111 @@ mod tests {
         assert!(
             stand_in.calls().is_empty(),
             "mismatched proof binding never launches"
+        );
+
+        let stand_in = StandIn::verifying("contract-run-set-missing-callsite");
+        stand_in.containing(&[&caller, &proof_a, &proof_b, &unrelated]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        let mut missing_site_members = original_members.clone();
+        let KaniContractRunSetMemberRole::Caller { call_sites } =
+            &mut missing_site_members[0].role
+        else {
+            unreachable!("first member is the caller")
+        };
+        call_sites.pop();
+        let missing_site = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("missing-callsite-invocation"),
+            members: &missing_site_members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&missing_site),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::CallSiteInventoryMismatch { .. }
+                }
+            ))
+        ));
+        assert!(stand_in.calls().is_empty(), "missing occurrence never launches");
+
+        let stand_in = StandIn::verifying("contract-run-set-wrong-frame");
+        stand_in.containing(&[&caller, &proof_a, &proof_b, &unrelated]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        let mut wrong_frame_members = original_members;
+        if let KaniContractRunSetMemberRole::ContractProof {
+            alias_frame_identity,
+            ..
+        } = &mut wrong_frame_members[1].role
+        {
+            *alias_frame_identity = "different-modifies-frame".into();
+        }
+        let wrong_frame = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("wrong-frame-invocation"),
+            members: &wrong_frame_members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&wrong_frame),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::CallSiteFrameMismatch { .. }
+                }
+            ))
+        ));
+        assert!(stand_in.calls().is_empty(), "frame mismatch never launches");
+    }
+
+    #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
+    #[test]
+    fn contract_run_set_rejects_mismatched_unwind_before_launch() {
+        let caller = member("caller_unwind", "run", 4);
+        let proof = member("proof_unwind", "run", 4);
+        let unrelated = member("unrelated_unwind", "run", 4);
+        let mut harnesses = [caller, proof, unrelated];
+        harnesses[1].identity.unwind =
+            filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(5);
+        let members = installed_kani_run_set_members(
+            &harnesses[0],
+            &harnesses[1],
+            &harnesses[2],
+            "unwind-contract",
+        );
+        let stand_in = StandIn::verifying("contract-run-set-wrong-unwind");
+        stand_in.containing(&[&harnesses[0], &harnesses[1], &harnesses[2]]);
+        let requests = [
+            stand_in.request(&harnesses[0], T),
+            stand_in.request(&harnesses[1], T),
+            stand_in.request(&harnesses[2], T),
+        ];
+        let run_set = KaniContractRunSetRequest {
+            identity: installed_kani_run_set_identity("same-crate", "different-unwind"),
+            members: &members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&run_set),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::UnwindMismatch
+                }
+            ))
+        ));
+        assert!(
+            stand_in.calls().is_empty(),
+            "unwind mismatch never launches"
         );
     }
 

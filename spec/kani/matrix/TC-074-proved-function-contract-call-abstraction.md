@@ -117,6 +117,10 @@ stand-in or loop over selected-harness requests.
   vacuous scope, body or generated-contract mutant,
   caller-only selection, stale result, incomplete occurrence inventory and
   each evidence/identity mutant grant no caller `Verified`.
+- Repeated occurrences of one callee retain separate verified receipts. A
+  mutated alias/frame identity or a member with a different unwind bound is
+  refused before launch; an exhausted unwind result supplies no verified
+  callee receipt.
 - The bound-method relational control has successful raw proof and caller
   entries and full individual receiver/argument marginals, but no caller proof
   credit because `(enabled=true, a=false, b=true)` is reachable at the call

@@ -138,6 +138,14 @@ is ineligible and this requirement receives no substitution credit.
   every expected caller and contract proof. Kani process success or a caller
   `Success` entry does not prove a contract prerequisite; if a contract proof
   fails while its caller report succeeds, the caller is not `Verified`.
+- Each affected call-site occurrence SHALL retain its own exact callee receipt,
+  including the contract-proof harness, checked contract identity and checked
+  alias/frame identity. Repeated calls to the same callee remain separate
+  receipts. A missing or mismatched alias/frame identity SHALL refuse before
+  launch or leave that caller without proof credit. Every member in one
+  complete run set SHALL use the same unwind bound; an unwind mismatch
+  SHALL refuse before launch, and an exhausted unwind result SHALL never count
+  as a verified callee receipt.
 - Each abstracted call SHALL retain the call-site `requires` checks as
   assertions, and the run-set identity SHALL retain each checked requires-clause
   identity and its generated assertion identity. The postcondition predicates
