@@ -199,6 +199,69 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
 
 #[test]
 #[trace("FR-015-AC-191", "FR-015-AC-192")]
+fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function guarded using proof_value(input: Option<Boolean>): Boolean pure {
+            if present(input) then value(input) else false
+        }"#,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            let (original, job, obligation) =
+                checked_function_job(bare, "guarded", RuleKind::Function, bounds, storage);
+            let declarations = OriginalTypes(bare.identities().unwrap());
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            let types = SourceReadTypes::project(
+                SourceSelection {
+                    origin: MemberOrigin::Function(original),
+                    original,
+                    rule: RuleKind::Function,
+                    scope: &scope,
+                    invocation: &invocation,
+                },
+                &declarations,
+                bounds,
+                storage,
+            )
+            .unwrap();
+            let member = types.member().unwrap();
+            let prepared = prepare(&member, bounds, storage).unwrap();
+            let material = KaniMaterial::admit(&prepared).unwrap();
+            let program = material.program();
+            let goal = program.goals().next().unwrap();
+            let mut emitter = KaniProgramEmitter::new(
+                goal.evidence(),
+                harness_path(),
+                KaniUnwind::Explicit(1),
+                KaniSolver::Cadical,
+            );
+            let artifact = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(120),
+                    },
+                )
+                .unwrap();
+            let source = &artifact.rust.contents;
+            syn::parse_file(source).expect("the original presence branch is valid Rust");
+            assert_eq!(source.matches("kani::any").count(), 2);
+            let conditional = source.find(" = if cg_proof_").unwrap();
+            let alternative = conditional + source[conditional..].find("} else {").unwrap();
+            assert!(source[..conditional].contains(" == 1_i64"));
+            assert!(source[conditional..alternative].contains("_1;"));
+            assert!(!source[alternative..].contains("_1;"));
+        },
+    );
+}
+
+#[test]
+#[trace("FR-015-AC-191", "FR-015-AC-192")]
 fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
     with_imported_model(
         model(),
