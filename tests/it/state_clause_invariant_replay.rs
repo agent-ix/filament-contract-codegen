@@ -368,7 +368,7 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
 
 const UNREAD: &str = "BalanceNonnegative";
 
-#[trace("TC-035", "FR-024-AC-57")]
+#[trace("TC-035", "FR-024-AC-57", "FR-060-AC-8")]
 #[test]
 fn tc_035_boolean_invariant_playback_keeps_the_typed_snapshot() {
     use filament_contract_codegen::kani::abi::KaniPrimitiveType;
@@ -435,6 +435,27 @@ fn tc_035_boolean_invariant_playback_keeps_the_typed_snapshot() {
         "<<<assertion|deposit|BalanceNonnegative|audit=0>>>"
     );
     assert_violation(&result);
+
+    let mut agrees = twin.invariant_inputs(
+        &fixture.bounds,
+        &fixture.storage,
+        &fixture.package,
+        &fixture.clause,
+        &object,
+        UNREAD,
+        &["audit"],
+    );
+    let true_playback = integer_playback.replace(
+        "// 0\n        vec![0, 0, 0, 0, 0, 0, 0, 0]",
+        "// true\n        vec![1]",
+    );
+    decode(&mut agrees, &true_playback).expect("the true draw decodes as Boolean");
+    agrees.unread_values.push(("balance".to_owned(), 7.into()));
+    let replay = StateClauseReplay::new_invariant(agrees).expect("the replay is built");
+    assert_eq!(
+        settled(&replay.replay().expect("the replay settles")).2,
+        Some(&DisagreementCause::Verdicts),
+    );
 }
 
 /// The `balance`/`audit` twin: `Account.balance: Int[-1, 1000]`, unread `audit: Int[0, 1000]`,

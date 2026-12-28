@@ -180,6 +180,7 @@ impl InvariantReplayInputs<'_> {
     ///
     /// [`StateClauseReplayError`] when the harness is no V2 invariant harness, differs from these
     /// inputs, or the playback is not the decodable playback of its generated assertion.
+    #[implements("FR-060-AC-8")]
     pub fn decode_falsification(
         &mut self,
         harness: StateClauseHarness<'_>,
@@ -443,7 +444,7 @@ impl StateClauseReplay {
     /// compile the unit or find the clause, the clause node is not the one FSL names, a drawn
     /// field has no playback value, a playback name is undeclared or repeated, a value is outside
     /// its field's range, or the document or the transcript is not admitted.
-    #[implements("FR-024-AC-66", "FR-039-AC-13")]
+    #[implements("FR-024-AC-66", "FR-039-AC-13", "FR-060-AC-8")]
     pub fn new_invariant(
         inputs: InvariantReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {
