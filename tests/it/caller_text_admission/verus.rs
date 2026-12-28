@@ -27,10 +27,14 @@ const ROW: &str = "TC050_ROW";
 const EXECUTE_ALL_DRAWS: &str = r#"
     #[test]
     fn execute_caller_text_draws() {
+        let alphabet = ["e", "\u{301}", "\u{e9}", "\u{1f600}"];
         for length in 0..3 {
             for first in 0..4 {
                 for second in 0..4 {
-                    let agrees = caller_text_agrees(length, first, second);
+                    let (utf8, used) = caller_text_payload(length, first, second);
+                    let expected = [alphabet[first as usize], alphabet[second as usize]];
+                    assert_eq!(&utf8[..used], expected[..length as usize].concat().as_bytes());
+                    let agrees = caller_text_agrees(&utf8[..used]);
                     let index = 16 * length + 4 * first + second;
                     println!("TC050_ROW {} {index} {agrees}", module_path!());
                 }
@@ -56,7 +60,7 @@ fn observe(
             .contents
             .split_once("#[kani::proof]")
             .unwrap();
-        assert!(proof.contains("let agrees = caller_text_agrees(length, first, second);"));
+        assert!(proof.contains("let agrees = caller_text_agrees(&utf8[..used]);"));
         library.push_str(runtime);
         library.push_str(EXECUTE_ALL_DRAWS);
         assert!(rows.insert(module.to_owned(), (0u64, 0u64)).is_none());

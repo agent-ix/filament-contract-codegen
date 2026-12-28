@@ -206,9 +206,9 @@ mod tests {
                     source.rfind("assert!(agrees,").unwrap()
                         < source.rfind("kani::cover!").unwrap()
                 );
-                assert!(source.contains(
-                    "rt::TextPayload::from_utf8(&utf8[..used], &bounds, &input_storage)"
-                ));
+                assert!(
+                    source.contains("rt::TextPayload::from_utf8(utf8, &bounds, &input_storage)")
+                );
                 assert!(harness
                     .record
                     .contents
