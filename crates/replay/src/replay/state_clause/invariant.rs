@@ -11,7 +11,6 @@
 
 use std::fmt;
 
-use filament_codegen_core::core::physical_layout::{LayoutError, PhysicalSlots, Word};
 use ix_trace_rs::implements;
 
 use filament_canonical::FixedShape;
@@ -116,15 +115,6 @@ impl From<i64> for InvariantFieldValue {
     }
 }
 
-impl InvariantFieldValue {
-    const fn word(self) -> Word {
-        match self {
-            Self::Boolean(value) => Word::Boolean(value),
-            Self::Integer(value) => Word::I64(value),
-        }
-    }
-}
-
 impl fmt::Display for InvariantFieldValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -175,6 +165,7 @@ impl InvariantReplayInputs<'_> {
     /// Decodes a parsed falsified V2 invariant harness playback into this input's drawn-field
     /// values. `self.playback` must be empty. The effective decode bound is the smaller of
     /// `limits` and `run.decode_limits` for each dimension.
+    /// The current snapshot builder checks the decoded values against its checked field domains.
     ///
     /// # Errors
     ///
@@ -257,7 +248,7 @@ impl InvariantReplayInputs<'_> {
         if !playback.matches_generated_assertion_message(V2_INVARIANT_ASSERTION_MESSAGE) {
             return Err(StateClauseReplayError::AssertionMismatch);
         }
-        let values = decoded
+        self.playback = decoded
             .values
             .into_iter()
             .zip(&identity.state_fields)
@@ -279,30 +270,6 @@ impl InvariantReplayInputs<'_> {
                 Ok((field.field_name.clone(), value))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let layout_error = |error| match error {
-            LayoutError::Stopped(stop) => StateClauseReplayError::Stopped(stop),
-            LayoutError::Domain { position } => StateClauseReplayError::OutOfDomain {
-                field: identity.state_fields[position].field_name.clone(),
-            },
-            _ => StateClauseReplayError::HarnessMismatch {
-                member: StateClauseHarnessMember::StateFields,
-            },
-        };
-        let mut slots = PhysicalSlots::new(identity.state_fields.len(), self.bounds, self.storage)
-            .map_err(layout_error)?;
-        for field in &identity.state_fields {
-            slots
-                .push(field.lane(), self.bounds)
-                .map_err(layout_error)?;
-        }
-        slots
-            .validate_indexed(
-                values.len(),
-                |position| values[position].1.word(),
-                self.bounds,
-            )
-            .map_err(layout_error)?;
-        self.playback = values;
         Ok(())
     }
 }

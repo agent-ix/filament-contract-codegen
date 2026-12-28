@@ -924,24 +924,6 @@ fn is_i64_draw(primitive: &KaniPrimitiveType) -> bool {
     *primitive == KaniPrimitiveType::I64
 }
 
-impl V2ClauseStateField {
-    /// The physical lane recorded by this generated state field.
-    pub fn lane(&self) -> filament_codegen_core::core::physical_layout::Lane {
-        use filament_codegen_core::core::physical_layout::{Activity, Domain, Lane};
-        let domain = match self.primitive_type {
-            KaniPrimitiveType::Boolean => Domain::Boolean,
-            KaniPrimitiveType::I64 => Domain::Signed {
-                minimum: self.minimum,
-                maximum: self.maximum,
-            },
-        };
-        Lane {
-            domain,
-            activity: Activity::Always,
-        }
-    }
-}
-
 /// Exact IR source and range used for one recursively inferred scalar operand.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
