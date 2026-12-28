@@ -1247,6 +1247,13 @@ with the required author `make kani-gate`; independent review and final acceptan
     FR-015-AC-167. The probe that fixed the tractability expectation is
     `docs/qualification/ir1447-kani-control-probe.md`.
 
+## Shared checked Program emission (IR-93)
+
+1. Prepare the original ordered members from admitted FSL source and a strict package admission. Build and admit each physical plan with the checked invocation, layout, and law positions before calling the existing generator. Repeat with an independently admitted equal package and swap a plan between sibling members. Assert the original occurrence and member position in successful harnesses and the typed refusal at the original locus for each mismatch.
+2. Generate an authored conditional or case whose unselected arm fails, with an observed effect in the selected arm. Run the healthy proof and a renderer mutation that evaluates both arms or reverses effect order. Preserve the original phase, site, and slot in the resulting observation. Exercise a reached undefined term and a caller stop separately.
+3. Run healthy and wrong-subject controls on the pinned X1 Kani configuration. Compare original checked goals with the assertion and cover records and verify the recorded unwind bound. Recheck an actual failed member through the existing native route. Swap staged harness bytes between same-named members and require refusal before settlement. Use an uncovered domain and an insufficient unwind as independent adverse controls.
+4. Run the corresponding supported-shape controls through the shared emitter before retiring each legacy generator. Exercise a scalar, record or enum, collection, quantified expression, production call, and state member with its admitted plan. For reached cases excluded by ADR-005 §8.3, assert the exact typed refusal and absence of emitted harness bytes.
+
 ## Blocked
 
 - Frame harnesses in the clause negotiation: FR-025 accounts every frame obligation

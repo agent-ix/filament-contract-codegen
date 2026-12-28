@@ -1183,6 +1183,22 @@ semantic controls above still require original-domain playback and same-clause
 accessors retain AC-108's refusal; a test-only carrier or a relationship-end
 success does not supply the missing field-edge producer/API evidence.
 
+### Checked Program emission
+
+The Kani syntax emitter shall consume the original checked `Program` through
+the `Material` admitted for its concrete physical plan. It shall use the
+program's law order, typed slots, checked site identities, and control edges.
+The plan supplies representation, invocation, effect, bound, and
+qualification evidence for those original sites. Generation may credit a
+production call only after the existing binding and compiler evidence admit it.
+
+| ID | Criterion | Verification |
+| --- | --- | --- |
+| FR-015-AC-191 | Each supported proof member reaches the shared Kani emitter with its original `ProgramId`, ordered member position, and checked occurrence. An independently admitted package or program, or a plan with another member's invocation, representation, or evidence, refuses before emitting a harness. | Test (TC-025) |
+| FR-015-AC-192 | The emitter preserves checked operand demand, binder scope and ordered control edges. It emits the original selected production invocation and observes the original effect slots in the program's order. Reached undefinedness, refusal, incomplete evidence, and a caller stop remain distinct. An unselected branch produces no observed effect or failure. | Test (TC-025) |
+| FR-015-AC-193 | Each emitted assertion, cover, and unwind obligation retains the original checked goal, site, or bound. The generated artifact and ordered request member are bound to the existing run and replay evidence. Failed or unreachable controls settle according to the pinned X1 report and playback classifications. | Test (TC-025, TC-027) |
+| FR-015-AC-194 | Before removing a legacy generator, the shared emitter passes the corresponding healthy, wrong-subject, and renderer mutation controls for its supported checked rules and shapes. It emits no harness for a case excluded by ADR-005 §8.3 and reports the original operation or shape with the specified typed cause. The production generator selects the shared emitter for the retired cases. | Test (TC-025) |
+
 ## Dependencies
 
 - **Upstream**: [FR-014](../../oracle/functional/FR-014-exact-scalar-oracles.md),
