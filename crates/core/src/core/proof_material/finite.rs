@@ -12,6 +12,7 @@ use fsl_proof_ir::{
 
 use super::native::NativeLayout;
 use super::population::{PopulationLayout, PopulationRanks};
+use super::population_links::PopulationScope;
 use super::{capacity_stop, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
@@ -43,11 +44,12 @@ pub struct FiniteLayout {
 }
 
 impl FiniteLayout {
-    pub fn new<'a>(
+    pub(super) fn new<'a>(
         program: &Program<'a>,
         site: SiteId,
         root: ShapeId,
         symbolic: bool,
+        population: Option<PopulationScope<'a>>,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, MaterialError<'a>> {
@@ -70,6 +72,7 @@ impl FiniteLayout {
             program,
             site,
             root,
+            population,
             (bounds, storage),
             &mut stack,
             &mut sizing,
@@ -89,6 +92,7 @@ impl FiniteLayout {
             program,
             site,
             root,
+            population,
             (bounds, storage),
             &mut stack,
             &mut output,
@@ -259,6 +263,7 @@ fn traverse<'a>(
     program: &Program<'a>,
     site: SiteId,
     root: ShapeId,
+    population: Option<PopulationScope<'a>>,
     execution: (&Bounds, &StorageBudget),
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,
@@ -278,6 +283,7 @@ fn traverse<'a>(
         original,
         None,
         Some(program.bounds().depth()),
+        population,
         execution,
         stack,
         output,
@@ -305,6 +311,7 @@ fn traverse<'a>(
             child,
             Some(parent_node),
             depth,
+            population,
             execution,
             stack,
             output,
@@ -320,6 +327,7 @@ fn enter<'a>(
     child: Child,
     parent: Option<usize>,
     depth: Option<u32>,
+    population_scope: Option<PopulationScope<'a>>,
     execution: (&Bounds, &StorageBudget),
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,
@@ -412,8 +420,15 @@ fn enter<'a>(
                 field: 0,
                 ranks,
             });
-            population =
-                PopulationLayout::plan(extent, relationships, activity, execution, output)?;
+            population = PopulationLayout::plan(
+                extent,
+                relationships,
+                population_scope,
+                activity,
+                execution,
+                output,
+                site,
+            )?;
         } else {
             own_words(shape, activity, bounds, site, output)?;
         }

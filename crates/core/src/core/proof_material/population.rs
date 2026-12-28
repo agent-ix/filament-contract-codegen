@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Physical observations of an immutable population borrowed from the checked owner.
+//! Physical observations of a population borrowed from the checked owner.
 
 use std::mem::size_of;
 
-use filament_exact::{Bounds, StorageBudget, StorageLease};
+use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
 use fsl_proof_ir::shape::{
     PopulationObject, PopulationRelationship, ReferenceDomain, RelationshipDeclaration,
     RelationshipLink,
 };
 use fsl_proof_ir::term::SiteId;
 
+use super::population_links::{pack_position, position_lane, CandidateLinks, PopulationScope};
 use super::{capacity_stop, finite::Output, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Word};
 
@@ -21,19 +22,27 @@ pub(super) struct PopulationLayout {
     _lease: StorageLease,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct RelationLayout {
     extent: usize,
-    first_link: usize,
+    rows: RelationRows,
+}
+
+#[derive(Debug)]
+enum RelationRows {
+    Original { first: usize },
+    Candidate(CandidateLinks),
 }
 
 impl PopulationLayout {
     pub(super) fn plan<'a>(
         extent: (u64, u64),
         relationships: &[PopulationRelationship<'a>],
+        scope: Option<PopulationScope<'a>>,
         activity: Activity,
         execution: (&Bounds, &StorageBudget),
         output: &mut Output<'_>,
+        site: SiteId,
     ) -> Result<Option<Self>, MaterialError<'a>> {
         let (bounds, storage) = execution;
         let complete = output.word(Domain::Boolean, activity, bounds)?;
@@ -70,32 +79,40 @@ impl PopulationLayout {
                 activity,
                 bounds,
             )?;
-            let first_link = extent.checked_add(1).ok_or_else(capacity_stop)?;
-            let words = relationship
-                .links()
-                .len()
-                .checked_mul(4)
-                .ok_or_else(capacity_stop)?;
-            output.preflight_words(words)?;
-            for _ in relationship.links() {
-                for _ in 0..2 {
-                    let present = output.word(Domain::Boolean, activity, bounds)?;
-                    output.word(
-                        Domain::Unsigned {
-                            minimum: 0,
-                            maximum: u64::MAX,
-                        },
-                        Activity::When {
-                            controller: present,
-                            minimum: 1,
-                            maximum: 1,
-                        },
-                        bounds,
-                    )?;
+            let rows = match scope {
+                Some(scope) => {
+                    for link in relationship.links() {
+                        bounds.poll()?;
+                        if link.authored_populations.is_none() {
+                            return Err(MaterialError::RequiresPopulationCandidate(site));
+                        }
+                    }
+                    RelationRows::Candidate(CandidateLinks::plan(
+                        scope,
+                        relationship.declaration(),
+                        extent,
+                        execution,
+                        output,
+                        site,
+                    )?)
                 }
-            }
+                None => {
+                    let first = extent.checked_add(1).ok_or_else(capacity_stop)?;
+                    let words = relationship
+                        .links()
+                        .len()
+                        .checked_mul(4)
+                        .ok_or_else(capacity_stop)?;
+                    output.preflight_words(words)?;
+                    for _ in relationship.links() {
+                        position_lane(activity, bounds, output)?;
+                        position_lane(activity, bounds, output)?;
+                    }
+                    RelationRows::Original { first }
+                }
+            };
             if let Some((relations, _)) = &mut relations {
-                relations.push(RelationLayout { extent, first_link });
+                relations.push(RelationLayout { extent, rows });
             }
         }
         Ok(relations.map(|(relations, lease)| Self {
@@ -125,13 +142,15 @@ impl PopulationLayout {
         words: &mut [Word],
     ) -> Option<()> {
         let retained = original.declaration();
+        let layout = self.relations.get(index)?;
         if retained.package != declaration.package
             || retained.node != declaration.node
-            || original.complete() != complete
+            || matches!(layout.rows, RelationRows::Original { .. })
+                && original.complete() != complete
         {
             return None;
         }
-        *words.get_mut(self.relations.get(index)?.extent)? = Word::I64(match complete {
+        *words.get_mut(layout.extent)? = Word::I64(match complete {
             None => 0,
             Some(false) => 1,
             Some(true) => 2,
@@ -145,6 +164,36 @@ impl PopulationLayout {
         position: usize,
         link: RelationshipLink<'_>,
         original: &PopulationRelationship<'_>,
+        scope: Option<PopulationScope<'_>>,
+        words: &mut [Word],
+        execution: (&Bounds, &StorageBudget),
+    ) -> Result<Option<()>, Stop> {
+        let Some(layout) = self.relations.get(index) else {
+            return Ok(None);
+        };
+        match &layout.rows {
+            RelationRows::Original { first } => {
+                Ok(Self::original_link(*first, position, link, original, words))
+            }
+            RelationRows::Candidate(rows) => {
+                let Some(scope) = scope else { return Ok(None) };
+                rows.pack(
+                    scope,
+                    original.declaration(),
+                    position,
+                    link,
+                    words,
+                    execution,
+                )
+            }
+        }
+    }
+
+    fn original_link(
+        first: usize,
+        position: usize,
+        link: RelationshipLink<'_>,
+        original: &PopulationRelationship<'_>,
         words: &mut [Word],
     ) -> Option<()> {
         // The sealed relationship row retains the ordered, whole source and target keys.
@@ -152,17 +201,9 @@ impl PopulationLayout {
         if &link != original.links().get(position)? {
             return None;
         }
-        let first = self
-            .relations
-            .get(index)?
-            .first_link
-            .checked_add(position.checked_mul(4)?)?;
+        let first = first.checked_add(position.checked_mul(4)?)?;
         for (end, ordinal) in link.positions.into_iter().enumerate() {
-            let position = first + 2 * end;
-            *words.get_mut(position)? = Word::Boolean(ordinal.is_some());
-            if let Some(value) = ordinal {
-                *words.get_mut(position + 1)? = Word::I64(value.cast_signed());
-            }
+            pack_position(first.checked_add(2 * end)?, ordinal, words)?;
         }
         Some(())
     }

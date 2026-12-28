@@ -8,7 +8,7 @@ use filament_exact::{
     Bounds, Decimal, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
     QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value,
 };
-use fsl_package_read::ProofPopulationSnapshot;
+use fsl_package_read::{ProofPopulationScope, ProofPopulationSnapshot};
 use fsl_proof_ir::{
     inventory::ProofTool,
     shape::{Declarations, QuantityDomain, ScalarLaw, Shape},
@@ -36,10 +36,12 @@ mod finite;
 mod native;
 mod observe;
 mod population;
+mod population_links;
 mod scalar_inputs;
 #[cfg(test)]
 mod tests;
 pub use finite::{FiniteLayout, NodeLayout};
+use population_links::PopulationScope;
 pub use scalar_inputs::{function_scalar_inputs, ScalarInputFailure};
 
 /// A preparation, layout or replay refusal at the original checked site.
@@ -291,6 +293,7 @@ pub struct KaniMaterial<'program, 'a, Job, Snapshot, Abi> {
     lemmas: &'program [Receipt],
     bounds: &'a Bounds,
     storage: &'a StorageBudget,
+    population: Option<PopulationScope<'a>>,
     _source: PhantomData<fn() -> Job>,
     _lease: StorageLease,
 }
@@ -346,6 +349,38 @@ where
     pub fn admit(
         member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
     ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
+        Self::admit_in_scope(member, None)
+    }
+
+    /// Use declared relationship capacities from this member's original admitted observation.
+    pub fn admit_observed(
+        member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
+        scope: ProofPopulationScope<'a>,
+    ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
+        scope.execution().0.poll()?;
+        if !scope.owns_program(member.program()) {
+            return Err(
+                Diagnostic::at(DiagnosticCode::ForeignOwner, member.program().original()).into(),
+            );
+        }
+        let original = scope.observation();
+        Self::admit_in_scope(
+            member,
+            scope
+                .relationship_rows()
+                .zip(original.original().snapshot_limits())
+                .map(|(rows, limits)| PopulationScope {
+                    original,
+                    rows,
+                    document_bytes: limits.document_bytes,
+                }),
+        )
+    }
+
+    fn admit_in_scope(
+        member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
+        population: Option<PopulationScope<'a>>,
+    ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
         let program = member.program();
         let invalid = || Diagnostic::at(DiagnosticCode::InvalidProgram, program.original());
         let (bounds, storage) = member.job().execution_scope().ok_or_else(invalid)?;
@@ -381,8 +416,15 @@ where
             )?;
             let source = read.read();
             let symbolic = source.phase() == Phase::Entry && source.binding().is_some();
-            let physical =
-                FiniteLayout::new(program, site, read.shape(), symbolic, bounds, storage)?;
+            let physical = FiniteLayout::new(
+                program,
+                site,
+                read.shape(),
+                symbolic,
+                population,
+                bounds,
+                storage,
+            )?;
             let draw = if symbolic {
                 let end = draw_words
                     .checked_add(physical.slots().lanes().len())
@@ -418,6 +460,7 @@ where
             lemmas: program.dependencies(),
             bounds,
             storage,
+            population,
             _source: PhantomData,
             _lease: lease,
         };
@@ -583,6 +626,7 @@ where
             program,
             &admitted,
             candidate,
+            self.population,
             layout,
             site,
             words,

@@ -282,7 +282,7 @@ impl NativeLayout {
 }
 
 impl ByteWords {
-    fn plan<'a>(
+    pub(super) fn plan<'a>(
         capacity: u64,
         activity: Activity,
         bounds: &Bounds,
@@ -319,7 +319,7 @@ impl ByteWords {
         })
     }
 
-    fn pack(
+    pub(super) fn pack(
         &self,
         bytes: &[u8],
         slots: &mut [Word],
@@ -337,6 +337,39 @@ impl ByteWords {
             *word = Word::I64(i64::from_le_bytes(padded));
         }
         Ok(Some(()))
+    }
+
+    pub(super) fn append(
+        &self,
+        bytes: &[u8],
+        slots: &mut [Word],
+        bounds: &Bounds,
+    ) -> Result<Option<u64>, filament_exact::Stop> {
+        let Some(Word::I64(current)) = slots.get(self.length) else {
+            return Ok(None);
+        };
+        let start = current.cast_unsigned();
+        let added = filament_exact::length_amount(bytes.len());
+        let Some(end) = start.checked_add(added).filter(|end| *end <= self.capacity) else {
+            return Ok(None);
+        };
+        let mut position = usize::try_from(start).map_err(|_| capacity_stop())?;
+        let mut remaining = bytes;
+        while !remaining.is_empty() {
+            bounds.poll()?;
+            let Some(Word::I64(word)) = slots.get_mut(self.words.start + position / 8) else {
+                return Ok(None);
+            };
+            let offset = position % 8;
+            let count = (8 - offset).min(remaining.len());
+            let mut packed = word.to_le_bytes();
+            packed[offset..offset + count].copy_from_slice(&remaining[..count]);
+            *word = i64::from_le_bytes(packed);
+            position += count;
+            remaining = &remaining[count..];
+        }
+        slots[self.length] = Word::I64(end.cast_signed());
+        Ok(Some(start))
     }
 
     fn unpack<'a>(

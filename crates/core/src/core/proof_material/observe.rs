@@ -4,12 +4,13 @@
 use filament_exact::{Bounds, ObjectReference, Stop, StorageBudget, Value};
 use fsl_package_read::ProofPopulationSnapshot;
 use fsl_proof_ir::{
-    shape::{Presence, Shape},
+    shape::{Presence, RelationshipLink, Shape},
     term::{FieldId, Program, SiteId},
     transport::{AdmittedValue, FieldState, Occurrence},
     visit::Edge,
 };
 
+use super::population_links::PopulationScope;
 use super::{encode_checked_leaf, funded_capacity, FiniteLayout, MaterialError, NodeLayout};
 use crate::core::physical_layout::{LayoutError, Primitive, Word};
 
@@ -17,6 +18,7 @@ pub(super) fn observe<'a>(
     program: &Program<'a>,
     admitted: &AdmittedValue<'_, 'a, '_>,
     candidate: Option<&ProofPopulationSnapshot<'_>>,
+    population: Option<PopulationScope<'a>>,
     layout: &FiniteLayout,
     site: SiteId,
     words: &mut [Word],
@@ -54,6 +56,9 @@ pub(super) fn observe<'a>(
                 Occurrence::PopulationMember(reference) => {
                     walk.member(reference, bounds, storage)?.is_some()
                 }
+                Occurrence::RelationshipLink(index, position, link) => walk
+                    .relationship_link(index, position, link, population, (bounds, storage))?
+                    .is_some(),
                 Occurrence::Unavailable => walk.unavailable().is_some(),
                 event => walk.event(event).is_some(),
             };
@@ -86,6 +91,39 @@ struct Packing<'out, 'a> {
 }
 
 impl Packing<'_, '_> {
+    fn relationship_link(
+        &mut self,
+        index: usize,
+        position: usize,
+        link: RelationshipLink<'_>,
+        scope: Option<PopulationScope<'_>>,
+        execution: (&Bounds, &StorageBudget),
+    ) -> Result<Option<()>, Stop> {
+        let Some(node) = self
+            .current
+            .and_then(|position| self.layout.nodes().get(position))
+        else {
+            return Ok(None);
+        };
+        let (Some(population), Some(Shape::Population { relationships, .. })) =
+            (&node.population, self.program.shape(node.shape))
+        else {
+            return Ok(None);
+        };
+        let Some(relationship) = relationships.get(index) else {
+            return Ok(None);
+        };
+        population.link(
+            index,
+            position,
+            link,
+            relationship,
+            scope,
+            self.words,
+            execution,
+        )
+    }
+
     fn unavailable(&mut self) -> Option<()> {
         let node = self.layout.nodes().get(self.current?)?;
         *self.words.get_mut(node.available?)? = Word::Boolean(false);
@@ -235,23 +273,10 @@ impl Packing<'_, '_> {
                     self.words,
                 )?;
             }
-            Occurrence::RelationshipLink(index, position, link) => {
-                let node = nodes.get(self.current?)?;
-                let Shape::Population { relationships, .. } = self.program.shape(node.shape)?
-                else {
-                    return None;
-                };
-                node.population.as_ref()?.link(
-                    index,
-                    position,
-                    link,
-                    relationships.get(index)?,
-                    self.words,
-                )?;
-            }
             Occurrence::Exact(_)
             | Occurrence::JsonNumber(_)
             | Occurrence::PopulationMember(_)
+            | Occurrence::RelationshipLink(..)
             | Occurrence::Unavailable => return None,
         }
         Some(())
