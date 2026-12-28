@@ -34,6 +34,16 @@ pub struct EmittedProgram {
     pub rust: Artifact,
 }
 
+/// Draw syntax produced by the material's checked physical layout.
+#[derive(Clone, Debug)]
+pub(super) struct MaterialDraws(String);
+
+impl MaterialDraws {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The shared Kani emitter over the planner's exact admitted material.
 pub struct KaniProgramEmitter<'plan, 'source, Job, Snapshot, Abi> {
     goal: EvidenceIdentity,
@@ -106,7 +116,7 @@ where
             MaterialError::Proof(ProofRefusal::Stopped(stop)) => ProofRefusal::Stopped(stop),
             _ => missing().into(),
         })?;
-        body.push(Statement::MaterialDraws(draws));
+        body.push(Statement::MaterialDraws(MaterialDraws(draws)));
         let mut assertion = false;
         let mut covers = Vec::new();
         let bool_name = |slot| boolean_name(program, slot).ok_or_else(missing);

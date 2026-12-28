@@ -243,7 +243,7 @@ fn render_statements(
     let mut mark_return_assertions = false;
     for statement in body {
         match statement {
-            Statement::MaterialDraws(draws) => line(&mut source, draws),
+            Statement::MaterialDraws(draws) => line(&mut source, draws.as_str()),
             Statement::Input {
                 name,
                 ty,
