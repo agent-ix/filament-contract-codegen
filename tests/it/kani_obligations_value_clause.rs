@@ -184,13 +184,11 @@ impl Fixture {
 }
 
 fn harness_in_proof_envelope(input: &Fixture) -> KaniV2ClauseObligationHarness {
-    let outcome = input.generate_with_ceilings(
-        &input.declaration,
-        ProofCeilings {
-            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
-            wall_clock: Duration::from_secs(300),
-        },
-    );
+    let ceilings = ProofCeilings {
+        memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+        wall_clock: Duration::from_secs(300),
+    };
+    let outcome = input.generate_with_ceilings(&input.declaration, ceilings);
     let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
         panic!(
             "checked value clause did not render: {:?}",
@@ -204,6 +202,13 @@ fn harness_in_proof_envelope(input: &Fixture) -> KaniV2ClauseObligationHarness {
         .expect("checked scope");
     assert_eq!(scope.declaration, input.declaration);
     assert_eq!(scope.occurrence, input.occurrence);
+    assert_eq!(harness.identity.ceilings, ceilings);
+    harness.clone()
+}
+
+fn full_width_decimal_harness(input: &Fixture) -> KaniV2ClauseObligationHarness {
+    let harness = harness_in_proof_envelope(input);
+    let scope = harness.identity.value_clause.as_ref().unwrap();
     assert_eq!(scope.decimal_parameters.len(), 2);
     for (decimal, draws) in scope
         .decimal_parameters
@@ -225,14 +230,14 @@ fn harness_in_proof_envelope(input: &Fixture) -> KaniV2ClauseObligationHarness {
         .contains("rt::DecimalOperation::Multiply"));
     assert!(harness.rust.contents.contains("rt::planned_equality"));
     assert!(harness.rust.contents.contains("let bound_0 ="));
-    harness.clone()
+    harness
 }
 
 #[trace("FR-060-AC-7")]
 #[test]
 fn full_width_decimal_let_uses_all_coefficient_words() {
     let input = fixture(FULL_WIDTH_DECIMAL);
-    let harness = harness_in_proof_envelope(&input);
+    let harness = full_width_decimal_harness(&input);
     let probe = r#"
     #[test]
     fn decimal_coefficient_controls() {
@@ -264,7 +269,7 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
 #[ignore = "kani lane: full-width Decimal on installed Kani"]
 fn installed_kani_runs_the_checked_full_width_decimal_let() {
     let input = fixture(FULL_WIDTH_DECIMAL);
-    let harness = harness_in_proof_envelope(&input);
+    let harness = full_width_decimal_harness(&input);
     // Kani appends the mangled harness symbol to the Cargo output stem.
     let scratch = ScratchCrate::new("d128", &harness.rust.contents, None);
     let run = run_installed(&scratch, &harness);
