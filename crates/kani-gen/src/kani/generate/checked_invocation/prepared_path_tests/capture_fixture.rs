@@ -141,3 +141,17 @@ fn compiler_capture_refuses_changed_erased_body_and_callee() {
         ));
     }
 }
+
+#[test]
+#[trace("FR-059-AC-13")]
+fn compiler_capture_refuses_a_body_that_observes_the_introspection_profile() {
+    let module = MODULE.replace(
+        "amount() + 2",
+        "if option_env!(\"RUSTC_BOOTSTRAP\").is_some() { 4 } else { amount() + 2 }",
+    );
+    let ordinary = package(&module, DEPENDENCY);
+    assert!(matches!(
+        capture(&ordinary, &ordinary),
+        Err(CaptureError::ExpansionProfile)
+    ));
+}

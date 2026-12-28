@@ -66,6 +66,9 @@ pub enum CaptureError {
     /// A dependency has an expansion or build input this capture cannot establish.
     #[error("uncaptured build or procedural macro inputs for {0}")]
     GeneratedInput(String),
+    /// Compiler introspection changed the typed executable body.
+    #[error("compiler introspection did not preserve ordinary typed MIR")]
+    ExpansionProfile,
     /// The confined process mechanism failed.
     #[error(transparent)]
     Process(#[from] ProcessError),
@@ -294,10 +297,10 @@ fn capture(
             true,
         )
     };
-    run(
-        "ordinary Cargo check",
+    let mir = run(
+        "ordinary typed MIR",
         &[
-            "check",
+            "rustc",
             "--offline",
             "--locked",
             "--lib",
@@ -305,12 +308,19 @@ fn capture(
             TARGET,
             "-j",
             "4",
+            "--",
+            "--emit=mir=/proc/self/fd/1",
         ],
         false,
     )?;
     let expanded = capture("rustc expansion", "-Zunpretty=expanded")?;
     let hir = capture("rustc item identities", "-Zunpretty=hir-tree")?;
-    let mir = capture("rustc typed MIR", "-Zunpretty=mir")?;
+    // rustc's stable path does not enable the introspection environment that
+    // expanded/HIR require. Refuse if that environment changes executable Rust.
+    let inspected_mir = capture("rustc introspection MIR", "-Zunpretty=mir")?;
+    if mir.is_empty() || mir != inspected_mir {
+        return Err(CaptureError::ExpansionProfile);
+    }
     Ok(CompilerCapture {
         graph,
         manifest,
