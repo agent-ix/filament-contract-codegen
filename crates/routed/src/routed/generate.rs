@@ -113,7 +113,7 @@ pub enum RoutedProofRefusal {
     #[error("the proof job belongs to a different admitted package")]
     Package,
     /// The original node, source occurrence or proof role differs.
-    #[error("the proof job belongs to a different checked occurrence")]
+    #[error("the proof job has a different checked occurrence or goal role")]
     Occurrence,
     /// The checked reader refused the original selection.
     #[error(transparent)]
@@ -235,7 +235,8 @@ impl RoutedGenerationItem {
             .map_err(Into::into)
     }
 
-    /// Retain the reader's proof and selected identities for this exact routed item.
+    /// Retain the reader's proof and selected identities for this exact routed Kani value claim.
+    /// The proof must ask whether the named clause holds on its original inputs.
     pub fn loan_proof_job<'a>(
         &'a self,
         package: &'a CheckedPackageV2,
@@ -290,7 +291,7 @@ pub struct KaniGenerationContext<'a> {
     pub requirement_records: &'a RequirementRecords,
 }
 
-/// The optional Kani generation context; process generation needs none.
+/// The existing backend configuration and reader-owned proof selections for generation.
 ///
 /// A kind added without an arm in the generation dispatch and in `has` does not compile.
 #[derive(Clone, Copy, Debug, Default)]
