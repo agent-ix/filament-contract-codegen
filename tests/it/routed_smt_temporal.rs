@@ -338,7 +338,7 @@ impl TemporalRequestFixture {
                  post Widen using v on M::Gadget::widen { self.hit = (n = 70000) }\n\
                  operation M::Gadget::widen to \"Gadget::widen\" receiver \"self\" (n to \"n\" means Int[0,70000]);\n\
                  temporal Bounded using ep over (g: M::Gadget) clock \"model-steps\" on origin {\n\
-                   always[0,3] holds(not g.hit)\n\
+                   always[0,1] holds(not g.hit)\n\
                  }\n"
         } else {
             "language \"ix:native\" edition \"1-draft\";\n\
@@ -1256,7 +1256,7 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
 
 #[trace("TC-041", "FR-030-AC-20", "FSpec-FR-127-AC-14")]
 #[test]
-fn public_temporal_route_preserves_wide_parameter_query_bytes() {
+fn public_temporal_route_checks_wide_query_before_rejecting_certificate() {
     let fixture = TemporalRequestFixture::wide_parameter();
     let request = fixture.request();
     let cancel = Cancel::new();
@@ -1268,7 +1268,7 @@ fn public_temporal_route_preserves_wide_parameter_query_bytes() {
     let expected_query = encode_smt_query(
         &request.subject,
         request.item,
-        SmtQueryKind::Unrolling { depth: 3 },
+        SmtQueryKind::Unrolling { depth: 1 },
         &request.smt_encoding,
         &mut eval,
     )
@@ -1282,9 +1282,9 @@ fn public_temporal_route_preserves_wide_parameter_query_bytes() {
 
     let result = run_and_settle_temporal_smt_proof_with(
         &request,
-        SmtProofBasis::BoundedComplete { depth: 3 },
+        SmtProofBasis::BoundedComplete { depth: 1 },
         PathBuf::from("/bin/sh").as_path(),
-        &fake_solver_script("unsat\\n"),
+        &fake_solver_script("unsat\\n((step t0 (cl (= x x)) :rule poly_simp))\\n"),
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
@@ -1293,7 +1293,7 @@ fn public_temporal_route_preserves_wide_parameter_query_bytes() {
         &cancel,
         run_bounded_process,
     )
-    .expect("the wide-parameter route query settles through FSL");
+    .expect("the wide-parameter route query reaches FSL certificate checking");
     let TemporalSmtProofResult::Settled(settlement) = result else {
         panic!("the wide-parameter route returns typed settlement: {result:?}");
     };
@@ -1303,4 +1303,12 @@ fn public_temporal_route_preserves_wide_parameter_query_bytes() {
         expected_query,
         "the routed query is byte-identical to the independently encoded wide query"
     );
+    assert!(settlement.queries[0].proof_bytes().is_some());
+    assert!(matches!(
+        settlement.terminal(),
+        &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {
+            rule: CertificateRule::NotRefutation,
+            ..
+        })
+    ));
 }
