@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pack FSL's authenticated active occurrence stream into already planned physical positions.
 
-use filament_exact::{Bounds, StorageBudget};
+use filament_exact::{Bounds, Stop, StorageBudget, Value};
 use fsl_proof_ir::{
     shape::Presence,
     term::{FieldId, Program, SiteId},
@@ -9,7 +9,7 @@ use fsl_proof_ir::{
     visit::Edge,
 };
 
-use super::{encode_scalar, funded_capacity, FiniteLayout, MaterialError, NodeLayout};
+use super::{encode_checked_leaf, funded_capacity, FiniteLayout, MaterialError, NodeLayout};
 use crate::core::physical_layout::{LayoutError, Primitive, Word};
 
 pub(super) fn observe<'a>(
@@ -47,7 +47,10 @@ pub(super) fn observe<'a>(
     admitted
         .walk(bounds, storage, |event| {
             if complete {
-                complete = walk.event(event).is_some();
+                complete = match event {
+                    Occurrence::Exact(value) => walk.leaf(value, bounds, storage)?.is_some(),
+                    event => walk.event(event).is_some(),
+                };
             }
             Ok(())
         })
@@ -72,6 +75,32 @@ struct Packing<'out, 'a> {
 }
 
 impl Packing<'_, '_> {
+    fn leaf(
+        &mut self,
+        value: &Value,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<()>, Stop> {
+        let Some(node) = self
+            .current
+            .and_then(|position| self.layout.nodes().get(position))
+        else {
+            return Ok(None);
+        };
+        let Some(shape) = self.program.shape(node.shape) else {
+            return Ok(None);
+        };
+        let range = node.words.clone();
+        encode_checked_leaf(
+            shape,
+            value,
+            &self.layout.slots().lanes()[range.clone()],
+            &mut self.words[range],
+            bounds,
+            storage,
+        )
+    }
+
     fn event(&mut self, event: Occurrence<'_>) -> Option<()> {
         let nodes = self.layout.nodes();
         match event {
@@ -99,23 +128,14 @@ impl Packing<'_, '_> {
                 self.current = node.parent;
                 self.next = node.subtree_end;
             }
-            Occurrence::Exact(value) => {
-                let node = nodes.get(self.current?)?;
-                let range = node.words.clone();
-                encode_scalar(
-                    self.program.shape(node.shape)?,
-                    value,
-                    &self.layout.slots().lanes()[range.clone()],
-                    &mut self.words[range],
-                )?;
-            }
             Occurrence::Arm(tag) => self.put(Word::I64(i64::from(tag.position())))?,
             Occurrence::Count(count) => self.put(Word::I64((count as u64).cast_signed()))?,
             Occurrence::Unicode(value) => self.put(Word::I64(i64::from(u32::from(value))))?,
             Occurrence::Octet(value) => self.put(Word::I64(i64::from(value)))?,
             Occurrence::JsonBoolean(value) => self.put(Word::Boolean(value))?,
             Occurrence::Field(field, state) => self.field(field, state)?,
-            Occurrence::JsonNumber(_)
+            Occurrence::Exact(_)
+            | Occurrence::JsonNumber(_)
             | Occurrence::PopulationComplete(_)
             | Occurrence::PopulationMember(_)
             | Occurrence::Unavailable => return None,

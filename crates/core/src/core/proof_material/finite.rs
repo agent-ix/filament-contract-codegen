@@ -473,7 +473,25 @@ fn own_words<'a>(
                         integer_words(span.lower(), span.upper(), &mut lane)?;
                     }
                 }
-                QuantityCarrier::Decimal(_) => return Err(MaterialError::UnsupportedSite(site)),
+                QuantityCarrier::Decimal(domain) => {
+                    let lower = super::signed_word(domain.lower())
+                        .ok_or(MaterialError::UnsupportedSite(site))?;
+                    let upper = super::signed_word(domain.upper())
+                        .ok_or(MaterialError::UnsupportedSite(site))?;
+                    let shift = domain.max_scale() - domain.min_scale();
+                    let lift = |coefficient: i128| {
+                        if coefficient == 0 {
+                            Some(0)
+                        } else {
+                            10i128.checked_pow(shift)?.checked_mul(coefficient)
+                        }
+                    };
+                    let minimum = if lower < 0 { lift(lower) } else { Some(lower) }
+                        .ok_or(MaterialError::UnsupportedSite(site))?;
+                    let maximum = if upper > 0 { lift(upper) } else { Some(upper) }
+                        .ok_or(MaterialError::UnsupportedSite(site))?;
+                    integer_words(minimum, maximum, &mut lane)?;
+                }
             }
         }
         Shape::Scalar(ScalarLaw::Quantity(

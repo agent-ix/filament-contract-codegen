@@ -5,21 +5,23 @@ use std::{fmt::Write as _, marker::PhantomData, mem::size_of, ops::Range};
 
 use filament_contract_model::{ExactTypeProjection, ExactTypeProjectionBoundedError};
 use filament_exact::{
-    Bounds, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
+    Bounds, Decimal, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
     QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value,
 };
 use fsl_proof_ir::{
     inventory::ProofTool,
-    rule::RuleKind,
     shape::{Declarations, QuantityDomain, ScalarLaw, Shape},
     term::{
         original_reads, prepare_member, BoundId, Bounds as ProofBounds, CheckedOperation,
-        Diagnostic, DiagnosticCode, Encoding, Invocation, Material, MemberOrigin, MemberSource,
-        Occurrence, Op, Phase, PhysicalPlan, PreparedMember, Program, ProgramId, ProofRefusal,
-        ReadBinding, ReadCondition, ReadSite, Receipt, Representation, RepresentationValidity,
-        SiteId, Slot,
+        Diagnostic, DiagnosticCode, Encoding, Material, MemberSource, Op, Phase, PhysicalPlan,
+        PreparedMember, Program, ProgramId, ReadBinding, ReadCondition, ReadSite, Receipt,
+        Representation, RepresentationValidity, SiteId, Slot,
     },
     transport::{self, TransportError},
+};
+pub use fsl_proof_ir::{
+    rule::RuleKind,
+    term::{original_operation, Invocation, MemberOrigin, Occurrence, ProofRefusal, Resolved},
 };
 use ix_trace_rs::implements;
 
@@ -615,7 +617,14 @@ fn decode_scalar<'a>(
                 QuantityCarrier::Rational(_) => {
                     decode_rational(lanes, words, site, bounds, storage)?
                 }
-                QuantityCarrier::Decimal(_) => return Err(MaterialError::UnsupportedSite(site)),
+                QuantityCarrier::Decimal(domain) => Decimal::from_coefficient(
+                    Integer::from(decode_integer(words).ok_or_else(invalid)?),
+                    domain.max_scale(),
+                    bounds,
+                    storage,
+                )?
+                .representation()
+                .to_rational(bounds, storage)?,
             };
             Ok(Value::Quantity(Quantity::new(
                 magnitude,
@@ -724,6 +733,31 @@ fn encode_scalar(
         _ => return None,
     }
     Some(())
+}
+
+fn encode_checked_leaf(
+    shape: &Shape<'_>,
+    value: &Value,
+    lanes: &[Lane],
+    words: &mut [Word],
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<Option<()>, Stop> {
+    if let (
+        Shape::Scalar(ScalarLaw::Quantity(QuantityDomain::Carrier(descriptor))),
+        Value::Quantity(quantity),
+    ) = (shape, value)
+    {
+        if let QuantityCarrier::Decimal(domain) = descriptor.carrier() {
+            let placed = domain.place(quantity.magnitude(), bounds, storage)?;
+            if placed.loss().is_some() {
+                return Ok(None);
+            }
+            return Ok(signed_word(placed.value().representation().coefficient())
+                .and_then(|coefficient| encode_integer(coefficient, words)));
+        }
+    }
+    Ok(encode_scalar(shape, value, lanes, words))
 }
 
 fn encode_rational(value: &Rational, lanes: &[Lane], words: &mut [Word]) -> Option<()> {
