@@ -259,7 +259,7 @@ fn authored_nominals_keep_presence_field_order_and_union_payloads() {
         &bounds,
         &storage,
         |program, plan| {
-            let [record, tuple, union, _] = program.read_site_ids() else {
+            let [record, tuple, union] = program.read_site_ids() else {
                 panic!("three typed original inputs")
             };
             let layouts: Vec<_> = plan

@@ -88,15 +88,19 @@ fn check_scalar<const N: usize>(
     let material = KaniMaterial::admit(&prepared)
         .unwrap_or_else(|error| panic!("the {native_type} material admits: {error:?}"));
     let program = material.program();
-    let [entry, goal] = program.read_site_ids() else {
-        panic!("one scalar input and one Boolean goal for {native_type}");
+    let [entry] = program.read_site_ids() else {
+        panic!("one scalar input for {native_type}");
     };
     let shape = program.site(*entry).unwrap().shape();
     let plan = material.plan();
     let manifest = plan.manifest().collect::<Vec<_>>();
     assert_eq!(manifest[0].0.site(), *entry, "{native_type}");
     assert_eq!(manifest[0].1.draw, Some(0..N), "{native_type}");
-    assert_eq!(manifest[1].0.site(), *goal, "{native_type}");
+    assert_eq!(
+        manifest[1].0.site(),
+        program.goals().next().unwrap().site(),
+        "{native_type}"
+    );
     assert_eq!(manifest[1].1.draw, None, "{native_type}");
 
     let mut rust = String::new();

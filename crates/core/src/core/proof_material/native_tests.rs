@@ -315,8 +315,8 @@ fn symbolic_integer_offsets_admit_each_code_and_reject_the_first_spare_code() {
         &bounds,
         &storage,
         |program, plan| {
-            let [a, b, c, _] = program.read_site_ids() else {
-                panic!("three original arguments and a goal");
+            let [a, b, c] = program.read_site_ids() else {
+                panic!("three original arguments");
             };
             let manifest = plan
                 .manifest()

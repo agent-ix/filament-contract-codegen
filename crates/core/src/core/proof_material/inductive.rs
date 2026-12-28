@@ -14,7 +14,7 @@ use fsl_proof_ir::{
 use ix_trace_rs::implements;
 
 use super::{
-    capacity_stop, read_slots, with_capacity, with_slot, Invocation, InvocationLoan, Material,
+    capacity_stop, site_definitions, with_capacity, with_slot, Invocation, InvocationLoan, Material,
     MaterialError, MemberSource,
 };
 
@@ -86,10 +86,11 @@ where
             .ok_or_else(capacity_stop)?;
         let lease = storage.reserve(length_amount(bytes))?;
         let mut layout = with_capacity(sites.len())?;
-        let (outputs, _outputs_lease) = read_slots(program, bounds, storage)?;
+        let (outputs, _outputs_lease) = site_definitions(program, bounds, storage)?;
         for &site in sites {
             bounds.poll()?;
             let slot = outputs[site.ordinal() as usize]
+                .slot
                 .ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, program.original()))?;
             layout.push(program.representation(
                 site,

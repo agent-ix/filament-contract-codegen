@@ -7,6 +7,7 @@ use filament_contract_model::{
 use filament_exact::{Cancel, CancelCause, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package_read::source_read::{EvaluationWitnessSupplier, SourceWitnessSupplier};
+use fsl_proof_ir::term::Op;
 use ix_trace_rs::trace;
 
 use super::scalar_inputs::NativeDeclarations;
@@ -143,8 +144,8 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         KaniMaterial::admit(&prepared).expect("physical material binds the original sites");
     assert!(std::ptr::eq(material.source(), &source));
     let program = material.program();
-    let [entry, goal] = program.read_site_ids() else {
-        panic!("one input and one condition");
+    let [entry] = program.read_site_ids() else {
+        panic!("one original input");
     };
     let input = program.site(*entry).unwrap().read();
     let binding = input.binding().expect("an owner-issued input binding");
@@ -154,8 +155,38 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
     let manifest = plan.manifest().collect::<Vec<_>>();
     assert_eq!(manifest[0].0.site(), *entry);
     assert_eq!(manifest[0].1.draw, Some(0..1));
-    assert_eq!(manifest[1].0.site(), *goal);
-    assert_eq!(manifest[1].1.draw, None);
+    let instructions = plan.site_instructions().collect::<Vec<_>>();
+    let assertion = instructions
+        .iter()
+        .find(|instruction| matches!(instruction.operation(), Op::Assert(_)))
+        .expect("the original condition is asserted");
+    let goal = assertion.id();
+    let (_, goal_layout) = manifest
+        .iter()
+        .find(|(representation, _)| representation.site() == goal)
+        .expect("the defined condition has a physical layout");
+    assert_eq!(goal_layout.draw, None);
+    assert!(assertion.outputs().is_empty());
+    for (representation, _) in manifest {
+        let [slot] = representation.slots() else {
+            panic!("one exact-domain representation");
+        };
+        assert_eq!(slot.site(), Some(representation.site()));
+        assert!(instructions.iter().any(|instruction| {
+            instruction
+                .outputs()
+                .contains(&(*slot, representation.shape()))
+        }));
+    }
+    let assertion_input = assertion.inputs();
+    assert!(instructions.iter().any(|instruction| {
+        matches!(instruction.outputs(), [(slot, _)] if assertion_input == [*slot])
+    }));
+    assert!(instructions.iter().any(|instruction| {
+        matches!(instruction.operation(), Op::Return)
+            && !instruction.inputs().is_empty()
+            && instruction.outputs().is_empty()
+    }));
     let mut rust = String::new();
     plan.write_draws(&mut rust).expect("the indexed draw emits");
     assert!(rust.contains("let cg_draw_0: bool = kani::any();"));
@@ -182,7 +213,7 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         Err(MaterialError::SiteLayout { site, cause: LayoutError::Primitive { position: 0 } })
         if site == *entry
     ));
-    assert!(plan.reify_draw(program, *goal, playback).is_err());
+    assert!(plan.reify_draw(program, goal, playback).is_err());
     let foreign = prepare(&source, &bounds, &storage).unwrap();
     assert!(matches!(
         plan.reify_draw(foreign.program(), *entry, playback),
