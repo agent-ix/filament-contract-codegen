@@ -438,7 +438,9 @@ impl NativeLayout {
             (Self::Integer(physical), Some(ValueType::Int(_))) => Ok(Value::Integer(
                 physical.reify_coefficient(slots, site, bounds, storage)?,
             )),
-            (Self::IntegerOffset(physical), Some(ValueType::Int(_))) => {
+            (Self::IntegerOffset(physical), _)
+                if matches!(shape, Shape::Scalar(ScalarLaw::Integral(Extent::Finite(_)))) =>
+            {
                 Ok(Value::Integer(physical.reify(slots).ok_or_else(invalid)?))
             }
             (Self::Rational(physical), Some(ValueType::Rational(_))) => Ok(Value::Rational(
