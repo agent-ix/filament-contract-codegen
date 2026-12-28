@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use filament_exact::{Bounds, EffectiveId, ObjectReference, Stop, StorageBudget, StorageLease};
+use filament_exact::{
+    Bounds, EffectiveId, LimitKind, ObjectReference, Stop, StorageBudget, StorageLease,
+};
 use fsl_package_read::{ProofObservation, ProofPopulationScope};
 use fsl_proof_ir::{
     shape::{RelationshipDeclaration, RelationshipLink},
@@ -413,10 +415,11 @@ impl Endpoint {
             return Ok(None);
         };
         let bytes = value.object().as_str().as_bytes();
+        let length = filament_exact::length_amount(bytes.len());
+        bounds.check(LimitKind::TextInputBytes, length)?;
         let Some(start) = keys.append(bytes, words, bounds)? else {
             return Ok(None);
         };
-        let length = filament_exact::length_amount(bytes.len());
         for (lane, number) in [
             (self.rank, rank),
             (self.start, start),

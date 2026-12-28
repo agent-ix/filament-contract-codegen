@@ -86,7 +86,7 @@ impl ClockWords {
                         .map_err(|_| capacity_stop())?
                         .cast_signed(),
                 );
-                return place.pack(value.text().as_bytes(), slots, bounds);
+                return place.pack_input(value.text().as_bytes(), slots, bounds);
             }
         }
         Ok(None)

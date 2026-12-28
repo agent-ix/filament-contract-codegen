@@ -228,13 +228,13 @@ impl NativeLayout {
                 }
             }
             (Self::Json(physical), Value::JsonObject(original)) => {
-                physical.pack(original.canonical_text().as_bytes(), slots, bounds)
+                physical.pack_input(original.canonical_text().as_bytes(), slots, bounds)
             }
             (Self::String(physical), Value::String(original)) => {
-                physical.pack(original.as_str().as_bytes(), slots, bounds)
+                physical.pack_input(original.as_str().as_bytes(), slots, bounds)
             }
             (Self::Bytes(physical), Value::Bytes(original)) => {
-                physical.pack(original.as_slice(), slots, bounds)
+                physical.pack_input(original.as_slice(), slots, bounds)
             }
             (Self::Integer(physical), Value::Integer(original)) => {
                 physical.pack_coefficient(original, slots, bounds, storage)
@@ -294,7 +294,7 @@ impl NativeLayout {
             return Ok(None);
         };
         slots[*identity] = Word::I64(rank.cast_signed());
-        object.pack(value.object().as_str().as_bytes(), slots, bounds)
+        object.pack_input(value.object().as_str().as_bytes(), slots, bounds)
     }
 
     pub(super) fn reify<'a>(
@@ -514,6 +514,19 @@ impl RationalWords {
 }
 
 impl ByteWords {
+    pub(super) fn pack_input(
+        &self,
+        bytes: &[u8],
+        slots: &mut [Word],
+        bounds: &Bounds,
+    ) -> Result<Option<()>, Stop> {
+        bounds.check(
+            LimitKind::TextInputBytes,
+            filament_exact::length_amount(bytes.len()),
+        )?;
+        self.pack(bytes, slots, bounds)
+    }
+
     pub(super) fn pack_coefficient(
         &self,
         integer: &Integer,
