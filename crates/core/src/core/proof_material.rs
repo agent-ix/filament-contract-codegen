@@ -548,6 +548,36 @@ where
         site: SiteId,
         playback: ValidatedPlayback<'_>,
     ) -> Result<Value, MaterialError<'a>> {
+        let (layout, words) = self.playback_site(program, site, playback)?;
+        if layout.contains_population() {
+            return Err(MaterialError::RequiresPopulationCandidate(site));
+        }
+        decode::decode(program, layout, site, words, self.bounds, self.storage)
+    }
+
+    /// Borrow the validated population draw for model-owned snapshot replay.
+    pub fn population_draw<'value>(
+        &self,
+        program: &Program<'a>,
+        site: SiteId,
+        playback: ValidatedPlayback<'value>,
+    ) -> Result<Option<PopulationSiteWords<'value>>, MaterialError<'a>> {
+        let (layout, words) = self.playback_site(program, site, playback)?;
+        if !layout.contains_population() {
+            return Ok(None);
+        }
+        if layout.nodes()[0].population.is_none() {
+            return Err(MaterialError::RequiresPopulationCandidate(site));
+        }
+        Ok(Some(PopulationSiteWords { site, words }))
+    }
+
+    fn playback_site<'value>(
+        &self,
+        program: &Program<'a>,
+        site: SiteId,
+        playback: ValidatedPlayback<'value>,
+    ) -> Result<(&FiniteLayout, &'value [Word]), MaterialError<'a>> {
         if program.id() != self.program || playback.program != self.program {
             return Err(Diagnostic::at(DiagnosticCode::ForeignOwner, program.original()).into());
         }
@@ -562,14 +592,7 @@ where
             .ok_or_else(|| Diagnostic::at(DiagnosticCode::MissingMember, program.original()))?;
         let layout = &self.sites[site.ordinal() as usize].physical;
         debug_assert_eq!(layout.nodes()[0].shape, original.shape());
-        decode::decode(
-            program,
-            layout,
-            site,
-            &playback.words[range.clone()],
-            self.bounds,
-            self.storage,
-        )
+        Ok((layout, &playback.words[range.clone()]))
     }
 
     /// Convert an original checked observation to its physical lanes.

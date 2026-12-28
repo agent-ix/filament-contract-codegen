@@ -41,6 +41,7 @@ pub struct NodeLayout {
 pub struct FiniteLayout {
     slots: PhysicalSlots,
     nodes: Vec<NodeLayout>,
+    population: bool,
     _lease: StorageLease,
 }
 
@@ -68,6 +69,7 @@ impl FiniteLayout {
             writer: None,
             sizing: Some(storage.reserve(0)?),
             symbolic,
+            population: false,
         };
         traverse(
             program,
@@ -88,6 +90,7 @@ impl FiniteLayout {
             writer: Some((&mut slots, &mut nodes)),
             sizing: None,
             symbolic,
+            population: false,
         };
         traverse(
             program,
@@ -101,9 +104,11 @@ impl FiniteLayout {
         if output.words != word_count || output.nodes != node_count {
             return Err(MaterialError::UnsupportedSite(site));
         }
+        let population = output.population;
         Ok(Self {
             slots,
             nodes,
+            population,
             _lease: lease,
         })
     }
@@ -114,6 +119,10 @@ impl FiniteLayout {
 
     pub fn nodes(&self) -> &[NodeLayout] {
         &self.nodes
+    }
+
+    pub(super) const fn contains_population(&self) -> bool {
+        self.population
     }
 
     pub fn children(&self, parent: usize) -> impl Iterator<Item = (usize, &NodeLayout)> {
@@ -132,6 +141,7 @@ pub(super) struct Output<'out> {
     writer: Option<(&'out mut PhysicalSlots, &'out mut Vec<NodeLayout>)>,
     sizing: Option<StorageLease>,
     symbolic: bool,
+    population: bool,
 }
 
 impl Output<'_> {
@@ -409,9 +419,16 @@ fn enter<'a>(
             ..
         } = shape
         {
-            if output.symbolic || observation.is_none() {
+            if observation.is_none()
+                || output.symbolic
+                    && (parent.is_some()
+                        || population_scope.is_none_or(|scope| {
+                            !relationships.is_empty() && scope.relationship_rows().is_none()
+                        }))
+            {
                 return Err(MaterialError::RequiresPopulationCandidate(site));
             }
+            output.population = true;
             let extent = cardinality(*cap, site)?;
             let Some(Shape::Ref(reference)) = program.shape(*object) else {
                 return Err(MaterialError::RequiresReferenceDomain(site));
