@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bind a checked FSL member's source sites to Codegen's indexed Rust ABI.
 
-use std::{fmt::Write as _, marker::PhantomData, mem::size_of, ops::Range};
+use std::{cmp::Ordering, fmt::Write as _, marker::PhantomData, mem::size_of, ops::Range};
 
 use filament_contract_model::{ExactTypeProjection, ExactTypeProjectionBoundedError};
 use filament_exact::{
@@ -835,9 +835,25 @@ fn signed_word(value: &Integer) -> Option<i128> {
     if value.magnitude_bits() > 128 {
         return None;
     }
-    let mut writer = FixedWriter::new();
-    write!(writer, "{value}").ok()?;
-    writer.as_str()?.parse().ok()
+    if let Some(unsigned) = value.to_u64() {
+        return Some(i128::from(unsigned));
+    }
+    // Exact exposes unsigned native extraction and exact integer comparison. The remaining
+    // signed range takes at most 128 comparisons of inline values and introduces no text limit.
+    let (mut low, mut high) = if value.is_negative() {
+        (i128::MIN, -1)
+    } else {
+        (i128::from(u64::MAX) + 1, i128::MAX)
+    };
+    while low <= high {
+        let candidate = low.midpoint(high);
+        match value.cmp(&Integer::from(candidate)) {
+            Ordering::Equal => return Some(candidate),
+            Ordering::Less => high = candidate.checked_sub(1)?,
+            Ordering::Greater => low = candidate.checked_add(1)?,
+        }
+    }
+    None
 }
 
 struct FixedWriter {
