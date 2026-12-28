@@ -85,8 +85,7 @@ pub(super) fn binding(
     node: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> Result<OriginalCompositeArtifactBinding, CompositeBuildError> {
-    context(package, compiled, "f")
-    .retain_generated_artifact(
+    context(package, compiled, "f").retain_generated_artifact(
         generated,
         node,
         occurrence,
@@ -259,13 +258,12 @@ fn main() {{
 #[trace("TC-048", "FR-033-AC-18")]
 #[test]
 fn original_composite_body_and_actual_emitted_bytes_have_independent_authority() {
-    let compiled =
-        composite_equality_agreement::fixture::acquire_source(
-            composite_original_eq::SOURCE,
-            fsl_replay::StageLimits::default(),
-            fsl_replay::ReplayLimits::default(),
-        );
-    let package = admitted_enum_equality::checked(&compiled, &[]);
+    let compiled = composite_equality_agreement::fixture::acquire_source(
+        composite_original_eq::SOURCE,
+        fsl_replay::StageLimits::default(),
+        fsl_replay::ReplayLimits::default(),
+    );
+    let package = admitted_enum_equality::checked(compiled.package(), &[]);
     let item = admitted_enum_equality::direct_source_item(&package, "f");
     let node = item.node_id.clone();
     let generated =

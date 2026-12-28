@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Each legacy agreement vector retains its own genuine source/context and original scalar domains.
 use fsl_replay::{
-    AdmittedContext, DependencyInput, EmittedUnit, ReplayLimits, SourceIdentity, StageLimits,
+    AdmittedContext, CheckedClosureCompilation, CompileUnit, DependencyInput, EmittedUnit,
+    ReplayLimits, SourceIdentity, StageLimits,
 };
 
 pub const CASES: &[&str] = &[
@@ -130,7 +131,48 @@ pub fn compile(case: &str) -> EmittedUnit<AdmittedContext> {
 }
 
 pub fn compile_source(source: &str) -> EmittedUnit<AdmittedContext> {
-    let bounds = filament_exact::Bounds::new(
+    let bounds = source_bounds();
+    fsl_replay::compile_admitted(
+        fsl_replay::CompileRequest::new(
+            source_unit(source),
+            &fsl_model_intake::ModelPackageInput::new(),
+            &DependencyInput::default(),
+            StageLimits::default(),
+            ReplayLimits::default(),
+        ),
+        &source_exec(&bounds),
+    )
+    .expect("the original agreement source must admit before any key is used")
+}
+
+pub fn acquire_source(
+    source: &str,
+    stage_limits: StageLimits,
+    replay_limits: ReplayLimits,
+) -> CheckedClosureCompilation {
+    let bounds = source_bounds();
+    fsl_replay::acquire_checked_closure(
+        source_unit(source),
+        &fsl_model_intake::ModelPackageInput::new(),
+        &DependencyInput::default(),
+        stage_limits,
+        replay_limits,
+        &source_exec(&bounds),
+    )
+    .expect("the original agreement source and its checked closure must admit")
+}
+
+fn source_unit(source: &str) -> CompileUnit<'_> {
+    CompileUnit {
+        source: SourceIdentity::new("test", "composite-agreement.native"),
+        package_name: "composite-agreement".to_owned(),
+        path: "composite-agreement.native",
+        bytes: source.as_bytes(),
+    }
+}
+
+fn source_bounds() -> filament_exact::Bounds {
+    filament_exact::Bounds::new(
         filament_exact::ValueLimits {
             integer_bits: u64::MAX,
             decimal_digits: u64::MAX,
@@ -142,28 +184,15 @@ pub fn compile_source(source: &str) -> EmittedUnit<AdmittedContext> {
             value_occurrences: u64::MAX,
         },
         filament_exact::Cancel::new(),
-    );
-    let exec = fsl_foundation::exec::Exec::route_root(
-        &bounds,
+    )
+}
+
+fn source_exec(bounds: &filament_exact::Bounds) -> fsl_foundation::exec::Exec<'_> {
+    fsl_foundation::exec::Exec::route_root(
+        bounds,
         fsl_foundation::exec::StorageOwner::new(
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
             "storage.builder_bytes",
         ),
-    );
-    fsl_replay::compile_admitted(
-        fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "composite-agreement.native"),
-                package_name: "composite-agreement".to_owned(),
-                path: "composite-agreement.native",
-                bytes: source.as_bytes(),
-            },
-            &fsl_model_intake::ModelPackageInput::new(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ),
-        &exec,
     )
-    .expect("the original agreement source must admit before any key is used")
 }

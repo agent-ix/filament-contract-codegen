@@ -64,8 +64,8 @@ const CASES: [(&str, &str, EqualityOperatorKind); 4] = [
     ("other_same", "Other", EqualityOperatorKind::Equal),
 ];
 
-pub(super) fn checked(
-    compiled: &fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>,
+pub(super) fn checked<C>(
+    compiled: &fsl_replay::EmittedUnit<C>,
     libraries: &[(String, fsl_replay::EmittedUnit<fsl_replay::AdmittedContext>)],
 ) -> CheckedPackageV2 {
     let mut evidence = CheckedPackageEvidence::new();
