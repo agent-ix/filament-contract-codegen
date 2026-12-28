@@ -439,8 +439,9 @@ mod prepared_path_tests {
     use fsl_proof_ir::shape::{Declarations, Nominal, ReferenceDomain};
     use fsl_proof_ir::term::{
         prepare_member, Bounds, Emit, Invocation, MemberOrigin, MemberSource, Occurrence, Phase,
-        PhysicalPlan, ReadSite, Resolved, RuleKind,
+        PhysicalPlan, ReadSite, Resolved,
     };
+    use fsl_proof_ir::rule::RuleKind;
     use ix_trace_rs::trace;
     use std::path::Path;
 
@@ -533,7 +534,6 @@ mod prepared_path_tests {
     #[trace("FSpec-FR-451-AC-1", "FSpec-FR-840-AC-6")]
     fn prepared_call_resolves_materializes_and_emits_from_the_original_job() {
         let twin = native_twin::Twin::new();
-        let (package, _) = twin.emitted_package("BalanceNeverDrops");
         let temp = tempfile::tempdir().unwrap();
         write_user_crate(temp.path());
         let source = UserSourceSnapshot::capture(&temp.path().join("Cargo.toml")).unwrap();
@@ -547,6 +547,8 @@ mod prepared_path_tests {
             twin.integer_field_view("balance"),
             twin.integer_field_view("audit"),
         );
+        let linked_twin = native_twin::Twin::new().with_abstraction_source(&relation);
+        let (package, _) = linked_twin.emitted_package("BalanceNeverDrops");
         let owned = bound_link::link_for(&twin, "BalanceNeverDrops", &relation, source.directory());
         let link = RuleFunctionLink {
             bound: &owned.bound,
@@ -584,11 +586,7 @@ mod prepared_path_tests {
         let resolved = link
             .resolve_for_occurrence(
                 &package,
-                &crate::core::requirement::RequirementOccurrence {
-                    node_id: original.node().clone(),
-                    role: original.site().role.clone(),
-                    ordinal: original.site().ordinal,
-                },
+                &crate::core::requirement::RequirementOccurrence::from(&occurrence.occurrence),
                 &facts,
                 &execution,
                 &storage,
