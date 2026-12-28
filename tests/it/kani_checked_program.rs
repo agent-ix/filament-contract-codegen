@@ -824,7 +824,6 @@ fn run_installed_checked_harness(
 ) -> KaniExecutionEvidence {
     let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
     let directory = &scratch.path;
-    fs::create_dir(directory.join("src")).unwrap();
     fs::write(
         directory.join("Cargo.toml"),
         concat!(
