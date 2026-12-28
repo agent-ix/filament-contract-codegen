@@ -31,6 +31,7 @@ use ix_trace_rs::implements;
 
 use super::physical_layout::{Domain, Lane, LayoutError, Primitive, Signed128, Word};
 
+mod clock;
 mod decode;
 mod finite;
 mod native;
@@ -38,6 +39,7 @@ mod observe;
 mod population;
 mod population_links;
 mod population_replay;
+mod quantity;
 mod scalar_inputs;
 #[cfg(test)]
 mod tests;

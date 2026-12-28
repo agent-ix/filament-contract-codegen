@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_exact::{
-    admit_text, Decimal, Integer, JsonObject, Outcome, TextPayload, TextProfile, TextType,
+    admit_text, Decimal, Integer, JsonObject, Outcome, Rational, TextPayload, TextProfile, TextType,
 };
 
 use super::*;
@@ -158,14 +158,16 @@ fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding()
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
-fn raw_string_octets_and_wide_decimal_coefficients_keep_native_provenance() {
+fn raw_string_octets_and_wide_numbers_keep_native_provenance() {
     let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let package = compiled_function(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
-         function keep using v(raw: String, blob: Bytes, amount: Decimal[0, 999; 0, 2; exact]): Boolean pure { true }\n",
+         function keep using v(raw: String, blob: Bytes, amount: Decimal[0, 999; 0, 2; exact],
+            big: Int[0, 340282366920938463463374607431768211555],
+            ratio: Rational[0, 340282366920938463463374607431768211555; 1, 8]): Boolean pure { true }\n",
         &compile_bounds,
         &storage,
     );
@@ -196,10 +198,16 @@ fn raw_string_octets_and_wide_decimal_coefficients_keep_native_provenance() {
     let coefficient = Integer::parse_canonical(&spelling, &compile_bounds, &storage).unwrap();
     let decimal = Decimal::from_coefficient(coefficient, 80, &bounds, &storage).unwrap();
     let shorter = Decimal::from_coefficient(Integer::one(), 0, &bounds, &storage).unwrap();
+    let numerator =
+        Integer::parse_canonical("340282366920938463463374607431768211555", &bounds, &storage)
+            .unwrap();
+    let ratio = Rational::from_parts(&numerator, &Integer::from(7_i64), &bounds, &storage).unwrap();
     let values = [
         Value::string("e\u{301}–raw", &bounds, &storage).unwrap(),
         Value::bytes(&[0x00, 0x80, 0xff], &bounds, &storage).unwrap(),
         Value::Decimal(decimal),
+        Value::Integer(numerator),
+        Value::Rational(ratio),
     ];
     let ranges = plan
         .manifest()

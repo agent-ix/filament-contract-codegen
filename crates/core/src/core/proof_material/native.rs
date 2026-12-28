@@ -4,16 +4,23 @@
 use std::ops::Range;
 
 use filament_exact::{
-    admit_text, Bounds, Decimal, Integer, JsonObject, LimitKind, ObjectId, ObjectReference,
-    Outcome, Stop, StorageBudget, StorageLease, TextPayload, TextProfile, TextProvenance, Value,
-    ValueType,
+    admit_text, Bounds, Decimal, Integer, IntegerInterval, JsonObject, LimitKind,
+    NativeIntegerInterval, ObjectId, ObjectReference, Outcome, Rational, Stop, StorageBudget,
+    StorageLease, TextPayload, TextProfile, TextProvenance, Value, ValueType,
 };
-use fsl_proof_ir::{shape::Shape, term::SiteId};
+use fsl_package_read::ProofPopulationScope;
+use fsl_proof_ir::{
+    shape::{Extent, ScalarLaw, Shape},
+    term::SiteId,
+};
 
-use super::{capacity_stop, finite::Output, funded_capacity, MaterialError};
+use super::{
+    capacity_stop, clock::ClockWords, finite::Output, funded_capacity, quantity::QuantityWords,
+    MaterialError,
+};
 use crate::core::physical_layout::{Activity, Domain, Word};
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) enum NativeLayout {
     Text {
         raw: ByteWords,
@@ -23,6 +30,10 @@ pub(super) enum NativeLayout {
     Json(ByteWords),
     String(ByteWords),
     Bytes(ByteWords),
+    Integer(ByteWords),
+    Rational(RationalWords),
+    Quantity(QuantityWords),
+    Clock(ClockWords),
     Decimal {
         coefficient: ByteWords,
         scale: usize,
@@ -40,11 +51,18 @@ pub(super) struct ByteWords {
     words: Range<usize>,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct RationalWords {
+    numerator: ByteWords,
+    denominator: ByteWords,
+}
+
 impl NativeLayout {
     pub(super) fn plan<'a>(
         shape: &Shape<'a>,
         site: SiteId,
         domain: Option<&ValueType>,
+        scope: Option<ProofPopulationScope<'a>>,
         activity: Activity,
         execution: (&Bounds, &StorageBudget),
         output: &mut Output<'_>,
@@ -77,6 +95,42 @@ impl NativeLayout {
                 (output.word(Domain::Never, activity, bounds)?, None)
             };
             return Ok(Some(Self::Reference { identity, object }));
+        }
+        match shape {
+            Shape::Scalar(ScalarLaw::ClockReference) => {
+                let scope = scope.ok_or(MaterialError::RequiresReferenceDomain(site))?;
+                return Ok(Some(Self::Clock(ClockWords::plan(
+                    scope, site, activity, execution, output,
+                )?)));
+            }
+            Shape::Scalar(ScalarLaw::Quantity(quantity)) => {
+                return QuantityWords::plan(*quantity, site, activity, execution, output)
+                    .map(|plan| plan.map(Self::Quantity));
+            }
+            Shape::Scalar(ScalarLaw::Integral(Extent::Finite(domain)))
+                if NativeIntegerInterval::try_from(*domain).is_err() =>
+            {
+                let capacity = interval_capacity(domain, bounds)?;
+                return Ok(Some(Self::Integer(ByteWords::plan(
+                    capacity, activity, bounds, output,
+                )?)));
+            }
+            Shape::Scalar(ScalarLaw::Fraction(domain))
+                if [domain.numerator(), domain.denominator()]
+                    .into_iter()
+                    .any(|interval| NativeIntegerInterval::try_from(interval).is_err()) =>
+            {
+                let numerator = interval_capacity(domain.numerator(), bounds)?;
+                let denominator = interval_capacity(domain.denominator(), bounds)?;
+                return Ok(Some(Self::Rational(RationalWords::plan(
+                    numerator,
+                    denominator,
+                    activity,
+                    bounds,
+                    output,
+                )?)));
+            }
+            _ => {}
         }
         match domain {
             Some(ValueType::Decimal(_)) => {
@@ -182,13 +236,25 @@ impl NativeLayout {
             (Self::Bytes(physical), Value::Bytes(original)) => {
                 physical.pack(original.as_slice(), slots, bounds)
             }
+            (Self::Integer(physical), Value::Integer(original)) => {
+                physical.pack_coefficient(original, slots, bounds, storage)
+            }
+            (Self::Rational(physical), Value::Rational(original)) => {
+                physical.pack(original, slots, bounds, storage)
+            }
+            (Self::Quantity(physical), Value::Quantity(original)) => {
+                let Shape::Scalar(ScalarLaw::Quantity(domain)) = shape else {
+                    return Ok(None);
+                };
+                physical.pack(*domain, original, slots, bounds, storage)
+            }
+            (Self::Clock(physical), Value::ClockReference(reference)) => {
+                physical.pack(reference, slots, bounds)
+            }
             (Self::Decimal { coefficient, scale }, Value::Decimal(original)) => {
                 let raw = original.representation();
-                let spelling = raw
-                    .coefficient()
-                    .to_decimal_text(&coefficient_bounds(bounds)?, storage)?;
                 slots[*scale] = Word::I64(i64::from(raw.scale()));
-                coefficient.pack(spelling.as_str().as_bytes(), slots, bounds)
+                coefficient.pack_coefficient(raw.coefficient(), slots, bounds, storage)
             }
             (Self::Reference { .. }, Value::Reference(value)) => {
                 self.pack_reference(shape, value, slots, bounds, storage)
@@ -328,15 +394,25 @@ impl NativeLayout {
                 let (bytes, _lease) = physical.unpack(slots, site, bounds, storage)?;
                 Value::bytes(&bytes, bounds, storage).map_err(Into::into)
             }
+            (Self::Integer(physical), Some(ValueType::Int(_))) => Ok(Value::Integer(
+                physical.reify_coefficient(slots, site, bounds, storage)?,
+            )),
+            (Self::Rational(physical), Some(ValueType::Rational(_))) => Ok(Value::Rational(
+                physical.reify(slots, site, bounds, storage)?,
+            )),
+            (Self::Quantity(physical), _) => {
+                let Shape::Scalar(ScalarLaw::Quantity(domain)) = shape else {
+                    return Err(invalid());
+                };
+                Ok(Value::Quantity(
+                    physical.reify(*domain, slots, site, bounds, storage)?,
+                ))
+            }
+            (Self::Clock(physical), Some(ValueType::ClockReference)) => Ok(Value::ClockReference(
+                physical.reify(slots, site, bounds, storage)?,
+            )),
             (Self::Decimal { coefficient, scale }, Some(ValueType::Decimal(_))) => {
-                let (bytes, _lease) = coefficient.unpack(slots, site, bounds, storage)?;
-                let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
-                let coefficient =
-                    match Integer::parse_canonical(text, &coefficient_bounds(bounds)?, storage) {
-                        Ok(coefficient) => coefficient,
-                        Err(Stop::Semantic(_)) => return Err(invalid()),
-                        Err(stop) => return Err(stop.into()),
-                    };
+                let coefficient = coefficient.reify_coefficient(slots, site, bounds, storage)?;
                 let Word::I64(scale) = slots[*scale] else {
                     return Err(invalid());
                 };
@@ -353,7 +429,7 @@ impl NativeLayout {
     }
 }
 
-fn coefficient_capacity(bounds: &Bounds) -> Result<u64, Stop> {
+pub(super) fn coefficient_capacity(bounds: &Bounds) -> Result<u64, Stop> {
     let limits = bounds.limits();
     limits
         .decimal_digits
@@ -362,15 +438,111 @@ fn coefficient_capacity(bounds: &Bounds) -> Result<u64, Stop> {
         .ok_or_else(capacity_stop)
 }
 
-fn coefficient_bounds(original: &Bounds) -> Result<Bounds, Stop> {
+pub(super) fn interval_capacity(domain: &IntegerInterval, bounds: &Bounds) -> Result<u64, Stop> {
+    let bits = domain
+        .lower()
+        .magnitude_bits()
+        .max(domain.upper().magnitude_bits());
+    let digits = coefficient_capacity(bounds)?;
+    Ok(digits.min(bits.saturating_add(1)))
+}
+
+fn coefficient_bounds(original: &Bounds, output_bytes: u64) -> Bounds {
     // Exact's canonical number carrier takes a byte ceiling for its temporary spelling.
     // The original numeric limits determine that capacity, while cancellation and storage stay shared.
     let mut limits = *original.limits();
-    limits.text_input_bytes = coefficient_capacity(original)?;
-    Ok(Bounds::new(limits, original.cancel().clone()))
+    limits.text_input_bytes = output_bytes;
+    Bounds::new(limits, original.cancel().clone())
+}
+
+impl RationalWords {
+    pub(super) fn plan<'a>(
+        numerator: u64,
+        denominator: u64,
+        activity: Activity,
+        bounds: &Bounds,
+        output: &mut Output<'_>,
+    ) -> Result<Self, MaterialError<'a>> {
+        Ok(Self {
+            numerator: ByteWords::plan(numerator, activity, bounds, output)?,
+            denominator: ByteWords::plan(denominator, activity, bounds, output)?,
+        })
+    }
+
+    pub(super) fn pack(
+        &self,
+        rational: &Rational,
+        slots: &mut [Word],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<()>, Stop> {
+        if self
+            .numerator
+            .pack_coefficient(rational.numerator(), slots, bounds, storage)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        self.denominator
+            .pack_coefficient(rational.denominator(), slots, bounds, storage)
+    }
+
+    pub(super) fn reify<'a>(
+        &self,
+        slots: &[Word],
+        site: SiteId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Rational, MaterialError<'a>> {
+        let invalid = || MaterialError::NoncanonicalSite(site);
+        let numerator = self
+            .numerator
+            .reify_coefficient(slots, site, bounds, storage)?;
+        let denominator = self
+            .denominator
+            .reify_coefficient(slots, site, bounds, storage)?;
+        let rational = match Rational::from_parts(&numerator, &denominator, bounds, storage) {
+            Ok(rational) => rational,
+            Err(Stop::Semantic(_)) => return Err(invalid()),
+            Err(stop) => return Err(stop.into()),
+        };
+        if rational.numerator() != &numerator || rational.denominator() != &denominator {
+            return Err(invalid());
+        }
+        Ok(rational)
+    }
 }
 
 impl ByteWords {
+    pub(super) fn pack_coefficient(
+        &self,
+        integer: &Integer,
+        slots: &mut [Word],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<()>, Stop> {
+        let spelling =
+            integer.to_decimal_text(&coefficient_bounds(bounds, self.capacity), storage)?;
+        self.pack(spelling.as_str().as_bytes(), slots, bounds)
+    }
+
+    pub(super) fn reify_coefficient<'a>(
+        &self,
+        slots: &[Word],
+        site: SiteId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Integer, MaterialError<'a>> {
+        let invalid = || MaterialError::NoncanonicalSite(site);
+        let (bytes, _lease) = self.unpack(slots, site, bounds, storage)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+        match Integer::parse_canonical(text, &coefficient_bounds(bounds, self.capacity), storage) {
+            Ok(coefficient) => Ok(coefficient),
+            Err(Stop::Semantic(_)) => Err(invalid()),
+            Err(stop) => Err(stop.into()),
+        }
+    }
+
     pub(super) fn plan<'a>(
         capacity: u64,
         activity: Activity,

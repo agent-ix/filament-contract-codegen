@@ -13,6 +13,7 @@ use fsl_proof_ir::{
 
 use super::native::NativeLayout;
 use super::population::{PopulationLayout, PopulationRanks};
+use super::quantity::decimal_machine_span;
 use super::{capacity_stop, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
@@ -134,6 +135,10 @@ pub(super) struct Output<'out> {
 }
 
 impl Output<'_> {
+    pub(super) fn symbolic(&self) -> bool {
+        self.symbolic
+    }
+
     pub(super) fn retaining_nodes(&self) -> bool {
         self.writer.is_some()
     }
@@ -378,6 +383,7 @@ fn enter<'a>(
             shape,
             site,
             program.shape_domain(child.shape),
+            population_scope,
             activity,
             execution,
             output,
@@ -686,22 +692,8 @@ fn own_words<'a>(
                     }
                 }
                 QuantityCarrier::Decimal(domain) => {
-                    let lower = super::signed_word(domain.lower())
-                        .ok_or(MaterialError::UnsupportedSite(site))?;
-                    let upper = super::signed_word(domain.upper())
-                        .ok_or(MaterialError::UnsupportedSite(site))?;
-                    let shift = domain.max_scale() - domain.min_scale();
-                    let lift = |coefficient: i128| {
-                        if coefficient == 0 {
-                            Some(0)
-                        } else {
-                            10i128.checked_pow(shift)?.checked_mul(coefficient)
-                        }
-                    };
-                    let minimum = if lower < 0 { lift(lower) } else { Some(lower) }
-                        .ok_or(MaterialError::UnsupportedSite(site))?;
-                    let maximum = if upper > 0 { lift(upper) } else { Some(upper) }
-                        .ok_or(MaterialError::UnsupportedSite(site))?;
+                    let (minimum, maximum) =
+                        decimal_machine_span(domain).ok_or(MaterialError::UnsupportedSite(site))?;
                     integer_words(minimum, maximum, &mut lane)?;
                 }
             }
