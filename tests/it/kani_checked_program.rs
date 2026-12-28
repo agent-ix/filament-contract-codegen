@@ -126,7 +126,18 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
                 .iter()
                 .map(|tag| arms[tag.position() as usize].member().unwrap().identifier())
                 .collect();
-            assert_eq!(arm_names, ["Invert", "Empty", "Present"]);
+            let [_, checked_cases @ ..] = switch.checked_operands().unwrap() else {
+                panic!("a checked case retains its scrutinee and arms");
+            };
+            let checked_names: Vec<_> = checked_cases
+                .iter()
+                .map(|case| match case {
+                    filament_contract_model::CheckedTerm::Binding { name, .. } => name.as_ref(),
+                    _ => panic!("a checked arm retains its member binding"),
+                })
+                .collect();
+            assert_eq!(checked_names, ["Empty", "Present", "Invert"]);
+            assert_eq!(arm_names, checked_names);
             let (_, layout) = material
                 .plan()
                 .manifest()
@@ -151,45 +162,53 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
                 .unwrap();
             let source = &artifact.rust.contents;
             syn::parse_file(source).expect("the embedded arms are valid Rust");
-            assert!(source.contains("} else {"));
-            assert!(source.contains(" = !cg_proof_"));
-            let first_arm = source
-                .find(&format!(" == {}_i64", tags[0].position()))
-                .unwrap();
-            let second_arm = source
-                .find(&format!(" == {}_i64", tags[1].position()))
-                .unwrap();
+            let guard = |tag: fsl_proof_ir::shape::Tag| {
+                format!(
+                    "if cg_proof_{}_0 == {}_i64 {{",
+                    selector.ordinal(),
+                    tag.position()
+                )
+            };
+            let first_arm = source.find(&guard(tags[0])).unwrap();
+            let second_arm = source.find(&guard(tags[1])).unwrap();
+            let first_else = first_arm + source[first_arm..].find("} else {").unwrap();
             assert!(
-                first_arm < second_arm,
-                "case arms follow their authored order"
+                first_else < second_arm,
+                "Rust follows the admitted case order"
             );
             let final_arm = second_arm + source[second_arm..].find("} else {").unwrap();
             let final_arm_end = final_arm
                 + source[final_arm..]
                     .find("\n}")
                     .expect("final arm body closes");
-            for (index, branch) in [
-                (0, &source[first_arm..second_arm]),
-                (2, &source[final_arm..final_arm_end]),
-            ] {
-                let tag = tags[index];
-                let [field] = arms[tag.position() as usize].payload() else {
-                    panic!("the nonempty arms each have one Boolean field");
+            let branches = [
+                &source[first_arm..first_else],
+                &source[second_arm..final_arm],
+                &source[final_arm..final_arm_end],
+            ];
+            for (index, ((&tag, name), branch)) in
+                tags.iter().zip(arm_names).zip(branches).enumerate()
+            {
+                let fields = arms[tag.position() as usize].payload();
+                let (block, captures) = &switch.children()[index];
+                let formals =
+                    &program.blocks()[block.ordinal() as usize].params()[captures.len()..];
+                if name == "Empty" {
+                    assert!(fields.is_empty() && formals.is_empty());
+                    assert!(branch.contains(": bool = false;"));
+                    continue;
+                }
+                let ([field], [formal]) = (fields, formals) else {
+                    panic!("each nonempty checked arm has one Boolean payload");
                 };
                 let (_, lane) = layout
                     .physical
                     .children(0)
                     .find(|(_, child)| child.edge == Some(Edge::Payload(tag, field.name())))
                     .expect("the original field has a physical payload lane");
-                let (block, captures) = &switch.children()[index];
-                let [formal] =
-                    &program.blocks()[block.ordinal() as usize].params()[captures.len()..]
-                else {
-                    panic!("the checked arm has one payload parameter");
-                };
+                let formal = format!("cg_proof_{}", formal.0.ordinal());
                 let binding = format!(
-                    "let cg_proof_{}: bool = cg_proof_{}_{};",
-                    formal.0.ordinal(),
+                    "let {formal}: bool = cg_proof_{}_{};",
                     selector.ordinal(),
                     lane.words.start,
                 );
@@ -198,6 +217,12 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
                     "arm must bind its own payload: {binding}"
                 );
                 assert_eq!(source.matches(&binding).count(), 1);
+                if name == "Invert" {
+                    assert!(branch.contains(&format!(" = !{formal};")));
+                } else {
+                    assert_eq!(name, "Present");
+                    assert!(branch.lines().any(|line| line.trim() == formal));
+                }
             }
             assert_eq!(
                 source.matches("kani::any").count(),
@@ -523,8 +548,8 @@ fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"union Inner { No, Yes(Boolean) }
         union Outer { Empty, Nested(Inner) }
-        function inspect using proof_value(choice: Outer): Boolean pure {
-            case choice {
+        function inspect using proof_value(input: Outer): Boolean pure {
+            case input {
                 Nested(child): case child { Yes(bit): bit; No: false; };
                 Empty: true;
             }
@@ -1201,6 +1226,18 @@ fn constructor_copies_boolean_payload_after_a_multiword_sibling() {
             let [(output, _)] = ctor.outputs() else {
                 panic!("one original constructor result")
             };
+            let [payload] = ctor.inputs() else {
+                panic!("Wrapper::Item takes the original Option payload")
+            };
+            assert!(matches!(
+                program
+                    .slot_shape(*payload)
+                    .and_then(|shape| program.shape(shape)),
+                Some(Shape::Sum {
+                    declaration: fsl_proof_ir::shape::SumDeclaration::Option,
+                    ..
+                })
+            ));
             let (_, built) = material
                 .plan()
                 .manifest()
