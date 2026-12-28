@@ -565,12 +565,46 @@ fn authored_zero_divisor_branch_completes_with_the_rules_result() {
 #[test]
 #[ignore = "kani lane: installed Kani control on titan"]
 fn installed_kani_proves_and_replays_value_clause_controls() {
-    let healthy = harness_in_proof_envelope(&fixture(
-        "function Growth using v(flag: Boolean, n: Int[0, 255]): Boolean pure {\n\
-         if flag then n + 1 > n else true }",
-    ));
-    let scratch = ScratchCrate::new_native("ir1674-growth", &healthy.rust.contents);
-    let run = run_installed(&scratch, &healthy);
+    assert_installed_mixed_controls(
+        "branch",
+        "if flag then n + 1 > n else true",
+        "if flag then n + 1 < 256 else true",
+        |label, source| {
+            assert!(source.contains("filament_exact"));
+            ScratchCrate::new(label, source, None)
+        },
+    );
+}
+
+#[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-6")]
+#[test]
+#[ignore = "kani lane: installed Kani control on titan"]
+fn installed_kani_proves_and_replays_native_value_clause_controls() {
+    assert_installed_mixed_controls(
+        "native",
+        "flag implies (n + 1 > n)",
+        "flag implies (n + 1 < 256)",
+        |label, source| {
+            assert!(!source.contains("filament_exact"));
+            ScratchCrate::new_native(label, source)
+        },
+    );
+}
+
+fn assert_installed_mixed_controls(
+    route: &str,
+    healthy: &str,
+    broken: &str,
+    scratch: impl Fn(&str, &str) -> ScratchCrate,
+) {
+    let original = |body| {
+        fixture(&format!(
+            "function Growth using v(flag: Boolean, n: Int[0, 255]): Boolean pure {{ {body} }}"
+        ))
+    };
+    let healthy = harness_in_proof_envelope(&original(healthy));
+    let healthy_crate = scratch(&format!("ir1674-{route}-growth"), &healthy.rust.contents);
+    let run = run_installed(&healthy_crate, &healthy);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
     assert_eq!(run.evidence.kind, Some(ObligationKind::ValueClause));
     assert_eq!(run.evidence.value_clause, healthy.identity.value_clause);
@@ -580,12 +614,12 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
         .iter()
         .any(|check| format!("{:?}", check.status) == "Satisfied"));
 
-    let input = fixture(
-        "function Growth using v(flag: Boolean, n: Int[0, 255]): Boolean pure {\n\
-         if flag then n + 1 < 256 else true }",
-    );
+    let input = original(broken);
     let broken = harness_in_proof_envelope(&input);
-    let scratch = ScratchCrate::new_native("ir1674-broken-growth", &broken.rust.contents);
+    let scratch = scratch(
+        &format!("ir1674-{route}-broken-growth"),
+        &broken.rust.contents,
+    );
     let run = run_installed(&scratch, &broken);
     let scope = broken.identity.value_clause.as_ref().unwrap();
     assert_eq!(scope.declaration, input.declaration);
@@ -646,7 +680,8 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
             installation: &installation,
             harness: (&broken).into(),
             crate_directory: &scratch.directory.path,
-            target_directory: &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir1674-playback"),
+            target_directory: &PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("ir1674-{route}-playback")),
             home_directory: None,
         },
         &KaniConcretePlayback {
