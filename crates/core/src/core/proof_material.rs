@@ -8,6 +8,7 @@ use filament_exact::{
     Bounds, Decimal, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
     QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value,
 };
+use fsl_package_read::ProofPopulationSnapshot;
 use fsl_proof_ir::{
     inventory::ProofTool,
     shape::{Declarations, QuantityDomain, ScalarLaw, Shape},
@@ -535,12 +536,35 @@ where
         )
     }
 
-    /// Convert an original checked scalar observation to its physical lanes.
+    /// Convert an original checked observation to its physical lanes.
     pub fn observe(
         &self,
         program: &Program<'a>,
         site: SiteId,
         value: &Value,
+        words: &mut [Word],
+    ) -> Result<(), MaterialError<'a>> {
+        self.observe_value(program, site, value, None, words)
+    }
+
+    /// Convert a candidate admitted by the original population owner at the same physical sites.
+    pub fn observe_snapshot(
+        &self,
+        program: &Program<'a>,
+        site: SiteId,
+        value: &Value,
+        candidate: &ProofPopulationSnapshot<'_>,
+        words: &mut [Word],
+    ) -> Result<(), MaterialError<'a>> {
+        self.observe_value(program, site, value, Some(candidate), words)
+    }
+
+    fn observe_value(
+        &self,
+        program: &Program<'a>,
+        site: SiteId,
+        value: &Value,
+        candidate: Option<&ProofPopulationSnapshot<'_>>,
         words: &mut [Word],
     ) -> Result<(), MaterialError<'a>> {
         if program.id() != self.program {
@@ -558,6 +582,7 @@ where
         observe::observe(
             program,
             &admitted,
+            candidate,
             layout,
             site,
             words,

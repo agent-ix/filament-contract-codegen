@@ -11,7 +11,7 @@ use fsl_proof_ir::{
 };
 
 use super::native::NativeLayout;
-use super::population::PopulationLayout;
+use super::population::{PopulationLayout, PopulationRanks};
 use super::{capacity_stop, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
@@ -243,7 +243,16 @@ struct Frame {
     activity: Activity,
     first_word: usize,
     cursor: usize,
-    population_field: Option<usize>,
+    population: Option<PopulationCursor>,
+}
+
+struct PopulationCursor {
+    minimum: u64,
+    maximum: usize,
+    reference_word: Option<usize>,
+    object: usize,
+    field: usize,
+    ranks: PopulationRanks,
 }
 
 fn traverse<'a>(
@@ -278,7 +287,7 @@ fn traverse<'a>(
         let shape = program
             .shape(parent.shape)
             .ok_or(MaterialError::UnsupportedSite(site))?;
-        let Some(child) = next_child(shape, parent, site, bounds)? else {
+        let Some(child) = next_child(shape, parent, site, output.words, bounds)? else {
             output.finish(parent.node);
             stack.pop();
             continue;
@@ -315,7 +324,7 @@ fn enter<'a>(
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,
 ) -> Result<(), MaterialError<'a>> {
-    let (bounds, _) = execution;
+    let (bounds, storage) = execution;
     bounds.poll()?;
     let mut activity = child.activity;
     let available = if child.sequence_position {
@@ -370,6 +379,7 @@ fn enter<'a>(
     };
     let descend = depth.filter(|_| native.is_none());
     let mut population = None;
+    let mut population_cursor = None;
     if descend.is_some() {
         match shape {
             Shape::Seq { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 1)?,
@@ -377,21 +387,33 @@ fn enter<'a>(
             _ => {}
         }
         if let Shape::Population {
+            object,
+            cap,
             observation,
+            objects,
             relationships,
             ..
         } = shape
         {
-            if output.symbolic {
+            if output.symbolic || observation.is_none() {
                 return Err(MaterialError::RequiresPopulationCandidate(site));
             }
-            population = PopulationLayout::plan(
-                observation.ok_or(MaterialError::RequiresPopulationCandidate(site))?,
-                relationships,
-                activity,
-                execution,
-                output,
-            )?;
+            let extent = cardinality(*cap, site)?;
+            let Some(Shape::Ref(reference)) = program.shape(*object) else {
+                return Err(MaterialError::RequiresReferenceDomain(site));
+            };
+            output.preflight_nodes(extent.1, 1)?;
+            let ranks = PopulationRanks::plan(reference, objects, site, bounds, storage)?;
+            population_cursor = Some(PopulationCursor {
+                minimum: extent.0,
+                maximum: usize::try_from(extent.1).map_err(|_| capacity_stop())?,
+                reference_word: None,
+                object: 0,
+                field: 0,
+                ranks,
+            });
+            population =
+                PopulationLayout::plan(extent, relationships, activity, execution, output)?;
         } else {
             own_words(shape, activity, bounds, site, output)?;
         }
@@ -423,7 +445,7 @@ fn enter<'a>(
             activity,
             first_word,
             cursor: 0,
-            population_field: None,
+            population: population_cursor,
         });
     } else {
         output.finish(node);
@@ -435,17 +457,14 @@ fn next_child<'a>(
     shape: &Shape<'a>,
     frame: &mut Frame,
     site: SiteId,
+    next_word: usize,
     bounds: &Bounds,
 ) -> Result<Option<Child>, MaterialError<'a>> {
     if let Shape::Population {
-        object,
-        observation,
-        objects,
-        ..
+        object, objects, ..
     } = shape
     {
-        let original = observation.ok_or(MaterialError::RequiresPopulationCandidate(site))?;
-        return next_population_child(*object, original.members(), objects, frame, site, bounds);
+        return next_population_child(*object, objects, frame, site, next_word, bounds);
     }
     let position = frame.cursor;
     let (edge_position, index, activity) = match shape {
@@ -533,47 +552,61 @@ fn next_child<'a>(
 
 fn next_population_child<'a>(
     reference: ShapeId,
-    members: &[filament_exact::ObjectReference],
     objects: &[fsl_proof_ir::shape::PopulationObject<'a>],
     frame: &mut Frame,
     site: SiteId,
+    next_word: usize,
     bounds: &Bounds,
 ) -> Result<Option<Child>, MaterialError<'a>> {
-    while let Some(member) = members.get(frame.cursor) {
+    let cursor = frame
+        .population
+        .as_mut()
+        .ok_or(MaterialError::RequiresPopulationCandidate(site))?;
+    let live = frame.first_word.checked_add(1).ok_or_else(capacity_stop)?;
+    while frame.cursor < cursor.maximum {
         bounds.poll()?;
-        let Some(next) = frame.population_field else {
-            frame.population_field = Some(0);
+        let Some(rank) = cursor.reference_word else {
+            cursor.reference_word = Some(next_word);
             return Ok(Some(Child {
                 shape: reference,
                 edge: Some(Edge::PopulationObject),
                 index: frame.cursor as u64,
                 presence: Presence::Required,
                 sequence_position: false,
-                activity: frame.activity,
+                activity: Activity::When {
+                    controller: live,
+                    minimum: cursor.minimum.max((frame.cursor + 1) as u64),
+                    maximum: cursor.maximum as u64,
+                },
             }));
         };
-        let mut fields = objects.is_empty().then_some(&[][..]);
-        for object in objects {
+        while let Some(object) = objects.get(cursor.object) {
             bounds.poll()?;
-            if object.concrete() == member.object_type() {
-                fields = Some(object.fields());
-                break;
+            if let (Some((minimum, maximum)), Some(field)) = (
+                cursor.ranks.of(cursor.object),
+                object.fields().get(cursor.field),
+            ) {
+                let index = cursor.field as u64;
+                cursor.field += 1;
+                return Ok(Some(Child {
+                    shape: field.shape(),
+                    edge: Some(Edge::PopulationField(field.name())),
+                    index,
+                    presence: field.presence(),
+                    sequence_position: false,
+                    activity: Activity::When {
+                        controller: rank,
+                        minimum,
+                        maximum,
+                    },
+                }));
             }
-        }
-        let fields = fields.ok_or(MaterialError::RequiresPopulationCandidate(site))?;
-        if let Some(field) = fields.get(next) {
-            frame.population_field = Some(next + 1);
-            return Ok(Some(Child {
-                shape: field.shape(),
-                edge: Some(Edge::PopulationField(field.name())),
-                index: next as u64,
-                presence: field.presence(),
-                sequence_position: false,
-                activity: frame.activity,
-            }));
+            cursor.object += 1;
+            cursor.field = 0;
         }
         frame.cursor += 1;
-        frame.population_field = None;
+        cursor.reference_word = None;
+        cursor.object = 0;
     }
     Ok(None)
 }

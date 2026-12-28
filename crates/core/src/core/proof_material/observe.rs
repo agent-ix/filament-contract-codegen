@@ -2,6 +2,7 @@
 //! Pack FSL's authenticated active occurrence stream into already planned physical positions.
 
 use filament_exact::{Bounds, ObjectReference, Stop, StorageBudget, Value};
+use fsl_package_read::ProofPopulationSnapshot;
 use fsl_proof_ir::{
     shape::{Presence, Shape},
     term::{FieldId, Program, SiteId},
@@ -15,6 +16,7 @@ use crate::core::physical_layout::{LayoutError, Primitive, Word};
 pub(super) fn observe<'a>(
     program: &Program<'a>,
     admitted: &AdmittedValue<'_, 'a, '_>,
+    candidate: Option<&ProofPopulationSnapshot<'_>>,
     layout: &FiniteLayout,
     site: SiteId,
     words: &mut [Word],
@@ -45,21 +47,24 @@ pub(super) fn observe<'a>(
         native_depth: 0,
     };
     let mut complete = true;
-    admitted
-        .walk(bounds, storage, |event| {
-            if complete {
-                complete = match event {
-                    Occurrence::Exact(value) => walk.leaf(value, bounds, storage)?.is_some(),
-                    Occurrence::PopulationMember(reference) => {
-                        walk.member(reference, bounds, storage)?.is_some()
-                    }
-                    Occurrence::Unavailable => walk.unavailable().is_some(),
-                    event => walk.event(event).is_some(),
-                };
-            }
-            Ok(())
-        })
-        .map_err(MaterialError::Transport)?;
+    let pack = |event| {
+        if complete {
+            complete = match event {
+                Occurrence::Exact(value) => walk.leaf(value, bounds, storage)?.is_some(),
+                Occurrence::PopulationMember(reference) => {
+                    walk.member(reference, bounds, storage)?.is_some()
+                }
+                Occurrence::Unavailable => walk.unavailable().is_some(),
+                event => walk.event(event).is_some(),
+            };
+        }
+        Ok(())
+    };
+    match candidate {
+        Some(candidate) => admitted.walk_snapshot(candidate, bounds, storage, pack),
+        None => admitted.walk(bounds, storage, pack),
+    }
+    .map_err(MaterialError::Transport)?;
     if !complete || walk.current.is_some() || walk.next != layout.nodes().len() {
         return Err(MaterialError::NoncanonicalSite(site));
     }

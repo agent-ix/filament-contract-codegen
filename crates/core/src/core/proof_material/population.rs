@@ -5,8 +5,10 @@ use std::mem::size_of;
 
 use filament_exact::{Bounds, StorageBudget, StorageLease};
 use fsl_proof_ir::shape::{
-    PopulationObservation, PopulationRelationship, RelationshipDeclaration, RelationshipLink,
+    PopulationObject, PopulationRelationship, ReferenceDomain, RelationshipDeclaration,
+    RelationshipLink,
 };
+use fsl_proof_ir::term::SiteId;
 
 use super::{capacity_stop, finite::Output, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Word};
@@ -27,7 +29,7 @@ struct RelationLayout {
 
 impl PopulationLayout {
     pub(super) fn plan<'a>(
-        observation: PopulationObservation<'a>,
+        extent: (u64, u64),
         relationships: &[PopulationRelationship<'a>],
         activity: Activity,
         execution: (&Bounds, &StorageBudget),
@@ -35,11 +37,10 @@ impl PopulationLayout {
     ) -> Result<Option<Self>, MaterialError<'a>> {
         let (bounds, storage) = execution;
         let complete = output.word(Domain::Boolean, activity, bounds)?;
-        let size = filament_exact::length_amount(observation.members().len());
         let live = output.word(
             Domain::Unsigned {
-                minimum: size,
-                maximum: size,
+                minimum: extent.0,
+                maximum: extent.1,
             },
             activity,
             bounds,
@@ -164,5 +165,55 @@ impl PopulationLayout {
             }
         }
         Some(())
+    }
+}
+
+/// A single occurrence of each original concrete type's field layout.
+/// The group's guard selects its consecutive ranks in FSL's reference order.
+pub(super) struct PopulationRanks {
+    ranks: Vec<Option<(u64, u64)>>,
+    _lease: StorageLease,
+}
+
+impl PopulationRanks {
+    pub(super) fn plan<'a>(
+        reference: &ReferenceDomain<'a>,
+        objects: &[PopulationObject<'a>],
+        site: SiteId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, MaterialError<'a>> {
+        let (mut ranks, lease) = funded_capacity::<Option<(u64, u64)>>(objects.len(), storage)?;
+        ranks.resize(objects.len(), None);
+        let mut next = 0u64;
+        let mut contiguous = true;
+        let complete = reference.visit_concrete_members(bounds, storage, |actual, _| {
+            for (position, object) in objects.iter().enumerate() {
+                bounds.poll()?;
+                if object.concrete() == actual {
+                    let entry = &mut ranks[position];
+                    if let Some((_, last)) = entry {
+                        contiguous &= last.checked_add(1) == Some(next);
+                        *last = next;
+                    } else {
+                        *entry = Some((next, next));
+                    }
+                    break;
+                }
+            }
+            next = next.checked_add(1).ok_or_else(capacity_stop)?;
+            Ok(())
+        })?;
+        if !complete || !contiguous {
+            return Err(MaterialError::RequiresReferenceDomain(site));
+        }
+        Ok(Self {
+            ranks,
+            _lease: lease,
+        })
+    }
+
+    pub(super) fn of(&self, object: usize) -> Option<(u64, u64)> {
+        self.ranks.get(object).copied().flatten()
     }
 }
