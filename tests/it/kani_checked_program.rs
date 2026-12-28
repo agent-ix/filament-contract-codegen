@@ -18,10 +18,9 @@ use filament_codegen_kani_gen::kani::{
 use filament_contract_codegen::{
     execute_kani_obligation, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
 };
-use filament_contract_model::{
-    CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, FunctionForm, RequirementRecord,
-};
-use fsl_package::{proof::ProofJob, AnalysisView as _, ObligationIdentity};
+use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole, RequirementRecord};
+use filament_exact::{Bounds as ExecutionBounds, StorageBudget};
+use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
     goal::GoalKind,
     term::{Bounds, CoverRole, DiagnosticCode, Emit, Op, ProofRefusal},
@@ -45,6 +44,41 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
     assert!(lines.next().is_some_and(|line| line.starts_with(second)));
 }
 
+fn checked_function_job<'a>(
+    bare: &BarePackage<'a>,
+    name: &str,
+    bounds: &ExecutionBounds,
+    storage: &StorageBudget,
+) -> (Occurrence<'a>, ProofJob<'a>, ObligationIdentity) {
+    let package = bare.package();
+    let function = bare.value_function(name).unwrap();
+    let original =
+        Occurrence::from_checked(package, &function.node, &function.declaration).unwrap();
+    let body = bare
+        .value_function_clause(&function, bounds, storage)
+        .unwrap()
+        .unwrap();
+    let claim = body
+        .occurrences
+        .iter()
+        .find(|claim| claim.origin().role().as_str() == "claim")
+        .unwrap();
+    let key =
+        fsl_package::wire_id::try_structural_id_bounded(claim.node(), bounds, storage).unwrap();
+    let selected = Occurrence::from_checked(
+        package,
+        &key,
+        &CheckedOccurrence {
+            role: CheckedOccurrenceRole::Claim,
+            ordinal: claim.origin().ordinal(),
+        },
+    )
+    .unwrap();
+    let job = ProofJob::for_function(selected, &function, bounds, storage).unwrap();
+    let obligation = ObligationIdentity::from_claim_occurrence(claim).unwrap();
+    (original, job, obligation)
+}
+
 #[test]
 #[trace("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
 fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
@@ -64,25 +98,14 @@ fn checked_false_value_control(run_backend: bool) {
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"function completed using proof_value(input: Boolean): Boolean pure {
             if input then (let inverse = not input in inverse) else input
+        }
+        function sibling using proof_value(input: Boolean): Boolean pure {
+            if input then (let inverse = not input in inverse) else input
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
-            let package = bare.package();
-            let node = package
-                .resolved_graph()
-                .nodes
-                .iter()
-                .find(|node| {
-                    package.node_kind(&node.node_id)
-                        == Some(CheckedNodeKind::Function(FunctionForm::PureFunction))
-                })
-                .unwrap();
-            let site = node
-                .occurrences
-                .iter()
-                .find(|site| site.role == CheckedOccurrenceRole::Declaration)
-                .unwrap();
-            let original = Occurrence::from_checked(package, &node.node_id, site).unwrap();
+            let (original, job, obligation) =
+                checked_function_job(bare, "completed", bounds, storage);
             let declarations = OriginalTypes(bare.identities().unwrap());
             let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
             let invocation = Invocation::<(), ()>::InputsOnly;
@@ -131,40 +154,18 @@ fn checked_false_value_control(run_backend: bool) {
             );
             assert_eq!(contents.matches("kani::any").count(), 1);
 
-            let function = bare.value_function("completed").unwrap();
-            let body = bare
-                .value_function_clause(&function, bounds, storage)
-                .unwrap()
-                .unwrap();
-            let claim = body
-                .occurrences
-                .iter()
-                .find(|claim| claim.origin().role().as_str() == "claim")
-                .unwrap();
-            let key =
-                fsl_package::wire_id::try_structural_id_bounded(claim.node(), bounds, storage)
-                    .unwrap();
-            let selected = Occurrence::from_checked(
-                package,
-                &key,
-                &CheckedOccurrence {
-                    role: CheckedOccurrenceRole::Claim,
-                    ordinal: claim.origin().ordinal(),
-                },
-            )
-            .unwrap();
-            let job = ProofJob::for_function(selected, &function, bounds, storage).unwrap();
-            let obligation = ObligationIdentity::from_claim_occurrence(claim).unwrap();
+            let ceilings = ProofCeilings {
+                memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                wall_clock: Duration::from_secs(120),
+            };
+            let (_, sibling_job, sibling_obligation) =
+                checked_function_job(bare, "sibling", bounds, storage);
+            assert!(matches!(
+                emitter.emit_harness(&material, &sibling_job, sibling_obligation, ceilings),
+                Err(ProofRefusal::Admission(refusal)) if refusal.code() == DiagnosticCode::ForeignOwner
+            ));
             let executable = emitter
-                .emit_harness(
-                    &material,
-                    &job,
-                    obligation,
-                    ProofCeilings {
-                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
-                        wall_clock: Duration::from_secs(120),
-                    },
-                )
+                .emit_harness(&material, &job, obligation, ceilings)
                 .unwrap();
             assert_eq!(executable.identity.kind, ObligationKind::Definedness);
             assert_eq!(executable.program_checks(), Some(checks));
