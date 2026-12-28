@@ -16,7 +16,7 @@ fn native_scalar_material_costs_follow_authored_plan_spans() {
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     for (name, parameters) in [
         ("Boolean", "flag: Boolean"),
-        ("Integer", "count: Int[0, 255]"),
+        ("Integer", "amount: Int[0, 255]"),
         ("String", "name: String"),
         ("Bytes", "blob: Bytes"),
         ("JsonObject", "doc: JsonObject"),
@@ -27,9 +27,14 @@ fn native_scalar_material_costs_follow_authored_plan_spans() {
                 .filter(|(_, layout)| layout.draw.is_some())
                 .map(|(_, layout)| layout.physical.slots().lanes().len())
                 .sum();
+            let measured_draw_lanes = plan.draw_lanes().count();
+            assert_eq!(
+                measured_draw_lanes,
+                plan.draw_count(),
+                "the authored one-input draw span must match active material lanes"
+            );
             eprintln!(
-                "native-material-cost shape={name} draw_lanes={} physical_words={physical_words}",
-                plan.draw_lanes().count(),
+                "native-material-cost shape={name} draw_lanes={measured_draw_lanes} physical_words={physical_words}",
             );
         });
     }
