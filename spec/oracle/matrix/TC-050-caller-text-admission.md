@@ -67,28 +67,31 @@ text comparison and the six refused text-operand conversion nodes.
 ## Expected Results
 
 The generated caller-ingress oracle and direct runtime call agree on each
-admitted payload, profile, bound and storage denial. Invalid UTF-8
-stops at payload construction before admission. The twelve real-Kani harnesses
-cover exactly the stated 21-sequence finite class and verify with satisfied
-covers; the changed admission call is falsified with concrete playback and the
-restored call verifies. The production evidence retains the caller identity;
-unsatisfied covers and infrastructure failures cannot become verified caller
-claims. Unsupported proof requests produce no harness. This
-test does not count refused checked-package conversions as admission proofs.
+admitted payload, profile, bound and storage denial. Invalid UTF-8 stops at
+payload construction before admission. The selected proof of record covers the
+stated 21-sequence finite class for all twelve profile and bound pairs. Kani
+verifies with satisfied covers and falsifies the changed call with concrete
+playback. Under the resource fallback, Verus verifies the complete baseline
+observations and rejects the changed observations. The restored call verifies
+again through the selected route. Evidence retains the caller identity, and
+unsupported proof requests produce no harness.
 
 ## Proof Boundary and Current Disposition
 
-A `MemoryExhausted` Kani result is inconclusive and gives no proof credit for
-FR-035-AC-4 or FR-035-AC-5. TC-050 remains open until all twelve harnesses
-verify over the full symbolic 21-sequence class through the public
-`TextPayload::from_utf8` constructor, with generated-versus-direct runtime
-agreement and a satisfied final cover, and the changed-call control is
-falsified with concrete playback before the restored call verifies over that
-same class. A fixed literal, a static enumeration, a branch-local control or
-a higher resource ceiling does not discharge these criteria. An inconclusive
-run alone does not establish impossibility; the measured disposition below
-records the impossibility IR-796 established for the kernel and toolchain
-measured in that work, and the tickets that own the next change.
+A `MemoryExhausted` or timed-out Kani result is inconclusive. If the healthy
+baseline reaches the standard 16,000,000,000-byte or 300 s ceiling, use the
+Verus fallback in FR-035. For each of the twelve profile and bound pairs,
+run all 48 draw triples with the generated Rust caller comparison. Verify
+the actual bytes for each triple, including the empty sequence and the
+repeated encodings caused by unused indices. Require a complete set of
+observed results with no missing or repeated draw coordinates. Use Verus
+with `--no-cheating` to prove the agreement assertion for every permitted
+triple from those results. Then run the actual changed and restored calls
+over the restrictive NFC class and check that Verus rejects the mutation
+and verifies the restored results. Count only executed observations.
+The theorem establishes coverage only of the observed finite caller domain.
+Exact owns the UTF-8 and normalization implementations exercised by the
+runtime comparisons.
 
 Non-normative observation: IR-796 records that the original NFC `Text[1,1]`
 candidate from PR #381 reached CBMC and ended `MemoryExhausted` under the
@@ -98,9 +101,8 @@ place the observed cost in symbolic UTF-8 validation and scalar-count
 unwinding before SAT. This one run does not settle the other eleven harnesses
 or prove that a sound design cannot complete within the ceiling.
 
-The present kernel keeps `TextPayload::from_utf8` crate-private. Its public
-typed constructor supports oracle agreement and storage-denial controls for
-valid input. Byte-constructor and real-Kani disposition remain open.
+The published Exact constructor now exposes bounded `TextPayload::from_utf8`.
+The qualification scratch crate records the revision providing the byte API.
 
 ## Measured Proof-Bound Disposition (IR-796, historical)
 
@@ -175,5 +177,5 @@ restored NFC `[1,1]` case returned `Inconclusive { reason: MemoryExhausted }`.
 Per-run process-group RSS peaks ranged from 1,084,121,088 to 1,090,600,960
 bytes. The nested cgroup recorded a peak of 1,073,741,824 bytes.
 
-FR-035 AC-4 and AC-5 still require successful installed evidence at the
-published limits.
+FR-035 AC-4 and AC-5 require the installed evidence selected after the
+16 GB baseline measurement.

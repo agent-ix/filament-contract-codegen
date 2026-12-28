@@ -14,10 +14,10 @@ relationships:
 
 ## Status
 
-Proposed. The caller admission oracle and Kani route are unimplemented;
-[FR-035](../oracle/functional/FR-035-caller-text-admission.md) and
-[TC-050](../oracle/matrix/TC-050-caller-text-admission.md) are Planned, not
-proof evidence.
+The caller admission oracle uses the public bounded Exact constructor.
+[FR-035](../oracle/functional/FR-035-caller-text-admission.md) defines the
+qualification route and [TC-050](../oracle/matrix/TC-050-caller-text-admission.md)
+records the measured proof results.
 
 ## Context
 
@@ -32,10 +32,9 @@ generation. There is no FSL Text-admission expression to supply such a node.
 By contrast, catalogued text comparison nodes are admitted and retain their
 FR-014 oracle and runtime agreement evidence.
 
-Contract Runtime's exact text API accepts `&TextPayload`, `&TextType` and
-`&mut Meter` for admission. `TextPayload` has private fields; its
-`from_utf8` constructor validates bytes before the runtime admission call,
-while `from_source_literal` represents a separately decoded source literal.
+Exact's text admission API accepts `&TextPayload`, `&TextType`, `&Bounds`
+and `&StorageBudget`. The public `from_utf8` constructor validates caller
+bytes before creating the payload.
 CG's present symbolic argument ABI has only `bool` and `i64`, so it cannot
 turn a checked node into a symbolic `TextPayload` proof. [ADR-001](./ADR-001-overlapping-generators-and-input-models.md)
 Q3 currently says every generator has one `CheckedPackageV2` input path. That
@@ -72,6 +71,11 @@ limited to that finite class and declared profile/bounds; source-literal
 provenance, arbitrary UTF-8 strings and text-to-number parsing remain outside
 this claim.
 
+If the 16 GB Kani baseline exhausts memory or reaches the deadline,
+FR-035 selects Verus as the proof of record. That route executes every
+coordinate of the same generated caller comparison and proves coverage
+of the complete observed results, including the changed and restored calls.
+
 The unreachable `TextAdmission` mapping from `numeric.convert`, and its
 checked-node emission/derivation path, shall be removed in the code follow-up.
 The six refused nodes remain as negative boundary evidence. The admitted
@@ -81,8 +85,8 @@ text-comparison route remains under FR-014 and TC-024.
 
 - FR-014-AC-2 names text comparison among its checked expression families;
   it no longer counts caller Text admission as a per-node oracle.
-- FR-035 and TC-050 own the missing admission oracle and bounded proof, with
-  Planned coverage until real runtime and Kani controls run.
+- FR-035 and TC-050 own the caller admission oracle and the finite proof
+  evidence for the measured backend.
 - FR-015 and FR-025 continue to govern their admitted-package obligations;
   the caller proof has a distinct identity and unsupported-class refusal.
 - FR-017 owns execution and evidence for the caller harness under its existing

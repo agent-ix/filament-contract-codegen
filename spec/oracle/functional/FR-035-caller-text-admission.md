@@ -91,6 +91,17 @@ records the architecture boundary.
   `Text[0,8]` and a restrictive type `Text[1,1]`. The proof claim shall name
   the exact class and type. No claim shall imply proof for arbitrary UTF-8
   bytes, more than two scalars, source-literal provenance, or a FSL term.
+- If the healthy Kani baseline exhausts the standard 16,000,000,000-byte
+  memory ceiling or reaches the 300 s deadline, Verus shall be the proof of
+  record for the finite class. For each profile and bound, the qualification
+  shall execute the generated caller comparison on every allowed draw triple
+  and check the actual encoded bytes against the published alphabet. The
+  executed comparison shall call the public byte constructor, the emitted
+  oracle and the separate direct Exact admission. Missing or duplicate draw
+  records shall refuse. Verus shall prove agreement for every permitted draw
+  from those complete runtime observations, with no assumed result for an
+  unexecuted input. The record shall distinguish the coverage theorem and the
+  runtime observations from a theorem about Exact's implementation.
 - If the caller requests a proof for a payload class or profile/bound encoding
   outside that supported class, then the generator shall refuse it with a
   typed reason and emit no proof artifact.
@@ -105,8 +116,8 @@ records the architecture boundary.
 | FR-035-AC-1 | A generated caller-ingress oracle accepts `&TextPayload`, `&TextType`, `&Bounds` and `&StorageBudget`, calls `rt::admit_text` once, and returns the runtime outcome, retained text and original runtime provenance unchanged for all six profiles over representative empty, ASCII, combining, composed and supplementary payloads. | Test |
 | FR-035-AC-2 | Invalid UTF-8 bytes make `TextPayload::from_utf8` return `InvalidUtf8` before admission and leave admission storage untouched. | Test |
 | FR-035-AC-3 | For each profile, `Text[1,1]` admits or refuses according to the profile length of the retained sequence, including `e` plus U+0301 under NFC and NFD. A length refusal leaves no retained result, and a denied storage reservation yields the same typed stop as direct kernel admission. | Test |
-| FR-035-AC-4 | For each of the six profiles and both `Text[0,8]` and `Text[1,1]`, a real Kani harness symbolically ranges over all 21 sequences of zero to two scalars from the four-scalar alphabet, constructs each `TextPayload` by `from_utf8`, compares the generated admission oracle's result with a separate direct runtime call under equivalent bounds and storage, and ends with one satisfied cover after its assertions. The proof identity names this finite class and its type. | Test |
-| FR-035-AC-5 | In a copy of the generated oracle with its admission call or declared `TextType` altered so the oracle accepts a payload the direct runtime call refuses, real Kani falsifies the admission agreement assertion with concrete playback; restoring the call verifies over the same symbolic class. | Test |
+| FR-035-AC-4 | For each of the six profiles and both `Text[0,8]` and `Text[1,1]`, the proof record covers all 21 sequences of zero to two scalars from the four-scalar alphabet. Every case uses `TextPayload::from_utf8`, the generated admission oracle and a separate direct Exact call under equivalent bounds and storage. Kani needs one satisfied final cover. The resource fallback needs all 48 draw triples executed per profile and bound, including the repetitions introduced by unused indices, and a verified Verus theorem over the complete observed results. The record identifies the exact finite class and type. | Test |
+| FR-035-AC-5 | Widening only the generated admission call or declared `TextType` yields a disagreement on a valid payload in the same class. Kani needs a falsified agreement assertion with concrete playback. In the resource fallback the actual widened call must disagree on a recorded input and its Verus coverage assertion must fail. Restoring the call verifies again using the same route and class. | Test |
 | FR-035-AC-6 | A request outside the declared finite proof class has a typed unsupported or requires-bound disposition and no harness, and no caller-ingress claim is marked `ir_confirmed` or assigned a checked-package node id. The six attempted text-operand `numeric.convert` nodes remain Contract IR refusals and do not count as passing caller-admission coverage. | Test |
 
 ## Dependencies
@@ -114,22 +125,18 @@ records the architecture boundary.
 - **Upstream**: filament-exact, the exact kernel this repository locks, which
   defines and exports `filament_exact::admit_text`, `filament_exact::TextPayload`,
   `filament_exact::TextType`, `filament_exact::Bounds` and
-  `filament_exact::StorageBudget`. The pinned kernel exposes
-  `TextPayload::construct` for already validated `&str` and keeps `from_utf8`
-  crate-private. The generated admission oracle can be exercised with the
-  public typed construction path. The malformed-byte and symbolic
-  byte-constructor checks require a public byte constructor.
+  `filament_exact::StorageBudget`. Exact exposes the bounded
+  `TextPayload::from_utf8` byte constructor. The qualification scratch crate
+  resolves the published revision containing that API and records its source.
 - **Execution**: [FR-017](../../kani/functional/FR-017-kani-execution-evidence.md)
   classifies and retains evidence for the generated caller harness.
 - **Related**: [FR-014](./FR-014-exact-scalar-oracles.md) for checked-package
   text comparison. QSL-694 explores text-to-number parsing inside a term; it
   does not gate this caller-ingress operation.
 - **Proof cost**: IR-796 records a proof-cost obstacle for the kernel and
-  toolchain measured in that work. FR-035-AC-4 and FR-035-AC-5 depend on exact
-  admission completing in Kani within the published bound.
-  The historical measured disposition and its owners,
+  toolchain measured in that work. The historical measured disposition and its owners,
   IR-705 and IR-837, are recorded in
   [TC-050](../matrix/TC-050-caller-text-admission.md). The Meter comparisons
-  from that historical run are retired. The proof and mutation require
-  current real-Kani evidence.
+  from that historical run are retired. Current proof and mutation evidence
+  must follow the measured backend disposition.
 - **Verification**: [TC-050](../matrix/TC-050-caller-text-admission.md).

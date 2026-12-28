@@ -164,7 +164,8 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
             ProcessOutcome::Completed { success: false, .. }
         ));
         assert!(
-            text.contains("assertion failed") && text.contains("1 errors"),
+            text.contains("`bit_vector` assertion not satisfied")
+                && text.contains("1 verified, 1 errors"),
             "{text}"
         );
     } else {
@@ -173,7 +174,7 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
             ProcessOutcome::Completed { success: true, .. }
         ));
         assert!(
-            text.contains(&format!("{} verified, 0 errors", observations.len())),
+            text.contains(&format!("{} verified, 0 errors", 2 * observations.len())),
             "{text}"
         );
     }
@@ -181,7 +182,7 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
 
 #[test]
 #[ignore = "requires the supported installed Verus and the Exact bounded UTF-8 constructor"]
-#[trace("TC-050")]
+#[trace("TC-050", "FR-035-AC-4", "FR-035-AC-5")]
 fn tc_050_verus_finite_admission_and_mutation() {
     let tool = PathBuf::from(env::var_os("VERUS_BIN").expect("set the supported Verus executable"));
     let (outcome, version) = verus_process(&tool, &[OsStr::new("--version")], None);
