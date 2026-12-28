@@ -390,7 +390,7 @@ pub fn read_block<'a>(
     // Kani always prints `: "` directly after the check kind; anything else is not a check text.
     let after_quote = after_kind.strip_prefix(": \"").ok_or_else(no_text)?;
     let check_text = &after_quote[..unescaped_quote(after_quote).ok_or_else(no_text)?];
-    let entries = concrete_entries(block, source_id, context, max_values)?;
+    let entries = concrete_entries(block, harness, source_id, context, max_values)?;
     Ok(Playback {
         source_len: block.len(),
         harness,
@@ -462,6 +462,7 @@ fn bracketed(text: &str) -> Option<(&str, &str)> {
 #[implements("FR-016-AC-1")]
 fn concrete_entries(
     block: &str,
+    harness: &str,
     source_id: &str,
     context: &str,
     max_values: usize,
@@ -480,7 +481,11 @@ fn concrete_entries(
     let suffix = suffix
         .strip_prefix(';')
         .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMalformed))?;
-    if !suffix.trim().is_empty() {
+    let suffix = suffix.trim();
+    let function = harness.rsplit("::").next().unwrap_or(harness);
+    let call = format!("kani::concrete_playback_run(concrete_vals, {function});\n}}");
+    let fenced_call = format!("{call}\n```");
+    if !suffix.is_empty() && suffix != call && suffix != fenced_call {
         return Err(failure(PlaybackRefusalCode::ConcreteValuesMalformed));
     }
     let mut entries = Vec::new();
@@ -558,6 +563,65 @@ mod tests {
             assert_eq!(
                 parse_assertion_playback(&ambiguous, "h", "m", 4096, 1)
                     .expect_err("non-whitespace data after the outer vector refuses")
+                    .code,
+                PlaybackRefusalCode::ConcreteValuesMalformed
+            );
+        }
+    }
+
+    #[trace("FR-016-AC-1", "TC-026")]
+    #[test]
+    fn assertion_reader_accepts_only_the_complete_kani_playback_wrapper() {
+        let wrapper = concat!(
+            "Concrete playback unit test for `two::check`:\n```\n",
+            "/// Test generated for harness `two::check`\n",
+            "///\n",
+            "/// Check for `assertion`: \"\"first\"\"\n\n",
+            "#[test]\n",
+            "fn kani_concrete_playback_check_1550118722174123344() {\n",
+            "    let concrete_vals: Vec<Vec<u8>> = vec![\n",
+            "        // 8\n",
+            "        vec![8],\n",
+            "        // 1\n",
+            "        vec![1],\n",
+            "    ];\n",
+            "    kani::concrete_playback_run(concrete_vals, check);\n",
+            "}\n```\n",
+        );
+        let playback = parse_assertion_playback(wrapper, "check", "two", 4096, 2)
+            .expect("Kani's complete playback wrapper parses");
+        assert_eq!(playback.source_len, wrapper.len());
+        assert_eq!(playback.entries.len(), 2);
+        let retained = wrapper
+            .split_once("```\n")
+            .and_then(|(_, body)| body.strip_suffix("\n```\n"))
+            .expect("Kani's retained falsified outcome contains the inner harness");
+        let playback = parse_assertion_playback(retained, "check", "two", 4096, 2)
+            .expect("the retained falsified outcome parses");
+        assert_eq!(playback.source_len, retained.len());
+        assert_eq!(playback.entries.len(), 2);
+
+        let second_vector = wrapper.replace(
+            "    kani::concrete_playback_run(concrete_vals, check);",
+            "    let extra: Vec<Vec<u8>> = vec![vec![2]];\n    kani::concrete_playback_run(concrete_vals, check);",
+        );
+        assert_eq!(
+            parse_assertion_playback(&second_vector, "check", "two", 4096, 2)
+                .expect_err("a second vector in the harness refuses")
+                .code,
+            PlaybackRefusalCode::ConcreteValuesMalformed
+        );
+
+        for suffix in [
+            "\n arbitrary trailing text",
+            "\n vec![vec![2]];",
+            "\n kani::concrete_playback_run(concrete_vals, other);",
+            "\n kani::concrete_playback_run(concrete_vals, check);\n    kani::concrete_playback_run(concrete_vals, check);",
+        ] {
+            let ambiguous = wrapper.replace("\n}\n```", &format!("\n}}{suffix}\n```\n"));
+            assert_eq!(
+                parse_assertion_playback(&ambiguous, "check", "two", 4096, 2)
+                    .expect_err("noncanonical or ambiguous wrapper data refuses")
                     .code,
                 PlaybackRefusalCode::ConcreteValuesMalformed
             );
