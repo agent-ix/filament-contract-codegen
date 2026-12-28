@@ -74,7 +74,7 @@ where
         };
         let scope = self
             .population
-            .filter(|scope| program.id() == self.program && scope.owns_program(program))
+            .filter(|scope| program.id() == self.program.id() && scope.owns_program(program))
             .ok_or_else(foreign)?;
         let missing = || {
             MaterialError::from(Diagnostic::at(

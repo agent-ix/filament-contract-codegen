@@ -2,6 +2,8 @@
 //! Join the source callable's original input sites to the existing scalar Kani ABI.
 
 use filament_contract_model::SelectedExactIdentities;
+#[cfg(test)]
+use filament_contract_model::{CheckedNodeId, CheckedTerm};
 use filament_exact::{NodeKey, PopulationId, ValueType};
 use fsl_proof_ir::shape::{DomainSite, Nominal, ReferenceDomain};
 use ix_trace_rs::implements;
@@ -68,6 +70,17 @@ impl<'a> Declarations<'a> for NativeDeclarations {
         &self.0
     }
 
+    #[cfg(test)]
+    fn query_binder(
+        &self,
+        original: Occurrence<'a>,
+        query: &'a CheckedTerm,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<&'a CheckedNodeId>, ProofRefusal<'a>> {
+        fsl_package_read::original_query_binder(original, query, bounds, storage)
+    }
+
     fn nominal(&self, _key: &NodeKey) -> Option<Nominal<'a>> {
         None
     }
@@ -119,17 +132,14 @@ pub fn function_scalar_inputs(
     let plan = material.plan();
     let mut draws =
         PhysicalSlots::new(plan.draw_count(), bounds, storage).map_err(MaterialError::from)?;
-    let draws_in_order = || {
-        plan.manifest().filter_map(|(representation, layout)| {
-            Some((representation, &layout.physical, layout.draw.as_ref()?))
-        })
-    };
-    let decimal_count = draws_in_order()
-        .filter(|(_, layout, _)| decimal_scale(layout).is_some())
+    let decimal_count = plan
+        .draws()
+        .filter(|(_, layout, _)| decimal_scale(&layout.physical).is_some())
         .count();
     let (mut decimals, lease) =
         funded_capacity(decimal_count, storage).map_err(MaterialError::from)?;
-    for (argument, (representation, layout, range)) in draws_in_order().enumerate() {
+    for (argument, (representation, layout, range)) in plan.draws().enumerate() {
+        let layout = &layout.physical;
         bounds.poll().map_err(MaterialError::from)?;
         let Some(binding) = material
             .program()

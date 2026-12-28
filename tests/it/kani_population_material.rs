@@ -228,15 +228,11 @@ fn checked_population_replay_preserves_the_changed_field_and_qualified_link() {
             Err(PopulationReplayError::Material(MaterialError::SiteLayout { cause: LayoutError::Domain { position }, .. }))
                 if position == rank)
             );
-            let foreign_site = program
-                .read_site_ids()
-                .iter()
-                .copied()
-                .find(|&id| id != site)
-                .unwrap();
+            let goal_site = program.goals().next().expect("the checked precondition goal").site();
+            assert_ne!(goal_site, site);
             assert!(matches!(
-                material.plan().replay_population(program, bare, &[PopulationSiteWords { site: foreign_site, words: &original_words }]),
-                Err(PopulationReplayError::Material(MaterialError::NoncanonicalSite(refused))) if refused == foreign_site
+                material.plan().replay_population(program, bare, &[PopulationSiteWords { site: goal_site, words: &original_words }]),
+                Err(PopulationReplayError::Material(MaterialError::NoncanonicalSite(refused))) if refused == goal_site
             ));
         },
     );
