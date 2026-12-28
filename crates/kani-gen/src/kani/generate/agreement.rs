@@ -5,7 +5,7 @@
 #[path = "machine.rs"]
 mod renderer;
 
-use filament_exact::{Bounds, Decimal, Stop, StorageBudget};
+use filament_exact::{Bounds, Decimal, Integer, Stop, StorageBudget};
 use ix_trace_rs::implements;
 
 use crate::core::rust_literal::i128_literal;
@@ -80,26 +80,30 @@ impl DecimalCoefficient {
         }
     }
 
-    /// Read the retained pair or Exact's normalized literal when the draw has scale zero.
+    /// Read the retained pair or Exact's normalized literal for a scale-zero draw.
+    /// The mixed-scale agreement covers signed i128 coefficients in both pairs.
     pub(super) fn from_literal(
         value: &Decimal,
         scale: u32,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Option<Self>, Stop> {
-        let pair = if value.representation().scale() == scale {
-            value.representation()
-        } else if scale == 0 && value.normalized().scale() == 0 {
+        let coefficient = |integer: &Integer| {
+            let text = integer.to_decimal_text(bounds, storage)?;
+            Ok::<_, Stop>(text.as_str().parse::<i128>().ok())
+        };
+        let retained = value.representation();
+        let pair = if retained.scale() == scale {
+            retained
+        } else if scale == 0
+            && value.normalized().scale() == 0
+            && coefficient(retained.coefficient())?.is_some()
+        {
             value.normalized()
         } else {
             return Ok(None);
         };
-        let text = pair.coefficient().to_decimal_text(bounds, storage)?;
-        Ok(text
-            .as_str()
-            .parse::<i128>()
-            .ok()
-            .map(|coefficient| Self::literal(coefficient, scale)))
+        Ok(coefficient(pair.coefficient())?.map(|coefficient| Self::literal(coefficient, scale)))
     }
 }
 
@@ -215,6 +219,39 @@ mod tests {
             .is_none());
             assert!(expression(operation, &[(1, 1), (10, 10)], "a", "b").is_none());
         }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-4")]
+    fn decimal_literal_fold_requires_the_retained_signed_width() {
+        let bounds = Bounds::new(
+            crate::kani::abi::SCALAR_HARNESS_LIMITS,
+            filament_exact::Cancel::new(),
+        );
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let read = |text: &str, scale| {
+            let coefficient = Integer::parse_canonical(text, &bounds, &storage).unwrap();
+            Decimal::from_coefficient(coefficient, scale, &bounds, &storage).unwrap()
+        };
+        let fold = |value: &Decimal| {
+            DecimalCoefficient::from_literal(value, 0, &bounds, &storage).unwrap()
+        };
+
+        let minimum =
+            Decimal::from_coefficient(Integer::from(i128::MIN), 0, &bounds, &storage).unwrap();
+        assert_eq!(fold(&minimum).unwrap().interval, (i128::MIN, i128::MIN));
+
+        let in_range = read("170141183460469231731687303715884105720", 1);
+        let expected = 17014118346046923173168730371588410572_i128;
+        assert_eq!(fold(&in_range).unwrap().interval, (expected, expected));
+
+        let wider = read("170141183460469231731687303715884105730", 1);
+        assert_eq!(wider.normalized().scale(), 0);
+        assert_eq!(
+            wider.normalized().coefficient(),
+            &Integer::from(17014118346046923173168730371588410573_i128)
+        );
+        assert!(fold(&wider).is_none());
     }
 
     #[test]
