@@ -16,6 +16,7 @@
 //! identity ceilings, and the witness phase's evidence nests the proof phase's.
 
 use std::{
+    collections::{HashMap, HashSet},
     fmt, fs,
     num::{NonZeroU64, NonZeroUsize},
     path::Path,
@@ -386,7 +387,10 @@ impl fmt::Display for KaniExecutionRefusal {
             ),
             Self::Tool(error) => write!(formatter, "{error}"),
             Self::ToolUnavailableBeforeAdmission(error) => {
-                write!(formatter, "Kani is unavailable before version admission: {error}")
+                write!(
+                    formatter,
+                    "Kani is unavailable before version admission: {error}"
+                )
             }
             Self::MemoryEnforcementUnavailable { detail } => write!(
                 formatter,
@@ -1268,7 +1272,7 @@ fn launch_with_policy(
                 } else {
                     not_probed_versions()
                 },
-            ))
+            ));
         }
     };
     Ok((launch, applied, versions))
@@ -1909,6 +1913,776 @@ pub struct KaniGroupRun {
     /// One evidence record per member, in the same order, or why the process's harnesses have
     /// none.
     pub evidence: Result<Vec<KaniExecutionEvidence>, KaniExecutionRefusal>,
+}
+
+/// The producer-issued identity of one complete Kani contract run set.
+///
+/// These values are opaque at the runner boundary. The producer computes them from the checked
+/// package/source, contract, target and generated crate identities; execution only carries and
+/// compares them. A raw Kani `Success` is not caller verification until the contract run-set gate
+/// and the separate typed assumption-manifest gate both pass.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractRunSetIdentity {
+    /// Identity of the checked package and source owner/bytes.
+    pub checked_source: String,
+    /// Identity of the checked source-package lock and staged Cargo.lock bytes.
+    pub lock: String,
+    /// Identity of the resolved Rust target path, kind, triple and instance.
+    pub rust_target: String,
+    /// Identity of the exact generated crate bytes for this invocation.
+    pub generated_crate: String,
+    /// Fresh producer-issued identity for this one launch.
+    pub invocation: String,
+    // Prevent external callers from constructing run-set identities by self-attestation.
+    producer_seal: (),
+}
+
+/// How a member participates in a paired contract run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KaniContractRunSetMemberRole {
+    /// This harness proves the exact generated contract named by `contract_identity`.
+    ContractProof {
+        contract_identity: String,
+        /// Checked modifies/alias-frame identity that this proof receipt covers.
+        alias_frame_identity: String,
+    },
+    /// This caller uses the listed exact contract proofs at one or more call sites.
+    Caller {
+        /// Exact dependencies of the caller's abstracted call sites.
+        call_sites: Vec<KaniContractCallBinding>,
+    },
+    /// An unrelated generated harness that remains in the complete-crate inventory.
+    Other,
+}
+
+/// Exact caller dependency on one contract proof at one call site.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractCallBinding {
+    /// Checked call-site identity.
+    pub call_site: String,
+    /// Composite identity of the checked callee, contract occurrence, ordered signature and
+    /// exact generated contract bytes/effect bindings.
+    pub contract_identity: String,
+    /// Exact checked alias/frame contract whose write-set is authorized at this occurrence.
+    pub alias_frame_identity: String,
+    /// Exact contract-proof harness path expected in this same report.
+    pub proof_harness: String,
+}
+
+/// Producer-issued binding for one harness in a complete contract run set.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractRunSetMember {
+    /// The exact `module::harness` path expected in the full-run report.
+    pub harness_path: String,
+    /// Checked declaration, clause, caller/call-site and ordered-signature identity.
+    pub checked_identity: String,
+    /// Complete producer inventory of affected occurrences for a caller; empty for other roles.
+    pub affected_call_sites: Vec<String>,
+    /// The harness's role in the contract/caller proof relationship.
+    pub role: KaniContractRunSetMemberRole,
+    // Only the in-crate generated-input producer may create inventory entries.
+    producer_seal: (),
+}
+
+/// A complete generated-crate Kani run that joins contract proofs to their callers.
+pub struct KaniContractRunSetRequest<'a> {
+    /// Shared package/source/lock/target/crate/invocation identity.
+    pub identity: KaniContractRunSetIdentity,
+    /// The complete sealed inventory of every generated harness in the staged crate.
+    pub members: &'a [KaniContractRunSetMember],
+    /// Execution inputs corresponding one-for-one and in the same order as `members`.
+    pub requests: &'a [KaniExecutionRequest<'a>],
+    // Keep request assembly inside the trusted producer boundary.
+    producer_seal: (),
+}
+
+/// Why a complete contract run set was not accepted for execution or classification.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KaniContractRunSetInvalidity {
+    /// The full generated-crate inventory must contain at least one proof and one caller.
+    MissingRole,
+    /// A harness path occurs more than once in the sealed inventory.
+    DuplicateHarness { harness_path: String },
+    /// A caller refers to a contract identity not represented by exactly one proof harness.
+    MissingContractProof { contract_identity: String },
+    /// A contract proof and its caller disagree on the exact generated contract identity.
+    ContractIdentityMismatch { contract_identity: String },
+    /// A member does not correspond to the request at the same position.
+    HarnessBindingMismatch { harness_path: String },
+    /// Members do not share one crate, target, launcher, cancellation owner or option vector.
+    IncompatibleExecutionInputs,
+    /// A member's argument vector contains a trusted mode or an unexpected filter.
+    FilteredOrTrustedInvocation,
+    /// A required producer identity is empty.
+    EmptyIdentity,
+    /// A caller's call-site entry disagrees with its exact proof harness binding.
+    CallSiteContractMismatch { call_site: String },
+    /// The caller occurrence and callee receipt disagree on the checked alias/frame contract.
+    CallSiteFrameMismatch { call_site: String },
+    /// The call-site receipt list is not exactly the sealed affected-occurrence inventory.
+    CallSiteInventoryMismatch { caller_harness: String },
+    /// Members in a complete invocation must use the same explicit unwind bound.
+    UnwindMismatch,
+}
+
+/// Whether all exact contract prerequisites for one caller succeeded in this run set.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KaniContractProofGate {
+    /// Every listed proof harness was present exactly once and classified `Verified`.
+    PrerequisitesSucceeded { contracts: Vec<String> },
+    /// At least one exact prerequisite was not successfully verified.
+    PrerequisiteFailed { contracts: Vec<String> },
+}
+
+/// The raw report plus the Codegen-owned same-invocation contract-proof gate.
+#[derive(Debug)]
+pub struct KaniContractRunSetEvidence {
+    /// The producer-issued identity retained with the result.
+    pub identity: KaniContractRunSetIdentity,
+    /// The single unfiltered invocation's argument vector.
+    pub arguments: Vec<String>,
+    /// One raw Kani result per harness in the exact sealed inventory order.
+    pub members: Vec<KaniContractRunSetMemberEvidence>,
+    /// Proof-gate dispositions for callers. These are not final `Verified` classifications: the
+    /// #1090 typed assumption-manifest integration remains a separate prerequisite.
+    pub callers: Vec<KaniContractCallerGate>,
+}
+
+/// One expected harness result and the identities that authorize its interpretation.
+#[derive(Debug)]
+pub struct KaniContractRunSetMemberEvidence {
+    /// The producer-issued harness and contract binding.
+    pub binding: KaniContractRunSetMember,
+    /// The backend's raw classified report entry.
+    pub execution: KaniExecutionEvidence,
+}
+
+/// The same-run-set prerequisite gate for a caller; never a final proof verdict.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractCallerGate {
+    /// The exact caller harness path.
+    pub caller_harness: String,
+    /// The exact contract identities required at the caller's call sites.
+    pub required_contracts: Vec<String>,
+    /// One receipt per affected call-site occurrence, including repeated calls to one callee.
+    pub call_sites: Vec<KaniContractCallSiteGate>,
+    /// The caller's raw Kani result from this same invocation, not its aggregate proof status.
+    pub raw_caller_outcome: KaniRunOutcome,
+    /// Whether every matching proof harness succeeded in this same invocation.
+    pub gate: KaniContractProofGate,
+}
+
+/// Exact per-occurrence callee receipt used by a caller gate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractCallSiteGate {
+    /// Checked occurrence identity, retained without deduplication.
+    pub call_site: String,
+    /// Exact contract identity proven in this invocation.
+    pub contract_identity: String,
+    /// Exact alias/frame identity proven for this call occurrence.
+    pub alias_frame_identity: String,
+    /// The receipt harness that supplied the result.
+    pub proof_harness: String,
+    /// Whether that exact proof receipt verified in this invocation.
+    pub verified: bool,
+}
+
+/// A typed validation failure before a paired run is launched.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KaniContractRunSetRefusal {
+    /// The specific invariant that rejected the run set.
+    pub invalidity: KaniContractRunSetInvalidity,
+}
+
+/// A run-set validation refusal or a refusal from its bounded Kani execution.
+#[derive(Debug)]
+pub enum KaniContractRunSetError {
+    /// The sealed input did not describe one complete, identity-consistent invocation.
+    Invalid(KaniContractRunSetRefusal),
+    /// The normal bounded runner refused the launch or its report.
+    Execution(KaniExecutionRefusal),
+}
+
+impl fmt::Display for KaniContractRunSetRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "invalid Kani contract run set: {:?}",
+            self.invalidity
+        )
+    }
+}
+
+impl std::error::Error for KaniContractRunSetRefusal {}
+
+impl fmt::Display for KaniContractRunSetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(refusal) => refusal.fmt(formatter),
+            Self::Execution(refusal) => refusal.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for KaniContractRunSetError {}
+
+impl From<KaniExecutionRefusal> for KaniContractRunSetError {
+    fn from(refusal: KaniExecutionRefusal) -> Self {
+        Self::Execution(refusal)
+    }
+}
+
+impl From<KaniContractRunSetRefusal> for KaniContractRunSetError {
+    fn from(refusal: KaniContractRunSetRefusal) -> Self {
+        Self::Invalid(refusal)
+    }
+}
+
+impl From<KaniReportRefusal> for KaniContractRunSetError {
+    fn from(refusal: KaniReportRefusal) -> Self {
+        Self::Execution(KaniExecutionRefusal::Report(refusal))
+    }
+}
+
+/// Runs a complete generated crate once, without selecting any Kani harness, and joins each
+/// caller to its exact contract-proof report entries from that invocation.
+///
+/// This path is intentionally separate from [`execute_kani_obligations`]: Kani 0.68 skips
+/// function-contract verification for selected-harness invocations. The returned caller gates
+/// only establish the same-run-set proof prerequisite; they are not final `Verified` results and
+/// cannot authorize stub substitution until the typed assumption-manifest integration from
+/// #1090 is available.
+#[implements("FR-017-AC-77")]
+pub fn execute_kani_contract_run_set(
+    run_set: &KaniContractRunSetRequest<'_>,
+) -> Result<KaniContractRunSetEvidence, KaniContractRunSetError> {
+    validate_contract_run_set(run_set)?;
+    let first = run_set
+        .requests
+        .first()
+        .expect("validation requires a nonempty run set");
+    let totality_lines = run_set
+        .requests
+        .iter()
+        .map(require_in_crate)
+        .collect::<Result<Vec<_>, _>>()?;
+    let selections: Vec<String> = run_set
+        .members
+        .iter()
+        .map(|member| member.harness_path.clone())
+        .collect();
+    let views: Vec<HarnessView<'_>> = run_set
+        .requests
+        .iter()
+        .map(|request| request.harness.view())
+        .collect();
+    let report_path = fresh_report_path(first.target_directory);
+    remove_stale_report(&report_path).map_err(KaniExecutionRefusal::from)?;
+    let (arguments, command) = contract_run_set_launch_command(first, &report_path);
+    let count = NonZeroUsize::new(run_set.members.len()).expect("validated nonempty run set");
+    let timeout = outer_bound(first.harness.view().ceilings.wall_clock, count.get());
+    let (launch, applied, versions) = start(first, command, timeout, count)?;
+    let report = take_bounded_report(&launch, &report_path);
+    let memory_stop_outcome = memory_stop_outcome(&launch.memory_stop);
+    let observed_outcome = memory_stop_outcome.as_ref().unwrap_or(&launch.outcome);
+    let capture_error = launch.launcher.and_then(|launcher_pid| {
+        first
+            .installation
+            .observe(KaniLaunchCapture {
+                launcher_pid,
+                phase: Phase::Proof,
+                launcher: &first.installation.launcher,
+                crate_directory: first.crate_directory,
+                target_directory: first.target_directory,
+                arguments: &arguments,
+                selections: &selections,
+                outcome: observed_outcome,
+                report: report.as_ref().map(|bytes| bytes.as_deref()),
+                applied_ceilings: applied,
+                memory: &launch.memory,
+            })
+            .err()
+    });
+    if let Some(error) = capture_error {
+        return Err(capture_collision(
+            error,
+            launch,
+            report,
+            applied,
+            Some((count.get(), first.harness.view().ceilings.wall_clock)),
+        )
+        .into());
+    }
+    let memory = launch.memory.clone();
+    let outcome = match launch_memory_stop(&launch.memory_stop)? {
+        Some(Concluded::MemoryExhausted) => {
+            let evidence = run_set_memory_exhausted(
+                run_set,
+                &views,
+                arguments,
+                memory,
+                applied,
+                versions,
+                &selections,
+            );
+            return Ok(attach_run_set_gates(run_set, evidence));
+        }
+        Some(_) => unreachable!("memory stop helper returns only a memory outcome"),
+        None => launch.outcome,
+    };
+    let (exited_successfully, exit_code, streams) = match settle(outcome)? {
+        Concluded::Completed {
+            exited_successfully,
+            exit_code,
+            streams,
+        } => (exited_successfully, exit_code, streams),
+        Concluded::Cancelled { source } => {
+            return Err(KaniExecutionRefusal::BatchCancelled {
+                source,
+                members: count.get(),
+            }
+            .into());
+        }
+        Concluded::TimedOut => {
+            return Err(KaniExecutionRefusal::BatchTimedOut {
+                members: count.get(),
+                timeout: first.harness.view().ceilings.wall_clock,
+            }
+            .into());
+        }
+        Concluded::MemoryExhausted => unreachable!("memory stop was classified above"),
+    };
+    let group: Vec<_> = run_set.requests.iter().enumerate().collect();
+    let reported = finish_group(
+        &group,
+        arguments.clone(),
+        exited_successfully,
+        exit_code,
+        &streams,
+        report.map_err(KaniExecutionRefusal::Report)?,
+        &totality_lines,
+    )?;
+    let members = run_set
+        .members
+        .iter()
+        .cloned()
+        .zip(reported)
+        .map(|(binding, execution)| KaniContractRunSetMemberEvidence {
+            binding,
+            execution: execution.with_launch(memory.clone(), applied, versions.clone()),
+        })
+        .collect();
+    Ok(attach_run_set_gates(
+        run_set,
+        KaniContractRunSetEvidence {
+            identity: run_set.identity.clone(),
+            arguments,
+            members,
+            callers: Vec::new(),
+        },
+    ))
+}
+
+#[implements("FR-017-AC-77")]
+fn validate_contract_run_set(
+    run_set: &KaniContractRunSetRequest<'_>,
+) -> Result<(), KaniContractRunSetRefusal> {
+    let invalid = |invalidity| KaniContractRunSetRefusal { invalidity };
+    let _producer_seals = (run_set.producer_seal, run_set.identity.producer_seal);
+    let identity = &run_set.identity;
+    if [
+        &identity.checked_source,
+        &identity.lock,
+        &identity.rust_target,
+        &identity.generated_crate,
+        &identity.invocation,
+    ]
+    .iter()
+    .any(|value| value.is_empty())
+    {
+        return Err(invalid(KaniContractRunSetInvalidity::EmptyIdentity));
+    }
+    if run_set.members.is_empty() || run_set.members.len() != run_set.requests.len() {
+        return Err(invalid(KaniContractRunSetInvalidity::MissingRole));
+    }
+    let mut paths = HashSet::new();
+    let mut proof_by_contract = HashMap::new();
+    let mut has_caller = false;
+    for (member, request) in run_set.members.iter().zip(run_set.requests) {
+        let _producer_seal = member.producer_seal;
+        if member.harness_path.is_empty() || member.checked_identity.is_empty() {
+            return Err(invalid(KaniContractRunSetInvalidity::EmptyIdentity));
+        }
+        if !paths.insert(member.harness_path.as_str()) {
+            return Err(invalid(KaniContractRunSetInvalidity::DuplicateHarness {
+                harness_path: member.harness_path.clone(),
+            }));
+        }
+        let view = request.harness.view();
+        if view.selection != member.harness_path {
+            return Err(invalid(
+                KaniContractRunSetInvalidity::HarnessBindingMismatch {
+                    harness_path: member.harness_path.clone(),
+                },
+            ));
+        }
+        match &member.role {
+            KaniContractRunSetMemberRole::ContractProof {
+                contract_identity,
+                alias_frame_identity,
+            } => {
+                if contract_identity.is_empty()
+                    || alias_frame_identity.is_empty()
+                    || !member.affected_call_sites.is_empty()
+                    || proof_by_contract
+                        .insert(contract_identity.as_str(), member.harness_path.as_str())
+                        .is_some()
+                {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::ContractIdentityMismatch {
+                            contract_identity: contract_identity.clone(),
+                        },
+                    ));
+                }
+            }
+            KaniContractRunSetMemberRole::Caller { call_sites } => {
+                has_caller = true;
+                let mut call_sites_seen = HashSet::new();
+                if call_sites.is_empty()
+                    || call_sites.iter().any(|call_site| {
+                        call_site.call_site.is_empty()
+                            || call_site.contract_identity.is_empty()
+                            || call_site.alias_frame_identity.is_empty()
+                            || call_site.proof_harness.is_empty()
+                            || !call_sites_seen.insert(call_site.call_site.as_str())
+                    })
+                {
+                    return Err(invalid(KaniContractRunSetInvalidity::EmptyIdentity));
+                }
+                let receipt_sites: HashSet<_> =
+                    call_sites.iter().map(|call_site| call_site.call_site.as_str()).collect();
+                let inventory_sites: HashSet<_> = member
+                    .affected_call_sites
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                if receipt_sites.len() != call_sites.len()
+                    || inventory_sites.len() != member.affected_call_sites.len()
+                    || receipt_sites != inventory_sites
+                {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteInventoryMismatch {
+                            caller_harness: member.harness_path.clone(),
+                        },
+                    ));
+                }
+            }
+            KaniContractRunSetMemberRole::Other => {
+                if !member.affected_call_sites.is_empty() {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteInventoryMismatch {
+                            caller_harness: member.harness_path.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        if !contract_selection_is_exact(request) {
+            return Err(invalid(
+                KaniContractRunSetInvalidity::FilteredOrTrustedInvocation,
+            ));
+        }
+    }
+    if !has_caller {
+        return Err(invalid(KaniContractRunSetInvalidity::MissingRole));
+    }
+    for member in run_set.members {
+        if let KaniContractRunSetMemberRole::Caller { call_sites } = &member.role {
+            for call_site in call_sites {
+                let Some(proof_path) = proof_by_contract.get(call_site.contract_identity.as_str())
+                else {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::MissingContractProof {
+                            contract_identity: call_site.contract_identity.clone(),
+                        },
+                    ));
+                };
+                if *proof_path != call_site.proof_harness {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteContractMismatch {
+                            call_site: call_site.call_site.clone(),
+                        },
+                    ));
+                }
+                let proof_member = run_set.members.iter().find(|candidate| {
+                    matches!(
+                        &candidate.role,
+                        KaniContractRunSetMemberRole::ContractProof {
+                            contract_identity,
+                            ..
+                        }
+                            if contract_identity == &call_site.contract_identity
+                    )
+                });
+                let Some(proof_member) = proof_member else {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::MissingContractProof {
+                            contract_identity: call_site.contract_identity.clone(),
+                        },
+                    ));
+                };
+                let KaniContractRunSetMemberRole::ContractProof {
+                    alias_frame_identity,
+                    ..
+                } = &proof_member.role
+                else {
+                    unreachable!("proof lookup selects contract proof roles")
+                };
+                if alias_frame_identity != &call_site.alias_frame_identity {
+                    return Err(invalid(
+                        KaniContractRunSetInvalidity::CallSiteFrameMismatch {
+                            call_site: call_site.call_site.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    if proof_by_contract.is_empty() {
+        return Err(invalid(KaniContractRunSetInvalidity::MissingRole));
+    }
+    let Some(first) = run_set.requests.first() else {
+        return Err(invalid(KaniContractRunSetInvalidity::MissingRole));
+    };
+    if run_set
+        .requests
+        .iter()
+        .skip(1)
+        .any(|request| request.harness.view().unwind != first.harness.view().unwind)
+    {
+        return Err(invalid(KaniContractRunSetInvalidity::UnwindMismatch));
+    }
+    if run_set
+        .requests
+        .iter()
+        .skip(1)
+        .any(|request| !shares_process(first, request, Phase::Proof))
+    {
+        return Err(invalid(
+            KaniContractRunSetInvalidity::IncompatibleExecutionInputs,
+        ));
+    }
+    Ok(())
+}
+
+fn contract_selection_is_exact(request: &KaniExecutionRequest<'_>) -> bool {
+    let view = request.harness.view();
+    let options = view.phase_options(Phase::Proof);
+    if options.iter().any(|option| {
+        matches!(
+            option.as_str(),
+            "--trusted" | "--all-trusted" | "--all-functions-trusted"
+        )
+    }) {
+        return false;
+    }
+    let mut selection_count = 0;
+    let mut index = 0;
+    while index < options.len() {
+        match options[index].as_str() {
+            "--harness" => {
+                if options.get(index + 1).map(String::as_str)
+                    != Some(request.harness.view().selection.as_str())
+                {
+                    return false;
+                }
+                selection_count += 1;
+                index += 2;
+                if options.get(index).map(String::as_str) == Some("--exact") {
+                    index += 1;
+                }
+            }
+            "--exact" | "--filter" | "--harness-filter" => return false,
+            _ => index += 1,
+        }
+    }
+    selection_count == 1
+}
+
+#[implements("FR-017-AC-77")]
+fn contract_run_set_launch_command(
+    first: &KaniExecutionRequest<'_>,
+    report_path: &Path,
+) -> (Vec<String>, Command) {
+    let view = first.harness.view();
+    let mut arguments = vec!["kani".to_owned()];
+    // The regular harness recipe uses `--unwind`, which Kani 0.68 treats as
+    // requiring a selected harness. A complete crate run uses the equivalent
+    // default bound instead, so contract prerequisites are not filtered out.
+    arguments.extend(default_unwind_options(&without_selection(
+        view.phase_options(Phase::Proof),
+    )));
+    if let Ok(seconds) = u32::try_from(whole_seconds(view.ceilings.wall_clock)) {
+        arguments.extend(["--harness-timeout".to_owned(), seconds.to_string()]);
+    }
+    // This is a complete crate run: issue no harness selector. Kani 0.68 then checks contract
+    // proofs before dependent callers, and each harness receives its declared wall-clock cap.
+    arguments.extend([
+        "-Z".to_owned(),
+        "unstable-options".to_owned(),
+        "--export-json".to_owned(),
+        report_path.display().to_string(),
+    ]);
+    let mut command = Command::new(&first.installation.launcher);
+    command
+        .args(&arguments)
+        .env("CARGO_TARGET_DIR", first.target_directory)
+        .current_dir(first.crate_directory);
+    (arguments, command)
+}
+
+fn default_unwind_options(options: &[String]) -> Vec<String> {
+    options
+        .iter()
+        .map(|option| {
+            if option == "--unwind" {
+                "--default-unwind".to_owned()
+            } else {
+                option.clone()
+            }
+        })
+        .collect()
+}
+
+#[implements("FR-017-AC-77")]
+fn run_set_memory_exhausted(
+    run_set: &KaniContractRunSetRequest<'_>,
+    views: &[HarnessView<'_>],
+    arguments: Vec<String>,
+    memory: MemoryObservation,
+    applied: crate::kani::identity::ProofCeilings,
+    versions: KaniToolVersions,
+    selections: &[String],
+) -> KaniContractRunSetEvidence {
+    let members = run_set
+        .members
+        .iter()
+        .cloned()
+        .zip(run_set.requests.iter().zip(views))
+        .map(
+            |(binding, (request, view))| KaniContractRunSetMemberEvidence {
+                binding,
+                execution: ReportedExecution {
+                    symbolic_arguments: request.harness.symbolic_arguments(),
+                    value_clause: request.harness.value_clause_scope().cloned(),
+                    kind: view.kind,
+                    harness_path: view.rust.path.clone(),
+                    launcher_path: request.installation.launcher.display().to_string(),
+                    arguments: arguments.clone(),
+                    unwind: view.unwind,
+                    solver: view.solver,
+                    exit_code: None,
+                    outcome: KaniRunOutcome::Inconclusive {
+                        reason: KaniInconclusiveReason::MemoryExhausted,
+                    },
+                    success_checks: 0,
+                    checks: Vec::new(),
+                    batch: Some(KaniBatchInvocation {
+                        members: selections.to_vec(),
+                        timeout_seconds: whole_seconds(view.ceilings.wall_clock),
+                    }),
+                    diagnostics: None,
+                    failure_cause: None,
+                    shadow_size: view.shadow_size,
+                }
+                .with_launch(memory.clone(), applied, versions.clone()),
+            },
+        )
+        .collect();
+    KaniContractRunSetEvidence {
+        identity: run_set.identity.clone(),
+        arguments,
+        members,
+        callers: Vec::new(),
+    }
+}
+
+#[implements("FR-017-AC-77")]
+fn attach_run_set_gates(
+    run_set: &KaniContractRunSetRequest<'_>,
+    mut evidence: KaniContractRunSetEvidence,
+) -> KaniContractRunSetEvidence {
+    let proofs: HashMap<&str, (&str, &str, bool)> = evidence
+        .members
+        .iter()
+        .filter_map(|member| match &member.binding.role {
+            KaniContractRunSetMemberRole::ContractProof {
+                contract_identity,
+                alias_frame_identity,
+            } => Some((
+                contract_identity.as_str(),
+                (
+                    member.binding.harness_path.as_str(),
+                    alias_frame_identity.as_str(),
+                    matches!(member.execution.outcome, KaniRunOutcome::Verified),
+                ),
+            )),
+            KaniContractRunSetMemberRole::Caller { .. } | KaniContractRunSetMemberRole::Other => {
+                None
+            }
+        })
+        .collect();
+    evidence.callers = run_set
+        .members
+        .iter()
+        .zip(&evidence.members)
+        .filter_map(|(binding, result)| {
+            let KaniContractRunSetMemberRole::Caller { call_sites } = &binding.role else {
+                return None;
+            };
+            let mut required_contracts = Vec::new();
+            for call_site in call_sites {
+                if !required_contracts.contains(&call_site.contract_identity) {
+                    required_contracts.push(call_site.contract_identity.clone());
+                }
+            }
+            let call_site_receipts: Vec<_> = call_sites
+                .iter()
+                .map(|call_site| {
+                    let proof = proofs.get(call_site.contract_identity.as_str());
+                    let (proof_harness, alias_frame_identity, verified) =
+                        proof.copied().unwrap_or(("", "", false));
+                    KaniContractCallSiteGate {
+                        call_site: call_site.call_site.clone(),
+                        contract_identity: call_site.contract_identity.clone(),
+                        alias_frame_identity: call_site.alias_frame_identity.clone(),
+                        proof_harness: proof_harness.to_owned(),
+                        verified: proof_harness == call_site.proof_harness
+                            && alias_frame_identity == call_site.alias_frame_identity
+                            && verified,
+                    }
+                })
+                .collect();
+            let all_succeeded = !call_site_receipts.is_empty()
+                && call_site_receipts.iter().all(|receipt| receipt.verified);
+            Some(KaniContractCallerGate {
+                caller_harness: binding.harness_path.clone(),
+                required_contracts: required_contracts.clone(),
+                call_sites: call_site_receipts,
+                raw_caller_outcome: result.execution.outcome.clone(),
+                gate: if all_succeeded {
+                    KaniContractProofGate::PrerequisitesSucceeded {
+                        contracts: required_contracts.clone(),
+                    }
+                } else {
+                    KaniContractProofGate::PrerequisiteFailed {
+                        contracts: required_contracts.clone(),
+                    }
+                },
+            })
+        })
+        .collect();
+    evidence
 }
 
 /// Runs several harnesses, as few launcher processes as it can, and reports one evidence record
@@ -2779,12 +3553,700 @@ mod tests {
     use crate::{
         core::test_support::discover_scratch,
         kani::{
-            identity::StateFrameProperty,
+            identity::{StateFrameHarness, StateFrameProperty},
             test_support::{
-                report, state_frame_harness, write_launcher, COVER_NO, COVER_OK, PASSED,
+                batch_report, report, state_frame_harness, write_launcher, BatchEntry, COVER_NO,
+                COVER_OK, PASSED,
             },
         },
     };
+
+    fn contract_run_set_identity(invocation: &str) -> KaniContractRunSetIdentity {
+        KaniContractRunSetIdentity {
+            checked_source: "checked-package/source-owner/source-bytes".into(),
+            lock: "checked-source-lock/staged-cargo-lock".into(),
+            rust_target: "target-path/kind/triple/instance".into(),
+            generated_crate: "generated-crate-digest".into(),
+            invocation: invocation.into(),
+            producer_seal: (),
+        }
+    }
+
+    fn contract_run_set_members(
+        caller: &StateFrameHarness,
+        proof_a: &StateFrameHarness,
+        proof_b: &StateFrameHarness,
+        unrelated: &StateFrameHarness,
+    ) -> Vec<KaniContractRunSetMember> {
+        let path = |harness: &StateFrameHarness| {
+            format!(
+                "{}::{}",
+                harness.identity.module_symbol, harness.identity.harness_symbol
+            )
+        };
+        let caller_path = path(caller);
+        let proof_a_path = path(proof_a);
+        let proof_b_path = path(proof_b);
+        vec![
+            KaniContractRunSetMember {
+                harness_path: caller_path,
+                checked_identity: "caller-and-call-sites".into(),
+                affected_call_sites: vec![
+                    "call-site-a".into(),
+                    "call-site-b".into(),
+                    "call-site-a-repeat".into(),
+                ],
+                role: KaniContractRunSetMemberRole::Caller {
+                    call_sites: vec![
+                        KaniContractCallBinding {
+                            call_site: "call-site-a".into(),
+                            contract_identity: "exact-contract-a".into(),
+                            alias_frame_identity: "frame-a".into(),
+                            proof_harness: proof_a_path.clone(),
+                        },
+                        KaniContractCallBinding {
+                            call_site: "call-site-b".into(),
+                            contract_identity: "exact-contract-b".into(),
+                            alias_frame_identity: "frame-b".into(),
+                            proof_harness: proof_b_path.clone(),
+                        },
+                        KaniContractCallBinding {
+                            call_site: "call-site-a-repeat".into(),
+                            contract_identity: "exact-contract-a".into(),
+                            alias_frame_identity: "frame-a".into(),
+                            proof_harness: proof_a_path.clone(),
+                        },
+                    ],
+                },
+                producer_seal: (),
+            },
+            KaniContractRunSetMember {
+                harness_path: proof_b_path,
+                checked_identity: "checked-contract-b".into(),
+                affected_call_sites: Vec::new(),
+                role: KaniContractRunSetMemberRole::ContractProof {
+                    contract_identity: "exact-contract-b".into(),
+                    alias_frame_identity: "frame-b".into(),
+                },
+                producer_seal: (),
+            },
+            KaniContractRunSetMember {
+                harness_path: path(unrelated),
+                checked_identity: "unrelated-generated-harness".into(),
+                affected_call_sites: Vec::new(),
+                role: KaniContractRunSetMemberRole::Other,
+                producer_seal: (),
+            },
+            KaniContractRunSetMember {
+                harness_path: proof_a_path,
+                checked_identity: "checked-contract-a".into(),
+                affected_call_sites: Vec::new(),
+                role: KaniContractRunSetMemberRole::ContractProof {
+                    contract_identity: "exact-contract-a".into(),
+                    alias_frame_identity: "frame-a".into(),
+                },
+                producer_seal: (),
+            },
+        ]
+    }
+
+    fn contract_report(entries: &[BatchEntry<'_>]) -> Vec<u8> {
+        batch_report(entries)
+    }
+
+    fn installed_kani_contract_source(mutant: bool) -> String {
+        let implementation = if mutant { "x + 2" } else { "x + 1" };
+        format!(
+            r#"mod contract_fixture {{
+    #[kani::requires(x < u8::MAX - 1)]
+    #[kani::ensures(|result: &u8| *result == x + 1)]
+    fn step(x: u8) -> u8 {{ {implementation} }}
+
+    #[kani::proof_for_contract(step)]
+    fn proof_contract() {{
+        let x: u8 = kani::any();
+        kani::cover!(x > 0);
+        step(x);
+    }}
+
+    #[kani::proof]
+    #[kani::stub_verified(step)]
+    fn caller() {{
+        let x: u8 = kani::any();
+        kani::cover!(x > 0);
+        kani::assume(x < u8::MAX - 1);
+        assert_eq!(step(x), x + 1);
+    }}
+
+    #[kani::proof]
+    fn unrelated() {{
+        kani::cover!();
+        assert!(true);
+    }}
+}}
+"#
+        )
+    }
+
+    fn installed_kani_harness(name: &str, source: &str) -> StateFrameHarness {
+        let mut harness = member("contract_fixture", name, 4);
+        harness.identity.ceilings.wall_clock = Duration::from_secs(180);
+        let selection = format!(
+            "{}::{}",
+            harness.identity.module_symbol, harness.identity.harness_symbol
+        );
+        harness.identity.options = crate::kani::abi::adapter_options(
+            &selection,
+            4,
+            crate::kani::abi::KaniSolver::Cadical,
+            true,
+        );
+        harness.identity.witness_options = crate::kani::abi::witness_options(
+            &selection,
+            4,
+            crate::kani::abi::KaniSolver::Cadical,
+            true,
+        );
+        harness.rust.contents = source.to_owned();
+        harness
+    }
+
+    fn installed_kani_run_set_members(
+        caller: &StateFrameHarness,
+        proof: &StateFrameHarness,
+        unrelated: &StateFrameHarness,
+        contract_identity: &str,
+    ) -> Vec<KaniContractRunSetMember> {
+        let path = |harness: &StateFrameHarness| {
+            format!(
+                "{}::{}",
+                harness.identity.module_symbol, harness.identity.harness_symbol
+            )
+        };
+        vec![
+            KaniContractRunSetMember {
+                harness_path: path(caller),
+                checked_identity: "checked caller and call site".into(),
+                affected_call_sites: vec!["caller::step(x)".into()],
+                role: KaniContractRunSetMemberRole::Caller {
+                    call_sites: vec![KaniContractCallBinding {
+                        call_site: "caller::step(x)".into(),
+                        contract_identity: contract_identity.to_owned(),
+                        alias_frame_identity: "step-modifies-frame".into(),
+                        proof_harness: path(proof),
+                    }],
+                },
+                producer_seal: (),
+            },
+            KaniContractRunSetMember {
+                harness_path: path(proof),
+                checked_identity: "checked step declaration and postcondition".into(),
+                affected_call_sites: Vec::new(),
+                role: KaniContractRunSetMemberRole::ContractProof {
+                    contract_identity: contract_identity.to_owned(),
+                    alias_frame_identity: "step-modifies-frame".into(),
+                },
+                producer_seal: (),
+            },
+            KaniContractRunSetMember {
+                harness_path: path(unrelated),
+                checked_identity: "unrelated harness in generated crate".into(),
+                affected_call_sites: Vec::new(),
+                role: KaniContractRunSetMemberRole::Other,
+                producer_seal: (),
+            },
+        ]
+    }
+
+    fn installed_kani_run_set_identity(
+        source: &str,
+        invocation: &str,
+    ) -> KaniContractRunSetIdentity {
+        KaniContractRunSetIdentity {
+            checked_source: "checked-package-and-source-owner".into(),
+            lock: "checked-source-lock-and-staged-Cargo.lock".into(),
+            rust_target: "x86_64-unknown-linux-gnu/library/contract_fixture".into(),
+            generated_crate: source.to_owned(),
+            invocation: invocation.to_owned(),
+            producer_seal: (),
+        }
+    }
+
+    fn installed_kani_requests<'a>(
+        installation: &'a KaniInstallation,
+        cancel: &'a Cancel,
+        crate_directory: &'a Path,
+        target_directory: &'a Path,
+        harnesses: &'a [StateFrameHarness],
+    ) -> Vec<KaniExecutionRequest<'a>> {
+        harnesses
+            .iter()
+            .map(|harness| KaniExecutionRequest {
+                cancel,
+                installation,
+                harness: harness.into(),
+                crate_directory,
+                target_directory,
+                home_directory: None,
+            })
+            .collect()
+    }
+
+    /// The actual pinned cargo-kani plugin validates the paired full-run control, the mixed
+    /// caller-success/contract-failure mutant, and the caller-only selected-harness limitation.
+    #[trace("FR-017-AC-77", "FR-060-AC-1", "FR-060-AC-2", "FR-060-AC-3", "TC-074")]
+    #[test]
+    #[ignore = "explicit installed Kani 0.68 control; run with --ignored"]
+    fn tc_074_installed_kani_contract_run_set_controls() {
+        let installation = KaniInstallation::discover().expect("installed Kani 0.68");
+        let contract_identity = "step:checked-contract-and-generated-bytes";
+        for (mutant, expected_gate) in [
+            (
+                false,
+                KaniContractProofGate::PrerequisitesSucceeded {
+                    contracts: vec![contract_identity.to_owned()],
+                },
+            ),
+            (
+                true,
+                KaniContractProofGate::PrerequisiteFailed {
+                    contracts: vec![contract_identity.to_owned()],
+                },
+            ),
+        ] {
+            let scratch = discover_scratch(if mutant {
+                "kani-contract-run-set-mutant"
+            } else {
+                "kani-contract-run-set-healthy"
+            });
+            let crate_directory = scratch.join("crate");
+            let target_directory = scratch.join("target");
+            fs::create_dir_all(crate_directory.join("src")).unwrap();
+            fs::create_dir_all(&target_directory).unwrap();
+            fs::write(
+                crate_directory.join("Cargo.toml"),
+                "[package]\nname = \"kani-contract-run-set\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            )
+            .unwrap();
+            let source = installed_kani_contract_source(mutant);
+            fs::write(crate_directory.join("src/lib.rs"), &source).unwrap();
+            let caller = installed_kani_harness("caller", &source);
+            let proof = installed_kani_harness("proof_contract", &source);
+            let unrelated = installed_kani_harness("unrelated", &source);
+            let harnesses = [caller, proof, unrelated];
+            let members = installed_kani_run_set_members(
+                &harnesses[0],
+                &harnesses[1],
+                &harnesses[2],
+                contract_identity,
+            );
+            let cancel = Cancel::new();
+            let requests = installed_kani_requests(
+                &installation,
+                &cancel,
+                &crate_directory,
+                &target_directory,
+                &harnesses,
+            );
+            let run_set = KaniContractRunSetRequest {
+                identity: installed_kani_run_set_identity(
+                    &source,
+                    if mutant {
+                        "contract-mutant-invocation"
+                    } else {
+                        "healthy-contract-invocation"
+                    },
+                ),
+                members: &members,
+                requests: &requests,
+                producer_seal: (),
+            };
+            let evidence = execute_kani_contract_run_set(&run_set)
+                .expect("Kani 0.68 reports every harness in an unfiltered run");
+            assert_eq!(evidence.members.len(), 3);
+            assert_eq!(
+                evidence.members[0].execution.outcome,
+                KaniRunOutcome::Verified,
+                "Kani's raw caller entry succeeds for both healthy and mutant runs; evidence: {:#?}",
+                evidence.members[0].execution
+            );
+            assert_eq!(evidence.callers[0].gate, expected_gate);
+            if mutant {
+                let failed_contract = &evidence.members[1].execution;
+                assert!(
+                    failed_contract
+                        .checks
+                        .iter()
+                        .any(|check| check.status == KaniCheckStatus::Failure),
+                    "the mutated contract has a raw failing proof check: {failed_contract:#?}"
+                );
+                assert_ne!(
+                    failed_contract.outcome,
+                    KaniRunOutcome::Verified,
+                    "a failed contract never establishes caller proof credit"
+                );
+                let caller_only = execute_kani_obligation(&requests[0])
+                    .expect("selected-caller control returns its raw Kani result");
+                assert_eq!(caller_only.outcome, KaniRunOutcome::Verified);
+                let caller_only_set = KaniContractRunSetRequest {
+                    identity: installed_kani_run_set_identity(
+                        &source,
+                        "caller-only-selected-invocation",
+                    ),
+                    members: &members[..1],
+                    requests: &requests[..1],
+                    producer_seal: (),
+                };
+                assert!(matches!(
+                    execute_kani_contract_run_set(&caller_only_set),
+                    Err(KaniContractRunSetError::Invalid(
+                        KaniContractRunSetRefusal {
+                            invalidity: KaniContractRunSetInvalidity::MissingContractProof { .. }
+                        }
+                    ))
+                ));
+            } else {
+                assert_eq!(
+                    evidence.members[1].execution.outcome,
+                    KaniRunOutcome::Verified
+                );
+            }
+            fs::remove_dir_all(scratch).unwrap();
+        }
+    }
+
+    #[trace("FR-017-AC-77", "FR-060-AC-1", "FR-060-AC-2", "TC-074")]
+    #[test]
+    fn contract_run_set_joins_two_proofs_and_the_caller_without_harness_selection() {
+        let caller = member("caller", "run", 4);
+        let proof_a = member("proof_a", "run", 4);
+        let proof_b = member("proof_b", "run", 4);
+        let unrelated = member("unrelated", "run", 4);
+        let identity = contract_run_set_members(&caller, &proof_a, &proof_b, &unrelated);
+        let selections: Vec<_> = identity
+            .iter()
+            .map(|member| member.harness_path.as_str())
+            .collect();
+        let entries: Vec<_> = selections
+            .iter()
+            .map(|path| super::batch_tests::entry(path, "Success", &[PASSED, COVER_OK]))
+            .collect();
+        let report = contract_report(&entries);
+        let stand_in = StandIn::replaying("contract-run-set-healthy", Some(&report), "", 0);
+        stand_in.containing(&[&caller, &proof_b, &unrelated, &proof_a]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        let run_set = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("healthy-invocation"),
+            members: &identity,
+            requests: &requests,
+            producer_seal: (),
+        };
+
+        let evidence = execute_kani_contract_run_set(&run_set)
+            .expect("complete unfiltered invocation is admitted");
+        let caller_gate = evidence.callers.first().expect("caller gate is present");
+        assert_eq!(caller_gate.raw_caller_outcome, KaniRunOutcome::Verified);
+        assert_eq!(
+            caller_gate.gate,
+            KaniContractProofGate::PrerequisitesSucceeded {
+                contracts: vec!["exact-contract-a".into(), "exact-contract-b".into()]
+            }
+        );
+        assert_eq!(caller_gate.call_sites.len(), 3);
+        assert!(
+            caller_gate
+                .call_sites
+                .iter()
+                .all(|receipt| receipt.verified)
+        );
+        assert_eq!(
+            caller_gate
+                .call_sites
+                .iter()
+                .map(|receipt| receipt.call_site.as_str())
+                .collect::<Vec<_>>(),
+            ["call-site-a", "call-site-b", "call-site-a-repeat"],
+            "callee receipts retain every call-site occurrence"
+        );
+        assert_eq!(
+            evidence.members.len(),
+            4,
+            "unrelated harness is accounted for"
+        );
+        let calls = stand_in.calls();
+        assert_eq!(calls.len(), 1, "one complete invocation runs the crate");
+        assert!(!calls[0].contains(&"--harness".to_owned()));
+        assert!(!calls[0].contains(&"--exact".to_owned()));
+        assert!(calls[0].contains(&"-Z".to_owned()));
+        assert!(calls[0].contains(&"--export-json".to_owned()));
+    }
+
+    #[trace("FR-017-AC-77", "FR-060-AC-2", "FR-060-AC-3", "TC-074")]
+    #[test]
+    fn contract_run_set_blocks_successful_caller_when_a_contract_proof_fails() {
+        let caller = member("caller_fail", "run", 4);
+        let proof_a = member("proof_a_fail", "run", 4);
+        let proof_b = member("proof_b_fail", "run", 4);
+        let unrelated = member("unrelated_fail", "run", 4);
+        let identity = contract_run_set_members(&caller, &proof_a, &proof_b, &unrelated);
+        let caller_path = identity[0].harness_path.as_str();
+        let proof_b_path = identity[1].harness_path.as_str();
+        let unrelated_path = identity[2].harness_path.as_str();
+        let proof_a_path = identity[3].harness_path.as_str();
+        let report = contract_report(&[
+            super::batch_tests::entry(caller_path, "Success", &[PASSED, COVER_OK]),
+            super::batch_tests::entry(proof_b_path, "Failure", &[super::batch_tests::FAILED]),
+            super::batch_tests::entry(unrelated_path, "Success", &[PASSED, COVER_OK]),
+            super::batch_tests::entry(proof_a_path, "Success", &[PASSED, COVER_OK]),
+        ]);
+        let console = super::batch_tests::block(proof_b_path, "assertion", "fail_contract");
+        let stand_in =
+            StandIn::replaying("contract-run-set-failed-proof", Some(&report), &console, 1);
+        stand_in.containing(&[&caller, &proof_b, &unrelated, &proof_a]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        let run_set = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("failed-proof-invocation"),
+            members: &identity,
+            requests: &requests,
+            producer_seal: (),
+        };
+
+        let evidence = execute_kani_contract_run_set(&run_set)
+            .expect("the complete report classifies every harness");
+        assert_eq!(
+            evidence.members[0].execution.outcome,
+            KaniRunOutcome::Verified,
+            "Kani's successful caller entry is retained as raw evidence"
+        );
+        assert!(matches!(
+            evidence.members[1].execution.outcome,
+            KaniRunOutcome::Falsified { .. }
+        ));
+        let caller_gate = evidence.callers.first().expect("caller gate is present");
+        assert_eq!(caller_gate.raw_caller_outcome, KaniRunOutcome::Verified);
+        assert_eq!(
+            caller_gate.gate,
+            KaniContractProofGate::PrerequisiteFailed {
+                contracts: vec!["exact-contract-a".into(), "exact-contract-b".into()]
+            }
+        );
+        assert_eq!(caller_gate.call_sites.len(), 3);
+        assert_eq!(
+            caller_gate
+                .call_sites
+                .iter()
+                .filter(|receipt| receipt.verified)
+                .count(),
+            2,
+            "one failed callee receipt blocks only its associated call site"
+        );
+    }
+
+    #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
+    #[test]
+    fn contract_run_set_rejects_caller_only_and_mismatched_callsite_before_launch() {
+        let caller = member("caller_only", "run", 4);
+        let proof_a = member("proof_a_only", "run", 4);
+        let proof_b = member("proof_b_only", "run", 4);
+        let unrelated = member("unrelated_only", "run", 4);
+        let mut members = contract_run_set_members(&caller, &proof_a, &proof_b, &unrelated);
+        let original_members = members.clone();
+        let stand_in = StandIn::verifying("contract-run-set-caller-only");
+        stand_in.containing(&[&caller]);
+        let request = stand_in.request(&caller, T);
+        let only_caller = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("filtered-caller-invocation"),
+            members: &members[..1],
+            requests: std::slice::from_ref(&request),
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&only_caller),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::MissingContractProof { .. }
+                }
+            ))
+        ));
+        assert!(
+            stand_in.calls().is_empty(),
+            "caller-only request never launches"
+        );
+
+        let stand_in = StandIn::verifying("contract-run-set-wrong-proof");
+        stand_in.containing(&[&caller, &proof_a, &proof_b, &unrelated]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        if let KaniContractRunSetMemberRole::Caller { call_sites } = &mut members[0].role {
+            call_sites[0].proof_harness = "wrong::proof".into();
+        }
+        let wrong_binding = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("wrong-proof-invocation"),
+            members: &members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&wrong_binding),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::CallSiteContractMismatch { .. }
+                }
+            ))
+        ));
+        assert!(
+            stand_in.calls().is_empty(),
+            "mismatched proof binding never launches"
+        );
+
+        let stand_in = StandIn::verifying("contract-run-set-missing-callsite");
+        stand_in.containing(&[&caller, &proof_a, &proof_b, &unrelated]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        let mut missing_site_members = original_members.clone();
+        let KaniContractRunSetMemberRole::Caller { call_sites } =
+            &mut missing_site_members[0].role
+        else {
+            unreachable!("first member is the caller")
+        };
+        call_sites.pop();
+        let missing_site = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("missing-callsite-invocation"),
+            members: &missing_site_members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&missing_site),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::CallSiteInventoryMismatch { .. }
+                }
+            ))
+        ));
+        assert!(stand_in.calls().is_empty(), "missing occurrence never launches");
+
+        let stand_in = StandIn::verifying("contract-run-set-wrong-frame");
+        stand_in.containing(&[&caller, &proof_a, &proof_b, &unrelated]);
+        let requests = [
+            stand_in.request(&caller, T),
+            stand_in.request(&proof_b, T),
+            stand_in.request(&unrelated, T),
+            stand_in.request(&proof_a, T),
+        ];
+        let mut wrong_frame_members = original_members;
+        if let KaniContractRunSetMemberRole::ContractProof {
+            alias_frame_identity,
+            ..
+        } = &mut wrong_frame_members[1].role
+        {
+            *alias_frame_identity = "different-modifies-frame".into();
+        }
+        let wrong_frame = KaniContractRunSetRequest {
+            identity: contract_run_set_identity("wrong-frame-invocation"),
+            members: &wrong_frame_members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&wrong_frame),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::CallSiteFrameMismatch { .. }
+                }
+            ))
+        ));
+        assert!(stand_in.calls().is_empty(), "frame mismatch never launches");
+    }
+
+    #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
+    #[test]
+    fn contract_run_set_rejects_mismatched_unwind_before_launch() {
+        let caller = member("caller_unwind", "run", 4);
+        let proof = member("proof_unwind", "run", 4);
+        let unrelated = member("unrelated_unwind", "run", 4);
+        let mut harnesses = [caller, proof, unrelated];
+        harnesses[1].identity.unwind =
+            filament_codegen_kani_gen::kani::abi::KaniUnwind::Explicit(5);
+        let members = installed_kani_run_set_members(
+            &harnesses[0],
+            &harnesses[1],
+            &harnesses[2],
+            "unwind-contract",
+        );
+        let stand_in = StandIn::verifying("contract-run-set-wrong-unwind");
+        stand_in.containing(&[&harnesses[0], &harnesses[1], &harnesses[2]]);
+        let requests = [
+            stand_in.request(&harnesses[0], T),
+            stand_in.request(&harnesses[1], T),
+            stand_in.request(&harnesses[2], T),
+        ];
+        let run_set = KaniContractRunSetRequest {
+            identity: installed_kani_run_set_identity("same-crate", "different-unwind"),
+            members: &members,
+            requests: &requests,
+            producer_seal: (),
+        };
+        assert!(matches!(
+            execute_kani_contract_run_set(&run_set),
+            Err(KaniContractRunSetError::Invalid(
+                KaniContractRunSetRefusal {
+                    invalidity: KaniContractRunSetInvalidity::UnwindMismatch
+                }
+            ))
+        ));
+        assert!(
+            stand_in.calls().is_empty(),
+            "unwind mismatch never launches"
+        );
+    }
+
+    #[trace("FR-017-AC-77", "FR-060-AC-3", "TC-074")]
+    #[test]
+    fn contract_run_set_removes_selected_harness_vector_from_complete_arguments() {
+        let caller = member("complete_selection", "run", 4);
+        let exact = caller;
+        let request = KaniExecutionRequest {
+            cancel: &Cancel::new(),
+            installation: &KaniInstallation::new("unused"),
+            harness: (&exact).into(),
+            crate_directory: Path::new("."),
+            target_directory: Path::new("."),
+            home_directory: None,
+        };
+        assert!(contract_selection_is_exact(&request));
+        let options = without_selection(exact.identity.options.as_slice());
+        assert!(!options.contains(&"--harness".to_owned()));
+        assert!(!options.contains(&"--exact".to_owned()));
+
+        let (arguments, _) = contract_run_set_launch_command(&request, Path::new("report.json"));
+        assert!(!arguments.iter().any(|argument| argument == "--harness"));
+        assert!(!arguments.iter().any(|argument| argument == "--unwind"));
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair == ["--default-unwind", "4"]));
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair == ["--harness-timeout", "30"]));
+    }
 
     #[trace("TC-025")]
     #[test]
@@ -3269,7 +4731,9 @@ mod tests {
         let stand_in = StandIn::scaffold("kani-only-version-mismatch");
         write_launcher(
             &stand_in.installation.launcher,
-            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.67.0 (cargo plugin)\\nCBMC %s\\n' '{PINNED_CBMC_VERSION}'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n"),
+            &format!(
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier 0.67.0 (cargo plugin)\\nCBMC %s\\n' '{PINNED_CBMC_VERSION}'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n"
+            ),
         );
         let harness = member("version", "check", 3);
         stand_in.containing(&[&harness]);
@@ -3298,7 +4762,10 @@ mod tests {
         let stand_in = StandIn::scaffold("cbmc-only-version-mismatch");
         write_launcher(
             &stand_in.installation.launcher,
-            &format!("if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n", PINNED_KANI_VERSION),
+            &format!(
+                "if [ \"$1\" = --version ]; then printf 'Kani Rust Verifier {} (cargo plugin)\\nCBMC 6.10.0\\n'; exit 0; fi\nprintf 'PROOF_LAUNCHED\\n' >> \"$CALLS\"\n",
+                PINNED_KANI_VERSION
+            ),
         );
         let harness = member("version", "check", 3);
         stand_in.containing(&[&harness]);
@@ -3456,11 +4923,14 @@ mod tests {
     fn stopped_version_probes_do_not_trigger_single_or_batch_proof_observers() {
         let mut single = StandIn::scaffold("version-stop-single-observer");
         let single_proof_marker = single.directory.join("proof-calls");
-        write_launcher(&single.installation.launcher, &format!(
-            "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
-            version_calls = single.directory.join("version-calls").display(),
-            proof_marker = single_proof_marker.display(),
-        ));
+        write_launcher(
+            &single.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
+                version_calls = single.directory.join("version-calls").display(),
+                proof_marker = single_proof_marker.display(),
+            ),
+        );
         let single_observer = Arc::new(CountingLaunchObserver::default());
         single.installation = single
             .installation
@@ -3490,11 +4960,14 @@ mod tests {
 
         let mut batch = StandIn::scaffold("version-stop-batch-observer");
         let batch_proof_marker = batch.directory.join("proof-calls");
-        write_launcher(&batch.installation.launcher, &format!(
-            "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
-            version_calls = batch.directory.join("version-calls").display(),
-            proof_marker = batch_proof_marker.display(),
-        ));
+        write_launcher(
+            &batch.installation.launcher,
+            &format!(
+                "if [ \"$1\" = --version ]; then printf VERSION >> '{version_calls}'; sleep 5; {TEST_VERSION_OUTPUT}; fi\nprintf PROOF >> '{proof_marker}'\n{VERIFY_EVERY_HARNESS}",
+                version_calls = batch.directory.join("version-calls").display(),
+                proof_marker = batch_proof_marker.display(),
+            ),
+        );
         let batch_observer = Arc::new(CountingLaunchObserver::default());
         batch.installation = batch
             .installation
