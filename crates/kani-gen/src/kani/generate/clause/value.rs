@@ -52,6 +52,9 @@ use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
+#[path = "value_material.rs"]
+mod material;
+
 const WORK: &str = "resolve value-clause source callable";
 const SCOPE: &str = "The proof checks the expression for every assignment in the listed inclusive parameter ranges. It calls and certifies no user Rust implementation.";
 const HARNESS: &str = "prove_value_clause";
@@ -515,6 +518,7 @@ impl From<UnsupportedObligation> for ValueClauseReadError {
     }
 }
 
+#[implements("FR-060-AC-6", "FR-060-AC-7")]
 fn plan(
     view: &ClauseGraphView<'_>,
     declaration: &CheckedNodeId,
@@ -572,7 +576,7 @@ fn plan(
             }
             _ => not_rendered(root),
         })?;
-    let decimal_parameters = decimals
+    let decimal_parameters: Vec<_> = decimals
         .into_iter()
         .map(|(parameter, domain, position)| {
             let bindings = oracle
@@ -601,6 +605,21 @@ fn plan(
             })
         })
         .collect::<Result<_, _>>()?;
+    // The shared clause draw ABI covers Decimal, Boolean and signed scalar lanes.
+    // Nullary union draws have a separate tag order retained by this evaluator.
+    let scalar_draws = if decimal_parameters.is_empty() || !union_members.is_empty() {
+        None
+    } else {
+        Some(material::bind(
+            view.package(),
+            declaration,
+            root,
+            parameters,
+            &oracle,
+            &decimal_parameters,
+            (bounds, storage),
+        )?)
+    };
     let bindings = oracle
         .descriptor
         .inputs
@@ -617,7 +636,7 @@ fn plan(
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
         oracle,
-        scalar_draws: None,
+        scalar_draws,
         machine_expression,
         arithmetic,
         union_members,
@@ -796,16 +815,6 @@ fn render_proof(
     let mut decimal_guards = Vec::new();
     let mut boolean_draws = Vec::new();
     for (position, input) in plan.oracle.descriptor.inputs.iter().enumerate() {
-        let legacy_domain = if input.boolean {
-            Domain::Boolean
-        } else {
-            Domain::Signed {
-                minimum: i64::try_from(input.lower)
-                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
-                maximum: i64::try_from(input.upper)
-                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
-            }
-        };
         let domain = match &plan.scalar_draws {
             Some(draws) => {
                 draws
@@ -814,7 +823,13 @@ fn render_proof(
                     .ok_or(UnsupportedObligation::RenderFailed)?
                     .domain
             }
-            None => legacy_domain,
+            None if input.boolean => Domain::Boolean,
+            None => Domain::Signed {
+                minimum: i64::try_from(input.lower)
+                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
+                maximum: i64::try_from(input.upper)
+                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
+            },
         };
         let (ty, minimum, maximum) = match domain {
             Domain::Boolean => (KaniPrimitiveType::Boolean, 0, 1),
@@ -894,8 +909,11 @@ fn render_proof(
     for (index, decimal) in plan.decimal_parameters.iter().enumerate() {
         use crate::core::{physical_layout::Signed128, rust_literal::i128_literal};
         let [low, high] = &decimal.coefficient_words;
-        // For oracle inputs the I64 draws have already been wrapped in NativeInteger.
-        let value = Signed128::rust_join(&format!("{low}.value()"), &format!("{high}.value()"));
+        let value = if use_oracle {
+            Signed128::rust_join(&format!("{low}.value()"), &format!("{high}.value()"))
+        } else {
+            Signed128::rust_join(low, high)
+        };
         let (minimum, maximum) = decimal_draw_range(plan, decimal)?;
         let (minimum, maximum) = (i128_literal(minimum), i128_literal(maximum));
         let guard = format!("decimal_domain_{index}");
