@@ -9,7 +9,6 @@ use filament_process_runner::version::{
 use filament_proof_budget::{
     confined_phase::{
         ConfinedPhaseError, ConfinedPhaseLimits, ConfinedPhaseRun, ConfinedPhaseRunner,
-        RootWorkerDeadline,
     },
     process::ProcessOutcome,
 };
@@ -57,12 +56,11 @@ pub struct ConfinedKaniPremise<'request, 'source, 'root> {
 }
 
 /// Validate the original premise before granting a proof or playback invocation.
-/// The supervisor supplies its authenticated deadline after applying the harness duration
-/// to the original proof intake. The callbacks must check the same original premise.
+/// The worker applies the harness duration to authenticated original proof intake.
+/// The callbacks must check the same original premise.
 pub fn authorize_confined_kani<'request, 'source, 'root, Witness, Evidence>(
     request: &'request KaniExecutionRequest<'source>,
     worker: &'request mut ConfinedPhaseRunner<'root>,
-    intake_anchored_deadline: RootWorkerDeadline,
     probe: impl FnOnce(
         &ConfinedKaniPremise<'_, 'source, 'root>,
     ) -> Result<Feasibility<Witness, Evidence>, StopRecord>,
@@ -78,7 +76,7 @@ pub fn authorize_confined_kani<'request, 'source, 'root, Witness, Evidence>(
 {
     check_cancellation(request, worker).map_err(ConfinedKaniAdmissionFailure::Entry)?;
     worker
-        .tighten_deadline(intake_anchored_deadline)
+        .tighten_from_intake(request.harness.view().ceilings.wall_clock)
         .map_err(|error| ConfinedKaniAdmissionFailure::Entry(ConfinedKaniFailure::Phase(error)))?;
     check_entry(request, worker).map_err(ConfinedKaniAdmissionFailure::Entry)?;
     if matches!(request.harness, KaniExecutableHarness::Constrained(_)) {

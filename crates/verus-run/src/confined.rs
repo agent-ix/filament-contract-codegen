@@ -12,7 +12,7 @@ use filament_exact::{StopRecord, ValueLimits};
 use filament_proof_budget::{
     confined_phase::{
         ConfinedPhaseError, ConfinedPhaseLimits, ConfinedPhaseRun, ConfinedPhaseRunner,
-        ConfinedSealedSource, RootWorkerDeadline,
+        ConfinedSealedSource,
     },
     process::ProcessOutcome,
 };
@@ -30,9 +30,6 @@ pub struct ConfinedVerusRequest<'source> {
     /// under their original worker workspace.
     pub limits: RunLimits,
     pub value_limits: ValueLimits,
-    /// The authenticated supervisor's absolute deadline after applying this tool's
-    /// duration at the original proof intake using `ProofBudget::tighten_from_intake`.
-    pub intake_anchored_deadline: RootWorkerDeadline,
 }
 
 /// The original checked premise and the worker's existing evaluation controls.
@@ -77,7 +74,7 @@ pub fn run_confined_verus<'source, 'root, Evidence>(
         ));
     }
     worker
-        .tighten_deadline(request.intake_anchored_deadline)
+        .tighten_from_intake(request.limits.wall_clock)
         .map_err(ConfinedVerusFailure::Phase)?;
     if worker.deadline().saturating_duration_since(Instant::now()) > request.limits.wall_clock {
         return Ok(super::refused(
@@ -164,7 +161,7 @@ impl VerusExecutor for WorkerExecutor<'_, '_> {
         vec![
             source.command_path().into(),
             "--crate-name".into(),
-            "filament_verus_proof".into(),
+            "lib".into(),
         ]
     }
 

@@ -1557,7 +1557,7 @@ abstraction A using v {
                 vec![
                     "/proc/self/fd/39".into(),
                     "--crate-name".into(),
-                    "filament_verus_proof".into(),
+                    "lib".into(),
                 ]
             }
 
@@ -1575,8 +1575,16 @@ abstraction A using v {
                     return Ok((Some(0), format!("Version: {SUPPORTED_VERUS_VERSION}\nToolchain: {SUPPORTED_VERUS_RUST_TOOLCHAIN}").into_bytes(), vec![]));
                 }
                 assert_eq!(args[0], "/proc/self/fd/39");
+                assert_eq!(args[1], "--crate-name");
+                assert_eq!(args[2], "lib");
                 assert_eq!(source.unwrap(), b"fn f() {}");
-                Ok((Some(0), output_json(1, 0, false), vec![]))
+                let mut result: serde_json::Value =
+                    serde_json::from_slice(&output_json(1, 0, false)).unwrap();
+                result["func-details"]["lib::root::f"] = serde_json::json!({
+                    "obligation_proof_notes": [],
+                    "failed_proof_notes": []
+                });
+                Ok((Some(0), serde_json::to_vec(&result).unwrap(), vec![]))
             }
         }
 
