@@ -14,11 +14,12 @@ use fsl_package::{
     proof::{ProofJob, ProofSource},
     BarePackage, ObligationIdentity,
 };
+use fsl_proof_ir::visit::Edge;
 use fsl_proof_ir::{
     goal::{EvidenceIdentity, GoalKind},
     law::{Law, OperationId},
     rule::RuleKind,
-    shape::Shape,
+    shape::{Shape, Tag},
     term::{
         Block, Child, CoverRole, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
         MemberSource, Op, PhysicalPlan, Program, ProofRefusal, Slot,
@@ -39,6 +40,8 @@ use crate::kani::{
         ScalarObligationArgument, V2ClauseObligationIdentity,
     },
 };
+
+mod sum;
 
 /// The syntax artifact and the checked goal from which it was rendered.
 pub struct EmittedProgram {
@@ -139,8 +142,23 @@ enum RegionEnd {
 
 enum Work<'program, 'source> {
     Body(std::slice::Iter<'program, Instruction<'source>>),
-    Enter(&'program Child, RegionEnd),
+    Enter(
+        &'program Child,
+        RegionEnd,
+        Option<(sum::Packed<'program>, Tag)>,
+    ),
     Return(&'program Block<'source>, RegionEnd),
+    Case(Case<'program>),
+    CloseCase(Slot, usize),
+}
+
+#[derive(Clone, Copy)]
+struct Case<'program> {
+    selector: sum::Packed<'program>,
+    output: Slot,
+    tags: &'program [Tag],
+    children: &'program [Child],
+    index: usize,
 }
 
 fn capacity() -> Stop {
@@ -177,9 +195,13 @@ impl<'a> Statements<'a> {
     }
 
     fn reserve_item(&mut self) -> Result<(), Stop> {
-        let name_bytes = "cg_proof_".len() + u32::MAX.ilog10() as usize + 1;
+        let name_bytes = "cg_proof__case_".len()
+            + u32::MAX.ilog10() as usize
+            + 1
+            + usize::MAX.ilog10() as usize
+            + 1;
         // Account for a destination, one operand and the validator's copied name.
-        let text = length_amount(3 * name_bytes + "Some().is_some()".len());
+        let text = length_amount(3 * name_bytes + "Some().is_some() == 4294967295_i64".len());
         self.text
             .resize(self.text.bytes().checked_add(text).ok_or_else(capacity)?)?;
         if self.body.len() == self.body.capacity() {
@@ -312,6 +334,13 @@ where
                     (0, 1)
                 }
                 Domain::Signed { minimum, maximum } => (minimum, maximum),
+                Domain::Unsigned {
+                    minimum: 0,
+                    maximum,
+                } if sum::is_root_rank(program, position, plan.manifest(), bounds)? => (
+                    0,
+                    i64::try_from(maximum).map_err(|_| at(DiagnosticCode::MissingMember))?,
+                ),
                 _ => return Err(at(DiagnosticCode::MissingMember).into()),
             };
             arguments.push(ScalarObligationArgument {
@@ -394,6 +423,7 @@ where
             return Err(refusal(DiagnosticCode::InvalidProgram).into());
         }
         let mut statements = Statements::new(storage)?;
+        let mut packed = sum::Bindings::new(storage)?;
         statements.reserve_item()?;
         statements.body.push(Statement::MaterialDraws);
         // Each enclosing region can retain a continuation, an alternate arm
@@ -435,20 +465,52 @@ where
                     work.push(Work::Body(instructions));
                     instruction
                 }
-                Work::Enter((id, arguments), end) => {
+                Work::Enter((id, arguments), end, payload) => {
                     let child = &program.blocks()[id.ordinal() as usize];
-                    if child.params().len() != arguments.len()
-                        || !matches!(child.exit().operation(), Op::Return)
+                    let formals = child
+                        .params()
+                        .get(arguments.len()..)
+                        .ok_or_else(|| refusal(DiagnosticCode::InvalidProgram))?;
+                    if !matches!(child.exit().operation(), Op::Return)
                         || work.len().saturating_add(2) > stack_limit
                     {
                         return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     }
                     for ((parameter, _), argument) in child.params().iter().zip(arguments.iter()) {
                         bounds.poll()?;
-                        statements.reserve_item()?;
-                        statements
-                            .body
-                            .push(bool_binding(*parameter, bool_name(*argument)?)?);
+                        if let Some(original) = packed.get(*argument, bounds)? {
+                            if !original.has_shape(program, *parameter) {
+                                return Err(missing().into());
+                            }
+                            packed.bind(*parameter, original, storage)?;
+                        } else {
+                            statements.reserve_item()?;
+                            statements
+                                .body
+                                .push(bool_binding(*parameter, bool_name(*argument)?)?);
+                        }
+                    }
+                    if let Some((selector, tag)) = payload {
+                        let arms = sum::arms(program, selector.binding).ok_or_else(missing)?;
+                        let arm = sum::selected(arms, tag).ok_or_else(missing)?;
+                        if formals.len() != arm.payload().len() {
+                            return Err(missing().into());
+                        }
+                        for ((slot, shape), field) in formals.iter().zip(arm.payload()) {
+                            bounds.poll()?;
+                            if slot.site().is_some() || *shape != field.shape() {
+                                return Err(missing().into());
+                            }
+                            let lane = selector
+                                .field_position(tag, field, bounds)?
+                                .ok_or_else(missing)?;
+                            statements.reserve_item()?;
+                            statements
+                                .body
+                                .push(bool_binding(*slot, selector.name(lane))?);
+                        }
+                    } else if !formals.is_empty() {
+                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     }
                     work.push(Work::Return(child, end));
                     work.push(Work::Body(child.body().iter()));
@@ -466,6 +528,54 @@ where
                     });
                     continue;
                 }
+                Work::Case(case) => {
+                    let tag = case.tags[case.index];
+                    let child = &case.children[case.index];
+                    let next = case.index + 1;
+                    let more = next < case.tags.len();
+                    if work.len().saturating_add(if more { 3 } else { 1 }) > stack_limit {
+                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                    }
+                    let name = if case.index == 0 {
+                        bool_name(case.output)?
+                    } else {
+                        case_name(case.output, case.index)
+                    };
+                    let condition = if more {
+                        Some(expression(format!(
+                            "{} == {}_i64",
+                            case.selector.name(0),
+                            tag.position()
+                        ))?)
+                    } else {
+                        None
+                    };
+                    statements.reserve_item()?;
+                    statements
+                        .body
+                        .push(Statement::BeginValueRegion { name, condition });
+                    let end = if more {
+                        work.push(Work::CloseCase(case.output, next));
+                        work.push(Work::Case(Case {
+                            index: next,
+                            ..case
+                        }));
+                        RegionEnd::Otherwise
+                    } else {
+                        RegionEnd::Close
+                    };
+                    work.push(Work::Enter(child, end, Some((case.selector, tag))));
+                    continue;
+                }
+                Work::CloseCase(output, next) => {
+                    statements.reserve_item()?;
+                    statements
+                        .body
+                        .push(Statement::EndValueRegion(expression(case_name(
+                            output, next,
+                        ))?));
+                    continue;
+                }
             };
             statements.reserve_item()?;
             let outputs = instruction.outputs();
@@ -480,6 +590,36 @@ where
                     let [(output, _)] = outputs else {
                         return Err(missing().into());
                     };
+                    if sum::arms(program, *output).is_some() {
+                        let site =
+                            sum::layout(program, *output, plan.manifest(), bounds, missing())?;
+                        let range = site.draw.as_ref().ok_or_else(missing)?;
+                        let physical = &site.physical;
+                        let lanes = physical.slots().lanes();
+                        if range.len() != lanes.len() {
+                            return Err(missing().into());
+                        }
+                        let original = sum::Packed {
+                            layout: physical,
+                            binding: *output,
+                        };
+                        for (index, draw) in range.clone().enumerate() {
+                            bounds.poll()?;
+                            statements.reserve_item()?;
+                            statements.body.push(Statement::Let(LetBinding {
+                                name: original.name(index),
+                                ty: Some(if index == 0 {
+                                    LetType::I64
+                                } else {
+                                    LetType::Boolean
+                                }),
+                                mutable: false,
+                                init: Init::Expression(expression(draw_binding(draw))?),
+                            }));
+                        }
+                        packed.bind(*output, original, storage)?;
+                        continue;
+                    }
                     let mut selected = None;
                     for (representation, site) in plan.manifest() {
                         bounds.poll()?;
@@ -516,6 +656,57 @@ where
                     };
                     binding(value.to_string())?
                 }
+                Op::Construct(shape) => {
+                    let [(output, output_shape)] = outputs else {
+                        return Err(missing().into());
+                    };
+                    if shape != output_shape {
+                        return Err(missing().into());
+                    }
+                    let tag = instruction.constructor_tag().ok_or_else(missing)?;
+                    let arms = sum::arms(program, *output).ok_or_else(missing)?;
+                    let arm = sum::selected(arms, tag).ok_or_else(missing)?;
+                    let site = sum::layout(program, *output, plan.manifest(), bounds, missing())?;
+                    if site.draw.is_some() || instruction.inputs().len() != arm.payload().len() {
+                        return Err(missing().into());
+                    }
+                    let original = sum::Packed {
+                        layout: &site.physical,
+                        binding: *output,
+                    };
+                    statements.body.push(Statement::Let(LetBinding {
+                        name: original.name(0),
+                        ty: Some(LetType::I64),
+                        mutable: false,
+                        init: Init::Expression(expression(format!("{}_i64", tag.position()))?),
+                    }));
+                    for (_, node) in site.physical.children(0) {
+                        bounds.poll()?;
+                        let Some(Edge::Payload(candidate, field)) = node.edge else {
+                            return Err(missing().into());
+                        };
+                        let value = if candidate == tag {
+                            let index = usize::try_from(node.index).map_err(|_| capacity())?;
+                            let declared = arm.payload().get(index).ok_or_else(missing)?;
+                            let input = *instruction.inputs().get(index).ok_or_else(missing)?;
+                            if declared.name() != field {
+                                return Err(missing().into());
+                            }
+                            bool_name(input)?
+                        } else {
+                            "false".to_owned()
+                        };
+                        statements.reserve_item()?;
+                        statements.body.push(Statement::Let(LetBinding {
+                            name: original.name(node.words.start),
+                            ty: Some(LetType::Boolean),
+                            mutable: false,
+                            init: Init::Expression(expression(value)?),
+                        }));
+                    }
+                    packed.bind(*output, original, storage)?;
+                    continue;
+                }
                 Op::Apply(id) => {
                     let (Some(Law::Catalog(law)), [operand]) =
                         (program.law(*id), instruction.inputs())
@@ -537,7 +728,7 @@ where
                             if work.len() == stack_limit {
                                 return Err(refusal(DiagnosticCode::InvalidProgram).into());
                             }
-                            work.push(Work::Enter(child, RegionEnd::Close));
+                            work.push(Work::Enter(child, RegionEnd::Close, None));
                             Statement::BeginValueRegion {
                                 name: bool_name(*output)?,
                                 condition: None,
@@ -555,12 +746,40 @@ where
                     if work.len().saturating_add(2) > stack_limit {
                         return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     }
-                    work.push(Work::Enter(alternate, RegionEnd::Close));
-                    work.push(Work::Enter(taken, RegionEnd::Otherwise));
+                    work.push(Work::Enter(alternate, RegionEnd::Close, None));
+                    work.push(Work::Enter(taken, RegionEnd::Otherwise, None));
                     Statement::BeginValueRegion {
                         name: bool_name(*output)?,
                         condition: Some(expression(bool_name(*condition)?)?),
                     }
+                }
+                Op::Switch(tags) => {
+                    let ([selector], [(output, _)]) = (instruction.inputs(), outputs) else {
+                        return Err(missing().into());
+                    };
+                    let original = packed.get(*selector, bounds)?.ok_or_else(missing)?;
+                    let arms = sum::arms(program, *selector).ok_or_else(missing)?;
+                    let children = instruction.children();
+                    if !original.has_shape(program, *selector)
+                        || tags.is_empty()
+                        || tags.len() != children.len()
+                        || tags.len() != arms.len()
+                        || work.len() == stack_limit
+                    {
+                        return Err(missing().into());
+                    }
+                    for tag in tags.iter() {
+                        bounds.poll()?;
+                        sum::selected(arms, *tag).ok_or_else(missing)?;
+                    }
+                    work.push(Work::Case(Case {
+                        selector: original,
+                        output: *output,
+                        tags,
+                        children,
+                        index: 0,
+                    }));
+                    continue;
                 }
                 Op::Require => {
                     let [condition] = instruction.inputs() else {
@@ -713,4 +932,8 @@ fn boolean_name(program: &Program<'_>, slot: Slot) -> Option<String> {
     let shape = program.slot_shape(slot)?;
     matches!(program.shape(shape), Some(Shape::Bool))
         .then(|| format!("cg_proof_{}", slot.ordinal()))
+}
+
+fn case_name(output: Slot, index: usize) -> String {
+    format!("cg_proof_{}_case_{index}", output.ordinal())
 }
