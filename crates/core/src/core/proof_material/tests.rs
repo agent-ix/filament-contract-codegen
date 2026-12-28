@@ -4,7 +4,7 @@ use filament_contract_model::{
     CheckedOccurrenceRole, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
     SelectedExactIdentities,
 };
-use filament_exact::{Cancel, StorageClass, ValueLimits};
+use filament_exact::{Cancel, CancelCause, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package_read::source_read::{EvaluationWitnessSupplier, SourceWitnessSupplier};
 use ix_trace_rs::trace;
@@ -79,7 +79,7 @@ fn original_function<'a>(package: &'a CheckedPackageV2, name: &str) -> Occurrenc
     Occurrence::from_checked(package, &declaration.node_id, occurrence).unwrap()
 }
 
-#[trace("FR-060-AC-1", "FR-025-AC-24")]
+#[trace("FR-060-AC-1", "FR-060-AC-5", "FR-025-AC-24")]
 #[test]
 fn checked_function_layout_emission_and_playback_share_the_original_read() {
     let bounds = Bounds::new(
@@ -125,6 +125,20 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
     .expect("the owner supplies both original typed reads");
     let source = types.member().expect("the original roles bind");
     let prepared = prepare(&source, &bounds, &storage).expect("FSL seals the prepared member");
+    let live = storage.live();
+    let filled = storage.reserve(storage.bound() - live).unwrap();
+    let program = prepared.program();
+    let first_bytes = program.indexed_sites().len()
+        * (size_of::<Representation>() + size_of::<SiteLayout>() + size_of::<Slot>());
+    let first_bytes = first_bytes + program.laws().len() * size_of::<Encoding<'_, ()>>();
+    assert!(matches!(
+        KaniMaterial::admit(&prepared),
+        Err(MaterialError::Proof(ProofRefusal::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { class: StorageClass::Workspace, bound, requested: Needed::Exact(requested) }
+        )))) if bound == storage.bound() && requested == bound + first_bytes as u64
+    ));
+    drop(filled);
+    assert_eq!(storage.live(), live);
     let material =
         KaniMaterial::admit(&prepared).expect("physical material binds the original sites");
     assert!(std::ptr::eq(material.source(), &source));
@@ -175,4 +189,15 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         Err(MaterialError::Proof(ProofRefusal::Admission(diagnostic)))
         if diagnostic.code() == DiagnosticCode::ForeignOwner
     ));
+    bounds.cancel().cancel(CancelCause::Requested);
+    let mut unchanged = [Word::Boolean(true)];
+    assert!(matches!(
+        plan.observe(program, *entry, &Value::Boolean(false), &mut unchanged),
+        Err(MaterialError::Transport(TransportError::Stopped(
+            Stop::Cancelled {
+                cause: CancelCause::Requested
+            }
+        )))
+    ));
+    assert_eq!(unchanged, [Word::Boolean(true)]);
 }

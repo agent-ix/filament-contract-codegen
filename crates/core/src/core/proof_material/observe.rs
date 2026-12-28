@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pack FSL's authenticated active occurrence stream into already planned physical positions.
 
-use filament_exact::{Bounds, ObjectReference, Stop, StorageBudget, Value};
+use filament_exact::{
+    Bounds, CheckedInvariantCause, ObjectReference, Refusal, SemanticStop, Stop, StorageBudget,
+    Value,
+};
 use fsl_package_read::{ProofPopulationScope, ProofPopulationSnapshot};
 use fsl_proof_ir::{
     shape::{Presence, RelationshipLink, Shape},
@@ -47,29 +50,38 @@ pub(super) fn observe<'a>(
         next: 0,
         native_depth: 0,
     };
-    let mut complete = true;
+    let mut rejected = false;
     let pack = |event| {
-        if complete {
-            complete = match event {
-                Occurrence::Exact(value) => walk.leaf(value, bounds, storage)?.is_some(),
-                Occurrence::PopulationMember(reference) => {
-                    walk.member(reference, bounds, storage)?.is_some()
-                }
-                Occurrence::RelationshipLink(index, position, link) => walk
-                    .relationship_link(index, position, link, population, (bounds, storage))?
-                    .is_some(),
-                Occurrence::Unavailable => walk.unavailable().is_some(),
-                event => walk.event(event).is_some(),
-            };
+        let admitted = match event {
+            Occurrence::Exact(value) => walk.leaf(value, bounds, storage)?,
+            Occurrence::PopulationMember(reference) => walk.member(reference, bounds, storage)?,
+            Occurrence::RelationshipLink(index, position, link) => {
+                walk.relationship_link(index, position, link, population, (bounds, storage))?
+            }
+            Occurrence::Unavailable => walk.unavailable(),
+            event => walk.event(event),
+        };
+        if admitted.is_some() {
+            return Ok(());
         }
-        Ok(())
+        rejected = true;
+        // Stop FSL's traversal at the first physical refusal. Retain its
+        // Codegen site below instead of presenting this internal walk stop.
+        Err(Stop::Semantic(SemanticStop::Refused(
+            Refusal::CheckedInvariant {
+                cause: CheckedInvariantCause::ValueKindMismatch,
+            },
+        )))
     };
-    match candidate {
+    let observed = match candidate {
         Some(candidate) => admitted.walk_snapshot(candidate, bounds, storage, pack),
         None => admitted.walk(bounds, storage, pack),
+    };
+    if rejected {
+        return Err(MaterialError::NoncanonicalSite(site));
     }
-    .map_err(MaterialError::Transport)?;
-    if !complete || walk.current.is_some() || walk.next != layout.nodes().len() {
+    observed.map_err(MaterialError::Transport)?;
+    if walk.current.is_some() || walk.next != layout.nodes().len() {
         return Err(MaterialError::NoncanonicalSite(site));
     }
     layout
