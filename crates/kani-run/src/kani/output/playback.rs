@@ -9,6 +9,8 @@
 //! This is the sole reader of Kani's printed playback wording. It provides typed entries and a
 //! typed refusal to witness decoding; the report remains the sole verdict source (AD-004 L-6).
 
+use syn::{punctuated::Punctuated, Expr, LitInt, Macro, Pat, PathArguments, Stmt, Token};
+
 const PLAYBACK_HEADER: &str = "Concrete playback unit test";
 const PLAYBACK_FENCE: &str = "```";
 const PLAYBACK_ENTRY_POINT: &str = "kani::concrete_playback_run";
@@ -248,6 +250,94 @@ impl Playback<'_> {
             .strip_prefix(&clause)
             .is_some_and(|rest| rest.starts_with('\n'))
     }
+
+    /// Check the actual playback call and its arguments against the decoded witness.
+    pub(crate) fn invokes_decoded_harness(&self, block: &str) -> bool {
+        let Some((_, harness_symbol)) = self.harness.rsplit_once("::") else {
+            return false;
+        };
+        let Ok(test) = syn::parse_str::<syn::ItemFn>(block) else {
+            return false;
+        };
+        // Kani inserts its test beside the proof function in the selected module. Its emitted
+        // body has only the concrete values and the call, so no local declaration can rebind
+        // the proof symbol or the playback entry point.
+        let [Stmt::Local(local), Stmt::Expr(Expr::Call(call), Some(_))] =
+            test.block.stmts.as_slice()
+        else {
+            return false;
+        };
+        let (Expr::Path(entry), Some(Expr::Path(values)), Some(Expr::Path(target))) =
+            (call.func.as_ref(), call.args.first(), call.args.last())
+        else {
+            return false;
+        };
+        test.sig.inputs.is_empty()
+            && test.sig.generics.params.is_empty()
+            && test
+                .attrs
+                .iter()
+                .filter(|attribute| attribute.path().is_ident("test"))
+                .count()
+                == 1
+            && test.attrs.iter().all(|attribute| {
+                attribute.path().is_ident("doc") || attribute.path().is_ident("test")
+            })
+            && local.attrs.is_empty()
+            && call.attrs.is_empty()
+            && call.args.len() == 2
+            && entry.qself.is_none()
+            && entry.path.leading_colon.is_none()
+            && entry.path.segments.len() == 2
+            && entry.path.segments[0].ident == "kani"
+            && entry.path.segments[1].ident == "concrete_playback_run"
+            && entry
+                .path
+                .segments
+                .iter()
+                .all(|segment| matches!(segment.arguments, PathArguments::None))
+            && values.qself.is_none()
+            && values.path.is_ident("concrete_vals")
+            && target.qself.is_none()
+            && target.path.is_ident(harness_symbol)
+            && values_match(local, &self.entries)
+    }
+}
+
+fn values_match(local: &syn::Local, entries: &[(RenderedValue, Vec<u8>)]) -> bool {
+    let Pat::Type(binding) = &local.pat else {
+        return false;
+    };
+    let Some(init) = &local.init else {
+        return false;
+    };
+    let Expr::Macro(values) = init.expr.as_ref() else {
+        return false;
+    };
+    if !matches!(binding.pat.as_ref(), Pat::Ident(binding) if binding.ident == "concrete_vals" && binding.subpat.is_none())
+        || !values.mac.path.is_ident("vec")
+        || init.diverge.is_some()
+    {
+        return false;
+    }
+    let Ok(vectors) = values
+        .mac
+        .parse_body_with(Punctuated::<Macro, Token![,]>::parse_terminated)
+    else {
+        return false;
+    };
+    vectors.len() == entries.len()
+        && vectors.iter().zip(entries).all(|(vector, (_, bytes))| {
+            vector.path.is_ident("vec")
+                && vector
+                    .parse_body_with(Punctuated::<LitInt, Token![,]>::parse_terminated)
+                    .is_ok_and(|literals| {
+                        literals.len() == bytes.len()
+                            && literals.iter().zip(bytes).all(|(literal, byte)| {
+                                literal.base10_parse::<u8>().ok() == Some(*byte)
+                            })
+                    })
+        })
 }
 
 /// A value rendered in Kani's decoded-value comment. The numeric spellings `0` and `1`

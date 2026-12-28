@@ -1597,6 +1597,7 @@ fn caller_text_playback_matches(counterexample: &str, selection: &str) -> bool {
     .is_ok_and(|playback| {
         playback.harness == selection
             && playback.matches_generated_assertion_message(CALLER_TEXT_ASSERTION)
+            && playback.invokes_decoded_harness(counterexample)
             && playback.entries.len() == CALLER_TEXT_DRAWS.len()
             && playback.entries.iter().zip(CALLER_TEXT_DRAWS).all(
                 |((rendered, bytes), (_, maximum))| {

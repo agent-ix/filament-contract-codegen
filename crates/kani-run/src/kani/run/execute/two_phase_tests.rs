@@ -342,6 +342,14 @@ fn caller_text_batch_holds_failed_member_for_its_own_playback() {
             false,
         ),
         (
+            "foreign-callee",
+            caller_text_console(mutant_path, mutant_path, CALLER_TEXT_ASSERTION).replace(
+                "concrete_playback_run(concrete_vals, admission_agrees)",
+                &format!("concrete_playback_run(concrete_vals, crate::{correct_path})"),
+            ),
+            false,
+        ),
+        (
             "wrong-assertion",
             caller_text_console(mutant_path, mutant_path, "a different assertion"),
             false,
