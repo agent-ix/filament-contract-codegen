@@ -548,7 +548,7 @@ mod prepared_path_tests {
             twin.integer_field_view("audit"),
         );
         let linked_twin = native_twin::Twin::new().with_abstraction_source(&relation);
-        let (package, _) = linked_twin.emitted_package("BalanceNeverDrops");
+        let (package, clause_node) = linked_twin.emitted_package("BalanceNeverDrops");
         let owned = bound_link::link_for(&twin, "BalanceNeverDrops", &relation, source.directory());
         let link = RuleFunctionLink {
             bound: &owned.bound,
@@ -560,6 +560,7 @@ mod prepared_path_tests {
             .find_map(|row| {
                 let occurrence = Occurrence::from_checked(&package, &row.claim, &row.occurrence)?;
                 (row.occurrence.role == CheckedOccurrenceRole::Claim
+                    && row.occurrence.node_id == clause_node
                     && matches!(row.record, Some(RequirementRecord::OperationContract(_))))
                 .then_some((row, occurrence))
             })
