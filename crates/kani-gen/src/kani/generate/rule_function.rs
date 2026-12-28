@@ -47,6 +47,17 @@ impl RuleFunctionLink<'_> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_clause(package, clause, bounds, storage)?;
+        self.resolve(facts, bounds, storage)
+    }
+
+    fn check_clause(
+        self,
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<(), ResolveError> {
         resolve_in_crate(self.bound, self.user_crate, facts, bounds, storage)
     }
 
@@ -73,7 +84,7 @@ impl RuleFunctionLink<'_> {
                 format!("{:?}", self.bound.item),
             ));
         }
-        self.resolve(facts, bounds, storage)
+        Ok(())
     }
 
     pub(super) fn resolve_for_occurrence(
@@ -107,23 +118,11 @@ impl RuleFunctionLink<'_> {
         occurrence: &RequirementOccurrence,
         expanded: &str,
         facts: &RangeFacts,
-        bounds: &Bounds,
-        storage: &StorageBudget,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
         self.check_occurrence(occurrence)?;
-        if checked_structural_key(
-            package,
-            &occurrence.node_id,
-            bounds,
-            storage,
-            &format!("{:?}", self.bound.item),
-        )? != *self.bound.item.node()
-        {
-            return Err(link_error(
-                ResolveCode::WrongSelection,
-                format!("{:?}", self.bound.item),
-            ));
-        }
+        self.check_clause(package, &occurrence.node_id, bounds, storage)?;
         resolve_expanded(self.bound, expanded, facts, bounds, storage)
     }
 
