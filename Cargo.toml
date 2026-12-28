@@ -123,6 +123,7 @@ filament-codegen-core = { path = "crates/core", features = ["test-support"] }
 filament-codegen-kani-gen = { path = "crates/kani-gen", features = ["test-support"] }
 filament-codegen-kani-run = { path = "crates/kani-run", features = ["test-support"] }
 filament-codegen-replay = { path = "crates/replay", features = ["test-support"] }
+fsl-proof-ir.workspace = true
 fsl-replay-clause = { version = "0.4.1", git = "https://github.com/agent-ix/filament-spec-language", rev = "cbac6a61c5ebdee8acc5ea7916d78784889c636e" }
 arch-lint = { git = "https://github.com/agent-ix/filament-spec-language", rev = "cbac6a61c5ebdee8acc5ea7916d78784889c636e" }
 # The temporal formula ids fsl-eval's traits take; the same bounded branch as filament-eval.

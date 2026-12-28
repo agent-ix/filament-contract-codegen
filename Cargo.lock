@@ -1225,6 +1225,7 @@ dependencies = [
  "fsl-foundation",
  "fsl-model-intake",
  "fsl-package",
+ "fsl-proof-ir",
  "fsl-replay",
  "fsl-replay-base",
  "fsl-replay-certificate-check",

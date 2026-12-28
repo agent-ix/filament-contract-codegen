@@ -110,8 +110,9 @@ fn original_precondition_renders_its_checked_value_assertion_and_cover() {
     let contents = &emitted.rust().contents;
     syn::parse_file(contents).expect("the existing writer emits valid Rust");
     let condition = goal.condition().ordinal();
-    let cover = program
-        .site_instructions()
+    let cover = program.blocks()[program.entry().ordinal() as usize]
+        .body()
+        .iter()
         .find(|instruction| matches!(instruction.operation(), Op::Cover))
         .unwrap();
     let [cover_value] = cover.inputs() else {
