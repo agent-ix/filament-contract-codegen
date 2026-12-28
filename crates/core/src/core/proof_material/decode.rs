@@ -12,6 +12,7 @@ use fsl_proof_ir::{
 };
 
 use super::population::ReifiedRelationship;
+use super::population_references::{self, ReferenceOrigin};
 use super::{decode_scalar, funded_capacity, FiniteLayout, MaterialError, NodeLayout};
 use crate::core::physical_layout::{Activity, Word};
 use fsl_package_read::ProofPopulationScope;
@@ -41,9 +42,16 @@ pub(super) fn decode<'a>(
 }
 
 /// Owned object rows while the candidate is being re-admitted by the model owner.
-pub(super) struct ReifiedObject {
+pub(super) struct ReifiedObject<'a> {
     pub(super) reference: ObjectReference,
-    pub(super) fields: Vec<(FieldId, FieldValue)>,
+    pub(super) fields: Vec<ReifiedAttribute<'a>>,
+    _lease: StorageLease,
+}
+
+pub(super) struct ReifiedAttribute<'a> {
+    pub(super) field: FieldId,
+    pub(super) value: FieldValue,
+    pub(super) references: Vec<ReferenceOrigin<'a>>,
     _lease: StorageLease,
 }
 
@@ -52,7 +60,7 @@ pub(super) struct ReifiedPopulation<'a> {
     pub(super) site: SiteId,
     pub(super) identity: &'a PopulationId,
     pub(super) complete: bool,
-    pub(super) objects: Vec<ReifiedObject>,
+    pub(super) objects: Vec<ReifiedObject<'a>>,
     pub(super) relationships: Vec<ReifiedRelationship<'a>>,
     _object_lease: StorageLease,
     _relationship_lease: StorageLease,
@@ -147,7 +155,17 @@ pub(super) fn decode_population<'a>(
                 FieldState::Absent => FieldValue::Absent,
                 FieldState::Null => FieldValue::Null,
             };
-            fields.push((field, value));
+            let (references, lease) = if matches!(&value, FieldValue::Present(_)) {
+                population_references::collect(program, layout, child, words, site, execution)?
+            } else {
+                funded_capacity(0, storage)?
+            };
+            fields.push(ReifiedAttribute {
+                field,
+                value,
+                references,
+                _lease: lease,
+            });
         }
         if fields.len() != original_fields.len() {
             return Err(decoder.invalid());

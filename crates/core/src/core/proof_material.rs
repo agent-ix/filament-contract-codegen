@@ -38,6 +38,7 @@ mod native;
 mod observe;
 mod population;
 mod population_links;
+mod population_references;
 mod population_replay;
 mod quantity;
 mod scalar_inputs;

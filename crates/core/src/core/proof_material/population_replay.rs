@@ -4,9 +4,9 @@
 use filament_exact::{Bounds, Stop, StopRecord, StorageBudget, StorageLease, Value};
 use fsl_package_read::{
     AdmittedProtocolObservation, BarePackage, EnvironmentRelationship, EnvironmentRelationshipEnd,
-    EnvironmentRelationshipInstance, NativeSnapshotCandidate, NativeSnapshotField,
-    NativeSnapshotObject, NativeSnapshotPopulation, ProofFieldLookupFailure, ProofPopulationField,
-    ProofPopulationScope, ProofSnapshotAdmission,
+    EnvironmentRelationshipInstance, NativeFieldReference, NativeSnapshotCandidate,
+    NativeSnapshotField, NativeSnapshotObject, NativeSnapshotPopulation, ProofFieldLookupFailure,
+    ProofPopulationField, ProofPopulationScope, ProofSnapshotAdmission,
 };
 use ix_trace_rs::implements;
 
@@ -143,14 +143,14 @@ fn readmit<'a>(
     let (mut field_keys, _field_keys_lease) = funded_capacity(objects.len(), storage)?;
     for (population, object) in &objects {
         let (mut keys, lease) = funded_capacity(object.fields.len(), storage)?;
-        for (field, _) in &object.fields {
+        for field in &object.fields {
             bounds.poll()?;
             let lookup = scope
                 .field_declaration(
                     program,
                     population.shape,
                     object.reference.object_type(),
-                    *field,
+                    field.field,
                 )
                 .map_err(PopulationReplayError::Field)?;
             keys.push(lookup.ok_or(MaterialError::NoncanonicalSite(population.site))?);
@@ -167,8 +167,11 @@ fn readmit<'a>(
         });
     }
 
-    let (mut membership, _membership_lease) = funded_capacity(populations.len(), storage)?;
-    for population in populations {
+    let (holders, _holder_lease) = distinct_holders(populations, bounds, storage)?;
+    let (references, _reference_lease) =
+        native_references(&holders, &objects, &field_keys, bounds, storage)?;
+    let (mut membership, _membership_lease) = funded_capacity(holders.len(), storage)?;
+    for population in &holders {
         bounds.poll()?;
         let (mut members, lease) = funded_capacity(population.objects.len(), storage)?;
         for object in &population.objects {
@@ -178,15 +181,9 @@ fn readmit<'a>(
         membership.push((members, lease));
     }
     let (mut native_populations, _native_populations_lease) =
-        funded_capacity(populations.len(), storage)?;
-    for (population, (members, _)) in populations.iter().zip(&membership) {
+        funded_capacity(holders.len(), storage)?;
+    for (population, (members, _)) in holders.iter().zip(&membership) {
         bounds.poll()?;
-        if native_populations
-            .iter()
-            .any(|row: &NativeSnapshotPopulation<'_>| row.population == population.identity)
-        {
-            continue;
-        }
         native_populations.push(NativeSnapshotPopulation {
             population: population.identity,
             complete: population.complete,
@@ -220,7 +217,7 @@ fn readmit<'a>(
             instances,
         });
     }
-    bare.admit_native_proof_snapshot(
+    bare.admit_native_proof_snapshot_with_references(
         scope,
         program,
         NativeSnapshotCandidate {
@@ -228,12 +225,106 @@ fn readmit<'a>(
             populations: &native_populations,
             relationships: &native_relationships,
         },
+        &references,
     )
     .map_err(PopulationReplayError::Intake)
 }
 
-type OriginalObject<'rows, 'a> = (&'rows ReifiedPopulation<'a>, &'rows ReifiedObject);
+type OriginalObject<'rows, 'a> = (&'rows ReifiedPopulation<'a>, &'rows ReifiedObject<'a>);
 type LeasedRows<T> = (Vec<T>, StorageLease);
+
+fn distinct_holders<'rows, 'a>(
+    populations: &'rows [ReifiedPopulation<'a>],
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<LeasedRows<&'rows ReifiedPopulation<'a>>, MaterialError<'a>> {
+    let (mut rows, lease) = funded_capacity::<&ReifiedPopulation<'a>>(populations.len(), storage)?;
+    for population in populations {
+        bounds.poll()?;
+        match rows.binary_search_by(|previous| previous.identity.cmp(population.identity)) {
+            Ok(index) => check_holder_aliases(rows[index], population, bounds)?,
+            Err(index) => rows.insert(index, population),
+        }
+    }
+    Ok((rows, lease))
+}
+
+fn check_holder_aliases<'a>(
+    first: &ReifiedPopulation<'a>,
+    second: &ReifiedPopulation<'a>,
+    bounds: &Bounds,
+) -> Result<(), MaterialError<'a>> {
+    let invalid = || MaterialError::NoncanonicalSite(second.site);
+    if first.objects.len() != second.objects.len() {
+        return Err(invalid());
+    }
+    for (left, right) in first.objects.iter().zip(&second.objects) {
+        bounds.poll()?;
+        if left.reference != right.reference || left.fields.len() != right.fields.len() {
+            return Err(invalid());
+        }
+        for (left, right) in left.fields.iter().zip(&right.fields) {
+            bounds.poll()?;
+            if left.references.len() != right.references.len() {
+                return Err(invalid());
+            }
+            for (left, right) in left.references.iter().zip(&right.references) {
+                bounds.poll()?;
+                if !left.agrees(right) {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn native_references<'rows, 'a>(
+    holders: &[&'rows ReifiedPopulation<'a>],
+    objects: &[OriginalObject<'rows, 'a>],
+    field_keys: &'rows [LeasedRows<ProofPopulationField>],
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<LeasedRows<NativeFieldReference<'rows>>, MaterialError<'a>> {
+    let mut count = 0usize;
+    for holder in holders {
+        for object in &holder.objects {
+            for attribute in &object.fields {
+                bounds.poll()?;
+                count = count
+                    .checked_add(attribute.references.len())
+                    .ok_or_else(capacity_stop)?;
+            }
+        }
+    }
+    let (mut references, lease) = funded_capacity(count, storage)?;
+    for holder in holders {
+        for object in &holder.objects {
+            bounds.poll()?;
+            let row = objects
+                .binary_search_by(|(_, selected)| selected.reference.cmp(&object.reference))
+                .map_err(|_| MaterialError::NoncanonicalSite(holder.site))?;
+            let (fields, _) = &field_keys[row];
+            if fields.len() != object.fields.len() {
+                return Err(MaterialError::NoncanonicalSite(holder.site));
+            }
+            for (field, attribute) in fields.iter().zip(&object.fields) {
+                for origin in &attribute.references {
+                    bounds.poll()?;
+                    references.push(NativeFieldReference {
+                        holder_population: holder.identity,
+                        owner: &object.reference,
+                        field: field.declaration(),
+                        path: &origin.path,
+                        map_key: origin.map_key,
+                        population: origin.population,
+                    });
+                }
+            }
+        }
+    }
+    Ok((references, lease))
+}
 
 fn distinct_objects<'rows, 'a>(
     populations: &'rows [ReifiedPopulation<'a>],
@@ -269,11 +360,11 @@ fn native_fields<'rows>(
     let (mut field_rows, lease) = funded_capacity(objects.len(), storage)?;
     for ((_, object), (keys, _)) in objects.iter().zip(field_keys) {
         let (mut fields, field_lease) = funded_capacity(object.fields.len(), storage)?;
-        for ((_, value), field) in object.fields.iter().zip(keys) {
+        for (attribute, field) in object.fields.iter().zip(keys) {
             bounds.poll()?;
             fields.push(NativeSnapshotField {
                 declaration: field.declaration(),
-                value,
+                value: &attribute.value,
             });
         }
         field_rows.push((fields, field_lease));
