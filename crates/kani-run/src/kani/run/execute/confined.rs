@@ -148,7 +148,7 @@ pub fn execute_confined_kani(
     check_entry(request, worker)?;
     let checks = require_in_crate(request)?;
     let proof = proof_phase(request, worker, Phase::Proof, &checks)?;
-    if !needs_witness(&proof.report.outcome, &proof.report.checks) {
+    if !needs_witness(&proof.report.outcome, &proof.report.checks, checks.program) {
         return Ok(proof);
     }
     let mut witness = match proof_phase(request, worker, Phase::Witness, &checks) {
