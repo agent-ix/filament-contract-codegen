@@ -483,12 +483,10 @@ fn observe_wrong_divisor_encoding(
     let mutant = run(wrong.into_bytes())?;
 
     let expected = Violation {
-        undefined: Some(UndefinedAt {
-            locus: target.claim().clone(),
-            reason: fsl_replay_base::outcome::label::kernel_undefined_reason(
-                Undefined::DivisionByZero,
-            ),
-        }),
+        undefined: Some(UndefinedAt::from_kernel(
+            target.claim().clone(),
+            Undefined::DivisionByZero,
+        )),
     };
     let mut candidates = Vec::new();
     // The copied query forces b = 1 and leaves enabled free. Check the
