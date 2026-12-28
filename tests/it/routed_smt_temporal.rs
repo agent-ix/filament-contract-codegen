@@ -1109,6 +1109,14 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         cancel.clone(),
     );
     let mut eval = evaluation_context(&bounds);
+    let expected_query = encode_smt_query(
+        &request.subject,
+        request.item,
+        SmtQueryKind::Unrolling { depth: 3 },
+        &request.smt_encoding,
+        &mut eval,
+    )
+    .expect("the FSL clause has a canonical temporal query");
     let result = run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
@@ -1127,6 +1135,7 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         panic!("an Unsat run with a captured proof reaches FSL: {result:?}");
     };
     assert_eq!(settlement.queries.len(), 1);
+    assert_eq!(settlement.queries[0].query_bytes(), expected_query);
     assert!(settlement
         .queries
         .iter()

@@ -673,6 +673,181 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
     }));
 }
 
+fn ir1709_wide_transition_model() -> Vec<u8> {
+    let package = "ir1709/wide-transition";
+    let gadget = format!("ix://{package}/Gadget");
+    let wide = format!("ix://{package}/Wide");
+    let population = format!("ix://{package}/gadgets");
+    let origin = json!({"source":{"sourceIdentity":format!("ix://{package}/spec"),
+        "path":"wide-transition.fspec","startLine":1,"startColumn":1}});
+    let kind = |name| json!({"module":package,"name":name});
+    let constraint = |keyword: &str, value: &str| {
+        json!({"identity":format!("{wide}/{keyword}"),"keyword":keyword,
+            "operands":{"value":value},"appliesTo":"ix://filament/native/Integer",
+            "diagnosticCode":format!("wide.{keyword}"),"origin":origin})
+    };
+    let field = json!({"identity":format!("{gadget}/value"),"name":"value","typeRef":wide,
+        "presence":"required","nullable":false,"defaultKind":"none","origin":origin,
+        "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}});
+    let parameter = json!({"identity":format!("{gadget}/widen/n"),"name":"n","typeRef":wide,
+        "presence":"required","nullable":false,"defaultKind":"none","origin":origin,
+        "multiplicity":{"lower":1,"upper":1,"ordered":false,"unique":true}});
+    json!({
+        "contractVersion":"2.0.0",
+        "canonicalization":{"algorithm":"rfc8785-v1"},
+        "source":{"identity":format!("ix://{package}/spec"),"version":"1.0.0","dialect":"spec-bundle"},
+        "package":{"identity":package,"version":"1.0.0","mappingVersions":[],"profileVersions":[]},
+        "occurrences":[],"extensions":[],
+        "constructs":[
+            {"kind":kind("object_type"),"moduleVersion":"1.0.0","construct":{"identity":"none","shape":"record","members":{},"meaning":"filament.meaning.model.object-type/v1"}},
+            {"kind":kind("population"),"moduleVersion":"1.0.0","construct":{"identity":"none","shape":"record","members":{},"meaning":"filament.meaning.model.population/v1"}},
+            {"kind":kind("value_type"),"moduleVersion":"1.0.0","construct":{"identity":"none","shape":"record","members":{},"meaning":"filament.meaning.model.value-type/v1"}}
+        ],
+        "types":[
+            {"identity":wide,"displayName":"Wide","kind":kind("value_type"),"scalar":"integer","roles":[],"origin":origin,
+                "constraints":[constraint("min","0"),constraint("max","70000")],"extensions":[],"unknownPolicy":"reject"},
+            {"identity":gadget,"displayName":"Gadget","kind":kind("object_type"),"roles":[],"origin":origin,
+                "constraints":[],"extensions":[],"unknownPolicy":"reject","supertypes":[],"relationships":[],
+                "fields":[field],"operations":[{"identity":format!("{gadget}/widen"),"name":"widen","params":[parameter],
+                    "pre":[],"post":[],"origin":origin,"frame":{"modifies":[],"modifies_receiver":[format!("{gadget}/value")],"creates":[],"deletes":[]}}]}
+        ],
+        "populations":[{"identity":population,"displayName":"gadgets","kind":kind("population"),
+            "members":[gadget],"extent":"closed","origin":origin}]
+    }).to_string().into_bytes()
+}
+
+#[test]
+#[ignore = "requires qualified cvc5 and hard process-group memory enforcement"]
+#[trace("TC-900", "FR-315-AC-71")]
+fn codegen_smt_returns_a_real_large_parameter_transition_witness() {
+    use filament_checked::model::capability::Capability;
+    use filament_semantic_value::provenance::OccurrenceKey;
+    use fsl_analyze::analyze::document::Negotiate;
+    use fsl_analyze::analyze::{
+        analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, Engines, ItemForm,
+        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+    };
+    use fsl_eval::simulation::model::PopulationUniverse;
+    use fsl_semantics::model::observation::{document_reference, DocumentProvision};
+    use fsl_route::request::ExtentClassification;
+
+    let source = r#"language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+profile ep = "filament.temporal.event-position.false-extension/v1";
+model M = "ir1709/wide-transition";
+post Widen using v on M::Gadget::widen { self.value = n }
+operation M::Gadget::widen to "Gadget::widen" receiver "self" (n to "n" means Int[0,70000]);
+temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
+    always[0,1] holds(g.value < 70000)
+}
+"#;
+    let (package, models) = checked_solver_model(source, &ir1709_wide_transition_model());
+    let [clause] = package.checked().temporal_clauses() else {
+        panic!("the checked fixture has one temporal clause");
+    };
+    let claim = OccurrenceKey::new(clause.identity().clone(), clause.claim().clone());
+    let snapshot = json!({
+        "format":"filament.state.snapshot/v1",
+        "identity":{"authority":"test","identity":"ir1709-wide-start"},
+        "observation":"current","model":{"identity":"ir1709/wide-transition"},
+        "anchor":{"kind":"initialization","name":"start"},
+        "populations":[{"population":"ix://ir1709/wide-transition/gadgets","complete":true,
+            "objects":[{"key":"g","type":"ix://ir1709/wide-transition/Gadget","fields":{"value":{"present":{"integer":"0"}}}}]}]
+    }).to_string().into_bytes();
+    let initial = document_reference(&snapshot).expect("the initial snapshot has a reference");
+    let snapshots = DocumentProvision::from([(initial.clone(), snapshot)]);
+    let universe = PopulationUniverse {
+        population: filament_checked::key::DeclarationKey {
+            package: "ir1709/wide-transition".into(),
+            node: "ix://ir1709/wide-transition/gadgets".into(),
+        },
+        keys: vec!["g".into()],
+    };
+    let cvc5 = std::env::var_os("FILAMENT_CVC5_BIN").expect("set FILAMENT_CVC5_BIN");
+    let (descriptor, smt) = cg::smt::linked_smt_engine(cvc5.into(), None).unwrap();
+    let mut engines = Engines::fsl().unwrap();
+    engines.with(smt).unwrap();
+    let mut registry = Registry::new();
+    for registration in engines.registrations() {
+        registry.register(registration.clone()).unwrap();
+    }
+    let (cancel, bounds, storage) = test_owners();
+    let eval = eval_context(&bounds);
+    let index = RequestIndex::new(0);
+    let candidates = registry.candidates(Capability::TemporalSatisfaction, Some(descriptor.id()));
+    let fsl_route::CandidateOutcome::Candidates(set) = &candidates else {
+        panic!("the linked Codegen SMT provider is a candidate");
+    };
+    let mut item = ClaimItem::new(
+        &package,
+        index,
+        claim,
+        Capability::TemporalSatisfaction,
+        ExtentClassification::Bounded,
+        eval.bounds(),
+        eval.builder(),
+    )
+    .expect("the one-step claim admits");
+    item.backend = Some(descriptor.id().clone());
+    item.candidates = set.candidates().to_vec();
+    item.form = Some(ItemForm::Temporal(TemporalItem::default()));
+    let (disposition, diagnostic) = temporal_negotiator(&descriptor)
+        .negotiate(&item, &candidates, &bounds, &storage, &cancel)
+        .expect("Codegen negotiates the selected SMT provider");
+    let outcome = analyze(
+        &package,
+        &AnalyzeRequest {
+            binding: SubjectBinding {
+                packages: &models,
+                snapshots: &snapshots,
+                initial: vec![initial],
+                universes: vec![universe],
+                universe_selectors: Vec::new(),
+            },
+            provision: SourceProvision::single(
+                package.checker_record().source(),
+                source.as_bytes(),
+            ),
+            items: vec![NegotiatedItem {
+                item,
+                disposition,
+                diagnostic,
+            }],
+            certification: Default::default(),
+            invocation: None,
+        },
+        &engines,
+        &AnalyzeLimits::published(DeadlineSupply::Unbounded),
+        &cancel,
+    )
+    .expect("the Codegen SMT consumer runs the one-step temporal request")
+    .into_value();
+    let [record] = outcome.records.as_slice() else {
+        panic!("the analysis returns one temporal item");
+    };
+    assert!(matches!(
+        record.terminal().map(|terminal| terminal.value()),
+        Some(fsl_replay::TerminalValue::Refuted)
+    ));
+    let counterexample = record
+        .counterexample()
+        .expect("the real SAT result carries a replayable temporal witness");
+    assert_eq!(counterexample.prefix.len(), 1);
+    let transition = &counterexample.prefix[0].transition;
+    assert_eq!(
+        transition.operation(),
+        r#""ix://ir1709/wide-transition/Gadget/widen""#
+    );
+    assert_eq!(transition.receiver(), Some("\"g\""));
+    assert_eq!(transition.arguments().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&transition.arguments()[0])
+            .expect("the parameter is canonical JSON")
+            .as_i64(),
+        Some(70_000)
+    );
+}
+
 #[test]
 #[ignore = "requires qualified cvc5 and Z3 and hard process-group memory enforcement"]
 #[trace("FR-058-AC-11", "FR-058-AC-12", "FSpec-FR-331-AC-104")]
