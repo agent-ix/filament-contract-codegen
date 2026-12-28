@@ -13,7 +13,7 @@ use crate::core::rust_literal::i128_literal;
 type Interval = (i128, i128);
 #[path = "proof_table.rs"]
 mod proof_table;
-use proof_table::{Domain, PROOFS};
+use proof_table::{Domain, DECIMAL_EQUALITY, PROOFS};
 
 impl Domain {
     fn admits(self, operands: &[Interval]) -> bool {
@@ -50,9 +50,9 @@ impl Domain {
 }
 
 fn admitted(op: &str, operands: &[Interval]) -> bool {
-    PROOFS
-        .iter()
-        .any(|&(key, domain, _)| key == op && domain.admits(operands))
+    PROOFS.iter().any(|&(key, domain, proof)| {
+        key == op && proof.kani_selector().is_some() && domain.admits(operands)
+    })
 }
 
 #[implements("FR-038-AC-4")]
@@ -118,9 +118,7 @@ pub(super) fn decimal_comparison(
         || [left.interval, right.interval]
             .into_iter()
             .any(|(lower, upper)| lower > upper)
-        || !PROOFS
-            .iter()
-            .any(|&(key, domain, _)| key == operation && domain == Domain::DecimalCoefficients)
+        || !PROOFS.contains(&(operation, Domain::DecimalCoefficients, DECIMAL_EQUALITY))
     {
         return None;
     }
@@ -164,9 +162,19 @@ mod tests {
         );
         assert!(!keys.0.is_empty());
         let mut selectors = BTreeSet::new();
-        for &(key, _, proof) in PROOFS {
+        for &(key, domain, proof) in PROOFS {
             assert!(keys.0.remove(key), "duplicate or unused row {key}");
-            assert!(selectors.insert(proof), "reused selector {proof}");
+            match proof {
+                proof_table::Proof::Kani(selector) => {
+                    assert!(!matches!(key, "decimal.eq" | "decimal.ne"));
+                    assert!(selectors.insert(selector), "reused selector {selector}");
+                }
+                proof_table::Proof::Verus(function) => {
+                    assert!(matches!(key, "decimal.eq" | "decimal.ne"));
+                    assert_eq!(domain, Domain::DecimalCoefficients);
+                    assert_eq!(function, "filament_exact::planned_equality");
+                }
+            }
         }
         assert!(keys.0.is_empty(), "unproved renderings: {:?}", keys.0);
     }

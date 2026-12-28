@@ -26,7 +26,7 @@ fn every_selector_names_a_generated_proof() {
     }
     for name in PROOFS
         .iter()
-        .map(|row| row.2)
+        .filter_map(|row| row.2.kani_selector())
         .chain(CONTROLS.iter().map(|row| row.1))
         .chain([
             table::COMPOSITE_EQUALITY_STEP,
@@ -44,14 +44,14 @@ fn every_selector_names_a_generated_proof() {
 fn installed_agreement() {
     for (name, control) in PROOFS
         .iter()
-        .map(|row| (row.2, false))
+        .filter_map(|row| row.2.kani_selector().map(|selector| (selector, false)))
         .chain(CONTROLS.iter().map(|row| (row.1, true)))
         .chain([
             (table::COMPOSITE_EQUALITY_STEP, false),
             (table::COMPOSITE_EQUALITY_STEP_CONTROL, true),
         ])
     {
-        check_installed_agreement(name, control, 600);
+        check_installed_agreement(name, control);
     }
 }
 
@@ -59,19 +59,10 @@ fn installed_agreement() {
 #[ignore = "requires installed Kani and CaDiCaL"]
 #[trace("FR-038-AC-4")]
 fn installed_multiplication_agreement() {
-    check_installed_agreement("mul", false, 600);
+    check_installed_agreement("mul", false);
 }
 
-#[test]
-#[ignore = "requires installed Kani and CaDiCaL"]
-#[trace("FR-038-AC-4")]
-fn installed_decimal_equality_agreement() {
-    check_installed_agreement("decimal_eq", false, 300);
-    check_installed_agreement("decimal_ne", false, 300);
-    check_installed_agreement("bad_decimal_eq", true, 300);
-}
-
-fn check_installed_agreement(name: &str, control: bool, timeout_seconds: u64) {
+fn check_installed_agreement(name: &str, control: bool) {
     eprintln!("Checking {name}");
     let mut command = std::process::Command::new(env!("CARGO"));
     command.args([
@@ -90,7 +81,7 @@ fn check_installed_agreement(name: &str, control: bool, timeout_seconds: u64) {
     ]);
     let output = filament_codegen_kani_run::kani::run::run_installed_control(
         command,
-        std::time::Duration::from_secs(timeout_seconds),
+        std::time::Duration::from_secs(600),
         None,
     )
     .expect("run the agreement selector under an enforced memory scope");
