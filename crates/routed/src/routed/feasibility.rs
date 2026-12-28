@@ -62,23 +62,23 @@ pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output
     let poll = || budget.poll().map_err(Stopped);
     let latch = |record| Stopped(budget.stop(record));
     poll()?;
-    let response = probe(request).map_err(latch)?;
+    let response = probe(request);
     poll()?;
-    match response {
+    match response.map_err(latch)? {
         Feasibility::Sat(witness)
         | Feasibility::Unknown {
             witness: Some(witness),
         } => {
-            let accepted = validate_witness(request, &witness).map_err(latch)?;
+            let accepted = validate_witness(request, &witness);
             poll()?;
-            if !accepted {
+            if !accepted.map_err(latch)? {
                 return Err(Inconclusive(FeasibilityInconclusive::InvalidWitness));
             }
         }
         Feasibility::Unsat(evidence) => {
-            let accepted = validate_unsat(request, &evidence).map_err(latch)?;
+            let accepted = validate_unsat(request, &evidence);
             poll()?;
-            return if accepted {
+            return if accepted.map_err(latch)? {
                 Err(CoverUnsatisfied(evidence))
             } else {
                 Err(Inconclusive(FeasibilityInconclusive::InvalidUnsatEvidence))
@@ -88,9 +88,9 @@ pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output
             return Err(Inconclusive(FeasibilityInconclusive::Unknown));
         }
     }
-    let output = launch(request).map_err(latch)?;
+    let output = launch(request);
     poll()?;
-    Ok(output)
+    output.map_err(latch)
 }
 
 #[cfg(test)]
