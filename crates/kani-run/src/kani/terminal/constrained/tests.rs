@@ -211,6 +211,7 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     // value, since no FSL-compiled clause here can produce one.
     let undefined = filament_codegen_core::core::fsl_replay::ClauseEvaluation::Undefined {
         reason: "division-by-zero",
+        detail: None,
     };
     let refusal = support::owner_evaluation(&f, "Missing", 0, false, 0, request.evaluator_limits);
     assert!(matches!(
