@@ -22,6 +22,7 @@ use fsl_proof_ir::{
     shape::{ScalarLaw, Shape},
     term::Bounds as ProofBounds,
 };
+use fsl_semantics::check::StateModelAssembly;
 use fsl_semantics::model::{
     accounting::ModelNormalizationLimits,
     clock_reference::identity::PlaceIdentity,
