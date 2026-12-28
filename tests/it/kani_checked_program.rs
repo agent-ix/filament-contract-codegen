@@ -251,11 +251,23 @@ fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
             let source = &artifact.rust.contents;
             syn::parse_file(source).expect("the original presence branch is valid Rust");
             assert_eq!(source.matches("kani::any").count(), 2);
+            let [site] = program.read_site_ids() else {
+                panic!("guarded function has one original Option input");
+            };
+            let (input, _) = material
+                .plan()
+                .manifest()
+                .find(|(representation, _)| representation.site() == *site)
+                .unwrap();
+            let [slot] = input.slots() else {
+                panic!("input site owns the original Option slot");
+            };
+            let payload = format!(" = cg_proof_{}_1;", slot.ordinal());
             let conditional = source.find(" = if cg_proof_").unwrap();
             let alternative = conditional + source[conditional..].find("} else {").unwrap();
             assert!(source[..conditional].contains(" == 1_i64"));
-            assert!(source[conditional..alternative].contains("_1;"));
-            assert!(!source[alternative..].contains("_1;"));
+            assert!(source[conditional..alternative].contains(&payload));
+            assert_eq!(source.matches(&payload).count(), 1);
         },
     );
 }
