@@ -1080,6 +1080,7 @@ impl LinkedClause {
                     declaring_node_id: field.declaring.clone(),
                     field_name: field.model.clone(),
                     identifier: name,
+                    primitive_type: KaniPrimitiveType::I64,
                     minimum: field.range.lower,
                     maximum: field.range.upper,
                 })

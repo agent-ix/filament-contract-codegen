@@ -9,10 +9,14 @@
 //! caller supplied in [`InvariantReplayInputs::unread_values`] (FR-024-AC-58, IR-1512). This module
 //! invents no value for any field.
 
+use std::fmt;
+
 use ix_trace_rs::implements;
 
 use filament_canonical::FixedShape;
-use filament_contract_model::{CheckedNodeId, CheckedNodeOwner, CheckedPackageV2};
+use filament_contract_model::{
+    CheckedMemberType, CheckedNodeId, CheckedNodeOwner, CheckedPackageV2,
+};
 use fsl_foundation::QualifiedName;
 use fsl_package::ObligationIdentity;
 use fsl_replay_base::outcome::call_site_refusal::ClauseName;
@@ -29,15 +33,15 @@ use fsl_semantics::model::observation::{
 use serde::Serialize;
 
 use super::{
-    bind, encode_document, ensure_unique_documents, model_header, populations, replay_range,
-    state_fields, DocumentError, DocumentLabel, IdentityMember, ModelHeader, Side,
+    bind_values, encode_document, ensure_unique_documents, model_header, population_with_fields,
+    replay_range, state_fields, DocumentError, DocumentLabel, IdentityMember, ModelHeader,
     SnapshotPopulation, StateClauseHarnessMember, StateClauseModelFieldsCause, StateClauseReplay,
     StateClauseReplayError, StateObjectAddress,
 };
 use crate::{
     core::ir::clause::{read_clause, ClauseGraphView},
     kani::{
-        abi::{KaniBindingRole, KaniPrimitiveType},
+        abi::KaniBindingRole,
         identity::{
             KaniV2ClauseObligationHarness, ObligationBinding, ObligationKind, StateFrameIdentity,
             V2_INVARIANT_ASSERTION_MESSAGE,
@@ -88,14 +92,55 @@ pub struct InvariantReplayInputs<'a> {
     pub anchor: SelectedAnchor,
     /// The current snapshot's identity labels.
     pub snapshot_label: DocumentLabel,
-    /// The decoded playback: the `i64` Kani bound to each drawn field.
-    pub playback: Vec<(String, i64)>,
+    /// The typed playback Kani bound to each drawn field.
+    pub playback: Vec<(String, InvariantFieldValue)>,
     /// The value of each declared field the invariant does not read, by name. A name the harness
     /// draws or the clause reads, an undeclared or repeated name, and a value outside the field's
-    /// `i64` accessor range are refused; so is a name whose field has no `i64` range.
-    pub unread_values: Vec<(String, i64)>,
+    /// supported Boolean or bounded integer domain are refused.
+    pub unread_values: Vec<(String, InvariantFieldValue)>,
     /// The identity of the obligation the counterexample falsified.
     pub obligation_identity: ObligationIdentity,
+}
+
+/// A typed invariant snapshot value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvariantFieldValue {
+    Boolean(bool),
+    Integer(i64),
+}
+
+impl From<i64> for InvariantFieldValue {
+    fn from(value: i64) -> Self {
+        Self::Integer(value)
+    }
+}
+
+impl fmt::Display for InvariantFieldValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // The witness transcript uses 0 and 1. The snapshot retains the Boolean type.
+            Self::Boolean(value) => i64::from(*value).fmt(formatter),
+            Self::Integer(value) => value.fmt(formatter),
+        }
+    }
+}
+
+#[derive(Serialize, FixedShape)]
+#[serde(untagged)]
+enum SnapshotValue {
+    Boolean { boolean: bool },
+    Integer { integer: String },
+}
+
+impl From<InvariantFieldValue> for SnapshotValue {
+    fn from(value: InvariantFieldValue) -> Self {
+        match value {
+            InvariantFieldValue::Boolean(boolean) => Self::Boolean { boolean },
+            InvariantFieldValue::Integer(integer) => Self::Integer {
+                integer: integer.to_string(),
+            },
+        }
+    }
 }
 
 /// A snapshot's `anchor` member.
@@ -113,18 +158,20 @@ struct CurrentSnapshotDocument {
     observation: &'static str,
     anchor: AnchorMember,
     model: ModelHeader,
-    populations: Vec<SnapshotPopulation>,
+    populations: Vec<SnapshotPopulation<SnapshotValue>>,
 }
 
 impl InvariantReplayInputs<'_> {
     /// Decodes a parsed falsified V2 invariant harness playback into this input's drawn-field
     /// values. `self.playback` must be empty. The effective decode bound is the smaller of
     /// `limits` and `run.decode_limits` for each dimension.
+    /// The current snapshot builder checks the decoded values against its checked field domains.
     ///
     /// # Errors
     ///
     /// [`StateClauseReplayError`] when the harness is no V2 invariant harness, differs from these
     /// inputs, or the playback is not the decodable playback of its generated assertion.
+    #[implements("FR-060-AC-8")]
     pub fn decode_falsification(
         &mut self,
         harness: StateClauseHarness<'_>,
@@ -185,7 +232,7 @@ impl InvariantReplayInputs<'_> {
             .map(|field| ObligationBinding {
                 identifier: field.identifier.clone(),
                 role: KaniBindingRole::Argument,
-                primitive_type: KaniPrimitiveType::I64,
+                primitive_type: field.primitive_type,
                 integer_bounds: None,
                 dependencies: Vec::new(),
             })
@@ -206,10 +253,11 @@ impl InvariantReplayInputs<'_> {
             .into_iter()
             .zip(&identity.state_fields)
             .map(|((name, value), field)| {
-                // The `i64` binding the decoder types yields only an integer within `i64`, so
-                // this refusal is the decoder contract's guard, not a reachable input.
-                let integer = match value {
-                    WitnessValue::Integer(integer) => i64::try_from(integer).ok(),
+                let value = match value {
+                    WitnessValue::Boolean(value) => Some(InvariantFieldValue::Boolean(value)),
+                    WitnessValue::Integer(integer) => i64::try_from(integer)
+                        .ok()
+                        .map(InvariantFieldValue::Integer),
                     _ => None,
                 }
                 .ok_or_else(|| {
@@ -219,7 +267,7 @@ impl InvariantReplayInputs<'_> {
                         &name,
                     ))
                 })?;
-                Ok((field.field_name.clone(), integer))
+                Ok((field.field_name.clone(), value))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(())
@@ -283,10 +331,10 @@ fn ensure_declaring_object(
 fn complete_snapshot(
     graph: &ClauseGraphView<'_>,
     object: &CheckedNodeId,
-    drawn: &[(String, i64)],
+    drawn: &[(String, InvariantFieldValue)],
     read: &[String],
-    supplied: &[(String, i64)],
-) -> Result<Vec<(String, i64)>, StateClauseReplayError> {
+    supplied: &[(String, InvariantFieldValue)],
+) -> Result<Vec<(String, InvariantFieldValue)>, StateClauseReplayError> {
     let declared = graph
         .package()
         .model_object_fields(object)
@@ -299,17 +347,25 @@ fn complete_snapshot(
         if drawn.iter().any(|(bound, _)| bound == name) || read.contains(name) {
             return Err(StateClauseReplayError::UnreadValueForReadField { field: field() });
         }
-        if declared.field(name).is_none() {
-            return Err(StateClauseReplayError::UndeclaredField { field: field() });
-        }
+        let member = declared
+            .field(name)
+            .ok_or_else(|| StateClauseReplayError::UndeclaredField { field: field() })?;
         if supplied.iter().take(position).any(|(seen, _)| seen == name) {
             return Err(StateClauseReplayError::DuplicateField { field: field() });
         }
-        let Some((minimum, maximum)) = replay_range(graph, object, name)? else {
-            return Err(StateClauseReplayError::UnreadFieldNotRanged { field: field() });
-        };
-        if !(minimum..=maximum).contains(value) {
-            return Err(StateClauseReplayError::OutOfDomain { field: field() });
+        match (value, member.member_type()) {
+            (InvariantFieldValue::Boolean(_), Some(CheckedMemberType::Boolean)) => {}
+            (InvariantFieldValue::Integer(value), _) => {
+                let Some((minimum, maximum)) = replay_range(graph, object, name)? else {
+                    return Err(StateClauseReplayError::UnreadFieldNotRanged { field: field() });
+                };
+                if !(minimum..=maximum).contains(value) {
+                    return Err(StateClauseReplayError::OutOfDomain { field: field() });
+                }
+            }
+            (InvariantFieldValue::Boolean(_), _) => {
+                return Err(StateClauseReplayError::OutOfDomain { field: field() });
+            }
         }
     }
     declared
@@ -355,7 +411,7 @@ impl StateClauseReplay {
     /// compile the unit or find the clause, the clause node is not the one FSL names, a drawn
     /// field has no playback value, a playback name is undeclared or repeated, a value is outside
     /// its field's range, or the document or the transcript is not admitted.
-    #[implements("FR-024-AC-66", "FR-039-AC-13")]
+    #[implements("FR-024-AC-66", "FR-039-AC-13", "FR-060-AC-8")]
     pub fn new_invariant(
         inputs: InvariantReplayInputs<'_>,
     ) -> Result<Self, StateClauseReplayError> {
@@ -430,7 +486,12 @@ impl StateClauseReplay {
             storage,
         )?;
         let fields = state_fields(&graph, object_node, &requested)?;
-        let drawn = bind(&fields, &playback, Side::Playback)?;
+        let drawn = bind_values(&fields, &playback, |field, value| match value {
+            InvariantFieldValue::Boolean(_) => field.boolean,
+            InvariantFieldValue::Integer(value) => field
+                .range
+                .is_some_and(|(minimum, maximum)| (minimum..=maximum).contains(&value)),
+        })?;
         let values = complete_snapshot(&graph, object_node, &drawn, &read, &unread_values)?;
 
         let model = model_header(&packages, &object.object_type)
@@ -447,7 +508,13 @@ impl StateClauseReplay {
                 name: anchor.name.clone(),
             },
             model,
-            populations: populations(&object, &values),
+            populations: population_with_fields(
+                &object,
+                values
+                    .into_iter()
+                    .map(|(name, value)| (name, value.into()))
+                    .collect(),
+            ),
         };
         let snapshot = encode_document(&document)
             .map_err(|cause| StateClauseReplayError::Document(DocumentError::Encode(cause)))?;
@@ -457,7 +524,7 @@ impl StateClauseReplay {
         // The transcript carries the playback's bindings only, never a supplied value.
         let bindings = drawn
             .iter()
-            .map(|(field, value)| (field.as_str(), i128::from(*value)))
+            .map(|(field, value)| (field.as_str(), *value))
             .collect::<Vec<_>>();
         // An object-type invariant has no operation: the transcript names the anchor.
         let witness = render_witness(&anchor.name, clause.0.as_str(), &bindings)

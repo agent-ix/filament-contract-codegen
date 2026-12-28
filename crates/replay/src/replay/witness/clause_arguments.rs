@@ -6,15 +6,17 @@ use fsl_replay_base::witness::{WitnessField, WitnessSlot, WitnessValue};
 use ix_trace_rs::implements;
 
 use super::DecodeFailure;
+use crate::core::physical_layout::Signed128;
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationIdentity};
 
 #[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19", "FR-025-AC-22")]
 pub(super) fn group(
     identity: &V2ClauseObligationIdentity,
-    decoded: Vec<(String, WitnessValue)>,
+    mut decoded: Vec<(String, WitnessValue)>,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
+    reconstruct_decimal_arguments(identity, &mut decoded)?;
     if identity.argument_groups.is_empty() {
         return Ok(decoded);
     }
@@ -204,4 +206,80 @@ pub(super) fn group(
     );
     groups.sort_by_key(|(index, _)| *index);
     Ok(groups.into_iter().map(|(_, value)| value).collect())
+}
+
+#[implements("FR-060-AC-6", "FR-060-AC-7")]
+fn reconstruct_decimal_arguments(
+    identity: &V2ClauseObligationIdentity,
+    decoded: &mut Vec<(String, WitnessValue)>,
+) -> Result<(), DecodeFailure> {
+    let Some(scope) = &identity.value_clause else {
+        return Ok(());
+    };
+    if scope.decimal_parameters.is_empty() {
+        return Ok(());
+    }
+    let mut next = 0;
+    let mut output = 0;
+    for decimal in &scope.decimal_parameters {
+        let [low_name, high_name] = &decimal.coefficient_words;
+        let invalid = || {
+            DecodeFailure::new(
+                "cg_witness_type_mismatch",
+                low_name,
+                identity.module_symbol.as_str(),
+            )
+        };
+        let start = next
+            + decoded[next..]
+                .iter()
+                .position(|(name, _)| name == low_name)
+                .ok_or_else(invalid)?;
+        let [(_, WitnessValue::Integer(low)), (high_binding, WitnessValue::Integer(high)), ..] =
+            &decoded[start..]
+        else {
+            return Err(invalid());
+        };
+        if high_binding != high_name {
+            return Err(invalid());
+        }
+        let coefficient = Signed128 {
+            low: i64::try_from(*low).map_err(|_| invalid())?,
+            high: i64::try_from(*high).map_err(|_| invalid())?,
+        };
+        let minimum = decimal.coefficient_min.parse().map_err(|_| invalid())?;
+        let maximum = decimal.coefficient_max.parse().map_err(|_| invalid())?;
+        if !coefficient.in_range(minimum, maximum) {
+            return Err(DecodeFailure::new(
+                "cg_witness_out_of_domain",
+                low_name,
+                identity.module_symbol.as_str(),
+            ));
+        }
+        compact_words(decoded, next..start, &mut output);
+        decoded[output] = (
+            decimal.parameter_name.clone(),
+            WitnessValue::Decimal {
+                coefficient: filament_exact::Integer::from(coefficient.join()),
+                scale: filament_exact::Integer::from(u64::from(decimal.scale)),
+            },
+        );
+        next = start + 2;
+        output += 1;
+    }
+    let total = decoded.len();
+    compact_words(decoded, next..total, &mut output);
+    decoded.truncate(output);
+    Ok(())
+}
+
+fn compact_words(
+    decoded: &mut [(String, WitnessValue)],
+    words: std::ops::Range<usize>,
+    output: &mut usize,
+) {
+    for word in words {
+        decoded.swap(*output, word);
+        *output += 1;
+    }
 }

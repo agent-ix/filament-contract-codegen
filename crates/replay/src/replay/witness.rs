@@ -35,6 +35,7 @@ mod collection_operation;
 
 use std::collections::BTreeSet;
 
+use filament_codegen_core::core::physical_layout::{Domain, Word};
 use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::implements;
 
@@ -42,6 +43,7 @@ use crate::kani::{
     abi::{KaniBindingRole, KaniPrimitiveType},
     identity::{
         KaniV2ClauseObligationHarness, ObligationBinding, COLLECTION_PRECONDITION_TOTALITY_MESSAGE,
+        V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
     },
     output::playback::{Playback, PlaybackRefusal, WitnessDecodeLimits},
     terminal::ReplaySettlement,
@@ -210,28 +212,47 @@ pub fn decode_v2_clause_falsification(
     if identity.collection_operation.is_some() {
         return collection_operation::decode(identity, playback, limits);
     }
+    if identity.value_clause.is_some()
+        && !playback.matches_generated_assertion_message(V2_VALUE_CLAUSE_ASSERTION_MESSAGE)
+    {
+        return Err(DecodeFailure::new(
+            "cg_witness_assertion_mismatch",
+            identity.harness_symbol.as_str(),
+            playback.check_clause,
+        ));
+    }
     // A harness draws its state fields, then its parameters.
     let drawn = identity
         .state_fields
         .iter()
-        .map(|field| (&field.identifier, field.minimum, field.maximum))
-        .chain(
-            identity
-                .arguments
-                .iter()
-                .map(|argument| (&argument.identifier, argument.minimum, argument.maximum)),
-        )
-        .collect::<Vec<_>>();
-    let bindings = drawn
-        .iter()
-        .map(|(identifier, _, _)| ObligationBinding {
-            identifier: (*identifier).clone(),
-            role: KaniBindingRole::Argument,
-            primitive_type: if identity.boolean_draws.contains(*identifier) {
+        .map(|field| {
+            (
+                &field.identifier,
+                field.minimum,
+                field.maximum,
+                field.primitive_type,
+            )
+        })
+        .chain(identity.arguments.iter().map(|argument| {
+            let primitive = if identity.boolean_draws.contains(&argument.identifier) {
                 KaniPrimitiveType::Boolean
             } else {
                 KaniPrimitiveType::I64
-            },
+            };
+            (
+                &argument.identifier,
+                argument.minimum,
+                argument.maximum,
+                primitive,
+            )
+        }))
+        .collect::<Vec<_>>();
+    let bindings = drawn
+        .iter()
+        .map(|(identifier, _, _, primitive)| ObligationBinding {
+            identifier: (*identifier).clone(),
+            role: KaniBindingRole::Argument,
+            primitive_type: *primitive,
             integer_bounds: None,
             dependencies: Vec::new(),
         })
@@ -243,18 +264,27 @@ pub fn decode_v2_clause_falsification(
         playback,
         limits,
     )?;
-    for ((name, value), (_, minimum, maximum)) in decoded.iter().zip(&drawn) {
-        if matches!(value, WitnessValue::Boolean(_)) && identity.boolean_draws.contains(name) {
-            continue;
-        }
-        let WitnessValue::Integer(value) = value else {
-            return Err(DecodeFailure::new(
-                "cg_witness_type_mismatch",
-                name,
-                identity.module_symbol.as_str(),
-            ));
+    for ((name, value), (_, minimum, maximum, primitive)) in decoded.iter().zip(&drawn) {
+        let (domain, word) = match (primitive, value) {
+            (KaniPrimitiveType::Boolean, WitnessValue::Boolean(value)) => {
+                (Domain::Boolean, Some(Word::Boolean(*value)))
+            }
+            (KaniPrimitiveType::I64, WitnessValue::Integer(value)) => (
+                Domain::Signed {
+                    minimum: *minimum,
+                    maximum: *maximum,
+                },
+                i64::try_from(*value).ok().map(Word::I64),
+            ),
+            _ => {
+                return Err(DecodeFailure::new(
+                    "cg_witness_type_mismatch",
+                    name,
+                    identity.module_symbol.as_str(),
+                ));
+            }
         };
-        if !(i128::from(*minimum)..=i128::from(*maximum)).contains(value) {
+        if !word.is_some_and(|word| domain.admits_word(word)) {
             return Err(DecodeFailure::new(
                 "cg_witness_out_of_domain",
                 name,

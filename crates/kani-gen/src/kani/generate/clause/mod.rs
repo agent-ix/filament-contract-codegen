@@ -712,6 +712,7 @@ fn lower_with_census<'a>(
     // not rendered.
     if condition.inputs.iter().any(|input| match &input.leaf {
         ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. } => false,
+        ClauseLeaf::DecimalLow | ClauseLeaf::DecimalHigh => true,
         ClauseLeaf::TuplePosition { .. }
             if matches!(input.side, ClauseInputSide::Current | ClauseInputSide::Pre)
                 && input.declaring_node_id.is_some() =>
@@ -1323,7 +1324,10 @@ fn read_state_postcondition(
                         }
                         TuplePosition::Unbounded(_) | TuplePosition::Unsupported(_) => false,
                     }),
-                ClauseLeaf::Whole | ClauseLeaf::UnionPayload { .. } => false,
+                ClauseLeaf::Whole
+                | ClauseLeaf::UnionPayload { .. }
+                | ClauseLeaf::DecimalLow
+                | ClauseLeaf::DecimalHigh => false,
             };
             if !admitted {
                 return Err(refusal().into());
@@ -2171,12 +2175,13 @@ struct FunctionTarget<'a> {
 enum Family {
     Boolean,
     Integer,
+    Decimal,
     Other,
 }
 
 impl Family {
     fn native_scalar(self) -> bool {
-        self != Self::Other
+        matches!(self, Self::Boolean | Self::Integer)
     }
 }
 
@@ -2187,6 +2192,12 @@ fn type_family(
 ) -> Family {
     match view.kind_in(package, type_node) {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean)) => Family::Boolean,
+        Some(
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Decimal)
+            | CheckedNodeKind::BoundedDomain(
+                filament_contract_model::BoundedDomainForm::DecimalRange,
+            ),
+        ) => Family::Decimal,
         Some(
             CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)
             | CheckedNodeKind::BoundedDomain(
@@ -2208,6 +2219,7 @@ fn term_family(
         CheckedTerm::Literal { value_kind, .. } => match value_kind {
             LiteralKind::Boolean => Family::Boolean,
             LiteralKind::Integer => Family::Integer,
+            LiteralKind::Decimal => Family::Decimal,
             _ => Family::Other,
         },
         CheckedTerm::Reference { target } => {
@@ -2229,10 +2241,12 @@ fn control_operands<'a>(
     identity: &str,
     arguments: &'a [CheckedTerm],
     parameters: &[CheckedNodeId],
+    value_clause: bool,
 ) -> Result<Vec<&'a CheckedTerm>, V2ClauseControlReason> {
     match (identity, arguments) {
         (CONTROL_LET, [CheckedTerm::Binding { value, .. }, body]) => {
-            if !term_family(view, package, value).native_scalar() {
+            let family = term_family(view, package, value);
+            if !(family.native_scalar() || value_clause && family == Family::Decimal) {
                 return Err(V2ClauseControlReason::LetValueNotNativeScalar);
             }
             Ok(vec![value.as_ref(), body])
@@ -2625,6 +2639,9 @@ fn unsupported_condition_operator<'a>(
                     identity,
                     "filament.op.numeric.convert" | "filament.op.numeric.narrow"
                 ) {
+                    let decimal_conversion = value_clause
+                        && identity == "filament.op.numeric.convert"
+                        && type_family(view, current.package, result_type) == Family::Decimal;
                     let literal_narrow = identity == "filament.op.numeric.narrow"
                         && match arguments.as_slice() {
                             [CheckedTerm::Reference { target }] => matches!(
@@ -2640,10 +2657,11 @@ fn unsupported_condition_operator<'a>(
                             }] => true,
                             _ => false,
                         };
-                    if !view.integer_conversion_in(current.package, arguments, result_type)
-                        || (value_clause
-                            && identity == "filament.op.numeric.narrow"
-                            && !literal_narrow)
+                    if !decimal_conversion
+                        && (!view.integer_conversion_in(current.package, arguments, result_type)
+                            || (value_clause
+                                && identity == "filament.op.numeric.narrow"
+                                && !literal_narrow))
                     {
                         return Some(ClauseRefusal::Operator {
                             operation_identity: identity.to_owned(),
@@ -2831,6 +2849,7 @@ fn unsupported_condition_operator<'a>(
                         identity,
                         arguments,
                         &current.parameters,
+                        current.value_clause,
                     ) {
                         Ok(operands) => {
                             for term in operands.into_iter().rev() {
@@ -2856,7 +2875,14 @@ fn unsupported_condition_operator<'a>(
                     }
                 }
                 if !supported_clause_operator(identity)
-                    && !(current.value_clause && matches!(identity, "filament.op.integer.div"))
+                    && !(current.value_clause
+                        && matches!(
+                            identity,
+                            "filament.op.integer.div"
+                                | "filament.op.decimal.mul"
+                                | "filament.op.decimal.eq"
+                                | "filament.op.numeric.convert_rounding"
+                        ))
                     && identity != "filament.op.numeric.narrow"
                 {
                     return Some(ClauseRefusal::Operator {
@@ -3893,6 +3919,11 @@ pub(in crate::kani::generate) fn render_clause(
                 declaring_node_id: field.declaring_node_id.clone(),
                 field_name: field.field_name.clone(),
                 identifier: input.name.clone(),
+                primitive_type: if input.boolean {
+                    KaniPrimitiveType::Boolean
+                } else {
+                    KaniPrimitiveType::I64
+                },
                 minimum,
                 maximum,
             });
@@ -6965,7 +6996,7 @@ mod control_shape_tests {
         } else {
             Vec::new()
         };
-        control_operands(&view, &package, identity, arguments, &parameters)
+        control_operands(&view, &package, identity, arguments, &parameters, false)
             .map(|operands| operands.len())
     }
 

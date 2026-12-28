@@ -10,9 +10,10 @@ use crate::{
         canonical::{content_digest, preimage_value},
         ir::checked_term::reference,
         ir::clause::{
-            integer_bound, read_value_clause, union_members, ClauseGraphView, ClauseInput,
-            ClauseInputSide, ClauseLeaf, ClauseTerm,
+            decimal_clause_parameter, integer_bound, read_value_clause, union_members,
+            ClauseGraphView, ClauseInput, ClauseInputSide, ClauseLeaf, ClauseTerm,
         },
+        physical_layout::{Domain, PhysicalSlots},
         requirement::RequirementOccurrence,
     },
     kani::{
@@ -31,7 +32,8 @@ use crate::{
         identity::{
             KaniV2ClauseObligationHarness, ObligationKind, ScalarIntegerRepresentation,
             ScalarObligationArgument, SymbolicArgumentBounds, SymbolicBounds,
-            V2ClauseObligationIdentity, ValueClauseScope, V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
+            V2ClauseObligationIdentity, ValueClauseDecimalParameter, ValueClauseScope,
+            V2_VALUE_CLAUSE_ASSERTION_MESSAGE,
         },
         tractability::{IntegerDivisionProfile, IntegerRoute, OperationWidth, TractabilityDecider},
     },
@@ -57,9 +59,11 @@ const HARNESS: &str = "prove_value_clause";
 pub(in crate::kani::generate) struct ValueClausePlan {
     declaration: CheckedNodeId,
     oracle: V2ClauseOracle,
+    scalar_draws: Option<PhysicalSlots>,
     machine_expression: Option<String>,
     arithmetic: Vec<ArithmeticProbe>,
     union_members: BTreeMap<String, Vec<String>>,
+    decimal_parameters: Vec<ValueClauseDecimalParameter>,
 }
 
 pub(in crate::kani::generate) struct LoweredValueClause {
@@ -532,10 +536,20 @@ fn plan(
         };
     }
     let mut union_members = BTreeMap::new();
-    let inputs = parameters
-        .iter()
-        .map(|parameter| parameter_input(view, root, parameter, &mut union_members))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut inputs = Vec::new();
+    let mut decimals = Vec::new();
+    for parameter in parameters {
+        bounds.poll().map_err(ValueClauseReadError::Stopped)?;
+        let decimal = view
+            .node(parameter)
+            .and_then(|node| decimal_clause_parameter(view.package(), node));
+        if let Some((words, domain)) = decimal {
+            decimals.push((parameter, domain, inputs.len()));
+            inputs.extend(words);
+        } else {
+            inputs.push(parameter_input(view, root, parameter, &mut union_members)?);
+        }
+    }
     let mut condition = read_value_clause(root, view, parameters, bounds, storage)
         .map_err(ValueClauseReadError::Stopped)?
         .ok_or_else(|| not_rendered(root))?;
@@ -558,6 +572,35 @@ fn plan(
             }
             _ => not_rendered(root),
         })?;
+    let decimal_parameters = decimals
+        .into_iter()
+        .map(|(parameter, domain, position)| {
+            let bindings = oracle
+                .descriptor
+                .inputs
+                .get(position..position + 2)
+                .ok_or_else(|| not_rendered(root))?;
+            let [low, high] = bindings else {
+                return Err(not_rendered(root));
+            };
+            let declared = view
+                .package()
+                .parameter_declaration(parameter)
+                .map_err(|_| not_rendered(root))?;
+            let parameter_name = declared.name.into_string();
+            if low.declared_name != parameter_name || high.declared_name != parameter_name {
+                return Err(not_rendered(root));
+            }
+            Ok(ValueClauseDecimalParameter {
+                parameter: parameter.clone(),
+                parameter_name,
+                coefficient_min: domain.coefficient_min,
+                coefficient_max: domain.coefficient_max,
+                scale: domain.scale_min,
+                coefficient_words: [low.name.clone(), high.name.clone()],
+            })
+        })
+        .collect::<Result<_, _>>()?;
     let bindings = oracle
         .descriptor
         .inputs
@@ -574,9 +617,11 @@ fn plan(
     Ok(ValueClausePlan {
         declaration: declaration.clone(),
         oracle,
+        scalar_draws: None,
         machine_expression,
         arithmetic,
         union_members,
+        decimal_parameters,
     })
 }
 
@@ -699,7 +744,38 @@ pub(in crate::kani::generate) fn render_with_context(
     })
 }
 
-#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1")]
+#[implements("FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-7")]
+fn decimal_draw_range(
+    plan: &ValueClausePlan,
+    decimal: &ValueClauseDecimalParameter,
+) -> Result<(i128, i128), UnsupportedObligation> {
+    let refused = || UnsupportedObligation::RenderFailed;
+    let Some(draws) = &plan.scalar_draws else {
+        return Ok((
+            decimal.coefficient_min.parse().map_err(|_| refused())?,
+            decimal.coefficient_max.parse().map_err(|_| refused())?,
+        ));
+    };
+    let [low_name, high_name] = &decimal.coefficient_words;
+    let inputs = &plan.oracle.descriptor.inputs;
+    let high = inputs
+        .iter()
+        .position(|input| &input.name == high_name)
+        .ok_or_else(refused)?;
+    let Domain::SignedHigh {
+        low,
+        minimum,
+        maximum,
+    } = draws.lanes().get(high).ok_or_else(refused)?.domain
+    else {
+        return Err(refused());
+    };
+    if inputs.get(low).is_none_or(|input| &input.name != low_name) {
+        return Err(refused());
+    }
+    Ok((minimum, maximum))
+}
+
 fn render_proof(
     request: &KaniObligationRequest<'_>,
     lowered: &LoweredValueClause,
@@ -717,18 +793,45 @@ fn render_proof(
     let mut arguments = Vec::new();
     let mut oracle_arguments = Vec::new();
     let mut reachable = Vec::new();
-    for input in &plan.oracle.descriptor.inputs {
-        let minimum =
-            i64::try_from(input.lower).map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let maximum =
-            i64::try_from(input.upper).map_err(|_| UnsupportedObligation::RenderFailed)?;
-        let ty = if input.boolean {
-            KaniPrimitiveType::Boolean
+    let mut decimal_guards = Vec::new();
+    let mut boolean_draws = Vec::new();
+    for (position, input) in plan.oracle.descriptor.inputs.iter().enumerate() {
+        let legacy_domain = if input.boolean {
+            Domain::Boolean
         } else {
-            KaniPrimitiveType::I64
+            Domain::Signed {
+                minimum: i64::try_from(input.lower)
+                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
+                maximum: i64::try_from(input.upper)
+                    .map_err(|_| UnsupportedObligation::RenderFailed)?,
+            }
         };
+        let domain = match &plan.scalar_draws {
+            Some(draws) => {
+                draws
+                    .lanes()
+                    .get(position)
+                    .ok_or(UnsupportedObligation::RenderFailed)?
+                    .domain
+            }
+            None => legacy_domain,
+        };
+        let (ty, minimum, maximum) = match domain {
+            Domain::Boolean => (KaniPrimitiveType::Boolean, 0, 1),
+            Domain::Signed { minimum, maximum } => (KaniPrimitiveType::I64, minimum, maximum),
+            Domain::Unsigned {
+                minimum: 0,
+                maximum: u64::MAX,
+            }
+            | Domain::SignedHigh { .. } => (KaniPrimitiveType::I64, i64::MIN, i64::MAX),
+            _ => return Err(UnsupportedObligation::RenderFailed),
+        };
+        let boolean = ty == KaniPrimitiveType::Boolean;
+        if boolean {
+            boolean_draws.push(input.name.clone());
+        }
         let mut then = Vec::new();
-        if !input.boolean {
+        if !boolean {
             let name = format!("domain_{}", reachable.len());
             then.push(LetBinding {
                 name: name.clone(),
@@ -744,7 +847,7 @@ fn render_proof(
             });
             reachable.push(name);
         }
-        if use_oracle && !input.boolean {
+        if use_oracle && !boolean {
             then.push(LetBinding {
                 name: input.name.clone(),
                 ty: None,
@@ -758,7 +861,7 @@ fn render_proof(
         body.push(Statement::Input {
             name: input.name.clone(),
             ty,
-            domain: (input.lower, input.upper),
+            domain: (i128::from(minimum), i128::from(maximum)),
             then,
         });
         arguments.push(ScalarObligationArgument {
@@ -766,21 +869,50 @@ fn render_proof(
             minimum,
             maximum,
         });
-        parameters.push(SymbolicArgumentBounds {
-            identifier: input.declared_name.clone(),
-            bounds: if input.boolean {
-                SymbolicBounds::Boolean
-            } else {
-                SymbolicBounds::Integer { minimum, maximum }
-            },
-        });
+        if !plan
+            .decimal_parameters
+            .iter()
+            .any(|decimal| decimal.coefficient_words.contains(&input.name))
+        {
+            parameters.push(SymbolicArgumentBounds {
+                identifier: input.declared_name.clone(),
+                bounds: if boolean {
+                    SymbolicBounds::Boolean
+                } else {
+                    SymbolicBounds::Integer { minimum, maximum }
+                },
+            });
+        }
         if use_oracle {
-            oracle_arguments.push(if input.boolean {
+            oracle_arguments.push(if boolean {
                 Argument::Value(input.name.clone())
             } else {
                 Argument::Borrow(input.name.clone())
             });
         }
+    }
+    for (index, decimal) in plan.decimal_parameters.iter().enumerate() {
+        use crate::core::{physical_layout::Signed128, rust_literal::i128_literal};
+        let [low, high] = &decimal.coefficient_words;
+        // For oracle inputs the I64 draws have already been wrapped in NativeInteger.
+        let value = Signed128::rust_join(&format!("{low}.value()"), &format!("{high}.value()"));
+        let (minimum, maximum) = decimal_draw_range(plan, decimal)?;
+        let (minimum, maximum) = (i128_literal(minimum), i128_literal(maximum));
+        let guard = format!("decimal_domain_{index}");
+        body.push(binding(
+            &guard,
+            Init::Expression(expression(format!(
+                "({value}) >= {minimum} && ({value}) <= {maximum}"
+            ))?),
+            false,
+        ));
+        decimal_guards.push(guard.clone());
+        reachable.push(guard);
+    }
+    for guard in decimal_guards {
+        body.push(Statement::Assume {
+            condition: expression(guard)?,
+        });
     }
     body.push(Statement::CoverHere);
     let condition = if let Some(expected) = &plan.machine_expression {
@@ -869,6 +1001,7 @@ fn render_proof(
             declaration: plan.declaration.clone(),
             occurrence: occurrence.clone(),
             parameters,
+            decimal_parameters: plan.decimal_parameters.clone(),
             union_members: plan.union_members.clone(),
             meaning: SCOPE,
         }),
@@ -883,7 +1016,7 @@ fn render_proof(
         subject_path: String::new(),
         arguments,
         argument_groups: Vec::new(),
-        boolean_draws: Vec::new(),
+        boolean_draws,
         state_fields: Vec::new(),
         module_symbol: spec.path().module.clone(),
         harness_symbol: spec.path().harness.clone(),

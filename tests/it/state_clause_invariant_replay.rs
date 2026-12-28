@@ -14,10 +14,10 @@ use std::cell::Cell;
 
 use filament_contract_codegen::{
     negotiate_kani_native_obligations, negotiate_kani_obligations, parse_assertion_playback,
-    replay_settlement, KaniObligationOutcome, KaniObligationRequest, KaniV2ClauseObligationHarness,
-    ObligationItem, OwnedRuleFunctionLink, ReplayE9Result, ReplaySettlement, RuleFunctionLink,
-    StateClauseHarness, StateClauseHarnessMember, StateClauseReplay, StateClauseReplayError,
-    StateFrameObligations, StateFrameRequest,
+    replay_settlement, InvariantFieldValue, KaniObligationOutcome, KaniObligationRequest,
+    KaniV2ClauseObligationHarness, ObligationItem, OwnedRuleFunctionLink, ReplayE9Result,
+    ReplaySettlement, RuleFunctionLink, StateClauseHarness, StateClauseHarnessMember,
+    StateClauseReplay, StateClauseReplayError, StateFrameObligations, StateFrameRequest,
 };
 use filament_contract_model::{CheckedNodeId, CheckedPackageV2};
 use filament_semantic_value::catalog::Category;
@@ -368,6 +368,96 @@ fn tc_035_invariant_playback_builds_the_current_envelope() {
 
 const UNREAD: &str = "BalanceNonnegative";
 
+#[trace("TC-035", "FR-024-AC-57", "FR-060-AC-8")]
+#[test]
+fn tc_035_boolean_invariant_playback_keeps_the_typed_snapshot() {
+    use filament_contract_codegen::kani::abi::KaniPrimitiveType;
+
+    let twin = Twin::without_audit_range().with_invariant_condition("self.audit");
+    let fixture = generate(&twin, UNREAD);
+    let object = fixture.object();
+    let identity = &fixture.harness.identity;
+    assert_eq!(identity.state_fields.len(), 1);
+    assert_eq!(identity.state_fields[0].field_name, "audit");
+    assert_eq!(
+        identity.state_fields[0].primitive_type,
+        KaniPrimitiveType::Boolean
+    );
+    let mut inputs = twin.invariant_inputs(
+        &fixture.bounds,
+        &fixture.storage,
+        &fixture.package,
+        &fixture.clause,
+        &object,
+        UNREAD,
+        &["audit"],
+    );
+    let integer_playback = fixture.playback(&[0]);
+    let decode_limits = crate::unbounded_decode_limits();
+    let harness = StateClauseHarness::V2Clause(&fixture.harness);
+    let decode = |inputs: &mut filament_contract_codegen::InvariantReplayInputs<'_>, text: &str| {
+        let playback = parse_assertion_playback(
+            text,
+            identity.harness_symbol.as_str(),
+            identity.module_symbol.as_str(),
+            decode_limits.bytes,
+            decode_limits.values,
+        )
+        .expect("the concrete playback syntax parses");
+        inputs.decode_falsification(harness, &playback, decode_limits)
+    };
+    assert!(matches!(
+        decode(&mut inputs, &integer_playback),
+        Err(StateClauseReplayError::Decode(_))
+    ));
+    assert!(inputs.playback.is_empty());
+
+    let boolean_playback = integer_playback.replace(
+        "// 0\n        vec![0, 0, 0, 0, 0, 0, 0, 0]",
+        "// false\n        vec![0]",
+    );
+    decode(&mut inputs, &boolean_playback).expect("the false draw decodes as Boolean");
+    assert_eq!(
+        inputs.playback,
+        vec![("audit".to_owned(), InvariantFieldValue::Boolean(false))]
+    );
+    inputs.unread_values.push(("balance".to_owned(), 7.into()));
+
+    let (fields, transcript, result) = through(
+        StateClauseReplay::new_invariant(inputs).expect("the typed replay request is built"),
+    );
+    assert_eq!(
+        fields,
+        json!({"audit": {"boolean": false}, "balance": {"integer": "7"}})
+    );
+    assert_eq!(
+        transcript,
+        "<<<assertion|deposit|BalanceNonnegative|audit=0>>>"
+    );
+    assert_violation(&result);
+
+    let mut agrees = twin.invariant_inputs(
+        &fixture.bounds,
+        &fixture.storage,
+        &fixture.package,
+        &fixture.clause,
+        &object,
+        UNREAD,
+        &["audit"],
+    );
+    let true_playback = integer_playback.replace(
+        "// 0\n        vec![0, 0, 0, 0, 0, 0, 0, 0]",
+        "// true\n        vec![1]",
+    );
+    decode(&mut agrees, &true_playback).expect("the true draw decodes as Boolean");
+    agrees.unread_values.push(("balance".to_owned(), 7.into()));
+    let replay = StateClauseReplay::new_invariant(agrees).expect("the replay is built");
+    assert!(matches!(
+        settled(&replay.replay().expect("the replay settles")).2,
+        Some(DisagreementCause::Verdicts { .. }),
+    ));
+}
+
 /// The `balance`/`audit` twin: `Account.balance: Int[-1, 1000]`, unread `audit: Int[0, 1000]`,
 /// invariant `balance >= 0`.
 fn unread_twin() -> Twin {
@@ -394,7 +484,7 @@ impl Fixture {
             .expect("the playback decodes");
         inputs.unread_values = unread
             .iter()
-            .map(|(name, value)| ((*name).to_owned(), *value))
+            .map(|(name, value)| ((*name).to_owned(), (*value).into()))
             .collect();
         inputs
     }
@@ -639,7 +729,7 @@ fn tc_035_each_unread_value_refusal_is_a_distinct_variant_before_any_document() 
     // A name the inputs draw although the clause does not read it (hand-built inputs).
     let mut drawn = with(&[("audit", 7)]);
     drawn.state_fields = vec!["balance".to_owned(), "audit".to_owned()];
-    drawn.playback.push(("audit".to_owned(), 3));
+    drawn.playback.push(("audit".to_owned(), 3.into()));
     assert!(matches!(
         refuse(drawn),
         StateClauseReplayError::UnreadValueForReadField { field } if field == "audit"
@@ -659,8 +749,8 @@ fn tc_035_each_unread_value_refusal_is_a_distinct_variant_before_any_document() 
         UNREAD,
         &["balance"],
     );
-    read.playback = vec![("balance".to_owned(), 0)];
-    read.unread_values = vec![("audit".to_owned(), 7)];
+    read.playback = vec![("balance".to_owned(), 0.into())];
+    read.unread_values = vec![("audit".to_owned(), 7.into())];
     assert!(matches!(
         refuse(read),
         StateClauseReplayError::UnreadValueForReadField { field } if field == "audit"
@@ -881,13 +971,13 @@ fn tc_035_each_playback_refusal_is_a_distinct_variant_before_any_document() {
     );
 
     let mut undeclared = decode(&good);
-    undeclared.playback.push(("ghost".to_owned(), 1));
+    undeclared.playback.push(("ghost".to_owned(), 1.into()));
     assert!(
         matches!(refuse(undeclared), StateClauseReplayError::UndeclaredField { field } if field == "ghost")
     );
 
     let mut duplicate = decode(&good);
-    duplicate.playback.push(("balance".to_owned(), 2));
+    duplicate.playback.push(("balance".to_owned(), 2.into()));
     assert!(
         matches!(refuse(duplicate), StateClauseReplayError::DuplicateField { field } if field == "balance")
     );
@@ -896,7 +986,7 @@ fn tc_035_each_playback_refusal_is_a_distinct_variant_before_any_document() {
     assert!(StateClauseReplay::new_invariant(decode(&fixture.playback(&[-1]))).is_ok());
     for value in [-2, 101] {
         let mut out = decode(&good);
-        out.playback = vec![("balance".to_owned(), value)];
+        out.playback = vec![("balance".to_owned(), value.into())];
         assert!(
             matches!(refuse(out), StateClauseReplayError::OutOfDomain { field } if field == "balance"),
             "{value}"
@@ -1174,7 +1264,7 @@ fn tc_035_the_refusal_set_is_closed_and_typed() {
         "NonNegative",
         &["balance"],
     );
-    selected.playback = vec![("balance".to_owned(), 0)];
+    selected.playback = vec![("balance".to_owned(), 0.into())];
     assert!(matches!(
         StateClauseReplay::new_invariant(selected)
             .err()
@@ -1542,7 +1632,7 @@ fn tc_035_an_equal_obligation_identity_is_accepted_and_carried_unchanged() {
             crate::unbounded_decode_limits(),
         )
         .expect("an equal identity is accepted");
-    assert_eq!(inputs.playback, vec![("balance".to_owned(), 0)]);
+    assert_eq!(inputs.playback, vec![("balance".to_owned(), 0.into())]);
 
     let replay = StateClauseReplay::new_invariant(inputs).expect("the replay is built");
     let packet = replay
