@@ -17,8 +17,12 @@ use std::{
     io::{self, Read, Write},
 };
 
-use filament_contract_model::{CheckedNodeId, CheckedTerm, ContractPackageV1, ContractSourceV1};
-use filament_exact::Stop;
+use filament_contract_model::{
+    CheckedNodeId, CheckedPackageV2, CheckedTerm, ContractPackageV1, ContractSourceV1,
+};
+use filament_exact::{Bounds, Stop, StorageBudget};
+use fsl_foundation::eval_storage::LeasedVec;
+use fsl_package::proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget, ProtocolTarget};
 use fsl_package::ObligationIdentity;
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
@@ -97,6 +101,20 @@ pub enum RoutedItemConstructionError {
     },
 }
 
+/// A routed item differs from the package reader's original proof selection.
+#[derive(Debug, thiserror::Error)]
+pub enum RoutedProofRefusal {
+    /// The two selections refer to different admitted packages.
+    #[error("the proof job belongs to a different admitted package")]
+    Package,
+    /// The original node, source occurrence or both differ.
+    #[error("the proof job belongs to a different checked occurrence")]
+    Occurrence,
+    /// The checked reader refused the original selection.
+    #[error(transparent)]
+    Selection(#[from] ProofSelectionRefusal),
+}
+
 impl RoutedGenerationItem {
     /// Build a routed item from the descriptor the driver projected for negotiation.
     pub fn from_descriptor(
@@ -155,6 +173,51 @@ impl RoutedGenerationItem {
     pub fn with_requirement(mut self, requirement: RoutedRequirement) -> Self {
         self.requirement = Some(requirement);
         self
+    }
+
+    /// Join this retained backend route to the original reader-owned proof job.
+    /// A protocol carrier supplies its actual local target through the reader.
+    #[implements("FSpec-FR-840-AC-6", "FSpec-FR-322-AC-66")]
+    pub fn check_proof_job<'source>(
+        &self,
+        package: &'source CheckedPackageV2,
+        original: &ProofJob<'source>,
+        target: &ProofTarget<'source>,
+        owner: (&Bounds, &StorageBudget),
+    ) -> Result<LeasedVec<ProtocolTarget<'source>>, RoutedProofRefusal> {
+        let (bounds, storage) = owner;
+        bounds.poll().map_err(ProofSelectionRefusal::Stopped)?;
+        let occurrence = original.original();
+        if !std::ptr::eq(package, occurrence.package()) {
+            return Err(RoutedProofRefusal::Package);
+        }
+        let selected = target.subject().occurrence();
+        if !std::ptr::eq(package, selected.package())
+            || !std::ptr::eq(occurrence.original(), selected.original())
+            || occurrence.site() != selected.site()
+        {
+            return Err(RoutedProofRefusal::Occurrence);
+        }
+        let Some(requirement) = &self.requirement else {
+            return Err(RoutedProofRefusal::Occurrence);
+        };
+        match (original.source(), self.checked_value_clause.as_ref()) {
+            (ProofSource::Requirement(_), None) => {}
+            (ProofSource::Function(original), Some((routed, _)))
+                if package.structural_key(routed)
+                    == package.structural_key(&original.node_id) => {}
+            _ => return Err(RoutedProofRefusal::Occurrence),
+        }
+        let key = package.structural_key(occurrence.node());
+        if key.is_none()
+            || package.structural_key(&self.node_id) != key
+            || package.structural_key(&requirement.occurrence.node_id) != key
+            || requirement.occurrence.role != occurrence.site().role
+            || requirement.occurrence.ordinal != occurrence.site().ordinal
+        {
+            return Err(RoutedProofRefusal::Occurrence);
+        }
+        original.protocol_targets(bounds, storage).map_err(Into::into)
     }
 }
 
