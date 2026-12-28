@@ -411,3 +411,234 @@ mod tests {
         assert!(!material_matches_plan(&first_job, &first_job, 8_u8, 7_u8));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/state_frame_support/bound_link.rs"]
+mod bound_link;
+#[cfg(test)]
+#[path = "../../../../../tests/state_frame_support/model.rs"]
+#[allow(dead_code)]
+mod model;
+#[cfg(test)]
+#[path = "../../../../../tests/state_frame_support/native_twin.rs"]
+#[allow(dead_code)]
+mod native_twin;
+
+#[cfg(test)]
+mod prepared_path_tests {
+    use super::PreparedResolverPlan;
+    use super::{bound_link, native_twin};
+    use crate::kani::generate::rule_function::RuleFunctionLink;
+    use filament_codegen_rule_function::{RangeFacts, ResolvedFunction};
+    use filament_codegen_user_source::UserSourceSnapshot;
+    use filament_contract_model::SelectedExactIdentities;
+    use filament_contract_model::{CheckedOccurrenceRole, RequirementRecord};
+    use filament_exact::{
+        Bounds as ExecutionBounds, Cancel, StorageBudget, StorageClass, ValueType,
+    };
+    use fsl_proof_ir::shape::{Declarations, Nominal, ReferenceDomain};
+    use fsl_proof_ir::term::{
+        prepare_member, Bounds, Emit, Invocation, MemberOrigin, MemberSource, Occurrence, Phase,
+        PhysicalPlan, ReadSite, Resolved, RuleKind,
+    };
+    use ix_trace_rs::trace;
+    use std::path::Path;
+
+    struct FixtureTypes {
+        identities: SelectedExactIdentities,
+    }
+
+    impl<'a> Declarations<'a> for FixtureTypes {
+        fn exact_identities(&self) -> &SelectedExactIdentities {
+            &self.identities
+        }
+
+        fn nominal(&self, _: &filament_exact::NodeKey) -> Option<Nominal<'a>> {
+            None
+        }
+
+        fn reference(
+            &self,
+            _: fsl_proof_ir::shape::DomainSite<'_, 'a>,
+        ) -> Result<Option<ReferenceDomain<'a>>, fsl_proof_ir::term::ProofRefusal<'a>> {
+            Ok(None)
+        }
+
+        fn population(
+            &self,
+            _: fsl_proof_ir::shape::DomainSite<'_, 'a>,
+        ) -> Result<
+            Option<(&'a ValueType, &'a filament_exact::PopulationId)>,
+            fsl_proof_ir::term::ProofRefusal<'a>,
+        > {
+            Ok(None)
+        }
+    }
+
+    struct FixtureMember<'a> {
+        occurrence: Occurrence<'a>,
+        requirement: &'a filament_contract_model::RequirementItemRow,
+        types: &'a FixtureTypes,
+        bounds: Bounds,
+        reads: Vec<ReadSite<'a>>,
+        invocation: Invocation<'a, UserSourceSnapshot, ResolvedFunction>,
+    }
+
+    impl<'a> MemberSource<'a, UserSourceSnapshot, ResolvedFunction> for FixtureMember<'a> {
+        type Declarations = FixtureTypes;
+
+        fn declarations(&self) -> &FixtureTypes {
+            self.types
+        }
+        fn selection(&self) -> Option<MemberOrigin<'a>> {
+            Some(MemberOrigin::Requirement(self.requirement))
+        }
+        fn original(&self) -> Occurrence<'a> {
+            self.occurrence
+        }
+        fn kind(&self) -> RuleKind {
+            RuleKind::Postcondition
+        }
+        fn bounds(&self) -> &Bounds {
+            &self.bounds
+        }
+        fn reads(&self) -> &[ReadSite<'a>] {
+            &self.reads
+        }
+        fn invocation(&self) -> &Invocation<'a, UserSourceSnapshot, ResolvedFunction> {
+            &self.invocation
+        }
+    }
+
+    fn execution() -> (ExecutionBounds, StorageBudget) {
+        let bounds = ExecutionBounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, Cancel::new());
+        let storage = StorageBudget::new(StorageClass::Workspace, 32_000_000);
+        (bounds, storage)
+    }
+
+    fn write_user_crate(root: &Path) {
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"linked-bank\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) {} }",
+        ).unwrap();
+    }
+
+    #[test]
+    #[trace("FSpec-FR-451-AC-1", "FSpec-FR-840-AC-6")]
+    fn prepared_call_resolves_materializes_and_emits_from_the_original_job() {
+        let twin = native_twin::Twin::new();
+        let (package, _) = twin.emitted_package("BalanceNeverDrops");
+        let temp = tempfile::tempdir().unwrap();
+        write_user_crate(temp.path());
+        let source = UserSourceSnapshot::capture(&temp.path().join("Cargo.toml")).unwrap();
+        let relation = format!(
+            "profile link = \"filament.model.complete/v1\";\n\
+             abstraction Bindings using link {{\n\
+             type Bank::Account to \"Account\" {{ balance to \"balance\"{}; audit to \"audit\"{}; }};\n\
+             population Bank::accounts to \"accounts\";\n\
+             operation Bank::Account::deposit to \"Account::deposit\" receiver \"self\" ();\n\
+             }}\n",
+            twin.integer_field_view("balance"),
+            twin.integer_field_view("audit"),
+        );
+        let owned = bound_link::link_for(&twin, "BalanceNeverDrops", &relation, source.directory());
+        let link = RuleFunctionLink {
+            bound: &owned.bound,
+            user_crate: source.directory(),
+        };
+        let (requirement, occurrence) = package
+            .requirement_items()
+            .iter()
+            .find_map(|row| {
+                let occurrence = Occurrence::from_checked(&package, &row.claim, &row.occurrence)?;
+                (row.occurrence.role == CheckedOccurrenceRole::Claim
+                    && matches!(row.record, Some(RequirementRecord::OperationContract(_))))
+                .then_some((row, occurrence))
+            })
+            .expect("the checked postcondition occurrence");
+        let frame = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find_map(|node| match &node.body {
+                filament_contract_model::CheckedTerm::AbstractionRelation { frames, .. } => frames
+                    .iter()
+                    .find(|frame| frame.operation.as_ref() == "deposit"),
+                _ => None,
+            })
+            .expect("the checked operation frame");
+        let original = occurrence.original();
+        let filament_contract_model::CheckedTerm::Application { arguments, .. } = &original.body
+        else {
+            panic!("postcondition application")
+        };
+        let condition = arguments.last().expect("postcondition condition");
+        let facts = RangeFacts::default();
+        let (execution, storage) = execution();
+        let resolved = link
+            .resolve_for_occurrence(
+                &package,
+                &crate::core::requirement::RequirementOccurrence {
+                    node_id: original.node().clone(),
+                    role: original.site().role.clone(),
+                    ordinal: original.site().ordinal,
+                },
+                &facts,
+                &execution,
+                &storage,
+            )
+            .unwrap();
+        let item = resolved.function.clone();
+        let module = &item[..item.len() - 1];
+        let empty_args = [];
+        let invocation = Invocation::Call(
+            &source,
+            Resolved::project(
+                &item,
+                module,
+                &empty_args,
+                &resolved,
+                frame,
+                [0; 32],
+                [0; 32],
+            ),
+        );
+        let types = FixtureTypes {
+            identities: SelectedExactIdentities::default(),
+        };
+        let member = FixtureMember {
+            occurrence,
+            requirement,
+            types: &types,
+            bounds: Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap(),
+            reads: vec![ReadSite::project(
+                occurrence,
+                Phase::Result,
+                0,
+                condition,
+                &ValueType::Boolean,
+            )],
+            invocation,
+        };
+        let prepared = prepare_member(&member, &execution, &storage).unwrap();
+        let plan =
+            PreparedResolverPlan::resolve(&prepared, link, &source, &facts, &execution, &storage)
+                .unwrap();
+        assert_eq!(plan.loan().operation().operation(), "deposit");
+        let material = prepared.material(plan).unwrap();
+        let mut emitter = super::ResolvedFunctionEmitter::new();
+        let projection = emitter.emit(&material).unwrap();
+        assert_eq!(projection.resolved().function, item);
+        assert!(!projection.compiler_capture_verified());
+        assert_eq!(
+            material.plan().invocation().unwrap().0.operation(),
+            "deposit"
+        );
+    }
+}
