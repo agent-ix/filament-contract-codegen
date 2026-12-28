@@ -4,8 +4,9 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
-[lib]
-path = "src/lib.rs"
+[[bin]]
+name = "generated-aot-runtime-profile"
+path = "src/main.rs"
 
 [workspace]
 
