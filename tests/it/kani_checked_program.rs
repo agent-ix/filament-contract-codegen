@@ -316,6 +316,16 @@ fn checked_integer_comparisons_decode_original_offset_words() {
                 let sibling = matches!(operation, OperationId::IntegerEq | OperationId::IntegerNe);
                 let draw_end = first_integer_draw + words;
                 assert_eq!(site.draw, Some(first_integer_draw..draw_end));
+                if name == "at_most" {
+                    let constant = layout(*right);
+                    let shape = program.slot_shape(*right).unwrap();
+                    assert_eq!(program.shape_domain(shape), Some(&ValueType::Integer));
+                    let offset = constant.physical.nodes()[0].integer_offset().unwrap();
+                    assert_eq!(offset.minimum(), literal);
+                    assert_eq!(offset.maximum_offset(), 0);
+                    assert!(offset.words().is_empty());
+                    assert!(constant.draw.is_none());
+                }
                 let draw_count = draw_end + if sibling { words } else { 0 };
                 if sibling {
                     let site = layout(*right);

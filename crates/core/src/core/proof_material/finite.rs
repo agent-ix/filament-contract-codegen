@@ -65,7 +65,7 @@ pub struct FiniteLayout {
 
 #[derive(Clone, Copy)]
 pub(super) enum SitePurpose {
-    Observation,
+    Observation { integer_constant: Option<i128> },
     SymbolicDraw,
     ExistingClauseDraw,
 }
@@ -171,7 +171,14 @@ pub(super) struct Output<'out> {
 
 impl Output<'_> {
     pub(super) fn symbolic(&self) -> bool {
-        !matches!(self.purpose, SitePurpose::Observation)
+        !matches!(self.purpose, SitePurpose::Observation { .. })
+    }
+
+    pub(super) fn integer_constant(&self) -> Option<i128> {
+        match self.purpose {
+            SitePurpose::Observation { integer_constant } => integer_constant,
+            _ => None,
+        }
     }
 
     pub(super) fn existing_clause(&self) -> bool {

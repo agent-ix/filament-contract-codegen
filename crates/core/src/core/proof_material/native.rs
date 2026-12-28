@@ -113,6 +113,16 @@ impl NativeLayout {
                 return QuantityWords::plan(*quantity, site, activity, execution, output)
                     .map(|plan| plan.map(Self::Quantity));
             }
+            Shape::Scalar(ScalarLaw::Integral(Extent::Mathematical)) => {
+                // An original constant has one possible value and needs no
+                // draw, even when its checked type is the unbounded Integer.
+                if let Some(value) = output.integer_constant() {
+                    let interval = NativeIntegerInterval::new(value, value)
+                        .map_err(|_| MaterialError::UnsupportedSite(site))?;
+                    let offset = IntegerOffset::plan(interval, activity, bounds, output)?;
+                    return Ok(Some(Self::IntegerOffset(offset)));
+                }
+            }
             Shape::Scalar(ScalarLaw::Integral(Extent::Finite(domain))) => {
                 match NativeIntegerInterval::try_from(*domain) {
                     Ok(interval) if output.integer_offsets() => {
@@ -439,7 +449,7 @@ impl NativeLayout {
                 physical.reify_coefficient(slots, site, bounds, storage)?,
             )),
             (Self::IntegerOffset(physical), _)
-                if matches!(shape, Shape::Scalar(ScalarLaw::Integral(Extent::Finite(_)))) =>
+                if matches!(shape, Shape::Scalar(ScalarLaw::Integral(_))) =>
             {
                 Ok(Value::Integer(physical.reify(slots).ok_or_else(invalid)?))
             }

@@ -443,7 +443,9 @@ where
             )?;
             let symbolic = definition.original_read && entry_draw(read.read());
             let purpose = if !symbolic {
-                SitePurpose::Observation
+                SitePurpose::Observation {
+                    integer_constant: definition.integer_constant,
+                }
             } else if existing_clause_abi {
                 SitePurpose::ExistingClauseDraw
             } else {
@@ -792,6 +794,7 @@ fn checked_unwind<'a>(
 struct SiteDefinition {
     slot: Option<Slot>,
     original_read: bool,
+    integer_constant: Option<i128>,
 }
 
 fn site_definitions<'a>(
@@ -811,6 +814,13 @@ fn site_definitions<'a>(
     selected.resize(count, SiteDefinition::default());
     for instruction in program.site_instructions() {
         bounds.poll()?;
+        let integer_constant = match instruction.operation() {
+            Op::Const(id) => match program.constant(*id) {
+                Some(Value::Integer(value)) => signed_word(value),
+                _ => None,
+            },
+            _ => None,
+        };
         for &(slot, shape) in instruction.outputs() {
             bounds.poll()?;
             if program.slot_shape(slot) != Some(shape) {
@@ -818,11 +828,11 @@ fn site_definitions<'a>(
             }
             if let Some(id) = slot.site() {
                 let site = program.site(id).ok_or_else(invalid)?;
-                if site.shape() != shape
-                    || selected[id.ordinal() as usize].slot.replace(slot).is_some()
-                {
+                let definition = &mut selected[id.ordinal() as usize];
+                if site.shape() != shape || definition.slot.replace(slot).is_some() {
                     return Err(invalid().into());
                 }
+                definition.integer_constant = integer_constant;
             }
         }
     }
