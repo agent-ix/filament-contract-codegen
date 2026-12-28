@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use filament_exact::{admit_text, JsonObject, Outcome, TextPayload, TextProfile, TextType};
+use filament_exact::{
+    admit_text, Decimal, Integer, JsonObject, Outcome, TextPayload, TextProfile, TextType,
+};
 
 use super::*;
 
@@ -152,6 +154,87 @@ fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding()
         ));
         words[position] = Word::Boolean(false);
     }
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn raw_string_octets_and_wide_decimal_coefficients_keep_native_provenance() {
+    let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let package = compiled_function(
+        "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         function keep using v(raw: String, blob: Bytes, amount: Decimal[0, 999; 0, 2; exact]): Boolean pure { true }\n",
+        &compile_bounds,
+        &storage,
+    );
+    let original = original_function(&package, "keep");
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let types = SourceReadTypes::project(
+        SourceSelection {
+            original,
+            origin: MemberOrigin::Function(original),
+            rule: RuleKind::Function,
+            scope: &scope,
+            invocation: &invocation,
+        },
+        &declarations,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let source = types.member().unwrap();
+    let prepared = prepare(&source, &bounds, &storage).unwrap();
+    let material = KaniMaterial::admit(&prepared).unwrap();
+    let plan = material.plan();
+    let program = material.program();
+    let sites = program.read_site_ids();
+    let spelling = format!("1{}", "0".repeat(80));
+    let coefficient = Integer::parse_canonical(&spelling, &compile_bounds, &storage).unwrap();
+    let decimal = Decimal::from_coefficient(coefficient, 80, &bounds, &storage).unwrap();
+    let shorter = Decimal::from_coefficient(Integer::one(), 0, &bounds, &storage).unwrap();
+    let values = [
+        Value::string("e\u{301}–raw", &bounds, &storage).unwrap(),
+        Value::bytes(&[0x00, 0x80, 0xff], &bounds, &storage).unwrap(),
+        Value::Decimal(decimal),
+    ];
+    let ranges = plan
+        .manifest()
+        .filter_map(|(_, layout)| layout.draw.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ranges.len(), values.len());
+    let mut words = vec![Word::I64(0); plan.draw_count()];
+    for ((site, range), original) in sites.iter().zip(&ranges).zip(&values) {
+        plan.observe(program, *site, original, &mut words[range.clone()])
+            .unwrap();
+    }
+    let playback = plan.validate_playback(&words).unwrap();
+    for (site, original) in sites.iter().zip(&values) {
+        let rebuilt = plan.reify_draw(program, *site, playback).unwrap();
+        let shape = program.site(*site).unwrap().shape();
+        let original = transport::admit(program, shape, original, &bounds, &storage).unwrap();
+        let rebuilt = transport::admit(program, shape, &rebuilt, &bounds, &storage).unwrap();
+        assert!(original
+            .same_observation(&rebuilt, &bounds, &storage)
+            .unwrap());
+    }
+    let shorter = Value::Decimal(shorter);
+    let range = ranges[2].clone();
+    let mut compact = vec![Word::I64(0); range.len()];
+    plan.observe(program, sites[2], &shorter, &mut compact)
+        .unwrap();
+    assert_ne!(words[range.clone()], compact);
+    words[range.end - 1] = Word::I64(i64::from(u32::MAX) + 1);
+    assert!(matches!(
+        plan.validate_playback(&words),
+        Err(MaterialError::SiteLayout {
+            cause: LayoutError::Domain { .. },
+            ..
+        })
+    ));
 }
 
 fn limits(text_input_bytes: u64) -> ValueLimits {

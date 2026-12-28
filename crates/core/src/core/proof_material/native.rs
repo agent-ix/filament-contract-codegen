@@ -4,8 +4,9 @@
 use std::ops::Range;
 
 use filament_exact::{
-    admit_text, Bounds, JsonObject, LimitKind, ObjectId, ObjectReference, Outcome, StorageBudget,
-    StorageLease, TextPayload, TextProfile, TextProvenance, Value, ValueType,
+    admit_text, Bounds, Decimal, Integer, JsonObject, LimitKind, ObjectId, ObjectReference,
+    Outcome, Stop, StorageBudget, StorageLease, TextPayload, TextProfile, TextProvenance, Value,
+    ValueType,
 };
 use fsl_proof_ir::{shape::Shape, term::SiteId};
 
@@ -20,6 +21,12 @@ pub(super) enum NativeLayout {
         spelling: ByteWords,
     },
     Json(ByteWords),
+    String(ByteWords),
+    Bytes(ByteWords),
+    Decimal {
+        coefficient: ByteWords,
+        scale: usize,
+    },
     Reference {
         identity: usize,
         object: Option<ByteWords>,
@@ -72,6 +79,19 @@ impl NativeLayout {
             return Ok(Some(Self::Reference { identity, object }));
         }
         match domain {
+            Some(ValueType::Decimal(_)) => {
+                let capacity = coefficient_capacity(bounds)?;
+                let coefficient = ByteWords::plan(capacity, activity, bounds, output)?;
+                let scale = output.word(
+                    Domain::Unsigned {
+                        minimum: 0,
+                        maximum: u64::from(u32::MAX),
+                    },
+                    activity,
+                    bounds,
+                )?;
+                Ok(Some(Self::Decimal { coefficient, scale }))
+            }
             Some(ValueType::Text(text)) => {
                 let raw_scalar_bytes = bounds.limits().text_scalars.saturating_mul(4);
                 let mut capacity = byte_limit.min(raw_scalar_bytes);
@@ -101,6 +121,15 @@ impl NativeLayout {
                 }))
             }
             Some(ValueType::JsonObject) => Ok(Some(Self::Json(ByteWords::plan(
+                byte_limit, activity, bounds, output,
+            )?))),
+            Some(ValueType::String) => Ok(Some(Self::String(ByteWords::plan(
+                byte_limit.min(bounds.limits().text_scalars.saturating_mul(4)),
+                activity,
+                bounds,
+                output,
+            )?))),
+            Some(ValueType::Bytes) => Ok(Some(Self::Bytes(ByteWords::plan(
                 byte_limit, activity, bounds, output,
             )?))),
             _ => Ok(None),
@@ -146,6 +175,20 @@ impl NativeLayout {
             }
             (Self::Json(physical), Value::JsonObject(original)) => {
                 physical.pack(original.canonical_text().as_bytes(), slots, bounds)
+            }
+            (Self::String(physical), Value::String(original)) => {
+                physical.pack(original.as_str().as_bytes(), slots, bounds)
+            }
+            (Self::Bytes(physical), Value::Bytes(original)) => {
+                physical.pack(original.as_slice(), slots, bounds)
+            }
+            (Self::Decimal { coefficient, scale }, Value::Decimal(original)) => {
+                let raw = original.representation();
+                let spelling = raw
+                    .coefficient()
+                    .to_decimal_text(&coefficient_bounds(bounds)?, storage)?;
+                slots[*scale] = Word::I64(i64::from(raw.scale()));
+                coefficient.pack(spelling.as_str().as_bytes(), slots, bounds)
             }
             (Self::Reference { .. }, Value::Reference(value)) => {
                 self.pack_reference(shape, value, slots, bounds, storage)
@@ -276,9 +319,55 @@ impl NativeLayout {
                 }
                 Ok(Value::JsonObject(exact))
             }
+            (Self::String(physical), Some(ValueType::String)) => {
+                let (bytes, _lease) = physical.unpack(slots, site, bounds, storage)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+                Value::string(text, bounds, storage).map_err(Into::into)
+            }
+            (Self::Bytes(physical), Some(ValueType::Bytes)) => {
+                let (bytes, _lease) = physical.unpack(slots, site, bounds, storage)?;
+                Value::bytes(&bytes, bounds, storage).map_err(Into::into)
+            }
+            (Self::Decimal { coefficient, scale }, Some(ValueType::Decimal(_))) => {
+                let (bytes, _lease) = coefficient.unpack(slots, site, bounds, storage)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+                let coefficient =
+                    match Integer::parse_canonical(text, &coefficient_bounds(bounds)?, storage) {
+                        Ok(coefficient) => coefficient,
+                        Err(Stop::Semantic(_)) => return Err(invalid()),
+                        Err(stop) => return Err(stop.into()),
+                    };
+                let Word::I64(scale) = slots[*scale] else {
+                    return Err(invalid());
+                };
+                let scale = u32::try_from(scale).map_err(|_| invalid())?;
+                Ok(Value::Decimal(Decimal::from_coefficient(
+                    coefficient,
+                    scale,
+                    bounds,
+                    storage,
+                )?))
+            }
             _ => Err(invalid()),
         }
     }
+}
+
+fn coefficient_capacity(bounds: &Bounds) -> Result<u64, Stop> {
+    let limits = bounds.limits();
+    limits
+        .decimal_digits
+        .min(limits.integer_bits)
+        .checked_add(1)
+        .ok_or_else(capacity_stop)
+}
+
+fn coefficient_bounds(original: &Bounds) -> Result<Bounds, Stop> {
+    // Exact's canonical number carrier takes a byte ceiling for its temporary spelling.
+    // The original numeric limits determine that capacity, while cancellation and storage stay shared.
+    let mut limits = *original.limits();
+    limits.text_input_bytes = coefficient_capacity(original)?;
+    Ok(Bounds::new(limits, original.cancel().clone()))
 }
 
 impl ByteWords {
