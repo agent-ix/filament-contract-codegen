@@ -245,6 +245,7 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
         );
         assert!(matches!(call(0, i128::from(i64::MIN), 1, 0), Ok(true)));
         assert!(matches!(call(-1, i128::from(i64::MAX), 0, 0), Ok(true)));
+        assert!(matches!(call(0, i128::from(i64::MIN), 2, 0), Err(ClauseStop::Refused)));
     }
 "#;
     let generated = append_inside_module(&harness.rust.contents, probe);
