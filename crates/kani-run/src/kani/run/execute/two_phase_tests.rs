@@ -308,6 +308,22 @@ fn caller_text_console(
 
 #[test]
 #[trace("FR-017-AC-26", "TC-050")]
+fn caller_text_playback_checks_the_invoked_function() {
+    use crate::kani::output::playback::select_counterexample;
+
+    let selection = "caller_text_nfc_1_1::admit_nfc_1_1";
+    for (symbol, expected) in [("admit_nfc_1_1", true), ("admit_nfc_0_8", false)] {
+        let console = caller_text_console(selection, selection, symbol, CALLER_TEXT_ASSERTION);
+        let selected = select_counterexample(&console, Some(selection)).unwrap();
+        assert_eq!(
+            caller_text_playback_matches(selected.test(), selection),
+            expected
+        );
+    }
+}
+
+#[test]
+#[trace("FR-017-AC-26", "TC-050")]
 fn caller_text_batch_holds_failed_member_for_its_own_playback() {
     let correct = caller_text_harness(8);
     let mutant = caller_text_harness(1).wrong_admission_for_test();
