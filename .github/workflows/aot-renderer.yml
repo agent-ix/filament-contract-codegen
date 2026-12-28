@@ -1,6 +1,19 @@
 name: AOT Renderer
 
 on:
+  push:
+    branches:
+      - qsl-5042-aot-rust
+    paths:
+      - ".github/workflows/aot-renderer.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/aot.rs"
+      - "src/aot/**"
+      - "tests/it/aot_rust.rs"
+      - "tests/it/main.rs"
+      - "tests/fixtures/**"
+      - "crates/**/Cargo.toml"
   pull_request:
     paths:
       - ".github/workflows/aot-renderer.yml"
