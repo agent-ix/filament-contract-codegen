@@ -148,7 +148,7 @@ column is marked `⚠️` or `🚧` in the table that owns it, that table govern
 | TC-027 | Verify Kani obligation execution and its evidence | Analysis | P0 | FR-017-AC-40 | ✅ Covered (IR-827, IR-848); see the FR-017 row |
 | TC-027 | Verify Kani obligation execution and its evidence | Analysis | P0 | FR-017-AC-41, FR-017-AC-42, FR-017-AC-43, FR-017-AC-44 | 🚧 Planned (IR-847) |
 | TC-027 | Verify Kani obligation execution and its evidence | Analysis | P0 | FR-017-AC-45, FR-017-AC-46, FR-017-AC-47, FR-017-AC-48, FR-017-AC-49, FR-017-AC-50 | 🚧 Planned (IR-846, IR-857) |
-| TC-074 | Verify proved-function-contract call abstraction | Analysis | P0 | FR-017-AC-77 | 🚧 PLANNED (IR-1686): complete-run-set execution and exact report/inventory association are not implemented. |
+| TC-074 | Verify proved-function-contract call abstraction | Analysis | P0 | FR-017-AC-77 | 🚧 PARTIAL (IR-1686): the unfiltered run-set executor and exact receipt/inventory association are implemented; installed-run qualification, production identity binding, and typed assumption-manifest integration remain open. |
 | TC-043 | Verify Kani harness batching, the output cap and launcher cleanup | Integration | P0 | FR-017-AC-14, FR-017-AC-21, FR-017-AC-22, FR-017-AC-23, FR-017-AC-24, FR-017-AC-25 | ✅ Covered for single-phase grouping and, over launcher stand-ins only, for witness-phase grouping (IR-1022, #776) |
 | TC-043 | Verify Kani harness batching, the output cap and launcher cleanup | Integration | P0 | FR-017-AC-65, FR-017-AC-66, FR-017-AC-67, FR-017-AC-68 | ✅ Met on Linux (IR-1510; ADR-007), steps 15 to 18 run; the macOS half of AC-67 is UNRUN |
 | TC-043 | Verify Kani harness batching, the output cap and launcher cleanup | Integration | P0 | FR-017-AC-36 | ✅ Covered (IR-809) |
