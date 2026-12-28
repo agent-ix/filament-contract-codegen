@@ -455,7 +455,6 @@ mod kani_obligations_v2_control;
 mod kani_obligations_v2_option;
 mod kani_obligations_v2_profiles;
 mod kani_obligations_value_clause;
-mod kani_population_material;
 mod kani_probes;
 mod kani_run_scan;
 mod kani_stdout_capture;
