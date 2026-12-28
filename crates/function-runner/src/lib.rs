@@ -1644,14 +1644,29 @@ mod tests {
         let mut linked = function();
         let union = filament_codegen_rule_function::ResolvedUnion {
             path: vec!["sample".to_owned(), "Change".to_owned()],
-            variants: BTreeMap::from([("Changed".to_owned(), vec!["i8".to_owned()])]),
+            variants: BTreeMap::from([
+                ("Changed".to_owned(), vec!["i8".to_owned()]),
+                ("Unchanged".to_owned(), Vec::new()),
+            ]),
             outcomes: None,
         };
         linked.parameters[0].rust_type = "Change".to_owned();
         linked.parameters[0].union = Some(union.clone());
         linked.return_type = Some("Change".to_owned());
         linked.return_union = Some(union);
-        let view = alias_view("success", "Changed");
+        let mut view = alias_view("success", "Changed");
+        view.members.insert(
+            "short".to_owned(),
+            ValueViewMember {
+                rust_name: RustMemberName::Identifier(fsl_semantics::check::RustIdentifier::new(
+                    "Unchanged",
+                )),
+                view: Box::new(ValueView {
+                    type_node: view.type_node.clone(),
+                    members: BTreeMap::new(),
+                }),
+            },
+        );
         linked
             .value_views
             .parameters
@@ -1667,6 +1682,7 @@ mod tests {
         syn::parse_file(&source).expect("the observer and constructor form one valid Rust program");
         assert!(source.contains("::replay_user_crate::sample::Change::Changed(2i8)"));
         assert!(source.contains("::replay_user_crate::sample::Change::Changed(payload_0)"));
+        assert!(source.contains("::replay_user_crate::sample::Change::Unchanged =>"));
 
         let mut observed = observation("union-run", false);
         let observed_value = ConcreteValue::Union {
@@ -1685,12 +1701,43 @@ mod tests {
         assert!(!matches_expected(&observed, &expected));
 
         values[1].value = InputValue::Union {
+            tag: "short".to_owned(),
+            payload: Vec::new(),
+        };
+        let (source, _) =
+            render_target(&linked, None, &values, "union-run", "target/result.json").unwrap();
+        syn::parse_file(&source).expect("the nullary constructor and match arm are Rust");
+        assert!(source.contains("= ::replay_user_crate::sample::Change::Unchanged;"));
+        observed.result.value = ConcreteValue::Union {
+            tag: "short".to_owned(),
+            payload: Vec::new(),
+        };
+        assert!(matches_expected(&observed, &expected));
+        let ConcreteValue::Union { payload, .. } = &mut observed.result.value else {
+            panic!("union result");
+        };
+        payload.push(ConcreteValue::Integer("2".to_owned()));
+        assert!(!matches_expected(&observed, &expected));
+
+        values[1].value = InputValue::Union {
             tag: "Changed".to_owned(),
             payload: vec![InputValue::Integer(2)],
         };
         let error =
             render_target(&linked, None, &values, "union-run", "target/result.json").unwrap_err();
         assert!(matches!(error, FunctionRunError::Refused { name, .. } if name == "delta.Changed"));
+
+        linked
+            .return_union
+            .as_mut()
+            .unwrap()
+            .variants
+            .get_mut("Unchanged")
+            .unwrap()
+            .push("i8".to_owned());
+        let error =
+            render_target(&linked, None, &values, "union-run", "target/result.json").unwrap_err();
+        assert!(matches!(error, FunctionRunError::Refused { name, .. } if name == "result.short"));
     }
 
     #[trace("FR-017-AC-74", "FR-017-AC-76")]

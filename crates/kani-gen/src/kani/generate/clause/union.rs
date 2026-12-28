@@ -434,37 +434,48 @@ mod tests {
                 path: vec![],
                 ordinal: 0,
             },
-            members: vec!["success".to_owned()],
+            members: vec!["short".to_owned(), "success".to_owned()],
             parameter_node_id: None,
             parameter_slot: None,
-            payloads: Some(vec![V2ClauseUnionPayloadMember {
-                member: "success".to_owned(),
-                components: vec![crate::kani::identity::V2ClauseUnionPayloadComponent {
-                    component: 0,
-                    draw: "delta".to_owned(),
-                    domain: SymbolicBounds::Integer {
-                        minimum: 0,
-                        maximum: 4,
-                    },
-                }],
-            }]),
+            payloads: Some(vec![
+                V2ClauseUnionPayloadMember {
+                    member: "short".to_owned(),
+                    components: Vec::new(),
+                },
+                V2ClauseUnionPayloadMember {
+                    member: "success".to_owned(),
+                    components: vec![crate::kani::identity::V2ClauseUnionPayloadComponent {
+                        component: 0,
+                        draw: "delta".to_owned(),
+                        domain: SymbolicBounds::Integer {
+                            minimum: 0,
+                            maximum: 4,
+                        },
+                    }],
+                },
+            ]),
         };
         let mut rust = ResolvedUnion {
             path: vec!["Outcome".to_owned()],
-            variants: BTreeMap::from([("Changed".to_owned(), vec!["i8".to_owned()])]),
-            outcomes: Some(BTreeMap::from([(
-                "success".to_owned(),
-                "Changed".to_owned(),
-            )])),
+            variants: BTreeMap::from([
+                ("Unchanged".to_owned(), Vec::new()),
+                ("Changed".to_owned(), vec!["i8".to_owned()]),
+            ]),
+            outcomes: Some(BTreeMap::from([
+                ("short".to_owned(), "Unchanged".to_owned()),
+                ("success".to_owned(), "Changed".to_owned()),
+            ])),
         };
         let linked = NominalUnion::bind(&layout, &rust, None).expect("a bijective outcome mapping");
         assert!(linked
             .argument()
             .unwrap()
             .contains("Outcome::Changed(delta as i8)"));
+        assert!(linked.argument().unwrap().contains("Outcome::Unchanged"));
         let mut body = Vec::new();
         linked.bind_result(&mut body).unwrap();
         assert!(format!("{body:?}").contains("Outcome::Changed"));
+        assert!(format!("{body:?}").contains("Outcome::Unchanged"));
 
         rust.outcomes
             .as_mut()

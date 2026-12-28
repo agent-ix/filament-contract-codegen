@@ -123,6 +123,8 @@ fn add_variant<'a>(
         // payload view must use its declaration-order positional layout.
         let parts = &member.view.members;
         let exact_payload = if parts.is_empty() {
+            // The admitted selected-model carrier uses the enclosing type for
+            // a case with no payload. Data cases reference their payload.
             let nullary = member.view.type_node == view.type_node;
             payload.len() == usize::from(!nullary)
         } else {
