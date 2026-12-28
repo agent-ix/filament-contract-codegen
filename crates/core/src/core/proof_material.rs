@@ -28,6 +28,8 @@ use super::physical_layout::{Domain, Lane, LayoutError, Primitive, Signed128, Wo
 mod decode;
 mod finite;
 mod observe;
+#[cfg(test)]
+mod tests;
 pub use finite::{FiniteLayout, NodeLayout};
 
 /// A preparation, layout or replay refusal at the original checked site.
