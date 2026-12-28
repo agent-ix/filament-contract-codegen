@@ -264,6 +264,55 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
     assert!(passed && output.contains("1 passed"), "{output}");
 }
 
+#[test]
+#[trace("FR-060-AC-6", "FR-060-AC-7")]
+fn value_clause_replay_checks_the_joint_decimal_coefficient() {
+    let input = fixture(
+        "function Growth using v(amount: Decimal[0,3;0,0;exact]): Boolean pure { amount = 3.0 }",
+    );
+    let harness = harness_in_proof_envelope(&input);
+    let property = format!(": \"\"{V2_VALUE_CLAUSE_ASSERTION_MESSAGE}\"\"\n");
+    let path = format!(
+        "{}::{}",
+        harness.identity.module_symbol, harness.identity.harness_symbol
+    );
+    let word = |raw: i64| {
+        (
+            RenderedValue {
+                boolean: None,
+                integer: Some(raw),
+            },
+            raw.to_le_bytes().to_vec(),
+        )
+    };
+    let mut playback = Playback {
+        source_len: 0,
+        harness: &path,
+        check_text: "",
+        check_clause: &property,
+        entries: vec![word(2), word(0)],
+    };
+    let decode = |playback: &Playback<'_>| {
+        super::decode_v2_clause_falsification_with_test_owners(
+            &harness,
+            playback,
+            WitnessDecodeLimits {
+                bytes: 4096,
+                values: 2,
+            },
+        )
+    };
+    assert!(decode(&playback).is_ok());
+    for (low, high) in [(4, 0), (-1, 0), (2, -1)] {
+        playback.entries[0] = word(low);
+        playback.entries[1] = word(high);
+        assert_eq!(
+            decode(&playback).unwrap_err().code,
+            "cg_witness_out_of_domain"
+        );
+    }
+}
+
 #[trace("FR-060-AC-7")]
 #[test]
 #[ignore = "kani lane: full-width Decimal on installed Kani"]

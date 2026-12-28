@@ -6,6 +6,7 @@ use fsl_replay_base::witness::{WitnessField, WitnessSlot, WitnessValue};
 use ix_trace_rs::implements;
 
 use super::DecodeFailure;
+use crate::core::physical_layout::Signed128;
 use crate::kani::identity::{SymbolicBounds, V2ClauseArgumentGroup, V2ClauseObligationIdentity};
 
 #[implements("FR-054-AC-19", "FR-054-AC-20", "FR-025-AC-19", "FR-025-AC-22")]
@@ -15,6 +16,7 @@ pub(super) fn group(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<Vec<(String, WitnessValue)>, DecodeFailure> {
+    check_decimal_coefficients(identity, &decoded)?;
     if identity.argument_groups.is_empty() {
         return Ok(decoded);
     }
@@ -204,4 +206,52 @@ pub(super) fn group(
     );
     groups.sort_by_key(|(index, _)| *index);
     Ok(groups.into_iter().map(|(_, value)| value).collect())
+}
+
+#[implements("FR-060-AC-6", "FR-060-AC-7")]
+fn check_decimal_coefficients(
+    identity: &V2ClauseObligationIdentity,
+    decoded: &[(String, WitnessValue)],
+) -> Result<(), DecodeFailure> {
+    let Some(scope) = &identity.value_clause else {
+        return Ok(());
+    };
+    let mut remaining = decoded;
+    for decimal in &scope.decimal_parameters {
+        let [low_name, high_name] = &decimal.coefficient_words;
+        let invalid = || {
+            DecodeFailure::new(
+                "cg_witness_type_mismatch",
+                low_name,
+                identity.module_symbol.as_str(),
+            )
+        };
+        let start = remaining
+            .iter()
+            .position(|(name, _)| name == low_name)
+            .ok_or_else(invalid)?;
+        let [(low_binding, WitnessValue::Integer(low)), (high_binding, WitnessValue::Integer(high)), after @ ..] =
+            &remaining[start..]
+        else {
+            return Err(invalid());
+        };
+        if low_binding != low_name || high_binding != high_name {
+            return Err(invalid());
+        }
+        let coefficient = Signed128 {
+            low: i64::try_from(*low).map_err(|_| invalid())?,
+            high: i64::try_from(*high).map_err(|_| invalid())?,
+        };
+        let minimum = decimal.coefficient_min.parse().map_err(|_| invalid())?;
+        let maximum = decimal.coefficient_max.parse().map_err(|_| invalid())?;
+        if !coefficient.in_range(minimum, maximum) {
+            return Err(DecodeFailure::new(
+                "cg_witness_out_of_domain",
+                low_name,
+                identity.module_symbol.as_str(),
+            ));
+        }
+        remaining = after;
+    }
+    Ok(())
 }

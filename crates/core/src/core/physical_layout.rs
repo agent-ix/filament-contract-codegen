@@ -54,6 +54,11 @@ impl Signed128 {
         ((self.high as i128) << 64) | (self.low.cast_unsigned() as i128)
     }
 
+    /// Check the joint value in its original inclusive interval.
+    pub fn in_range(self, minimum: i128, maximum: i128) -> bool {
+        (minimum..=maximum).contains(&self.join())
+    }
+
     /// Render this join over the original Rust i64 bindings.
     pub fn rust_join(low: &str, high: &str) -> String {
         format!("(((({high}) as i128) << 64) | ((({low}) as u64) as i128))")
@@ -141,7 +146,7 @@ impl Domain {
                 let Some(Word::I64(low)) = word_at(low) else {
                     return false;
                 };
-                (minimum..=maximum).contains(&Signed128 { low, high }.join())
+                Signed128 { low, high }.in_range(minimum, maximum)
             }
             (Self::PackedBytes { length, offset }, Word::I64(value)) => {
                 let Some(Word::I64(length)) = word_at(length) else {
