@@ -51,6 +51,124 @@ fn harness_path() -> HarnessPath {
 }
 
 #[test]
+#[trace("FSpec-FR-840-AC-5", "FSpec-FR-840-AC-6")]
+fn checked_ieee_replay_preserves_both_widths_and_flags_before_emission_refusal() {
+    use filament_exact::IeeeFlag;
+    use fsl_proof_ir::law::ScalarObservation;
+
+    for (float, operation, words) in [
+        (
+            "Float32[nearest-even]",
+            OperationId::IeeeFloat32Div,
+            [0x3f80_0000_i64, 0x8000_0000, 0xff80_0000],
+        ),
+        (
+            "Float64[nearest-even]",
+            OperationId::IeeeFloat64Div,
+            [
+                0x3ff0_0000_0000_0000,
+                i64::MIN,
+                0xfff0_0000_0000_0000_u64.cast_signed(),
+            ],
+        ),
+    ] {
+        let source = format!(
+            "function healthy using proof_value(a: {float}, b: {float}, expected: {float}): Boolean pure {{
+                filament::value::ieee::bitIdentical(a / b, expected)
+            }}
+            function mutant using proof_value(a: {float}, b: {float}, expected: {float}): Boolean pure {{
+                not filament::value::ieee::bitIdentical(a / b, expected)
+            }}"
+        );
+        with_imported_model(
+            model(),
+            r#"profile proof_value = "filament.value.complete/v1";"#,
+            &source,
+            1 << 26,
+            |bare, _, _, bounds, storage| {
+                for (name, expected) in [("healthy", true), ("mutant", false)] {
+                    let rule = RuleKind::Value;
+                    let (original, job, obligation) =
+                        checked_function_job(bare, name, rule, bounds, storage);
+                    let declarations = OriginalTypes(bare.identities().unwrap());
+                    let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+                    let invocation = Invocation::<(), ()>::InputsOnly;
+                    let types = SourceReadTypes::project(
+                        SourceSelection {
+                            origin: MemberOrigin::Function(original),
+                            original,
+                            rule,
+                            scope: &scope,
+                            invocation: &invocation,
+                        },
+                        &declarations,
+                        bounds,
+                        storage,
+                    )
+                    .unwrap();
+                    let member = types.member().unwrap();
+                    let prepared = prepare(&member, bounds, storage).unwrap();
+                    let material = KaniMaterial::admit(&prepared).unwrap();
+                    let program = material.program();
+                    let division = program
+                        .site_instructions()
+                        .find(|site| {
+                            matches!(site.operation(), Op::Apply(law)
+                                if matches!(program.law(*law), Some(Law::Catalog(law))
+                                    if law.operation() == operation))
+                        })
+                        .expect("the original width-specific division");
+                    let goal = program.goals().next().unwrap();
+                    let plan = material.plan();
+                    let words = words.map(Word::I64);
+                    assert_eq!(plan.draw_count(), words.len());
+                    let playback = plan.validate_playback(&words).unwrap();
+                    let mut reached_flags = Vec::new();
+                    let replay = goal
+                        .evaluate_observing(
+                            |site, _| {
+                                Eval::Val(plan.reify_draw(program, site, playback).unwrap(), ())
+                            },
+                            |site, observation| {
+                                assert_eq!(site, division.id());
+                                let ScalarObservation::IeeeFlags(flags) = observation else {
+                                    panic!("division emits only IEEE flags");
+                                };
+                                reached_flags.extend(flags.iter());
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    assert!(
+                        matches!(replay, Eval::Val(GoalValue::Truth(actual), ()) if actual == expected)
+                    );
+                    assert_eq!(reached_flags, [IeeeFlag::DivideByZero]);
+
+                    let mut emitter = KaniProgramEmitter::new(
+                        goal.evidence(),
+                        harness_path(),
+                        KaniUnwind::Explicit(1),
+                        KaniSolver::Cadical,
+                    );
+                    let emitted = emitter.emit_harness(
+                        &material,
+                        &job,
+                        obligation,
+                        ProofCeilings {
+                            memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
+                            wall_clock: Duration::from_secs(300),
+                        },
+                    );
+                    assert!(matches!(emitted, Err(ProofRefusal::Admission(refusal))
+                        if refusal.code() == DiagnosticCode::MissingMember
+                            && refusal.original().is_some_and(|locus| locus.node() == original.node())));
+                }
+            },
+        );
+    }
+}
+
+#[test]
 #[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_union_case_prints_the_original_selected_payload_arms() {
     with_imported_model(
