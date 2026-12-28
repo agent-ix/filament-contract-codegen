@@ -6,7 +6,7 @@ use std::{cmp::Ordering, fmt::Write as _, marker::PhantomData, mem::size_of, ops
 use filament_contract_model::{ExactTypeProjection, ExactTypeProjectionBoundedError};
 use filament_exact::{
     Bounds, Decimal, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
-    QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value,
+    QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value, ValueType,
 };
 use fsl_package_read::{ProofPopulationScope, ProofPopulationSnapshot};
 use fsl_proof_ir::{
