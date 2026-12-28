@@ -834,18 +834,20 @@ temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
         .expect("the real SAT result carries a replayable temporal witness");
     assert_eq!(counterexample.prefix.len(), 1);
     let transition = &counterexample.prefix[0].transition;
-    assert_eq!(
-        transition.operation(),
-        r#""ix://ir1709/wide-transition/Gadget/widen""#
-    );
-    assert_eq!(transition.receiver(), Some("\"g\""));
+    let operation = serde_json::from_str::<serde_json::Value>(transition.operation())
+        .expect("the operation is canonical JSON");
+    assert_eq!(operation["node"], "ix://ir1709/wide-transition/Gadget/widen");
+    assert_eq!(operation["package"], "ir1709/wide-transition");
+    let receiver = serde_json::from_str::<serde_json::Value>(
+        transition.receiver().expect("the transition has a receiver"),
+    )
+    .expect("the receiver is canonical JSON");
+    assert_eq!(receiver["identity"], "g", "{receiver}");
     assert_eq!(transition.arguments().len(), 1);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&transition.arguments()[0])
-            .expect("the parameter is canonical JSON")
-            .as_i64(),
-        Some(70_000)
-    );
+    let argument = serde_json::from_str::<serde_json::Value>(&transition.arguments()[0])
+        .expect("the parameter is canonical JSON");
+    assert_eq!(argument["type"], "integer");
+    assert_eq!(argument["value"], "70000");
 }
 
 #[test]
