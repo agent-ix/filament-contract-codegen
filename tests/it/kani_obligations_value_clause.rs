@@ -277,8 +277,8 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
 #[trace("FR-060-AC-6", "FR-060-AC-7")]
 fn value_clause_replay_checks_the_joint_decimal_coefficient() {
     let input = fixture(
-        "function Growth using v(flag: Boolean, amount: Decimal[0,3;0,0;exact], tail: Int[1,3]): Boolean pure {\n\
-         (flag or amount = 3.0) and tail = 2 }",
+        "function Growth using v(flag: Boolean, amount: Decimal[0,3;2,2;nearest-even], tail: Int[1,3]): Boolean pure {\n\
+         (flag or amount = 0.03) and tail = 2 }",
     );
     let harness = harness_in_proof_envelope(&input);
     let property = format!(": \"\"{V2_VALUE_CLAUSE_ASSERTION_MESSAGE}\"\"\n");
@@ -334,7 +334,7 @@ fn value_clause_replay_checks_the_joint_decimal_coefficient() {
                 "amount".to_owned(),
                 WitnessValue::Decimal {
                     coefficient: filament_exact::Integer::from(2_i64),
-                    scale: filament_exact::Integer::from(0_i64),
+                    scale: filament_exact::Integer::from(2_i64),
                 }
             ),
             (
@@ -361,6 +361,21 @@ fn value_clause_replay_checks_the_joint_decimal_coefficient() {
         .coefficient_words
         .swap(0, 1);
     assert!(!swapped.has_valid_provenance());
+}
+
+#[test]
+#[trace("FR-060-AC-6")]
+fn value_clause_checks_unused_decimal_draws_in_the_inline_route() {
+    let input = fixture(
+        "function Growth using v(amount: Decimal[-20,30;2,2;exact], tail: Int[1,3]): Boolean pure { tail = 2 }",
+    );
+    let harness = input.harness();
+    let scope = harness.identity.value_clause.as_ref().unwrap();
+    let [low, high] = &scope.decimal_parameters[0].coefficient_words;
+    let rust = &harness.rust.contents;
+    assert!(rust.contains(&format!("({low}) as u64")), "{rust}");
+    assert!(rust.contains(&format!("({high}) as i128")), "{rust}");
+    assert!(rust.contains("kani::assume(decimal_domain_0)"), "{rust}");
 }
 
 #[trace("FR-060-AC-7")]

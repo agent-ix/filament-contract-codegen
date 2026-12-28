@@ -36,7 +36,8 @@ pub(super) fn bind(
             if original.is_some() {
                 return Err(refuse());
             }
-            original = Occurrence::from_checked(package, declaration, &site);
+            original =
+                Some(Occurrence::from_checked(package, declaration, &site).ok_or_else(refuse)?);
         }
     }
     let original = original.ok_or_else(refuse)?;
