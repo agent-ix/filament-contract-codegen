@@ -541,6 +541,94 @@ fn checked_option_guard_keeps_payload_demand_in_its_present_arm() {
 }
 
 #[test]
+#[trace("FSpec-FR-840-AC-3")]
+fn checked_branch_reifies_only_the_reached_option_fault() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function guarded using proof_value(input: Option<Boolean>): Boolean pure {
+            if present(input) then value(input) else true
+        }
+        function inverted using proof_value(input: Option<Boolean>): Boolean pure {
+            if present(input) then true else value(input)
+        }"#,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            let declarations = OriginalTypes(bare.identities().unwrap());
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            for name in ["guarded", "inverted"] {
+                let rule = RuleKind::Value;
+                let (original, _, _) = checked_function_job(bare, name, rule, bounds, storage);
+                let types = SourceReadTypes::project(
+                    SourceSelection {
+                        origin: MemberOrigin::Function(original),
+                        original,
+                        rule,
+                        scope: &scope,
+                        invocation: &invocation,
+                    },
+                    &declarations,
+                    bounds,
+                    storage,
+                )
+                .unwrap();
+                let member = types.member().unwrap();
+                let prepared = prepare(&member, bounds, storage).unwrap();
+                let material = KaniMaterial::admit(&prepared).unwrap();
+                let program = material.program();
+                let goal = program.goals().next().unwrap();
+                let [read] = program.read_site_ids() else {
+                    panic!("the original Option argument has one read");
+                };
+                let playback = material
+                    .plan()
+                    .validate_playback(&[Word::I64(0), Word::Boolean(false)])
+                    .unwrap();
+                let result = goal
+                    .evaluate(|site, _| {
+                        assert_eq!(site, *read);
+                        Eval::Val(
+                            material.plan().reify_draw(program, site, playback).unwrap(),
+                            (),
+                        )
+                    })
+                    .unwrap();
+                let (projection_site, projection_law) = program
+                    .site_instructions()
+                    .find_map(|site| {
+                        let Op::Apply(law) = site.operation() else {
+                            return None;
+                        };
+                        let Law::Catalog(operation) = program.law(*law)? else {
+                            return None;
+                        };
+                        (operation.operation() == OperationId::OptionValue)
+                            .then_some((site.id(), *law))
+                    })
+                    .expect("the original payload projection has a checked site");
+                if name == "guarded" {
+                    assert!(matches!(result, Eval::Val(GoalValue::Truth(true), ())));
+                } else {
+                    assert!(matches!(
+                        result,
+                        Eval::Undefined(
+                            site,
+                            fsl_proof_ir::term::Cause::Semantic(
+                                law,
+                                filament_exact::SemanticStop::Undefined(
+                                    filament_exact::Undefined::NoneValue
+                                )
+                            )
+                        ) if site == projection_site && law == projection_law
+                    ));
+                }
+            }
+        },
+    );
+}
+
+#[test]
 #[trace("FR-015-AC-196", "FR-015-AC-192")]
 fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
     with_imported_model(
