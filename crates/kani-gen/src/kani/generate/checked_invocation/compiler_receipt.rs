@@ -7,7 +7,7 @@ use filament_codegen_rule_function::{
 };
 use filament_codegen_user_source::{compiler::CapturedCompilations, SnapshotError};
 use filament_exact::{Bounds, StorageBudget};
-use fsl_proof_ir::term::{Diagnostic, Emit, Material};
+use fsl_proof_ir::term::{Emit, Material, ProofRefusal};
 use ix_trace_rs::implements;
 use quote::ToTokens;
 
@@ -21,7 +21,7 @@ pub(super) enum QualificationError<'program> {
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error("source resolver refused prepared material: {0:?}")]
-    Material(Diagnostic<'program>),
+    Material(ProofRefusal<'program>),
 }
 
 pub(super) struct QualifiedProjection<'comparison, 'source> {

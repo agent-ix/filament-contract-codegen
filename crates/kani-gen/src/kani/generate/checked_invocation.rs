@@ -7,7 +7,7 @@ use filament_exact::{Bounds, StorageBudget};
 use fsl_package::{BoundItem, ObligationIdentity};
 use fsl_proof_ir::term::{
     BoundId, CheckedOperation, Diagnostic, DiagnosticCode, EffectSet, Emit, Encoding, Invocation,
-    Material, PhysicalPlan, PreparedMember, ProgramId, Receipt, Representation,
+    Material, PhysicalPlan, PreparedMember, ProgramId, ProofRefusal, Receipt, Representation,
 };
 use ix_trace_rs::implements;
 
@@ -288,7 +288,7 @@ impl<'member, 'program, Job> Emit for ResolvedFunctionEmitter<'member, 'program,
     fn emit<'a>(
         &mut self,
         material: &Material<'_, 'a, Self::Plan>,
-    ) -> Result<Self::Out, Diagnostic<'a>> {
+    ) -> Result<Self::Out, ProofRefusal<'a>> {
         let plan = material.plan();
         if !material_matches_plan(
             material.source(),
@@ -296,10 +296,9 @@ impl<'member, 'program, Job> Emit for ResolvedFunctionEmitter<'member, 'program,
             material.program().id(),
             plan.loan.program,
         ) {
-            return Err(Diagnostic::at(
-                DiagnosticCode::ForeignOwner,
-                material.program().original(),
-            ));
+            return Err(
+                Diagnostic::at(DiagnosticCode::ForeignOwner, material.program().original()).into(),
+            );
         }
         Ok(ResolverProjection {
             resolved: plan.loan.resolved.clone(),
