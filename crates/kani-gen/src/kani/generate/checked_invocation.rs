@@ -11,7 +11,7 @@ use fsl_proof_ir::term::{
 };
 use ix_trace_rs::implements;
 
-use super::rule_function::{RuleFunctionLink, link_error};
+use super::rule_function::{link_error, RuleFunctionLink};
 use crate::core::requirement::RequirementOccurrence;
 
 /// Immutable resolver custody for one checked call in one proof program.
@@ -349,6 +349,9 @@ impl ResolverProjection {
 }
 
 #[cfg(test)]
+mod compiler_receipt;
+
+#[cfg(test)]
 mod tests {
     use super::{
         ensure_resolver_projection, ensure_snapshot_identity, material_matches_plan,
@@ -426,9 +429,13 @@ mod native_twin;
 
 #[cfg(test)]
 mod prepared_path_tests {
+    mod capture_fixture;
+
+    use super::compiler_receipt::{CompilerReceipt, QualificationError};
     use super::PreparedResolverPlan;
     use super::{bound_link, native_twin};
     use crate::kani::generate::rule_function::RuleFunctionLink;
+    use capture_fixture::{capture, package, selection, DEPENDENCY, MODULE};
     use filament_codegen_rule_function::{RangeFacts, ResolvedFunction};
     use filament_codegen_user_source::UserSourceSnapshot;
     use filament_contract_model::SelectedExactIdentities;
@@ -436,14 +443,13 @@ mod prepared_path_tests {
     use filament_exact::{
         Bounds as ExecutionBounds, Cancel, StorageBudget, StorageClass, ValueType,
     };
+    use fsl_proof_ir::rule::RuleKind;
     use fsl_proof_ir::shape::{Declarations, Nominal, ReferenceDomain};
     use fsl_proof_ir::term::{
-        prepare_member, Bounds, Emit, Invocation, MemberOrigin, MemberSource, Occurrence, Phase,
+        prepare_member, Bounds, Invocation, MemberOrigin, MemberSource, Occurrence, Phase,
         PhysicalPlan, ReadSite, Resolved,
     };
-    use fsl_proof_ir::rule::RuleKind;
     use ix_trace_rs::trace;
-    use std::path::Path;
 
     struct FixtureTypes {
         identities: SelectedExactIdentities,
@@ -517,36 +523,67 @@ mod prepared_path_tests {
         (bounds, storage)
     }
 
-    fn write_user_crate(root: &Path) {
-        std::fs::create_dir(root.join("src")).unwrap();
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"linked-bank\"\nversion = \"0.0.0\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("src/lib.rs"),
-            "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) {} }",
-        ).unwrap();
-    }
-
-    #[test]
-    #[trace("FSpec-FR-451-AC-1", "FSpec-FR-840-AC-6")]
-    fn prepared_call_resolves_materializes_and_emits_from_the_original_job() {
-        let twin = native_twin::Twin::new();
-        let temp = tempfile::tempdir().unwrap();
-        write_user_crate(temp.path());
-        let source = UserSourceSnapshot::capture(&temp.path().join("Cargo.toml")).unwrap();
-        let relation = format!(
+    fn relation(twin: &native_twin::Twin) -> String {
+        format!(
             "profile link = \"filament.model.complete/v1\";\n\
              abstraction Bindings using link {{\n\
-             type Bank::Account to \"Account\" {{ balance to \"balance\"{}; audit to \"audit\"{}; }};\n\
+             type Bank::Account to \"wallet::Account\" {{ balance to \"balance\"{}; audit to \"audit\"{}; }};\n\
              population Bank::accounts to \"accounts\";\n\
-             operation Bank::Account::deposit to \"Account::deposit\" receiver \"self\" ();\n\
+             operation Bank::Account::deposit to \"wallet::Account::deposit\" receiver \"self\" ();\n\
              }}\n",
             twin.integer_field_view("balance"),
             twin.integer_field_view("audit"),
+        )
+    }
+
+    #[test]
+    #[trace("FR-059-AC-14")]
+    fn resolver_compares_abi_across_distinct_source_projections() {
+        let twin = native_twin::Twin::new();
+        let source = package(MODULE, Some(DEPENDENCY));
+        let link = bound_link::link_for(
+            &twin,
+            "BalanceNeverDrops",
+            &relation(&twin),
+            source.directory(),
         );
+        let (execution, storage) = execution();
+        let facts = RangeFacts::default();
+        let authored = link
+            .as_link()
+            .resolve(&facts, &execution, &storage)
+            .unwrap();
+        let expanded = format!(
+            "pub mod wallet {{\n{}\n}}",
+            MODULE.replace("operation!()", "increase()")
+        );
+        let mut expanded = filament_codegen_rule_function::resolve_expanded(
+            &link.bound,
+            &expanded,
+            &facts,
+            &execution,
+            &storage,
+        )
+        .unwrap();
+        assert_ne!(authored.source, expanded.source);
+        assert_ne!(authored.body_span, expanded.body_span);
+        assert_eq!(authored.abi(), expanded.abi());
+        expanded.mutable_receiver = false;
+        assert_ne!(authored.abi(), expanded.abi());
+    }
+
+    #[test]
+    #[trace(
+        "FSpec-FR-451-AC-1",
+        "FSpec-FR-840-AC-6",
+        "FR-059-AC-12",
+        "FR-059-AC-13",
+        "FR-059-AC-14"
+    )]
+    fn prepared_call_resolves_materializes_and_emits_from_the_original_job() {
+        let twin = native_twin::Twin::new();
+        let source = package(MODULE, Some(DEPENDENCY));
+        let relation = relation(&twin);
         let linked_twin = native_twin::Twin::new().with_abstraction_source(&relation);
         let (package, clause_node) = linked_twin.emitted_package("BalanceNeverDrops");
         let owned = bound_link::link_for(&twin, "BalanceNeverDrops", &relation, source.directory());
@@ -584,20 +621,21 @@ mod prepared_path_tests {
         let condition = arguments.last().expect("postcondition condition");
         let facts = RangeFacts::default();
         let (execution, storage) = execution();
-        let resolved = link
+        let requirement_occurrence = crate::core::requirement::RequirementOccurrence {
+            node_id: occurrence.node().clone(),
+            role: occurrence.site().role.clone(),
+            ordinal: occurrence.site().ordinal,
+        };
+        let authored = link
             .resolve_for_occurrence(
                 &package,
-                &crate::core::requirement::RequirementOccurrence {
-                    node_id: occurrence.node().clone(),
-                    role: occurrence.site().role.clone(),
-                    ordinal: occurrence.site().ordinal,
-                },
+                &requirement_occurrence,
                 &facts,
                 &execution,
                 &storage,
             )
             .unwrap();
-        let item = resolved.function.clone();
+        let item = authored.function.clone();
         let module = &item[..item.len() - 1];
         let empty_args = [];
         let invocation = Invocation::Call(
@@ -606,7 +644,7 @@ mod prepared_path_tests {
                 &item,
                 module,
                 &empty_args,
-                &resolved,
+                &authored,
                 frame,
                 [0; 32],
                 [0; 32],
@@ -636,10 +674,45 @@ mod prepared_path_tests {
                 .unwrap();
         assert_eq!(plan.loan().operation().operation(), "deposit");
         let material = prepared.material(plan).unwrap();
-        let mut emitter = super::ResolvedFunctionEmitter::new();
-        let projection = emitter.emit(&material).unwrap();
-        assert_eq!(projection.resolved().function, item);
-        assert!(!projection.compiler_capture_verified());
+
+        let erased = capture_fixture::package(MODULE, Some(DEPENDENCY));
+        assert!(!std::ptr::eq(&source, &erased));
+        assert_eq!(source.digest(), erased.digest());
+        let compilation = capture(&source, &erased).unwrap();
+        let compiler = CompilerReceipt::compare(&compilation, &selection()).unwrap();
+        assert!(compiler.item_identity().ends_with("::deposit"));
+        let expanded = compiler.captures().ordinary().expanded();
+        assert!(expanded.contains("::core::clone::Clone"));
+        assert!(!expanded.contains("99"));
+        let decoy = CompilerReceipt::compare(
+            &compilation,
+            &[
+                "wallet".to_owned(),
+                "Decoy".to_owned(),
+                "deposit".to_owned(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(decoy.tokens_sha256(), compiler.tokens_sha256());
+        assert!(matches!(
+            decoy.qualify(&material, &facts, &execution, &storage),
+            Err(QualificationError::Resolve(
+                filament_codegen_rule_function::ResolveError {
+                    code: filament_codegen_rule_function::ResolveCode::WrongSelection,
+                    ..
+                }
+            ))
+        ));
+        let qualified = compiler
+            .qualify(&material, &facts, &execution, &storage)
+            .unwrap();
+        assert_eq!(qualified.source.resolved(), &authored);
+        assert_eq!(qualified.source.resolved().function, item);
+        assert!(!qualified.source.compiler_capture_verified());
+        assert_ne!(qualified.expanded.source, authored.source);
+        assert_ne!(qualified.expanded.body_span, authored.body_span);
+        assert_eq!(qualified.expanded.abi(), authored.abi());
+        assert!(std::ptr::eq(qualified.receipt, &compiler));
         assert_eq!(
             material.plan().invocation().unwrap().0.operation(),
             "deposit"
