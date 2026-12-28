@@ -196,6 +196,18 @@ pub fn decode_v2_clause_falsification(
             identity.module_symbol.as_str(),
         ));
     }
+    if let Some(checks) = harness.program_checks() {
+        let message = checks.assertion_message();
+        if !playback.matches_generated_assertion_message(message)
+            && !playback.matches_generated_postcondition(message)
+        {
+            return Err(DecodeFailure::new(
+                "cg_witness_assertion_mismatch",
+                identity.harness_symbol.as_str(),
+                playback.check_clause,
+            ));
+        }
+    }
     if identity.collection_precondition.is_some() {
         // A falsification of a different assertion is not evidence about totality.
         // The source digest and line are checked before launch; the playback must also name

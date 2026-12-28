@@ -16,10 +16,14 @@ use filament_codegen_kani_gen::kani::{
     identity::{ObligationKind, ProofCeilings, SymbolicBounds},
 };
 use filament_contract_codegen::{
-    execute_kani_obligation, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
+    execute_kani_obligation,
+    kani::output::playback::{Playback, RenderedValue, WitnessDecodeLimits},
+    replay::witness::decode_v2_clause_falsification,
+    KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
 };
 use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole, RequirementRecord};
 use filament_exact::{Bounds as ExecutionBounds, StorageBudget};
+use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
     goal::GoalKind,
@@ -171,6 +175,42 @@ fn checked_false_value_control(run_backend: bool) {
             assert_eq!(executable.program_checks(), Some(checks));
             assert!(executable.has_valid_provenance());
             assert_eq!(executable.rust, *emitted.rust());
+
+            let exec = Exec::route_root(
+                bounds,
+                StorageOwner::new(storage.clone(), "test.checked_program"),
+            );
+            let message = format!(": \"\"{}\"\"\n", checks.assertion_message());
+            let mut playback = Playback {
+                source_len: message.len(),
+                harness: "checked_program::check",
+                check_text: "",
+                check_clause: &message,
+                entries: vec![(
+                    RenderedValue {
+                        boolean: Some(true),
+                        integer: None,
+                    },
+                    vec![1],
+                )],
+            };
+            let limits = WitnessDecodeLimits {
+                bytes: 1024,
+                values: 1,
+            };
+            assert_eq!(
+                decode_v2_clause_falsification(&executable, &playback, limits, &exec)
+                    .unwrap()
+                    .len(),
+                1,
+            );
+            playback.check_clause = ": \"\"another assertion\"\"\n";
+            assert_eq!(
+                decode_v2_clause_falsification(&executable, &playback, limits, &exec)
+                    .unwrap_err()
+                    .code,
+                "cg_witness_assertion_mismatch",
+            );
             if run_backend {
                 let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
                 let directory = &scratch.path;
