@@ -2152,6 +2152,7 @@ impl From<KaniReportRefusal> for KaniContractRunSetError {
 /// only establish the same-run-set proof prerequisite; they are not final `Verified` results and
 /// cannot authorize stub substitution until the typed assumption-manifest integration from
 /// #1090 is available.
+#[implements("FR-017-AC-77")]
 pub fn execute_kani_contract_run_set(
     run_set: &KaniContractRunSetRequest<'_>,
 ) -> Result<KaniContractRunSetEvidence, KaniContractRunSetError> {
@@ -2282,6 +2283,7 @@ pub fn execute_kani_contract_run_set(
     ))
 }
 
+#[implements("FR-017-AC-77")]
 fn validate_contract_run_set(
     run_set: &KaniContractRunSetRequest<'_>,
 ) -> Result<(), KaniContractRunSetRefusal> {
@@ -2507,6 +2509,7 @@ fn contract_selection_is_exact(request: &KaniExecutionRequest<'_>) -> bool {
     selection_count == 1
 }
 
+#[implements("FR-017-AC-77")]
 fn contract_run_set_launch_command(
     first: &KaniExecutionRequest<'_>,
     report_path: &Path,
@@ -2551,6 +2554,7 @@ fn default_unwind_options(options: &[String]) -> Vec<String> {
         .collect()
 }
 
+#[implements("FR-017-AC-77")]
 fn run_set_memory_exhausted(
     run_set: &KaniContractRunSetRequest<'_>,
     views: &[HarnessView<'_>],
@@ -2603,6 +2607,7 @@ fn run_set_memory_exhausted(
     }
 }
 
+#[implements("FR-017-AC-77")]
 fn attach_run_set_gates(
     run_set: &KaniContractRunSetRequest<'_>,
     mut evidence: KaniContractRunSetEvidence,

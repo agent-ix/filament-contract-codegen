@@ -130,8 +130,12 @@ stand-in or loop over selected-harness requests.
   successful caller report.
 - A reachable argument violating `requires` fails a call-site assertion and
   is not filtered from the caller's symbolic domain.
-- Calls remain inline/refused until the manifest integration and exact
-  run-set aggregation are available.
+- AC-5 currently holds by inspection: Codegen has no production
+  `stub_verified` emission path, so callers remain inline and the executor
+  cannot grant contract-stub proof credit.
+- Calls remain inline/refused until typed manifest integration and production
+  producer/runner qualification; the current runner controls authorize no
+  generated stub substitution.
 - Paired resource measurements preserve the full commands and bounded-run
   evidence; results may show no improvement.
 

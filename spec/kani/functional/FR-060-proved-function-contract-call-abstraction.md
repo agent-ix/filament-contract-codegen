@@ -142,10 +142,13 @@ is ineligible and this requirement receives no substitution credit.
   including the contract-proof harness, checked contract identity and checked
   alias/frame identity. Repeated calls to the same callee remain separate
   receipts. A missing or mismatched alias/frame identity SHALL refuse before
-  launch or leave that caller without proof credit. Every member in one
-  complete run set SHALL use the same unwind bound; an unwind mismatch
-  SHALL refuse before launch, and an exhausted unwind result SHALL never count
-  as a verified callee receipt.
+  launch or leave that caller without proof credit.
+- The Codegen run-set executor SHALL require all members in one complete run
+  set to use the same unwind bound.
+- If members in one run set use different unwind bounds, the Codegen run-set
+  executor SHALL refuse before Kani starts.
+- If Kani reports an exhausted unwind bound for a callee proof, the Codegen
+  run-set gate SHALL mark that callee receipt unverified.
 - Each abstracted call SHALL retain the call-site `requires` checks as
   assertions, and the run-set identity SHALL retain each checked requires-clause
   identity and its generated assertion identity. The postcondition predicates
@@ -175,7 +178,7 @@ is ineligible and this requirement receives no substitution credit.
 | FR-060-AC-2 | For a healthy contract/caller run set whose contract-proof domains cover every complete joint valuation reachable by each associated caller, the aggregate MUST report caller `Verified` only after every exact required contract and caller entry succeeds in that same invocation. A body-only mutant that violates an unchanged postcondition yields a failed contract proof and no affected caller `Verified`, even if Kani reports that caller `Success`. | Test |
 | FR-060-AC-3 | A filtered invocation, successful stale result from another invocation (including one differing only in invocation identity), missing/duplicated/extra/ambiguous report entry, unaccounted affected call site, target or checked-identity mismatch, mutated generated contract with unchanged harness identities, narrower or vacuous proof scope, failed prerequisite, or trusted mode never yields caller `Verified`; the call remains inline or produces its existing typed non-success/refusal. | Test |
 | FR-060-AC-4 | At each abstracted call, checked `requires` predicates remain call-site assertions, with their checked-clause and generated-assertion identities retained outside the assumption entries. A reachable in-domain argument that violates `requires` fails that assertion and is not removed by an assumption. Every `ensures` predicate and Kani-generated validity assumption for the havoced result and write-set state is recorded in the existing typed assumption manifest with its checked clause, type, target and `modifies` write-set identities; `modifies` identifies the write set but is not itself an assumption. Omission or wrong-kind, wrong-clause, wrong-type, wrong-target or wrong-write-set mutations prevent caller `Verified`. No parallel manifest is emitted. | Test |
-| FR-060-AC-5 | Until the typed assumption manifest producer is integrated, generated callers remain inline or receive the existing typed unsupported/refusal result; no contract stub is eligible for proof credit. | Test |
+| FR-060-AC-5 | Until the typed assumption manifest producer is integrated, generated callers remain inline or receive the existing typed unsupported/refusal result; no contract stub is eligible for proof credit. CURRENTLY SATISFIED (IR-1686): Codegen has no production `stub_verified` emission path or run-set producer, so calls remain inline and this executor cannot grant stub proof credit. | Test / Inspection |
 | FR-060-AC-6 | For one representative supported multi-call or recursive fixture, record paired runs with and without contract abstraction using the same source, checked identities, toolchain, Kani class, target and resource limits. Record commands, caller and contract outcomes, wall time and peak memory for each run; do not claim an improvement if either run lacks a comparable measurement. | Inspection |
 
 ## Status
@@ -184,8 +187,12 @@ PARTIAL (IR-1686). Focused Codegen runner tests retain one exact callee receipt
 for each affected call-site occurrence, compare the receipts with the sealed
 occurrence inventory, bind each receipt to its checked alias/frame identity,
 reject mixed unwind bounds before launch, and withhold caller credit when a
-callee proof fails. Qualification through the installed Kani 0.68 toolchain
-remains open; the existing #1090 typed assumption-manifest producer integration
-and paired representative resource comparison also remain incomplete. Calls
-therefore remain inline or receive the existing typed unsupported/refusal
-result, and no contract stub is eligible for proof credit.
+callee proof fails. FR-060-AC-5 is currently satisfied by the existing inline
+behavior: no production Codegen path emits `stub_verified`, and this executor
+has no production run-set caller. FR-060-AC-4 remains open because Codegen has
+no typed assumption-manifest producer or join for `ensures` and havoc
+assumptions, and no positive or mutation controls for those entries. The
+runner also still lacks installed Kani 0.68 complete-run qualification and the
+paired representative resource comparison. Calls therefore remain inline or
+receive the existing typed unsupported/refusal result; no contract stub is
+eligible for proof credit.
