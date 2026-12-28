@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use filament_contract_model::{CheckedOccurrenceRole, SelectedExactIdentities};
+use filament_contract_model::CheckedOccurrenceRole;
 use filament_exact::{
     Bounds, Cancel, IeeeValue, Integer, Rational, StorageBudget, StorageClass, Timestamp, Uuid,
     Value, ValueLimits,
@@ -48,7 +48,7 @@ fn check_scalar<const N: usize>(
          profile v = \"filament.value.complete/v1\";\n\
          function probe using v(a: {native_type}): Boolean pure {{ a = a }}\n"
     );
-    let package = compiled_function(&native, bounds, storage);
+    let (package, identities) = compiled_function(&native, bounds, storage);
     let declaration = package
         .resolved_graph()
         .nodes
@@ -67,7 +67,7 @@ fn check_scalar<const N: usize>(
     let original = Occurrence::from_checked(&package, &declaration.node_id, selected).unwrap();
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let declarations = NativeDeclarations(identities);
     let types = SourceReadTypes::project(
         SourceSelection {
             original,

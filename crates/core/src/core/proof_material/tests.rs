@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_contract_model::{
-    CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2ReadResult, SelectedExactIdentities,
+    CheckedOccurrenceRole, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
+    SelectedExactIdentities,
 };
 use filament_exact::{Cancel, StorageClass, ValueLimits};
 use fsl_foundation::exec::{Exec, StorageOwner};
+use fsl_package_read::source_read::identity_rows;
 use ix_trace_rs::trace;
 
 use super::scalar_inputs::NativeDeclarations;
@@ -15,7 +16,7 @@ use crate::core::fsl_replay::{
 };
 
 #[path = "native_tests.rs"]
-mod native_tests;
+pub(super) mod native_tests;
 #[path = "scalar_matrix_tests.rs"]
 mod scalar_matrix_tests;
 
@@ -23,7 +24,7 @@ fn compiled_function(
     source: &str,
     bounds: &Bounds,
     storage: &StorageBudget,
-) -> Box<CheckedPackageV2> {
+) -> (Box<CheckedPackageV2>, SelectedExactIdentities) {
     let exec = Exec::route_root(bounds, StorageOwner::new(storage.clone(), "test.physical"));
     let emitted = compile_admitted(
         CompileRequest::new(
@@ -41,16 +42,19 @@ fn compiled_function(
         &exec,
     )
     .expect("the original FSL function compiles");
-    let mut evidence = CheckedPackageEvidence::new();
-    evidence.support_feature("filament.value.complete/v1");
-    match CheckedPackageV2::read(
+    let package = match CheckedPackageV2::read(
         emitted.package().bytes(),
         CheckedPackageReadLimits::bounded(),
-        &evidence,
+        emitted.evidence(),
     ) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         refused => panic!("the original checked package is admitted: {refused:?}"),
-    }
+    };
+    let identities = identity_rows(emitted.emission(), &package, bounds, storage)
+        .expect("the original identity sidecar is emitted")
+        .selected(&package, bounds, storage)
+        .expect("the sidecar belongs to the admitted package");
+    (package, identities)
 }
 
 fn original_function<'a>(package: &'a CheckedPackageV2, name: &str) -> Occurrence<'a> {
@@ -94,7 +98,7 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
         "profile v = \"filament.value.complete/v1\";\n",
         "function choose using v(flag: Boolean): Boolean pure { if flag then true else false }\n",
     );
-    let package = compiled_function(source, &bounds, &storage);
+    let (package, identities) = compiled_function(source, &bounds, &storage);
     let original = original_function(&package, "choose");
     let declaration = original.original();
     let draws = function_scalar_inputs(original, &bounds, &storage).unwrap();
@@ -102,7 +106,7 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
     assert_eq!(draws.lanes()[0].domain, Domain::Boolean);
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let declarations = NativeDeclarations(identities);
     let types = SourceReadTypes::project(
         SourceSelection {
             original,

@@ -1,28 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use filament_exact::{
-    admit_text, Decimal, Integer, JsonObject, Outcome, Rational, TextPayload, TextProfile, TextType,
+    admit_text, Decimal, Integer, JsonObject, Outcome, TextPayload, TextProfile, TextType,
 };
 
 use super::*;
 
-#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
-#[test]
-fn native_text_provenance_and_json_keep_the_original_payload() {
+pub(in crate::core::proof_material) fn with_native_reads(
+    parameters: &str,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+    check: impl for<'a> FnOnce(
+        &Program<'a>,
+        &KaniMaterial<'_, 'a, CheckedSource<'a, NativeDeclarations, (), ()>, (), ()>,
+    ),
+) {
     let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
-    let bounds = Bounds::new(limits(64), Cancel::default());
-    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    let package = compiled_function(
-        "language \"ix:native\" edition \"1-draft\";\n\
+    let (package, identities) = compiled_function(
+        &format!(
+            "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
-         function keep using v(text: Text[0, 8; nfc], doc: JsonObject): Boolean pure { true }\n",
+         function keep using v({parameters}): Boolean pure {{ true }}\n"
+        ),
         &compile_bounds,
-        &storage,
+        storage,
     );
     let original = original_function(&package, "keep");
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let declarations = NativeDeclarations(identities);
     let types = SourceReadTypes::project(
         SourceSelection {
             original,
@@ -32,18 +38,21 @@ fn native_text_provenance_and_json_keep_the_original_payload() {
             invocation: &invocation,
         },
         &declarations,
-        &bounds,
-        &storage,
+        bounds,
+        storage,
     )
     .unwrap();
     let source = types.member().unwrap();
-    let prepared = prepare(&source, &bounds, &storage).unwrap();
+    let prepared = prepare(&source, bounds, storage).unwrap();
     let material = KaniMaterial::admit(&prepared).unwrap();
-    let plan = material.plan();
-    let program = material.program();
-    let [text_site, json_site, _] = program.read_site_ids() else {
-        panic!("two bindings and one condition");
-    };
+    check(material.program(), material.plan());
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn native_text_keeps_the_original_and_normalized_payloads() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
     let text =
         TextPayload::construct("e\u{301}", Some(r#""e\u{301}""#), &bounds, &storage).unwrap();
@@ -52,40 +61,55 @@ fn native_text_provenance_and_json_keep_the_original_payload() {
     };
     assert_eq!(text.retained(), "é");
     let text = Value::Text(text);
+    with_native_reads(
+        "text: Text[0, 8; nfc]",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let mut words = vec![Word::I64(0); plan.draw_count()];
+            plan.observe(program, site, &text, &mut words).unwrap();
+            let playback = plan.validate_playback(&words).unwrap();
+            let reified = plan.reify_draw(program, site, playback).unwrap();
+            let shape = program.site(site).unwrap().shape();
+            let original = transport::admit(program, shape, &text, &bounds, &storage).unwrap();
+            let rebuilt = transport::admit(program, shape, &reified, &bounds, &storage).unwrap();
+            assert!(original
+                .same_observation(&rebuilt, &bounds, &storage)
+                .unwrap());
+        },
+    );
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let json = Value::JsonObject(
         JsonObject::from_json_text(r#"{"b":2,"a":1}"#, &bounds, &storage).unwrap(),
     );
-
-    let ranges = plan
-        .manifest()
-        .filter_map(|(_, site)| site.draw.clone())
-        .collect::<Vec<_>>();
-    let mut words = vec![Word::I64(0); ranges[1].end];
-    plan.observe(program, *text_site, &text, &mut words[ranges[0].clone()])
-        .unwrap();
-    plan.observe(program, *json_site, &json, &mut words[ranges[1].clone()])
-        .unwrap();
-    let playback = plan.validate_playback(&words).unwrap();
-    for (site, original) in [(*text_site, &text), (*json_site, &json)] {
+    with_native_reads("doc: JsonObject", &bounds, &storage, |program, plan| {
+        let site = program.read_site_ids()[0];
+        let mut words = vec![Word::I64(0); plan.draw_count()];
+        plan.observe(program, site, &json, &mut words).unwrap();
+        let playback = plan.validate_playback(&words).unwrap();
         let reified = plan.reify_draw(program, site, playback).unwrap();
         let shape = program.site(site).unwrap().shape();
-        let original = transport::admit(program, shape, original, &bounds, &storage).unwrap();
+        let original = transport::admit(program, shape, &json, &bounds, &storage).unwrap();
         let rebuilt = transport::admit(program, shape, &reified, &bounds, &storage).unwrap();
         assert!(original
             .same_observation(&rebuilt, &bounds, &storage)
             .unwrap());
-    }
-
-    let noncanonical = br#"{"b":2,"a":1}"#;
-    let payload_start = ranges[1].start + 1;
-    for (position, chunk) in noncanonical.chunks(8).enumerate() {
-        let mut bytes = [0; 8];
-        bytes[..chunk.len()].copy_from_slice(chunk);
-        words[payload_start + position] = Word::I64(i64::from_le_bytes(bytes));
-    }
-    let typed = plan.validate_playback(&words).unwrap();
-    assert!(matches!(plan.reify_draw(program, *json_site, typed),
-        Err(MaterialError::NoncanonicalSite(site)) if site == *json_site));
+        for (position, chunk) in br#"{"b":2,"a":1}"#.chunks(8).enumerate() {
+            let mut bytes = [0; 8];
+            bytes[..chunk.len()].copy_from_slice(chunk);
+            words[position + 1] = Word::I64(i64::from_le_bytes(bytes));
+        }
+        let typed = plan.validate_playback(&words).unwrap();
+        assert!(matches!(plan.reify_draw(program, site, typed),
+            Err(MaterialError::NoncanonicalSite(refused)) if refused == site));
+    });
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
@@ -93,7 +117,7 @@ fn native_text_provenance_and_json_keep_the_original_payload() {
 fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding() {
     let bounds = Bounds::new(limits(1 << 20), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    let package = compiled_function(
+    let (package, identities) = compiled_function(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
          function keep using v(flags: Sequence<Boolean>[0, 3]): Boolean pure { true }\n",
@@ -103,7 +127,7 @@ fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding()
     let original = original_function(&package, "keep");
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let declarations = NativeDeclarations(identities);
     let types = SourceReadTypes::project(
         SourceSelection {
             original,
@@ -156,96 +180,113 @@ fn retained_sequence_slots_distinguish_unavailable_values_and_inactive_padding()
     }
 }
 
+fn round_trip_native_value(
+    parameter: &str,
+    value: &Value,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) {
+    with_native_reads(parameter, bounds, storage, |program, plan| {
+        let site = program.read_site_ids()[0];
+        let mut words = vec![Word::I64(0); plan.draw_count()];
+        plan.observe(program, site, value, &mut words).unwrap();
+        let playback = plan.validate_playback(&words).unwrap();
+        let rebuilt = plan.reify_draw(program, site, playback).unwrap();
+        let shape = program.site(site).unwrap().shape();
+        let original = transport::admit(program, shape, value, bounds, storage).unwrap();
+        let rebuilt = transport::admit(program, shape, &rebuilt, bounds, storage).unwrap();
+        assert!(original
+            .same_observation(&rebuilt, bounds, storage)
+            .unwrap());
+    });
+}
+
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
-fn raw_string_octets_and_wide_numbers_keep_native_provenance() {
-    let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
+fn raw_string_keeps_its_original_utf8() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    let package = compiled_function(
-        "language \"ix:native\" edition \"1-draft\";\n\
-         profile v = \"filament.value.complete/v1\";\n\
-         function keep using v(raw: String, blob: Bytes, amount: Decimal[0, 999; 0, 2; exact],
-            big: Int[0, 340282366920938463463374607431768211555],
-            ratio: Rational[0, 340282366920938463463374607431768211555; 1, 8]): Boolean pure { true }\n",
-        &compile_bounds,
+    let value = Value::string("e\u{301}–raw", &bounds, &storage).unwrap();
+    round_trip_native_value("raw: String", &value, &bounds, &storage);
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn raw_bytes_keep_all_octets() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let value = Value::bytes(&[0x00, 0x80, 0xff], &bounds, &storage).unwrap();
+    round_trip_native_value("blob: Bytes", &value, &bounds, &storage);
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn authored_integer_range_keeps_full_signed_width() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let spelling = i128::MAX.to_string();
+    let value = Value::Integer(Integer::parse_canonical(&spelling, &bounds, &storage).unwrap());
+    round_trip_native_value(
+        &format!("big: Int[0, {spelling}]"),
+        &value,
+        &bounds,
         &storage,
     );
-    let original = original_function(&package, "keep");
-    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
-    let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(SelectedExactIdentities::default());
-    let types = SourceReadTypes::project(
-        SourceSelection {
-            original,
-            origin: MemberOrigin::Function(original),
-            rule: RuleKind::Function,
-            scope: &scope,
-            invocation: &invocation,
-        },
-        &declarations,
-        &bounds,
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn decimal_range_retains_source_coefficient_and_scale() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let spelling = format!("1{}", "0".repeat(80));
+    let coefficient = Integer::parse_canonical(
+        &spelling,
+        &Bounds::new(limits(128), Cancel::default()),
         &storage,
     )
     .unwrap();
-    let source = types.member().unwrap();
-    let prepared = prepare(&source, &bounds, &storage).unwrap();
-    let material = KaniMaterial::admit(&prepared).unwrap();
-    let plan = material.plan();
-    let program = material.program();
-    let sites = program.read_site_ids();
-    let spelling = format!("1{}", "0".repeat(80));
-    let coefficient = Integer::parse_canonical(&spelling, &compile_bounds, &storage).unwrap();
     let decimal = Decimal::from_coefficient(coefficient, 80, &bounds, &storage).unwrap();
     let shorter = Decimal::from_coefficient(Integer::one(), 0, &bounds, &storage).unwrap();
-    let numerator =
-        Integer::parse_canonical("340282366920938463463374607431768211555", &bounds, &storage)
-            .unwrap();
-    let ratio = Rational::from_parts(&numerator, &Integer::from(7_i64), &bounds, &storage).unwrap();
-    let values = [
-        Value::string("e\u{301}–raw", &bounds, &storage).unwrap(),
-        Value::bytes(&[0x00, 0x80, 0xff], &bounds, &storage).unwrap(),
-        Value::Decimal(decimal),
-        Value::Integer(numerator),
-        Value::Rational(ratio),
-    ];
-    let ranges = plan
-        .manifest()
-        .filter_map(|(_, layout)| layout.draw.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(ranges.len(), values.len());
-    let mut words = vec![Word::I64(0); plan.draw_count()];
-    for ((site, range), original) in sites.iter().zip(&ranges).zip(&values) {
-        plan.observe(program, *site, original, &mut words[range.clone()])
-            .unwrap();
-    }
-    let playback = plan.validate_playback(&words).unwrap();
-    for (site, original) in sites.iter().zip(&values) {
-        let rebuilt = plan.reify_draw(program, *site, playback).unwrap();
-        let shape = program.site(*site).unwrap().shape();
-        let original = transport::admit(program, shape, original, &bounds, &storage).unwrap();
-        let rebuilt = transport::admit(program, shape, &rebuilt, &bounds, &storage).unwrap();
-        assert!(original
-            .same_observation(&rebuilt, &bounds, &storage)
-            .unwrap());
-    }
+    let original = Value::Decimal(decimal);
     let shorter = Value::Decimal(shorter);
-    let range = ranges[2].clone();
-    let mut compact = vec![Word::I64(0); range.len()];
-    plan.observe(program, sites[2], &shorter, &mut compact)
-        .unwrap();
-    assert_ne!(words[range.clone()], compact);
-    words[range.end - 1] = Word::I64(i64::from(u32::MAX) + 1);
-    assert!(matches!(
-        plan.validate_playback(&words),
-        Err(MaterialError::SiteLayout {
-            cause: LayoutError::Domain { .. },
-            ..
-        })
-    ));
+    with_native_reads(
+        "amount: Decimal[0, 999; 0, 2; exact]",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let mut words = vec![Word::I64(0); plan.draw_count()];
+            plan.observe(program, site, &original, &mut words).unwrap();
+            let playback = plan.validate_playback(&words).unwrap();
+            let rebuilt = plan.reify_draw(program, site, playback).unwrap();
+            let (Value::Decimal(original), Value::Decimal(rebuilt)) = (&original, &rebuilt) else {
+                panic!("the original Decimal carrier");
+            };
+            assert_eq!(
+                original.representation().coefficient(),
+                rebuilt.representation().coefficient()
+            );
+            assert_eq!(
+                original.representation().scale(),
+                rebuilt.representation().scale()
+            );
+            let mut compact = vec![Word::I64(0); words.len()];
+            plan.observe(program, site, &shorter, &mut compact).unwrap();
+            assert_ne!(words, compact);
+            *words.last_mut().unwrap() = Word::I64(i64::from(u32::MAX) + 1);
+            assert!(matches!(
+                plan.validate_playback(&words),
+                Err(MaterialError::SiteLayout {
+                    cause: LayoutError::Domain { .. },
+                    ..
+                })
+            ));
+        },
+    );
 }
 
-fn limits(text_input_bytes: u64) -> ValueLimits {
+pub(in crate::core::proof_material) fn limits(text_input_bytes: u64) -> ValueLimits {
     ValueLimits {
         integer_bits: 4096,
         decimal_digits: 4096,

@@ -669,3 +669,61 @@ impl ByteWords {
         Ok((bytes, lease))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use filament_exact::{Cancel, StorageClass};
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::core::proof_material::tests::native_tests::{limits, with_native_reads};
+
+    #[trace("FR-060-AC-2", "FR-060-AC-4")]
+    #[test]
+    fn raw_rational_words_preserve_a_numerator_wider_than_authored_bounds() {
+        let bounds = Bounds::new(limits(64), Cancel::default());
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+        let numerator =
+            Integer::parse_canonical("340282366920938463463374607431768211457", &bounds, &storage)
+                .unwrap();
+        let rational =
+            Rational::from_parts(&numerator, &Integer::from(2_i64), &bounds, &storage).unwrap();
+        assert_eq!(rational.numerator().magnitude_bits(), 129);
+
+        // The checked Boolean site supplies diagnostic provenance for this codec control.
+        // The native declaration grammar limits authored integer endpoints to i128.
+        with_native_reads("flag: Boolean", &bounds, &storage, |program, _| {
+            let site = program.read_site_ids()[0];
+            let carrier = RationalWords {
+                numerator: ByteWords {
+                    length: 0,
+                    capacity: 40,
+                    words: 1..6,
+                },
+                denominator: ByteWords {
+                    length: 6,
+                    capacity: 8,
+                    words: 7..8,
+                },
+            };
+            let mut words = [Word::I64(0); 8];
+            assert_eq!(
+                carrier
+                    .pack(&rational, &mut words, &bounds, &storage)
+                    .unwrap(),
+                Some(())
+            );
+            let rebuilt = carrier.reify(&words, site, &bounds, &storage).unwrap();
+            assert_eq!(rebuilt.numerator(), &numerator);
+            assert_eq!(rebuilt.denominator(), &Integer::from(2_i64));
+
+            carrier
+                .denominator
+                .pack(b"02", &mut words, &bounds)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(carrier.reify(&words, site, &bounds, &storage),
+                Err(MaterialError::NoncanonicalSite(refused)) if refused == site));
+        });
+    }
+}

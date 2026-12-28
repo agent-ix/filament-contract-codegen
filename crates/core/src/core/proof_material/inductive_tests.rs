@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use filament_contract_model::SelectedExactIdentities;
 use filament_exact::{
     Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits,
 };
@@ -36,7 +35,7 @@ fn checked_inductive_material_retains_mathematical_sizes_and_slots() {
         cancel.clone(),
     );
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
-    let package = compiled_function(
+    let (package, identities) = compiled_function(
         concat!(
             "language \"ix:native\" edition \"1-draft\";\n",
             "profile v = \"filament.value.complete/v1\";\n",
@@ -48,7 +47,7 @@ fn checked_inductive_material_retains_mathematical_sizes_and_slots() {
     let original = original_function(&package, "keep");
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let declarations = NativeDeclarations(identities);
     let types = SourceReadTypes::project(
         SourceSelection {
             original,
