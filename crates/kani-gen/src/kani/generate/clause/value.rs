@@ -872,7 +872,7 @@ fn emit_checked_program(
     let views = bindings.views().map_err(ProgramRefusal::Stopped)?;
     let declarations = views.declarations();
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None)
-        .map_err(|_| ProgramRefusal::Ineligible)?;
+        .ok_or(ProgramRefusal::Ineligible)?;
     let invocation = Invocation::<(), ()>::InputsOnly;
     let types = SourceReadTypes::project(
         SourceSelection {
