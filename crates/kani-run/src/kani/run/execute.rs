@@ -32,8 +32,9 @@ use serde::Serialize;
 mod confined;
 #[cfg(target_os = "linux")]
 pub use confined::{
-    execute_confined_kani, execute_confined_playback, ConfinedKaniFailure, ConfinedKaniReport,
-    ConfinedPlayback,
+    authorize_confined_kani, execute_confined_kani, execute_confined_playback,
+    AdmittedConfinedKani, ConfinedKaniAdmissionFailure, ConfinedKaniFailure, ConfinedKaniPremise,
+    ConfinedKaniReport, ConfinedPlayback,
 };
 
 use crate::kani::{

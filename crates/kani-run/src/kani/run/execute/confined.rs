@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Installed Kani phases inside the existing private proof root.
 
+use filament_codegen_core::feasibility::{apply_feasibility, Feasibility, FeasibilityDisposition};
 use filament_exact::{StopCause, StopRecord, StopUnit, StorageLease};
 use filament_process_runner::version::{
     confirm_selected_version, select_supported_version, ToolVersionSet, VersionCheckError,
@@ -8,6 +9,7 @@ use filament_process_runner::version::{
 use filament_proof_budget::{
     confined_phase::{
         ConfinedPhaseError, ConfinedPhaseLimits, ConfinedPhaseRun, ConfinedPhaseRunner,
+        RootWorkerDeadline,
     },
     process::ProcessOutcome,
 };
@@ -28,10 +30,85 @@ pub enum ConfinedKaniFailure {
     CaptureIncomplete,
     LegacyCaptureObserver,
     RootDeadlineMismatch,
+    RootMemoryMismatch,
+    CancellationMismatch,
     Witness {
         failure: Box<ConfinedKaniFailure>,
         proof: Box<ConfinedKaniReport>,
     },
+}
+
+#[derive(Debug)]
+pub enum ConfinedKaniAdmissionFailure<Evidence> {
+    Entry(ConfinedKaniFailure),
+    Feasibility(FeasibilityDisposition<ConfinedPhaseError, Evidence>),
+}
+
+/// A one-use authorization for the same original harness, request and worker.
+pub struct AdmittedConfinedKani<'request, 'source, 'root> {
+    request: &'request KaniExecutionRequest<'source>,
+    worker: &'request mut ConfinedPhaseRunner<'root>,
+}
+
+/// The original checked harness request and its read-only worker evaluation controls.
+pub struct ConfinedKaniPremise<'request, 'source, 'root> {
+    pub original: &'request KaniExecutionRequest<'source>,
+    pub owner: &'request ConfinedPhaseRunner<'root>,
+}
+
+/// Validate the original premise before granting a proof or playback invocation.
+/// The supervisor supplies its authenticated deadline after applying the harness duration
+/// to the original proof intake. The callbacks must check the same original premise.
+pub fn authorize_confined_kani<'request, 'source, 'root, Witness, Evidence>(
+    request: &'request KaniExecutionRequest<'source>,
+    worker: &'request mut ConfinedPhaseRunner<'root>,
+    intake_anchored_deadline: RootWorkerDeadline,
+    probe: impl FnOnce(
+        &ConfinedKaniPremise<'_, 'source, 'root>,
+    ) -> Result<Feasibility<Witness, Evidence>, StopRecord>,
+    validate_witness: impl FnOnce(
+        &ConfinedKaniPremise<'_, 'source, 'root>,
+        &Witness,
+    ) -> Result<bool, StopRecord>,
+    validate_unsat: impl FnOnce(
+        &ConfinedKaniPremise<'_, 'source, 'root>,
+        &Evidence,
+    ) -> Result<bool, StopRecord>,
+) -> Result<AdmittedConfinedKani<'request, 'source, 'root>, ConfinedKaniAdmissionFailure<Evidence>>
+{
+    check_cancellation(request, worker).map_err(ConfinedKaniAdmissionFailure::Entry)?;
+    worker
+        .tighten_deadline(intake_anchored_deadline)
+        .map_err(|error| ConfinedKaniAdmissionFailure::Entry(ConfinedKaniFailure::Phase(error)))?;
+    check_entry(request, worker).map_err(ConfinedKaniAdmissionFailure::Entry)?;
+    if matches!(request.harness, KaniExecutableHarness::Constrained(_)) {
+        return Err(ConfinedKaniAdmissionFailure::Entry(
+            KaniExecutionRefusal::WrongMethodExecutionRoute.into(),
+        ));
+    }
+    if !request.harness.has_valid_provenance() {
+        return Err(ConfinedKaniAdmissionFailure::Entry(
+            KaniExecutionRefusal::HarnessProvenanceMismatch {
+                harness_path: request.harness.view().rust.path.clone(),
+            }
+            .into(),
+        ));
+    }
+    let premise = ConfinedKaniPremise {
+        original: request,
+        owner: &*worker,
+    };
+    apply_feasibility(
+        &premise,
+        || premise.owner.poll(),
+        |stop| ConfinedPhaseError::Stopped(premise.owner.record_stop(stop)),
+        probe,
+        validate_witness,
+        validate_unsat,
+        |_, _| Ok(()),
+    )
+    .map_err(ConfinedKaniAdmissionFailure::Feasibility)?;
+    Ok(AdmittedConfinedKani { request, worker })
 }
 
 impl From<KaniExecutionRefusal> for ConfinedKaniFailure {
@@ -65,15 +142,12 @@ impl ConfinedKaniReport {
 }
 
 /// Run one admitted proof harness and at most its original witness phase.
-/// The containing proof route must establish feasibility before this call.
+/// The one-use admission carries validated feasibility of this exact request.
 pub fn execute_confined_kani(
-    request: &KaniExecutionRequest<'_>,
-    worker: &mut ConfinedPhaseRunner<'_>,
+    admitted: AdmittedConfinedKani<'_, '_, '_>,
 ) -> Result<ConfinedKaniReport, ConfinedKaniFailure> {
+    let AdmittedConfinedKani { request, worker } = admitted;
     check_entry(request, worker)?;
-    if matches!(request.harness, KaniExecutableHarness::Constrained(_)) {
-        return Err(KaniExecutionRefusal::WrongMethodExecutionRoute.into());
-    }
     let checks = require_in_crate(request)?;
     let proof = proof_phase(request, worker, Phase::Proof, &checks)?;
     if !needs_witness(&proof.report.outcome, &proof.report.checks) {
@@ -116,10 +190,10 @@ impl ConfinedPlayback {
 
 /// Replay the exact appended test with the same installation and worker.
 pub fn execute_confined_playback(
-    request: &KaniExecutionRequest<'_>,
+    admitted: AdmittedConfinedKani<'_, '_, '_>,
     playback: &KaniConcretePlayback<'_>,
-    worker: &mut ConfinedPhaseRunner<'_>,
 ) -> Result<ConfinedPlayback, ConfinedKaniFailure> {
+    let AdmittedConfinedKani { request, worker } = admitted;
     check_entry(request, worker)?;
     require_concrete_playback_in_crate(request, playback)?;
     let clock = request.harness.view().ceilings.wall_clock;
@@ -132,7 +206,7 @@ pub fn execute_confined_playback(
     )?;
     let (successful, _, streams) = completion(worker, &capture)?;
     check_concrete_playback_completion(successful, streams.stdout, playback)?;
-    worker.poll().map_err(ConfinedKaniFailure::Phase)?;
+    check_cancellation(request, worker)?;
     Ok(ConfinedPlayback(capture))
 }
 
@@ -140,17 +214,19 @@ fn check_entry(
     request: &KaniExecutionRequest<'_>,
     worker: &ConfinedPhaseRunner<'_>,
 ) -> Result<(), ConfinedKaniFailure> {
-    worker.poll().map_err(ConfinedKaniFailure::Phase)?;
-    if let Some(cause) = request.cancel.cause() {
-        return Err(ConfinedKaniFailure::Phase(ConfinedPhaseError::Stopped(
-            worker.record_stop(StopRecord::interruption(cause)),
-        )));
+    check_cancellation(request, worker)?;
+    let ceilings = request.harness.view().ceilings;
+    if !allows_physical_cap(
+        worker.confirmed_hard_cap(),
+        ceilings.memory_bytes.min(KANI_MEMORY_LIMIT).get(),
+    ) {
+        return Err(ConfinedKaniFailure::RootMemoryMismatch);
     }
-    let item_deadline = Instant::now().checked_add(request.harness.view().ceilings.wall_clock);
-    if [item_deadline, request.installation.deadline()]
-        .into_iter()
-        .flatten()
-        .any(|deadline| deadline < worker.deadline())
+    if worker.deadline().saturating_duration_since(Instant::now()) > ceilings.wall_clock
+        || request
+            .installation
+            .deadline()
+            .is_some_and(|deadline| deadline < worker.deadline())
     {
         return Err(ConfinedKaniFailure::RootDeadlineMismatch);
     }
@@ -160,6 +236,34 @@ fn check_entry(
         return Err(ConfinedKaniFailure::LegacyCaptureObserver);
     }
     refuse_overlong_cargo_lib_name(request.crate_directory)?;
+    Ok(())
+}
+
+fn allows_physical_cap(cap: Option<NonZeroU64>, maximum: u64) -> bool {
+    cap.is_some_and(|cap| cap.get() <= maximum)
+}
+
+#[cfg(test)]
+#[test]
+fn confined_kani_requires_controller_memory_within_the_harness_limit() {
+    assert!(!allows_physical_cap(None, 4096));
+    assert!(!allows_physical_cap(NonZeroU64::new(8192), 4096));
+    assert!(allows_physical_cap(NonZeroU64::new(4096), 4096));
+}
+
+fn check_cancellation(
+    request: &KaniExecutionRequest<'_>,
+    worker: &ConfinedPhaseRunner<'_>,
+) -> Result<(), ConfinedKaniFailure> {
+    worker.poll().map_err(ConfinedKaniFailure::Phase)?;
+    if request.cancel != worker.cancel() {
+        return Err(ConfinedKaniFailure::CancellationMismatch);
+    }
+    if let Some(cause) = request.cancel.cause() {
+        return Err(ConfinedKaniFailure::Phase(ConfinedPhaseError::Stopped(
+            worker.record_stop(StopRecord::interruption(cause)),
+        )));
+    }
     Ok(())
 }
 
@@ -201,6 +305,7 @@ fn run_phase(
     command: Command,
     clock: Duration,
 ) -> Result<ConfinedPhaseRun, ConfinedKaniFailure> {
+    check_cancellation(request, worker)?;
     let clock = request.installation.deadline().map_or(clock, |deadline| {
         clock.min(deadline.saturating_duration_since(Instant::now()))
     });
@@ -301,7 +406,7 @@ fn proof_phase(
             check_sites,
         )?;
         drop(report);
-        worker.poll().map_err(ConfinedKaniFailure::Phase)?;
+        check_cancellation(request, worker)?;
         // Scratch for the maximum report stays funded through classification.
         // Shrink only after the raw report and parser temporaries are gone.
         let retained = (report_bytes.saturating_mul(8)).saturating_add(1024 * 1024);
