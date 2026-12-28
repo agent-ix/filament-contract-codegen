@@ -408,7 +408,7 @@ pub(super) fn with_imported_model(
     run(&bare, &packages, &emitted, &bounds, &storage);
 }
 
-fn with_proof_observation(
+pub(super) fn with_proof_observation(
     clause: &str,
     run: impl FnOnce(
         &BarePackage<'_>,

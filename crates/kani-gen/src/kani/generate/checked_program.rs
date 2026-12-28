@@ -14,7 +14,7 @@ use fsl_proof_ir::{
     law::{Law, OperationId},
     shape::Shape,
     term::{
-        Block, Child, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
+        Block, Child, CoverRole, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
         MemberSource, Op, PhysicalPlan, Program, ProofRefusal, Slot,
     },
 };
@@ -90,7 +90,11 @@ impl<'a> Statements<'a> {
             storage,
             items: storage.reserve(0)?,
             text: storage.reserve(length_amount(
-                std::mem::size_of::<Cover>() + ASSERTION.len() + FEASIBILITY.len() + LABEL.len(),
+                std::mem::size_of::<Cover>()
+                    + ASSERTION.len()
+                    + FEASIBILITY.len()
+                    + PREMISE.len()
+                    + LABEL.len(),
             ))?,
         })
     }
@@ -268,13 +272,22 @@ where
                     }
                     let (representation, site) = selected.ok_or_else(missing)?;
                     let range = site.draw.as_ref().ok_or_else(missing)?;
+                    if representation.slots() != [*output] {
+                        return Err(missing().into());
+                    }
+                    if !matches!(
+                        program.slot_shape(*output).and_then(|id| program.shape(id)),
+                        Some(Shape::Bool)
+                    ) {
+                        // The material still draws and validates this original
+                        // input. This Boolean printer only needs local names
+                        // for the slots its supported instructions consume.
+                        continue;
+                    }
                     let [lane] = site.physical.slots().lanes() else {
                         return Err(missing().into());
                     };
-                    if range.len() != 1
-                        || representation.slots() != [*output]
-                        || lane.domain != Domain::Boolean
-                    {
+                    if range.len() != 1 || lane.domain != Domain::Boolean {
                         return Err(missing().into());
                     }
                     binding(draw_binding(range.start))?
@@ -339,16 +352,24 @@ where
                         condition: expression(bool_name(*condition)?)?,
                     }
                 }
-                Op::Cover => {
+                Op::Cover(role) => {
                     let [condition] = instruction.inputs() else {
                         return Err(missing().into());
                     };
                     if cover.is_some() {
                         return Err(refusal(DiagnosticCode::DuplicateMember).into());
                     }
+                    let value = bool_name(*condition)?;
+                    let (condition, message) = match role {
+                        CoverRole::PremiseTruth => (value, PREMISE),
+                        CoverRole::AssertionReached(id) if *id == self.goal.goal() => {
+                            (format!("Some({value}).is_some()"), FEASIBILITY)
+                        }
+                        CoverRole::AssertionReached(_) => return Err(missing().into()),
+                    };
                     cover = Some(Cover {
-                        condition: expression(bool_name(*condition)?)?,
-                        message: FEASIBILITY.to_owned(),
+                        condition: expression(condition)?,
+                        message: message.to_owned(),
                     });
                     Statement::CoverHere
                 }
@@ -413,6 +434,7 @@ where
 const LABEL: &str = "checked proof program";
 const ASSERTION: &str = "the selected checked proof assertion holds";
 const FEASIBILITY: &str = "the original proof goal has a reachable input";
+const PREMISE: &str = "the original precondition is true for an admitted input";
 
 fn boolean_name(program: &Program<'_>, slot: Slot) -> Option<String> {
     let shape = program.slot_shape(slot)?;
