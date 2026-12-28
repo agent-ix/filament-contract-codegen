@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Caller Text oracle controls and its installed Kani proof gate.
 
-use std::{fs, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
 use filament_contract_codegen::{
     execute_kani_obligation,
@@ -10,12 +10,18 @@ use filament_contract_codegen::{
         CALLER_TEXT_PAYLOAD_CLASS,
     },
     oracle::caller_text::generate_caller_text_oracle,
-    KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
+    KaniExecutionRequest, KaniInstallation, KaniRunOutcome, EXACT_DEPENDENCY_SOURCE,
 };
 use filament_exact::{TextProfile, TextType};
 use ix_trace_rs::trace;
 
-use crate::kani_obligations_v2_clause_controls::ScratchCrate;
+use crate::{
+    kani_obligations_v2_clause_controls::ScratchCrate,
+    scratch_crate::{resolve_seeded_lock_with_git_source, write_manifest, TemporaryDirectory},
+};
+
+/// Optional full Exact commit for qualifying the scratch proof independently of workspace pins.
+const EXACT_REVISION_ENV: &str = "FILAMENT_TC_050_EXACT_REV";
 
 const HOST_CONTROLS: &str = r#"
 #[cfg(test)]
@@ -155,6 +161,79 @@ fn caller_text_oracle_executes_exact_on_the_host() {
     assert!(passed && output.contains("2 passed"), "{output}");
 }
 
+fn caller_text_exact_scratch() -> TemporaryDirectory {
+    let revision = match env::var(EXACT_REVISION_ENV) {
+        Ok(revision) => {
+            assert!(
+                revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{EXACT_REVISION_ENV} must be a full 40-hex Exact commit"
+            );
+            Some(revision.to_ascii_lowercase())
+        }
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => panic!("cannot read {EXACT_REVISION_ENV}: {error}"),
+    };
+    let default: toml::Table = format!("exact = {{ {EXACT_DEPENDENCY_SOURCE} }}")
+        .parse()
+        .expect("read the workspace Exact source");
+    let git = default["exact"]["git"]
+        .as_str()
+        .expect("workspace Exact has a Git source");
+    let (dependency, expected_source) = match revision {
+        Some(revision) => (
+            format!("git = {git:?}, rev = {revision:?}"),
+            Some(format!("git+{git}?rev={revision}#{revision}")),
+        ),
+        None => (EXACT_DEPENDENCY_SOURCE.to_owned(), None),
+    };
+    let scratch = TemporaryDirectory::new("ir837-exact-only");
+    let manifest = format!(
+        "[package]\nname = \"ir837-caller-text\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
+         [dependencies]\nfilament-exact = {{ {dependency} }}\n\n[workspace]\n"
+    );
+    write_manifest(&scratch.path, &manifest);
+    fs::write(scratch.path.join("src/lib.rs"), "").expect("initialize the scratch library");
+    let metadata = resolve_seeded_lock_with_git_source(&scratch.path, expected_source.as_deref());
+    let packages = metadata["packages"].as_array().expect("metadata packages");
+    let mut exact = packages
+        .iter()
+        .filter(|package| package["name"] == "filament-exact");
+    let source = exact.next().expect("one Exact source")["source"]
+        .as_str()
+        .expect("Exact was resolved from Git");
+    assert!(
+        exact.next().is_none(),
+        "scratch resolved more than one Exact"
+    );
+    assert!(
+        source.starts_with(&format!("git+{git}?")),
+        "unexpected Exact source {source}"
+    );
+    if let Some(expected) = expected_source {
+        assert_eq!(
+            source, expected,
+            "scratch did not resolve the requested Exact commit"
+        );
+    }
+    assert!(
+        !packages.iter().any(|package| {
+            matches!(
+                package["name"].as_str(),
+                Some("filament-contract-runtime" | "filament-semantic-value")
+            )
+        }),
+        "caller Text scratch dependency graph includes Runtime or Semantic Value"
+    );
+    eprintln!("TC-050 scratch Exact source {source}");
+    scratch
+}
+
+#[test]
+#[trace("TC-050", "FR-035-AC-4")]
+fn tc_050_resolves_exact_only_scratch_lock() {
+    let _scratch = caller_text_exact_scratch();
+}
+
 #[test]
 #[ignore = "requires installed Kani and the Exact bounded UTF-8 constructor"]
 #[trace("TC-050", "FR-035-AC-4", "FR-035-AC-5", "FR-017-AC-26")]
@@ -162,8 +241,8 @@ fn tc_050_installed_kani_proves_caller_text_and_falsifies_widened_admission() {
     let install = KaniInstallation::discover().expect("cargo-kani is installed");
     let cancel = filament_exact::Cancel::new();
     let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir837-kani-target");
-    let scratch = ScratchCrate::new("text-kani", "", None);
-    let root = &scratch.directory.path;
+    let scratch = caller_text_exact_scratch();
+    let root = &scratch.path;
     let run = |harness: &CallerTextHarness| {
         fs::write(root.join("src/lib.rs"), &harness.rust().contents).unwrap();
         let evidence = execute_kani_obligation(&KaniExecutionRequest {
