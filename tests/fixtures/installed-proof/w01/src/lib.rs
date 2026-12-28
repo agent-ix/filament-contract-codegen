@@ -2,8 +2,12 @@
 //! Ordinary library subjects called by the installed W01 proof fixtures.
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum Unit {
+    Only,
+}
+
 pub enum DebitResult {
-    Success,
+    Success(Unit),
     Short,
 }
 
@@ -35,7 +39,7 @@ impl Wallet {
             return DebitResult::Short;
         }
         self.balance -= a;
-        DebitResult::Success
+        DebitResult::Success(Unit::Only)
     }
 }
 

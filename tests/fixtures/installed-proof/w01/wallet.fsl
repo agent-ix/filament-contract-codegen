@@ -8,7 +8,7 @@ abstraction WalletView using State {
     audit to get "Wallet::audit" means Int[0,1];
   };
   operation M::Wallet::debit to "Wallet::debit" receiver "self"
-    (amount to "a" means Int[0,1000]) result means M::DebitResult { success to "Success"; short to "Short"; } cases { "Success" as success; "Short" as short; } effects (balance);
+    (amount to "a" means Int[0,1000]) result means M::DebitResult { success to "Success" means M::Unit { only to "Only"; }; short to "Short"; } cases { "Success" as success; "Short" as short; } effects (balance);
   operation M::Wallet::deposit to "Wallet::deposit" receiver "self"
     (amount to "amount" means Int[0,1000]) effects (balance);
 }
@@ -19,6 +19,6 @@ post Added using State on M::Wallet::deposit {
 }
 post Debit using State on M::Wallet::debit {
   self.audit = pre(self.audit) and
-  (if amount <= pre(self.balance) then result = M::DebitResult::success and self.balance = pre(self.balance) - amount
+  (if amount <= pre(self.balance) then result = M::DebitResult::success(M::Unit::only) and self.balance = pre(self.balance) - amount
    else result = M::DebitResult::short and self.balance = pre(self.balance))
 }

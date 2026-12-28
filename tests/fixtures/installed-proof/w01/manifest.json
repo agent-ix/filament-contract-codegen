@@ -134,7 +134,7 @@
       "edit": {
         "file": "src/lib.rs",
         "before": "if self.balance < a {\n            return DebitResult::Short;\n        }",
-        "after": "if self.balance < a {\n            return DebitResult::Success;\n        }"
+        "after": "if self.balance < a {\n            return DebitResult::Success(Unit::Only);\n        }"
       },
       "replay": {
         "calls": 1,

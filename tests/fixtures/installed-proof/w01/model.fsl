@@ -1,7 +1,8 @@
 language "ix:native" edition "1-draft";
 domain "w01/proof-fixture";
 
-union DebitResult { success, short }
+enum Unit { only }
+union DebitResult { success(Unit), short }
 object Wallet {
   balance: Int[0,2000];
   audit: Int[0,1];
