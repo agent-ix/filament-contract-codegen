@@ -1,23 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded relationship rows in the original model's endpoint rank order.
 
-use filament_exact::{Bounds, EffectiveId, ObjectReference, Stop, StorageBudget};
-use fsl_package_read::ProofObservation;
+use std::ops::Range;
+
+use filament_exact::{Bounds, EffectiveId, ObjectReference, Stop, StorageBudget, StorageLease};
+use fsl_package_read::{ProofObservation, ProofPopulationScope};
 use fsl_proof_ir::{
     shape::{RelationshipDeclaration, RelationshipLink},
     term::SiteId,
 };
 
-use super::{capacity_stop, finite::Output, native::ByteWords, MaterialError};
+use super::{capacity_stop, finite::Output, funded_capacity, native::ByteWords, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Word};
-
-/// The exact original observation and the declared FR-106 document limit.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PopulationScope<'a> {
-    pub(super) original: ProofObservation<'a>,
-    pub(super) rows: u64,
-    pub(super) document_bytes: u64,
-}
 
 #[derive(Debug)]
 pub(super) struct CandidateLinks {
@@ -25,6 +19,33 @@ pub(super) struct CandidateLinks {
     maximum: usize,
     keys: Option<ByteWords>,
     first: Option<LinkLanes>,
+}
+
+/// An original endpoint alias and a borrowed key range in the canonical byte image.
+struct ReifiedEnd<'a> {
+    population: &'a str,
+    key: Range<usize>,
+    position: Option<u64>,
+}
+
+/// The relationship rows reconstructed in their original instance order.
+pub(super) struct ReifiedLinks<'a> {
+    key_bytes: Vec<u8>,
+    rows: Vec<[ReifiedEnd<'a>; 2]>,
+    _keys_lease: StorageLease,
+    _rows_lease: StorageLease,
+}
+
+impl<'a> ReifiedLinks<'a> {
+    pub(super) fn rows(&self) -> impl ExactSizeIterator<Item = [(&'a str, &str, Option<u64>); 2]> {
+        self.rows.iter().map(|[source, target]| {
+            [source, target].map(|end| {
+                let key = std::str::from_utf8(&self.key_bytes[end.key.clone()])
+                    .expect("every endpoint key was independently checked as UTF-8");
+                (end.population, key, end.position)
+            })
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -45,7 +66,7 @@ const LINK_WORDS: usize = 10;
 
 impl CandidateLinks {
     pub(super) fn plan<'a>(
-        scope: PopulationScope<'a>,
+        scope: ProofPopulationScope<'a>,
         declaration: RelationshipDeclaration<'a>,
         extent: usize,
         execution: (&Bounds, &StorageBudget),
@@ -53,28 +74,31 @@ impl CandidateLinks {
         site: SiteId,
     ) -> Result<Self, MaterialError<'a>> {
         let (bounds, storage) = execution;
+        let observation = scope.observation();
+        let limits = observation
+            .original()
+            .snapshot_limits()
+            .ok_or(MaterialError::RequiresPopulationCandidate(site))?;
         let [source, target] = declaration.ends;
-        let limits = [source.object, target.object].map(|object| {
+        let counts = [source.object, target.object].map(|object| {
             let mut count = 0u64;
             let complete =
-                scope
-                    .original
-                    .visit_endpoint_references(object, bounds, storage, |_, _, _| {
-                        count = count.checked_add(1).ok_or_else(capacity_stop)?;
-                        Ok(())
-                    })?;
+                observation.visit_endpoint_references(object, bounds, storage, |_, _, _| {
+                    count = count.checked_add(1).ok_or_else(capacity_stop)?;
+                    Ok(())
+                })?;
             if !complete {
                 return Err(MaterialError::RequiresReferenceDomain(site));
             }
             Ok(count)
         });
-        let [source_count, target_count] = limits;
+        let [source_count, target_count] = counts;
         let ranks = [source_count?, target_count?];
-        let key_bytes = bounds.limits().text_input_bytes.min(scope.document_bytes);
+        let key_bytes = bounds.limits().text_input_bytes.min(limits.document_bytes);
         let maximum = if ranks.contains(&0) || key_bytes == 0 {
             0
         } else {
-            scope.rows
+            limits.values_per_document
         };
         let count = output.word(
             Domain::Unsigned {
@@ -100,13 +124,13 @@ impl CandidateLinks {
         let words = LINK_WORDS
             .checked_mul(maximum_usize)
             .ok_or_else(capacity_stop)?;
-        let key_words = usize::try_from(scope.document_bytes.div_ceil(8))
+        let key_words = usize::try_from(limits.document_bytes.div_ceil(8))
             .ok()
             .and_then(|packed| packed.checked_add(1))
             .ok_or_else(capacity_stop)?;
         output.preflight_words(words.checked_add(key_words).ok_or_else(capacity_stop)?)?;
         let keys = ByteWords::plan(
-            scope.document_bytes,
+            limits.document_bytes,
             Activity::When {
                 controller: count,
                 minimum: 1,
@@ -125,7 +149,7 @@ impl CandidateLinks {
             let ends = [
                 Endpoint::plan(
                     ranks[0] - 1,
-                    scope.document_bytes,
+                    limits.document_bytes,
                     key_bytes,
                     activity,
                     bounds,
@@ -133,7 +157,7 @@ impl CandidateLinks {
                 )?,
                 Endpoint::plan(
                     ranks[1] - 1,
-                    scope.document_bytes,
+                    limits.document_bytes,
                     key_bytes,
                     activity,
                     bounds,
@@ -158,7 +182,7 @@ impl CandidateLinks {
 
     pub(super) fn pack(
         &self,
-        scope: PopulationScope<'_>,
+        scope: ProofPopulationScope<'_>,
         declaration: RelationshipDeclaration<'_>,
         position: usize,
         link: RelationshipLink<'_>,
@@ -180,7 +204,7 @@ impl CandidateLinks {
         for (index, end) in declaration.ends.into_iter().enumerate() {
             if lanes.ends[index]
                 .pack(
-                    scope.original,
+                    scope.observation(),
                     end.object,
                     populations[index],
                     link.ends[index],
@@ -207,6 +231,110 @@ impl CandidateLinks {
                 .cast_signed(),
         );
         Ok(Some(()))
+    }
+
+    pub(super) fn reify<'a>(
+        &self,
+        scope: ProofPopulationScope<'a>,
+        declaration: RelationshipDeclaration<'a>,
+        words: &[Word],
+        site: SiteId,
+        execution: (&Bounds, &StorageBudget),
+    ) -> Result<ReifiedLinks<'a>, MaterialError<'a>> {
+        let invalid = || MaterialError::NoncanonicalSite(site);
+        let (bounds, storage) = execution;
+        let count = usize::try_from(unsigned_at(words, self.count).ok_or_else(invalid)?)
+            .map_err(|_| capacity_stop())?;
+        if count > self.maximum {
+            return Err(invalid());
+        }
+        let (key_bytes, keys_lease) = match &self.keys {
+            Some(keys) => keys.unpack(words, site, bounds, storage)?,
+            None if count == 0 => funded_capacity(0, storage)?,
+            None => return Err(invalid()),
+        };
+        let (mut rows, rows_lease) = funded_capacity(count, storage)?;
+        let mut next_key = 0usize;
+        for row in 0..count {
+            bounds.poll()?;
+            let lanes = self.first.as_ref().ok_or_else(invalid)?;
+            let offset = row.checked_mul(LINK_WORDS).ok_or_else(capacity_stop)?;
+            let mut end = |index: usize| {
+                let target = declaration.ends[index].object;
+                let endpoint = &lanes.ends[index];
+                let rank = unsigned_at(words, endpoint.rank + offset).ok_or_else(invalid)?;
+                let population = endpoint_population(scope.observation(), target, rank, execution)?
+                    .ok_or_else(invalid)?;
+                let first = unsigned_at(words, endpoint.start + offset).ok_or_else(invalid)?;
+                let length = unsigned_at(words, endpoint.length + offset).ok_or_else(invalid)?;
+                let key = take_key(&key_bytes, &mut next_key, first, length).ok_or_else(invalid)?;
+                let position =
+                    read_position(words, lanes.positions[index] + offset).ok_or_else(invalid)?;
+                Ok::<_, MaterialError<'a>>(ReifiedEnd {
+                    population,
+                    key,
+                    position,
+                })
+            };
+            rows.push([end(0)?, end(1)?]);
+        }
+        if next_key != key_bytes.len() {
+            return Err(invalid());
+        }
+        Ok(ReifiedLinks {
+            key_bytes,
+            rows,
+            _keys_lease: keys_lease,
+            _rows_lease: rows_lease,
+        })
+    }
+}
+
+fn endpoint_population<'a>(
+    original: ProofObservation<'a>,
+    target: &'a EffectiveId,
+    rank: u64,
+    execution: (&Bounds, &StorageBudget),
+) -> Result<Option<&'a str>, Stop> {
+    let (bounds, storage) = execution;
+    let mut next = 0u64;
+    let mut population = None;
+    let complete = original.visit_endpoint_references(target, bounds, storage, |key, _, _| {
+        if next == rank {
+            population = Some(key.node.as_str());
+        }
+        next = next.checked_add(1).ok_or_else(capacity_stop)?;
+        Ok(())
+    })?;
+    Ok(population.filter(|_| complete))
+}
+
+fn take_key(bytes: &[u8], next: &mut usize, first: u64, length: u64) -> Option<Range<usize>> {
+    let start = usize::try_from(first).ok()?;
+    let count = usize::try_from(length).ok()?;
+    let end = start.checked_add(count)?;
+    if start != *next || count == 0 || std::str::from_utf8(bytes.get(start..end)?).is_err() {
+        return None;
+    }
+    *next = end;
+    Some(start..end)
+}
+
+fn unsigned_at(words: &[Word], index: usize) -> Option<u64> {
+    match words.get(index)? {
+        Word::I64(value) => Some(value.cast_unsigned()),
+        Word::Boolean(_) => None,
+    }
+}
+
+fn read_position(words: &[Word], index: usize) -> Option<Option<u64>> {
+    match (
+        words.get(index)?,
+        unsigned_at(words, index.checked_add(1)?)?,
+    ) {
+        (Word::Boolean(false), 0) => Some(None),
+        (Word::Boolean(true), ordinal) => Some(Some(ordinal)),
+        _ => None,
     }
 }
 
@@ -335,4 +463,38 @@ pub(super) fn pack_position(
         *words.get_mut(position.checked_add(1)?)? = Word::I64(value.cast_signed());
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::{read_position, take_key, Word};
+
+    #[test]
+    #[trace("FR-060-AC-3", "FR-060-AC-4")]
+    fn endpoint_pool_rejects_aliasing_gaps_and_partial_scalars() {
+        let bytes = "xé原".as_bytes();
+        let mut next = 0;
+        assert_eq!(take_key(bytes, &mut next, 0, 1), Some(0..1));
+        assert_eq!(take_key(bytes, &mut next, 0, 1), None);
+        assert_eq!(take_key(bytes, &mut next, 3, 3), None);
+        assert_eq!(take_key(bytes, &mut next, 1, 1), None);
+        assert_eq!(take_key(bytes, &mut next, 1, 2), Some(1..3));
+        assert_eq!(take_key(bytes, &mut next, 3, 3), Some(3..6));
+        assert_eq!(take_key(bytes, &mut next, 6, 0), None);
+        assert_eq!(next, bytes.len());
+        assert_eq!(
+            read_position(&[Word::Boolean(false), Word::I64(0)], 0),
+            Some(None)
+        );
+        assert_eq!(
+            read_position(&[Word::Boolean(false), Word::I64(7)], 0),
+            None
+        );
+        assert_eq!(
+            read_position(&[Word::Boolean(true), Word::I64(29)], 0),
+            Some(Some(29))
+        );
+    }
 }

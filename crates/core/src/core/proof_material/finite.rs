@@ -4,6 +4,7 @@
 use std::{mem::size_of, ops::Range};
 
 use filament_exact::{Bounds, NativeIntegerInterval, QuantityCarrier, StorageBudget, StorageLease};
+use fsl_package_read::ProofPopulationScope;
 use fsl_proof_ir::{
     shape::{Extent, Order, Presence, QuantityDomain, ScalarLaw, Shape, Size},
     term::{Program, ShapeId, SiteId},
@@ -12,7 +13,6 @@ use fsl_proof_ir::{
 
 use super::native::NativeLayout;
 use super::population::{PopulationLayout, PopulationRanks};
-use super::population_links::PopulationScope;
 use super::{capacity_stop, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
@@ -49,7 +49,7 @@ impl FiniteLayout {
         site: SiteId,
         root: ShapeId,
         symbolic: bool,
-        population: Option<PopulationScope<'a>>,
+        population: Option<ProofPopulationScope<'a>>,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, MaterialError<'a>> {
@@ -263,7 +263,7 @@ fn traverse<'a>(
     program: &Program<'a>,
     site: SiteId,
     root: ShapeId,
-    population: Option<PopulationScope<'a>>,
+    population: Option<ProofPopulationScope<'a>>,
     execution: (&Bounds, &StorageBudget),
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,
@@ -327,7 +327,7 @@ fn enter<'a>(
     child: Child,
     parent: Option<usize>,
     depth: Option<u32>,
-    population_scope: Option<PopulationScope<'a>>,
+    population_scope: Option<ProofPopulationScope<'a>>,
     execution: (&Bounds, &StorageBudget),
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,

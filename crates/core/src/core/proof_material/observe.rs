@@ -2,7 +2,7 @@
 //! Pack FSL's authenticated active occurrence stream into already planned physical positions.
 
 use filament_exact::{Bounds, ObjectReference, Stop, StorageBudget, Value};
-use fsl_package_read::ProofPopulationSnapshot;
+use fsl_package_read::{ProofPopulationScope, ProofPopulationSnapshot};
 use fsl_proof_ir::{
     shape::{Presence, RelationshipLink, Shape},
     term::{FieldId, Program, SiteId},
@@ -10,7 +10,6 @@ use fsl_proof_ir::{
     visit::Edge,
 };
 
-use super::population_links::PopulationScope;
 use super::{encode_checked_leaf, funded_capacity, FiniteLayout, MaterialError, NodeLayout};
 use crate::core::physical_layout::{LayoutError, Primitive, Word};
 
@@ -18,7 +17,7 @@ pub(super) fn observe<'a>(
     program: &Program<'a>,
     admitted: &AdmittedValue<'_, 'a, '_>,
     candidate: Option<&ProofPopulationSnapshot<'_>>,
-    population: Option<PopulationScope<'a>>,
+    population: Option<ProofPopulationScope<'a>>,
     layout: &FiniteLayout,
     site: SiteId,
     words: &mut [Word],
@@ -96,7 +95,7 @@ impl Packing<'_, '_> {
         index: usize,
         position: usize,
         link: RelationshipLink<'_>,
-        scope: Option<PopulationScope<'_>>,
+        scope: Option<ProofPopulationScope<'_>>,
         execution: (&Bounds, &StorageBudget),
     ) -> Result<Option<()>, Stop> {
         let Some(node) = self

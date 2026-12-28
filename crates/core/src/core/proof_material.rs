@@ -37,11 +37,12 @@ mod native;
 mod observe;
 mod population;
 mod population_links;
+mod population_replay;
 mod scalar_inputs;
 #[cfg(test)]
 mod tests;
 pub use finite::{FiniteLayout, NodeLayout};
-use population_links::PopulationScope;
+pub use population_replay::{PopulationReplayError, PopulationSiteWords};
 pub use scalar_inputs::{function_scalar_inputs, ScalarInputFailure};
 
 /// A preparation, layout or replay refusal at the original checked site.
@@ -293,7 +294,7 @@ pub struct KaniMaterial<'program, 'a, Job, Snapshot, Abi> {
     lemmas: &'program [Receipt],
     bounds: &'a Bounds,
     storage: &'a StorageBudget,
-    population: Option<PopulationScope<'a>>,
+    population: Option<ProofPopulationScope<'a>>,
     _source: PhantomData<fn() -> Job>,
     _lease: StorageLease,
 }
@@ -363,23 +364,12 @@ where
                 Diagnostic::at(DiagnosticCode::ForeignOwner, member.program().original()).into(),
             );
         }
-        let original = scope.observation();
-        Self::admit_in_scope(
-            member,
-            scope
-                .relationship_rows()
-                .zip(original.original().snapshot_limits())
-                .map(|(rows, limits)| PopulationScope {
-                    original,
-                    rows,
-                    document_bytes: limits.document_bytes,
-                }),
-        )
+        Self::admit_in_scope(member, Some(scope))
     }
 
     fn admit_in_scope(
         member: &'program PreparedMember<'a, Job, Snapshot, Abi>,
-        population: Option<PopulationScope<'a>>,
+        population: Option<ProofPopulationScope<'a>>,
     ) -> Result<Material<'program, 'a, Self>, MaterialError<'a>> {
         let program = member.program();
         let invalid = || Diagnostic::at(DiagnosticCode::InvalidProgram, program.original());

@@ -372,7 +372,7 @@ impl ByteWords {
         Ok(Some(start))
     }
 
-    fn unpack<'a>(
+    pub(super) fn unpack<'a>(
         &self,
         slots: &[Word],
         site: SiteId,

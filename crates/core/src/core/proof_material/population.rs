@@ -4,13 +4,14 @@
 use std::mem::size_of;
 
 use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
+use fsl_package_read::ProofPopulationScope;
 use fsl_proof_ir::shape::{
     PopulationObject, PopulationRelationship, ReferenceDomain, RelationshipDeclaration,
     RelationshipLink,
 };
 use fsl_proof_ir::term::SiteId;
 
-use super::population_links::{pack_position, position_lane, CandidateLinks, PopulationScope};
+use super::population_links::{pack_position, position_lane, CandidateLinks, ReifiedLinks};
 use super::{capacity_stop, finite::Output, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Word};
 
@@ -20,6 +21,12 @@ pub(super) struct PopulationLayout {
     live: usize,
     relations: Vec<RelationLayout>,
     _lease: StorageLease,
+}
+
+pub(super) struct ReifiedRelationship<'a> {
+    pub(super) declaration: RelationshipDeclaration<'a>,
+    pub(super) complete: bool,
+    pub(super) links: ReifiedLinks<'a>,
 }
 
 #[derive(Debug)]
@@ -38,7 +45,7 @@ impl PopulationLayout {
     pub(super) fn plan<'a>(
         extent: (u64, u64),
         relationships: &[PopulationRelationship<'a>],
-        scope: Option<PopulationScope<'a>>,
+        scope: Option<ProofPopulationScope<'a>>,
         activity: Activity,
         execution: (&Bounds, &StorageBudget),
         output: &mut Output<'_>,
@@ -79,7 +86,7 @@ impl PopulationLayout {
                 activity,
                 bounds,
             )?;
-            let rows = match scope {
+            let rows = match scope.filter(|scope| scope.relationship_rows().is_some()) {
                 Some(scope) => {
                     for link in relationship.links() {
                         bounds.poll()?;
@@ -133,6 +140,47 @@ impl PopulationLayout {
         Some(())
     }
 
+    pub(super) fn read_header(&self, words: &[Word]) -> Option<(bool, usize)> {
+        let (Word::Boolean(complete), Word::I64(live)) =
+            (words.get(self.complete)?, words.get(self.live)?)
+        else {
+            return None;
+        };
+        Some((*complete, usize::try_from(live.cast_unsigned()).ok()?))
+    }
+
+    pub(super) fn reify_relationships<'a>(
+        &self,
+        original: &[PopulationRelationship<'a>],
+        scope: ProofPopulationScope<'a>,
+        words: &[Word],
+        site: SiteId,
+        execution: (&Bounds, &StorageBudget),
+    ) -> Result<(Vec<ReifiedRelationship<'a>>, StorageLease), MaterialError<'a>> {
+        let (bounds, storage) = execution;
+        let (mut decoded, lease) = funded_capacity(self.relations.len(), storage)?;
+        for (layout, original) in self.relations.iter().zip(original) {
+            bounds.poll()?;
+            let complete = match words.get(layout.extent) {
+                Some(Word::I64(0)) => continue,
+                Some(Word::I64(1)) => false,
+                Some(Word::I64(2)) => true,
+                _ => return Err(MaterialError::NoncanonicalSite(site)),
+            };
+            let RelationRows::Candidate(rows) = &layout.rows else {
+                return Err(MaterialError::RequiresPopulationCandidate(site));
+            };
+            let declaration = original.declaration();
+            let links = rows.reify(scope, declaration, words, site, execution)?;
+            decoded.push(ReifiedRelationship {
+                declaration,
+                complete,
+                links,
+            });
+        }
+        Ok((decoded, lease))
+    }
+
     pub(super) fn relationship(
         &self,
         index: usize,
@@ -164,7 +212,7 @@ impl PopulationLayout {
         position: usize,
         link: RelationshipLink<'_>,
         original: &PopulationRelationship<'_>,
-        scope: Option<PopulationScope<'_>>,
+        scope: Option<ProofPopulationScope<'_>>,
         words: &mut [Word],
         execution: (&Bounds, &StorageBudget),
     ) -> Result<Option<()>, Stop> {

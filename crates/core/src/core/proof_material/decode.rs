@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Reify validated physical positions using the FSL/Exact active-node constructors.
 
-use filament_exact::{Bounds, StorageBudget, Value};
+use filament_exact::{
+    Bounds, FieldValue, ObjectReference, PopulationId, StorageBudget, StorageLease, Value,
+};
 use fsl_proof_ir::{
     shape::{Presence, Shape},
-    term::{Program, SiteId},
-    transport::{reify_node, ActiveElement, ActiveField, ActiveNode, ReifiedValue},
+    term::{FieldId, Program, ShapeId, SiteId},
+    transport::{reify_node, ActiveElement, ActiveField, ActiveNode, FieldState, ReifiedValue},
     visit::Edge,
 };
 
+use super::population::ReifiedRelationship;
 use super::{decode_scalar, funded_capacity, FiniteLayout, MaterialError, NodeLayout};
-use crate::core::physical_layout::Word;
+use crate::core::physical_layout::{Activity, Word};
+use fsl_package_read::ProofPopulationScope;
 
 pub(super) fn decode<'a>(
     program: &Program<'a>,
@@ -28,26 +32,144 @@ pub(super) fn decode<'a>(
         bounds,
         storage,
     };
-    let nodes = layout.nodes();
-    let (mut values, _lease) = funded_capacity(nodes.len(), storage)?;
-    values.resize_with(nodes.len(), || None);
-
-    for (index, node) in nodes.iter().enumerate().rev() {
-        bounds.poll()?;
-        let active = layout
-            .slots()
-            .node_active(node.activity, words, bounds)
-            .map_err(|cause| MaterialError::SiteLayout { site, cause })?;
-        if active {
-            let value = decoder.node(index, node, &mut values)?;
-            values[index] = Some(value);
-        }
-    }
+    let (mut values, _lease) = decoder.values(0)?;
     values
         .first_mut()
         .and_then(Option::take)
         .map(ReifiedValue::into_exact)
         .ok_or(MaterialError::NoncanonicalSite(site))
+}
+
+/// Owned object rows while the candidate is being re-admitted by the model owner.
+pub(super) struct ReifiedObject {
+    pub(super) reference: ObjectReference,
+    pub(super) fields: Vec<(FieldId, FieldValue)>,
+    _lease: StorageLease,
+}
+
+pub(super) struct ReifiedPopulation<'a> {
+    pub(super) shape: ShapeId,
+    pub(super) site: SiteId,
+    pub(super) identity: &'a PopulationId,
+    pub(super) complete: bool,
+    pub(super) objects: Vec<ReifiedObject>,
+    pub(super) relationships: Vec<ReifiedRelationship<'a>>,
+    _object_lease: StorageLease,
+    _relationship_lease: StorageLease,
+}
+
+pub(super) fn decode_population<'a>(
+    program: &Program<'a>,
+    layout: &FiniteLayout,
+    site: SiteId,
+    words: &[Word],
+    scope: ProofPopulationScope<'a>,
+    execution: (&Bounds, &StorageBudget),
+) -> Result<ReifiedPopulation<'a>, MaterialError<'a>> {
+    let (bounds, storage) = execution;
+    layout
+        .slots()
+        .validate(words, bounds)
+        .map_err(|cause| MaterialError::SiteLayout { site, cause })?;
+    let decoder = Decode {
+        program,
+        layout,
+        site,
+        words,
+        bounds,
+        storage,
+    };
+    let root = layout.nodes().first().ok_or_else(|| decoder.invalid())?;
+    let (
+        Some(population),
+        Some(Shape::Population {
+            key,
+            objects,
+            relationships,
+            ..
+        }),
+    ) = (&root.population, program.shape(root.shape))
+    else {
+        return Err(MaterialError::RequiresPopulationCandidate(site));
+    };
+    let (complete, count) = population
+        .read_header(words)
+        .ok_or_else(|| decoder.invalid())?;
+    let (mut values, _value_lease) = decoder.values(1)?;
+    let (mut rows, object_lease) = funded_capacity(count, storage)?;
+    let mut children = layout.children(0).peekable();
+    for row in 0..count {
+        bounds.poll()?;
+        let (child, node) = children.next().ok_or_else(|| decoder.invalid())?;
+        if node.edge != Some(Edge::PopulationObject) || node.index != row as u64 {
+            return Err(decoder.invalid());
+        }
+        let reference = match values[child].take().map(ReifiedValue::into_exact) {
+            Some(Value::Reference(reference)) => reference,
+            _ => return Err(decoder.invalid()),
+        };
+        let mut original_fields = objects.is_empty().then_some(&[][..]);
+        for original in objects {
+            bounds.poll()?;
+            if original.concrete() == reference.object_type() {
+                original_fields = Some(original.fields());
+                break;
+            }
+        }
+        let original_fields = original_fields.ok_or_else(|| decoder.invalid())?;
+        let (mut fields, lease) = funded_capacity(original_fields.len(), storage)?;
+        while let Some((_, next)) = children.peek() {
+            bounds.poll()?;
+            let Some(Edge::PopulationField(field)) = next.edge else {
+                break;
+            };
+            let (child, node) = children.next().ok_or_else(|| decoder.invalid())?;
+            let guard = node
+                .presence
+                .map_or(node.activity, |slot| layout.slots().lanes()[slot].activity);
+            if !decoder.active(guard)? {
+                continue;
+            }
+            if original_fields
+                .get(fields.len())
+                .is_none_or(|expected| expected.name() != field)
+                || node.index != fields.len() as u64
+            {
+                return Err(decoder.invalid());
+            }
+            let value = match decoder.field_state(node)? {
+                FieldState::Present => FieldValue::Present(
+                    values[child]
+                        .take()
+                        .ok_or_else(|| decoder.invalid())?
+                        .into_exact(),
+                ),
+                FieldState::Absent => FieldValue::Absent,
+                FieldState::Null => FieldValue::Null,
+            };
+            fields.push((field, value));
+        }
+        if fields.len() != original_fields.len() {
+            return Err(decoder.invalid());
+        }
+        rows.push(ReifiedObject {
+            reference,
+            fields,
+            _lease: lease,
+        });
+    }
+    let (relationships, relationship_lease) =
+        population.reify_relationships(relationships, scope, words, site, execution)?;
+    Ok(ReifiedPopulation {
+        shape: root.shape,
+        site,
+        identity: key,
+        complete,
+        objects: rows,
+        relationships,
+        _object_lease: object_lease,
+        _relationship_lease: relationship_lease,
+    })
 }
 
 struct Decode<'program, 'a> {
@@ -60,6 +182,33 @@ struct Decode<'program, 'a> {
 }
 
 impl<'program, 'a> Decode<'program, 'a> {
+    fn values(
+        &self,
+        first: usize,
+    ) -> Result<(Vec<Option<ReifiedValue<'program, 'a>>>, StorageLease), MaterialError<'a>> {
+        let nodes = self.layout.nodes();
+        let (mut values, lease) = funded_capacity(nodes.len(), self.storage)?;
+        values.resize_with(nodes.len(), || None);
+        for (index, node) in nodes.iter().enumerate().skip(first).rev() {
+            self.bounds.poll()?;
+            if self.active(node.activity)? {
+                let value = self.node(index, node, &mut values)?;
+                values[index] = Some(value);
+            }
+        }
+        Ok((values, lease))
+    }
+
+    fn active(&self, activity: Activity) -> Result<bool, MaterialError<'a>> {
+        self.layout
+            .slots()
+            .node_active(activity, self.words, self.bounds)
+            .map_err(|cause| MaterialError::SiteLayout {
+                site: self.site,
+                cause,
+            })
+    }
+
     fn node(
         &self,
         index: usize,
@@ -191,30 +340,35 @@ impl<'program, 'a> Decode<'program, 'a> {
                 (Some(Edge::Payload(..)), Some(_)) => continue,
                 _ => return Err(self.invalid()),
             };
-            let presence = if let Some(position) = node.presence {
-                let Word::I64(presence) = self.words[position] else {
-                    return Err(self.invalid());
-                };
-                presence
-            } else {
-                0
-            };
-            fields.push(match (node.presence_kind, presence) {
-                (_, 0) => ActiveField::Present(
+            fields.push(match self.field_state(node)? {
+                FieldState::Present => ActiveField::Present(
                     field,
                     values[child].as_ref().ok_or_else(|| self.invalid())?,
                 ),
-                (Presence::Optional | Presence::OptionalNullable, 1) => ActiveField::Absent(field),
-                (Presence::Nullable, 1) | (Presence::OptionalNullable, 2) => {
-                    ActiveField::Null(field)
-                }
-                _ => return Err(self.invalid()),
+                FieldState::Absent => ActiveField::Absent(field),
+                FieldState::Null => ActiveField::Null(field),
             });
         }
         if fields.len() != count {
             return Err(self.invalid());
         }
         Ok((fields, lease))
+    }
+
+    fn field_state(&self, node: &NodeLayout) -> Result<FieldState, MaterialError<'a>> {
+        let presence = match node.presence {
+            Some(position) => match self.words[position] {
+                Word::I64(presence) => presence,
+                _ => return Err(self.invalid()),
+            },
+            None => 0,
+        };
+        match (node.presence_kind, presence) {
+            (_, 0) => Ok(FieldState::Present),
+            (Presence::Optional | Presence::OptionalNullable, 1) => Ok(FieldState::Absent),
+            (Presence::Nullable, 1) | (Presence::OptionalNullable, 2) => Ok(FieldState::Null),
+            _ => Err(self.invalid()),
+        }
     }
 
     fn word(&self, node: &NodeLayout) -> Result<u64, MaterialError<'a>> {
