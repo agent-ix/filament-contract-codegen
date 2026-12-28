@@ -843,15 +843,15 @@ fn write_stop(stop: rt::Stop) -> Result<(), std::io::Error> {{
    println!("IR791_NATIVE_V2\tvalue_limit\t{{}}\t{{bound}}\t{{kind}}\t{{amount}}", limit.as_str());
   }}
   rt::Stop::Cancelled {{ cause }} => println!("IR791_NATIVE_V2\tcancelled\t{{}}", match cause {{ rt::CancelCause::Requested => "requested", rt::CancelCause::Deadline => "deadline" }}),
-  rt::Stop::Semantic(rt::SemanticStop::Undefined(reason)) => println!("IR791_NATIVE_V2\tundefined\t{{}}", match reason {{
-   rt::Undefined::DivisionByZero => "division_by_zero",
-   rt::Undefined::IeeeNotFinite => "ieee_not_finite",
-   rt::Undefined::EmptyReduction => "empty_reduction",
-   rt::Undefined::NoneValue => "none_value",
-   rt::Undefined::NoElement => "no_element",
-   rt::Undefined::SumOutOfDomain => "sum_out_of_domain",
-   rt::Undefined::MalformedNumber => "malformed_number",
-  }}),
+  rt::Stop::Semantic(rt::SemanticStop::Undefined(reason)) => match reason {{
+   rt::Undefined::DivisionByZero => println!("IR791_NATIVE_V2\tundefined\tdivision_by_zero"),
+   rt::Undefined::IeeeNotFinite => println!("IR791_NATIVE_V2\tundefined\tieee_not_finite"),
+   rt::Undefined::EmptyReduction => println!("IR791_NATIVE_V2\tundefined\tempty_reduction"),
+   rt::Undefined::NoneValue => println!("IR791_NATIVE_V2\tundefined\tnone_value"),
+   rt::Undefined::NoElement => println!("IR791_NATIVE_V2\tundefined\tno_element"),
+   rt::Undefined::SumOutOfDomain => println!("IR791_NATIVE_V2\tundefined\tsum_out_of_domain"),
+   rt::Undefined::MalformedNumber {{ scalar_index }} => println!("IR791_NATIVE_V2\tundefined\tmalformed_number\t{{scalar_index}}"),
+  }},
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain {{ target }})) => println!("IR791_NATIVE_V2\trefused\tinteger_out_of_domain\t{{}}\t{{}}", decimal(target.lower())?, decimal(target.upper())?),
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::DivisionOutOfDomain {{ domain, member }})) => println!("IR791_NATIVE_V2\trefused\tdivision_out_of_domain\t{{}}\t{{}}\t{{}}", decimal(domain.lower())?, decimal(domain.upper())?, match member {{ rt::DivisionMember::Quotient => "quotient", rt::DivisionMember::Remainder => "remainder" }}),
   rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::ModuloOutOfDomain {{ domain }})) => println!("IR791_NATIVE_V2\trefused\tmodulo_out_of_domain\t{{}}\t{{}}", decimal(domain.lower())?, decimal(domain.upper())?),
@@ -1030,6 +1030,17 @@ fn decode_native_output(
                 domain: parse_domain(lower, upper)?,
             })),
         ),
+        ["IR791_NATIVE_V2", "undefined", "malformed_number", index] => {
+            let scalar_index = parse_u64(index)?;
+            if scalar_index.to_string() != *index {
+                return Err(KaniScalarNativeError::NativeResult(
+                    "noncanonical malformed-number scalar index".into(),
+                ));
+            }
+            Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
+                Undefined::MalformedNumber { scalar_index },
+            )))
+        }
         ["IR791_NATIVE_V2", "undefined", reason] => Outcome::Stopped(Stop::Semantic(
             SemanticStop::Undefined(parse_undefined(reason)?),
         )),
@@ -1196,7 +1207,6 @@ fn parse_undefined(value: &str) -> Result<Undefined, KaniScalarNativeError> {
         "none_value" => Ok(Undefined::NoneValue),
         "no_element" => Ok(Undefined::NoElement),
         "sum_out_of_domain" => Ok(Undefined::SumOutOfDomain),
-        "malformed_number" => Ok(Undefined::MalformedNumber),
         _ => Err(KaniScalarNativeError::NativeResult(
             "unknown typed undefined reason".into(),
         )),
