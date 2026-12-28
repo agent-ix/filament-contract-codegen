@@ -560,7 +560,7 @@ mod prepared_path_tests {
             .find_map(|row| {
                 let occurrence = Occurrence::from_checked(&package, &row.claim, &row.occurrence)?;
                 (row.occurrence.role == CheckedOccurrenceRole::Claim
-                    && row.occurrence.node_id == clause_node
+                    && row.claim == clause_node
                     && matches!(row.record, Some(RequirementRecord::OperationContract(_))))
                 .then_some((row, occurrence))
             })
