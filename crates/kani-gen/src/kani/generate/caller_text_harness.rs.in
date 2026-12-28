@@ -41,8 +41,9 @@ pub fn __HARNESS__() {
     let bounds = rt::Bounds::new(limits, rt::Cancel::new());
     let storage = || rt::StorageBudget::new(rt::StorageClass::Workspace, 1 << 20);
     let input_storage = storage();
-    let payload = rt::TextPayload::from_utf8(&utf8[..used], &bounds, &input_storage)
-        .expect("finite caller Text input constructs");
+    let Ok(payload) = rt::TextPayload::from_utf8(&utf8[..used], &bounds, &input_storage) else {
+        panic!("finite caller Text input constructs");
+    };
     let text_type = rt::TextType::new(__MIN__, __MAX__, rt::TextProfile::__PROFILE__)
         .expect("generated Text type");
     let actual = admit_caller_text(&payload, &text_type, &bounds, &storage());
