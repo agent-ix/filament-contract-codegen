@@ -479,16 +479,16 @@ fn fixed_scale_value_clause_coefficients_are_the_original_two_word_draws() {
         "profile v = \"filament.value.complete/v1\";\n",
         "type Wide = Decimal[-170141183460469231731687303715884105728,",
         "170141183460469231731687303715884105727;0,0;exact];\n",
-        "function keep using v(flag: Boolean, whole: Wide, cents: Decimal[-100,100;2,2;exact]): Boolean pure { true }\n",
+        "function keep using v(flag: Boolean, amount: Wide, cents: Decimal[-100,100;2,2;exact]): Boolean pure { true }\n",
     );
     let (package, _) = compiled_function(source, &bounds, &storage);
     let original = original_function(&package, "keep");
     let material = function_scalar_inputs(original, &bounds, &storage).unwrap();
-    let [whole, cents] = material.decimals() else {
+    let [amount, cents] = material.decimals() else {
         panic!("the two original Decimal arguments")
     };
     assert_eq!(
-        (whole.argument, whole.words.clone(), whole.scale),
+        (amount.argument, amount.words.clone(), amount.scale),
         (1, 1..3, 0)
     );
     assert_eq!(
