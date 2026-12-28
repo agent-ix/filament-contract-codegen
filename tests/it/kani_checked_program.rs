@@ -27,7 +27,9 @@ use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
     goal::GoalKind,
+    shape::Shape,
     term::{Bounds, CoverRole, DiagnosticCode, Emit, Op, ProofRefusal},
+    visit::Edge,
 };
 use ix_trace_rs::trace;
 
@@ -91,6 +93,25 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
             let Op::Switch(tags) = switch.operation() else {
                 unreachable!("the original checked switch selected above");
             };
+            let [selector] = switch.inputs() else {
+                panic!("case has a single checked selector");
+            };
+            let Some(Shape::Sum { arms, .. }) = program
+                .slot_shape(*selector)
+                .and_then(|shape| program.shape(shape))
+            else {
+                panic!("case selector retains the declared nominal sum");
+            };
+            let arm_names: Vec<_> = tags
+                .iter()
+                .map(|tag| arms[tag.position() as usize].member().unwrap().identifier())
+                .collect();
+            assert_eq!(arm_names, ["Invert", "Empty", "Present"]);
+            let (_, layout) = material
+                .plan()
+                .manifest()
+                .find(|(representation, _)| representation.slots() == [*selector])
+                .expect("case selector borrows its original layout");
             let mut emitter = KaniProgramEmitter::new(
                 goal.evidence(),
                 harness_path(),
@@ -122,6 +143,42 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
                 first_arm < second_arm,
                 "case arms follow their authored order"
             );
+            let final_arm = second_arm + source[second_arm..].find("} else {").unwrap();
+            let final_arm_end = final_arm
+                + source[final_arm..]
+                    .find("\n}")
+                    .expect("final arm body closes");
+            for (index, branch) in [
+                (0, &source[first_arm..second_arm]),
+                (2, &source[final_arm..final_arm_end]),
+            ] {
+                let tag = tags[index];
+                let [field] = arms[tag.position() as usize].payload() else {
+                    panic!("the nonempty arms each have one Boolean field");
+                };
+                let (_, lane) = layout
+                    .physical
+                    .children(0)
+                    .find(|(_, child)| child.edge == Some(Edge::Payload(tag, field.name())))
+                    .expect("the original field has a physical payload lane");
+                let (block, captures) = &switch.children()[index];
+                let [formal] =
+                    &program.blocks()[block.ordinal() as usize].params()[captures.len()..]
+                else {
+                    panic!("the checked arm has one payload parameter");
+                };
+                let binding = format!(
+                    "let cg_proof_{}: bool = cg_proof_{}_{};",
+                    formal.0.ordinal(),
+                    selector.ordinal(),
+                    lane.words.start,
+                );
+                assert!(
+                    branch.contains(&binding),
+                    "arm must bind its own payload: {binding}"
+                );
+                assert_eq!(source.matches(&binding).count(), 1);
+            }
             assert_eq!(
                 source.matches("kani::any").count(),
                 material.plan().draw_count(),
