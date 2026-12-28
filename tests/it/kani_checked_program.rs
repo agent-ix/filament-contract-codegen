@@ -6,8 +6,8 @@ use std::{fs, num::NonZeroU64, time::Duration};
 use filament_codegen_core::core::{
     identity::HarnessPath,
     proof_material::{
-        prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind, SourceReadTypes,
-        SourceSelection,
+        prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind,
+        SourceNominalBindings, SourceReadTypes, SourceSelection,
     },
 };
 use filament_codegen_kani_gen::kani::{
@@ -40,6 +40,81 @@ fn harness_path() -> HarnessPath {
         module: "checked_program".try_into().unwrap(),
         harness: "check".try_into().unwrap(),
     }
+}
+
+#[test]
+#[trace("FR-015-AC-191", "FR-015-AC-192")]
+fn checked_union_case_prints_the_original_selected_payload_arms() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"union Flag { Empty, Present(Boolean), Invert(Boolean) }
+        function inspect using proof_value(flag: Flag): Boolean pure {
+            case flag { Invert(value): not value; Empty: false; Present(value): value; }
+        }"#,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            let (original, job, obligation) =
+                checked_function_job(bare, "inspect", bounds, storage);
+            let binding =
+                SourceNominalBindings::admit(original, bare.identities().unwrap(), bounds, storage)
+                    .unwrap();
+            let views = binding.views().unwrap();
+            let declarations = views.declarations();
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            let types = SourceReadTypes::project(
+                SourceSelection {
+                    origin: MemberOrigin::Function(original),
+                    original,
+                    rule: RuleKind::Function,
+                    scope: &scope,
+                    invocation: &invocation,
+                },
+                &declarations,
+                bounds,
+                storage,
+            )
+            .unwrap();
+            let member = types.member().unwrap();
+            let prepared = prepare(&member, bounds, storage).unwrap();
+            let material = KaniMaterial::admit(&prepared).unwrap();
+            let program = material.program();
+            let goal = program.goals().next().unwrap();
+            let entry = &program.blocks()[program.entry().ordinal() as usize];
+            let switch = entry
+                .body()
+                .iter()
+                .find(|instruction| matches!(instruction.operation(), Op::Switch(_)))
+                .expect("the authored case retains its typed switch");
+            assert_eq!(switch.children().len(), 3);
+            let mut emitter = KaniProgramEmitter::new(
+                goal.evidence(),
+                harness_path(),
+                KaniUnwind::Explicit(1),
+                KaniSolver::Cadical,
+            );
+            let artifact = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(120),
+                    },
+                )
+                .unwrap();
+            let source = &artifact.rust.contents;
+            syn::parse_file(source).expect("the embedded arms are valid Rust");
+            assert!(source.contains("} else {"));
+            assert!(source.contains(" = !cg_proof_"));
+            assert_eq!(
+                source.matches("kani::any").count(),
+                material.plan().draw_count(),
+            );
+        },
+    );
 }
 
 fn assert_statement_order(contents: &str, first: &str, second: &str) {
