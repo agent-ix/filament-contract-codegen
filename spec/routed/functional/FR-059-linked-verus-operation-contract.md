@@ -61,23 +61,33 @@ representations.
 For the prepared resolver entry, Codegen SHALL compare the ordinary Rust
 compilation of the sealed user package with the compilation of the sealed
 ordinary Rust package produced by proof erasure. Both compilations use the
-same explicitly selected Cargo and rustc installation, target, default
-feature selection and development profile. Codegen SHALL require the recorded
-lock, verify both source snapshots, resolve the package graph in confinement
-without network or ambient Cargo configuration and bind each dependency to
-its captured content. A missing lock, a dependency outside the retained
-package, or expansion code for which capture cannot establish custody SHALL
-refuse the prepared entry.
+admitted Cargo and rustc installation, target, features, configuration and
+profile. Codegen SHALL require the recorded lock, verify both source snapshots,
+resolve the package graph in confinement without network or ambient Cargo
+configuration and bind compiled dependencies to their captured inputs.
+For local path dependencies in a shared source mount, the qualification
+comparison SHALL seal and compare the whole mount to cover source reads
+across package directories. Missing locks, dependencies outside the
+retained inputs and uncaptured expansion inputs SHALL refuse comparison.
 
 Codegen SHALL resolve the authored receiver and method in the ordinary
 compiler's expanded items and confirm their compiler identity in both
 compilations. It SHALL compare complete expanded token streams and typed MIR
 for the compilation unit, and require equality of the dependency inputs.
-The prepared resolver and its emitter SHALL retain the opaque comparison
-receipt for their exact sealed source and selected item. A receipt for a
-different snapshot, method, dependency graph, or erased implementation SHALL
-give no prepared result. The proof artifact producer supplies the sealed
-erasure and binds that package to the original emitted proof artifact.
+The prepared resolver SHALL compare the authored and expanded ABI projections
+independently of source spelling and spans. It and its emitter SHALL retain
+the opaque comparison receipt for the exact sealed source and selected item.
+A receipt for a different snapshot, method, dependency graph or erased
+implementation SHALL give no prepared result.
+
+The Driver source owner SHALL bind the production source, resolved dependency
+and generated-input closure, and complete build profile to the admitted
+invocation. The Verus artifact producer SHALL authenticate the sealed erasure
+against the exact emitted artifact received by the verification runner.
+Production proof credit requires both producer bindings. The local capture
+compares two candidate inputs under a fixed host, default-feature development
+profile. Its prepared resolver and emitter are compiled only for qualification
+tests until the production handoffs exist.
 
 ## Inputs
 
@@ -374,9 +384,9 @@ remains open for this delivery.
 | FR-059-AC-9 | The runner accepts only an opaque generator-owned artifact and derives the target and generated source bytes from it. Before any process launch it requires the artifact's original library source to match its recorded digest and scans that exact source snapshot using the generator's bounded regular-file limit on both reads. The scan refuses calls to `assume` and `admit` that do not resolve to a unique local function, `#[verifier::external_body]`, and `assume_specification!`; comments, strings and identifier substrings do not trigger these refusals. Every other callable expression must resolve to one unique local free function or constructor. The scan refuses a call if a lexical parameter or any block-scope binding or item, including module, constant, static, type or nested function items, shadows its first path segment; enclosing block-item bindings remain in force while nested functions are scanned. Calls outside an audited function body are refused, including calls in const, static and associated const initializers, enum discriminants and const blocks. It refuses absolute callable paths with a leading `::`, inherent impls with qualified owners and type-qualified associated calls because the closed scanner cannot establish their Rust resolution. Receiver method calls are admitted only for `self` in an inherent impl with an unqualified local type owner and one unique matching method. Unresolved or unsupported call and method targets refuse with the source-closure reason. A unique local function named `assume` or `admit` remains admissible when the call resolves to that local function. The supported user source is one self-contained file with inline modules: out-of-line modules, source-including macros, other macros, imports, foreign declarations, trait implementations and non-document attributes refuse as unsupported source. Generated Verus wrappers are trusted only as part of the generator-owned artifact and are not exempted by a text scan. Verus receives the artifact's exact generated bytes from a private runner-owned staging location, never a caller-edited generated file. The run record retains original source path/digest, generated source digest and selected function. Crate-root selection and an inline module named `root` produce distinct verifier argument forms. Stale source and each forbidden form refuse before verifier launch; source changed during the version probe is refused before proof launch. A real generated artifact verifies with the pinned Verus executable. | Test (TC-072) |
 | FR-059-AC-10 | The runner returns distinct typed outcomes for each observed stop. A pre-run mismatch or disagreement between selection and final probes returns `ToolUnavailable` with the expected and both observed versions; an unrecognized token or malformed response is `Refused`. A missing executable remains `MissingTool`. A completed nonzero Verus run is `CompilationFailed` only when coherent compiler-stage JSON metadata reports `encountered-error=true`, `encountered-vir-error=false`, `verified=0`, `errors=0`, non-whole-crate mode, the pinned version, and stderr has a Rust compiler diagnostic headed `error[E<digits>]:` followed by a nonempty message; pre-proof compiler errors need no function-detail entry. A selected proof result is usable only with coherent nonzero proof-error metadata, the selected `func-details` object and both note arrays well-formed, and a source-located Verus diagnostic block whose generated-source location falls within the selected function's generated source span. The span lookup preserves the typed crate-root versus inline-module selection, including an inline module named `root`. A solver resource marker becomes `Incomplete(SolverResourceLimit)` only in the selected error headline, and only a source location attached to that same error block can bind it to the selected function. Peer warning, note, or help diagnostics cannot lend their source span to a preceding error. Missing/malformed target evidence, generic verifier `error:` headings, absent version metadata, and incomplete compiler diagnostics remain `Refused`. The runner's own wall-clock deadline remains `TimedOut`, and caller cancellation and process capture/memory/input stops remain `Stopped` with their existing typed causes. | Test (TC-073) |
 | FR-059-AC-11 | A linked Verus operation-contract item is accepted only from the same prepared member and source snapshot used by the Kani adapter. An independently supplied `VerusGenerationRequest`, repeated live-source read, caller-provided expected result, or Verus-only target resolution cannot produce a proof-bearing artifact. The adapter retains its named refusal and stop distinctions, and an unproved Verus obligation provides no replay input or proof credit. | Test and Inspection |
-| FR-059-AC-12 | The prepared resolver uses a verified sealed source with an exact lock and captured dependency inputs. An ordinary library with an out-of-line module, an import, a derive and a declarative macro reaches compiler expansion. A missing lock, absent external dependency or changed dependency content refuses capture or comparison. | Test |
-| FR-059-AC-13 | The expanded receiver and method agree with the compiler item identity. Unchanged erased tokens and typed MIR produce a receipt for the exact source and selected item. A changed selected body, changed callee or substituted method does not produce a receipt for the original selection. | Test |
-| FR-059-AC-14 | The prepared resolver and emitter require and retain the ordinary Rust comparison receipt for their own source and method. A receipt for an equal-byte but foreign source owner or a different named method is refused. | Test |
+| FR-059-AC-12 | The qualification comparison uses a verified sealed source with an exact lock and captured dependency inputs. An ordinary library with an out-of-line module, an import, a derive and a declarative macro reaches compiler expansion. A missing lock, absent external dependency or changed dependency content refuses capture or comparison. A change to a file read by a dependency across package boundaries refuses comparison even when that dependency directory is unchanged. | Test |
+| FR-059-AC-13 | The expanded receiver and method agree with the compiler item identity. Equal tokens and typed MIR produce a comparison receipt for the exact source and selected item. A changed selected body, changed callee or substituted method gives no receipt for the original selection. The diagnostic comparison carries no authority to prove an artifact without both producer bindings. | Test and Inspection |
+| FR-059-AC-14 | The qualification resolver and emitter require and retain the ordinary Rust comparison receipt for their own source and method. Distinct authored and expanded source text and spans are admitted when the ABI projections agree. A receipt for an equal-byte but foreign source owner or a different named method is refused. | Test |
 
 ## Dependencies
 
