@@ -13,7 +13,7 @@ relationships:
 ## Description
 
 Verify the caller Text admission oracle, its constructor boundary, runtime
-accounting agreement and finite real-Kani claim separately from checked-package
+storage-denial agreement and finite real-Kani claim separately from checked-package
 text comparison and the six refused text-operand conversion nodes.
 
 ## Test Procedure
@@ -22,21 +22,24 @@ text comparison and the six refused text-operand conversion nodes.
    `Text[0,8]` and `Text[1,1]`. Construct runtime-provenance payloads through
    `TextPayload::from_utf8` for empty, `e`, U+0301, U+00E9, U+1F600, and
    `e` followed by U+0301. Run the generated oracle and a separate direct
-   runtime `admit_text` call with fresh equal meters. Compare the result kind,
-   retained sequence, source payload and provenance on completion, admitted
-   charges and every consumed counter (FR-035-AC-1, AC-3).
+   runtime `admit_text` call with equivalent caller bounds and independent
+   storage budgets of equal capacity. Compare the result kind, retained
+   sequence, source payload and provenance on completion (FR-035-AC-1,
+   FR-035-AC-3). Validated `&str` input through the public typed constructor
+   also exercises these oracle checks.
 2. Present malformed UTF-8 to `TextPayload::from_utf8`; assert
-   `InvalidUtf8`, no payload, no oracle call and no meter change. Deny each
-   charge point reached by a valid payload in turn, including normalization
-   points under a normalizing profile, and compare generated and direct stops,
-   charges and counters. Check that bound refusal precedes
-   `text.result-retain` (FR-035-AC-2, AC-3).
+   `InvalidUtf8`, no payload, no oracle call and untouched admission storage.
+   Use a valid payload and an insufficient admission storage budget, including
+   under a normalizing profile, and compare the generated and direct typed
+   stops. Check that a length refusal leaves no retained result
+   (FR-035-AC-2, FR-035-AC-3).
 3. Generate twelve real-Kani harnesses: every profile crossed with both
    `Text[0,8]` and `Text[1,1]`. Draw length `0..=2` and two alphabet indices
    `0..4` symbolically. Encode zero, one or two selected scalars from
    `{e, U+0301, U+00E9, U+1F600}` as UTF-8, construct the public
    `TextPayload`, and compare the generated oracle with a separate direct
-   runtime call. Check that each harness identity records its class, profile
+   runtime call under equivalent bounds and storage. Check that each harness
+   identity records its class, profile
    and bound, each has exactly one final cover, and run each through the
    FR-017 production executor against the installed Kani backend. Check
    `Verified` with the cover satisfied, evidence bound to the caller identity
@@ -64,7 +67,7 @@ text comparison and the six refused text-operand conversion nodes.
 ## Expected Results
 
 The generated caller-ingress oracle and direct runtime call agree on each
-admitted payload, profile, bound and injected charge failure. Invalid UTF-8
+admitted payload, profile, bound and storage denial. Invalid UTF-8
 stops at payload construction before admission. The twelve real-Kani harnesses
 cover exactly the stated 21-sequence finite class and verify with satisfied
 covers; the changed admission call is falsified with concrete playback and the
@@ -95,7 +98,11 @@ place the observed cost in symbolic UTF-8 validation and scalar-count
 unwinding before SAT. This one run does not settle the other eleven harnesses
 or prove that a sound design cannot complete within the ceiling.
 
-## Measured Proof-Bound Disposition (IR-796)
+The present kernel keeps `TextPayload::from_utf8` crate-private. Its public
+typed constructor supports oracle agreement and storage-denial controls for
+valid input. Byte-constructor and real-Kani disposition remain open.
+
+## Measured Proof-Bound Disposition (IR-796, historical)
 
 IR-796 measured whether a different harness shape could satisfy FR-035-AC-4
 and FR-035-AC-5 under the unchanged published bound of 1 GiB per obligation,
@@ -150,11 +157,9 @@ published bound rather than meet it. None of these is accepted as discharge.
 FR-035-AC-4 and FR-035-AC-5 remain planned and unrun, and they have no proof
 credit.
 
-The next owners are tracked tickets. filament-exact owns the remaining integer
-cost of exact `Meter::charge` under IR-705, against filament-exact FR-359-AC-9,
-which covers the same encoding class, so a reduction there is a precondition
-for this proof. CG owns IR-837,
-which moves the TC-050 harness onto the filament-exact admission path and
-compares meters through public accessors instead of `Meter` equality. The
-twelve harnesses and the mutation control are rerun under this test's
-unchanged criteria once both have landed.
+The IR-796 disposition assigned the exact `Meter::charge` integer cost to
+IR-705 and the accessor-based comparison to IR-837. That assignment describes
+the measured implementation. The W02 IR-837 amendment retires Meter totals
+and log comparisons. The current test retains generated-versus-direct
+admission, storage denial, the twelve symbolic profiles and bounds, and the
+mutation control.
