@@ -4,12 +4,12 @@
 use std::ops::Range;
 
 use filament_exact::{
-    admit_text, Bounds, JsonObject, LimitKind, Outcome, StorageBudget, StorageLease, TextPayload,
-    TextProfile, TextProvenance, Value, ValueType,
+    admit_text, Bounds, JsonObject, LimitKind, ObjectId, ObjectReference, Outcome, StorageBudget,
+    StorageLease, TextPayload, TextProfile, TextProvenance, Value, ValueType,
 };
-use fsl_proof_ir::term::SiteId;
+use fsl_proof_ir::{shape::Shape, term::SiteId};
 
-use super::{capacity_stop, funded_capacity, MaterialError};
+use super::{capacity_stop, finite::Output, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Word};
 
 #[derive(Clone, Debug)]
@@ -20,6 +20,10 @@ pub(super) enum NativeLayout {
         spelling: ByteWords,
     },
     Json(ByteWords),
+    Reference {
+        identity: usize,
+        object: Option<ByteWords>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -31,12 +35,42 @@ pub(super) struct ByteWords {
 
 impl NativeLayout {
     pub(super) fn plan<'a>(
+        shape: &Shape<'a>,
+        site: SiteId,
         domain: Option<&ValueType>,
         activity: Activity,
-        bounds: &Bounds,
-        mut emit: impl FnMut(Domain, Activity) -> Result<usize, MaterialError<'a>>,
+        execution: (&Bounds, &StorageBudget),
+        output: &mut Output<'_>,
     ) -> Result<Option<Self>, MaterialError<'a>> {
+        let (bounds, storage) = execution;
         let byte_limit = bounds.limits().text_input_bytes;
+        if let Shape::Ref(reference) = shape {
+            let mut count = 0u64;
+            let complete = reference.visit_concrete_members(bounds, storage, |_, _| {
+                count = count.checked_add(1).ok_or_else(capacity_stop)?;
+                Ok(())
+            })?;
+            if !complete {
+                return Err(MaterialError::RequiresReferenceDomain(site));
+            }
+            let (identity, object) = if let Some(maximum) = count.checked_sub(1) {
+                let identity = output.word(
+                    Domain::Unsigned {
+                        minimum: 0,
+                        maximum,
+                    },
+                    activity,
+                    bounds,
+                )?;
+                (
+                    identity,
+                    Some(ByteWords::plan(byte_limit, activity, bounds, output)?),
+                )
+            } else {
+                (output.word(Domain::Never, activity, bounds)?, None)
+            };
+            return Ok(Some(Self::Reference { identity, object }));
+        }
         match domain {
             Some(ValueType::Text(text)) => {
                 let raw_scalar_bytes = bounds.limits().text_scalars.saturating_mul(4);
@@ -48,8 +82,8 @@ impl NativeLayout {
                         capacity
                     }
                 };
-                let raw = ByteWords::plan(capacity, activity, &mut emit)?;
-                let is_literal = emit(Domain::Boolean, activity)?;
+                let raw = ByteWords::plan(capacity, activity, bounds, output)?;
+                let is_literal = output.word(Domain::Boolean, activity, bounds)?;
                 let spelling = ByteWords::plan(
                     byte_limit,
                     Activity::When {
@@ -57,7 +91,8 @@ impl NativeLayout {
                         minimum: 1,
                         maximum: 1,
                     },
-                    &mut emit,
+                    bounds,
+                    output,
                 )?;
                 Ok(Some(Self::Text {
                     raw,
@@ -66,7 +101,7 @@ impl NativeLayout {
                 }))
             }
             Some(ValueType::JsonObject) => Ok(Some(Self::Json(ByteWords::plan(
-                byte_limit, activity, &mut emit,
+                byte_limit, activity, bounds, output,
             )?))),
             _ => Ok(None),
         }
@@ -74,9 +109,11 @@ impl NativeLayout {
 
     pub(super) fn pack(
         &self,
+        shape: &Shape<'_>,
         value: &Value,
         slots: &mut [Word],
         bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<Option<()>, filament_exact::Stop> {
         bounds.poll()?;
         match (self, value) {
@@ -110,12 +147,39 @@ impl NativeLayout {
             (Self::Json(physical), Value::JsonObject(original)) => {
                 physical.pack(original.canonical_text().as_bytes(), slots, bounds)
             }
+            (
+                Self::Reference {
+                    identity,
+                    object: Some(object),
+                },
+                Value::Reference(value),
+            ) => {
+                let Shape::Ref(reference) = shape else {
+                    return Ok(None);
+                };
+                let mut next = 0u64;
+                let mut rank = None;
+                let complete =
+                    reference.visit_concrete_members(bounds, storage, |actual, universe| {
+                        if value.object_type() == actual && value.universe() == universe {
+                            rank = Some(next);
+                        }
+                        next = next.checked_add(1).ok_or_else(capacity_stop)?;
+                        Ok(())
+                    })?;
+                let Some(rank) = rank.filter(|_| complete) else {
+                    return Ok(None);
+                };
+                slots[*identity] = Word::I64(rank.cast_signed());
+                object.pack(value.object().as_str().as_bytes(), slots, bounds)
+            }
             _ => Ok(None),
         }
     }
 
     pub(super) fn reify<'a>(
         &self,
+        shape: &Shape<'a>,
         original: Option<&ValueType>,
         slots: &[Word],
         site: SiteId,
@@ -123,6 +187,39 @@ impl NativeLayout {
         storage: &StorageBudget,
     ) -> Result<Value, MaterialError<'a>> {
         let invalid = || MaterialError::NoncanonicalSite(site);
+        if let (
+            Self::Reference {
+                identity,
+                object: Some(object),
+            },
+            Shape::Ref(reference),
+        ) = (self, shape)
+        {
+            let Word::I64(rank) = slots[*identity] else {
+                return Err(invalid());
+            };
+            let rank = rank.cast_unsigned();
+            let mut next = 0u64;
+            let mut selected = None;
+            let complete =
+                reference.visit_concrete_members(bounds, storage, |actual, universe| {
+                    if rank == next {
+                        selected = Some((actual.clone(), universe.clone()));
+                    }
+                    next = next.checked_add(1).ok_or_else(capacity_stop)?;
+                    Ok(())
+                })?;
+            if !complete {
+                return Err(MaterialError::RequiresReferenceDomain(site));
+            }
+            let (actual, universe) = selected.ok_or_else(invalid)?;
+            let (bytes, _lease) = object.unpack(slots, site, bounds, storage)?;
+            let key = String::from_utf8(bytes).map_err(|_| invalid())?;
+            let object = ObjectId::construct(key, bounds, storage)?;
+            return Ok(Value::Reference(ObjectReference::construct(
+                universe, actual, object, bounds, storage,
+            )?));
+        }
         match (self, original) {
             (
                 Self::Text {
@@ -177,26 +274,31 @@ impl ByteWords {
     fn plan<'a>(
         capacity: u64,
         activity: Activity,
-        emit: &mut impl FnMut(Domain, Activity) -> Result<usize, MaterialError<'a>>,
+        bounds: &Bounds,
+        output: &mut Output<'_>,
     ) -> Result<Self, MaterialError<'a>> {
-        let length = emit(
+        let word_count = usize::try_from(capacity.div_ceil(8)).map_err(|_| capacity_stop())?;
+        output.preflight_words(word_count.checked_add(1).ok_or_else(capacity_stop)?)?;
+        let length = output.word(
             Domain::Unsigned {
                 minimum: 0,
                 maximum: capacity,
             },
             activity,
+            bounds,
         )?;
         let start = length.checked_add(1).ok_or_else(capacity_stop)?;
-        let word_count = usize::try_from(capacity.div_ceil(8)).map_err(|_| capacity_stop())?;
         let end = start.checked_add(word_count).ok_or_else(capacity_stop)?;
         for offset in (0..capacity).step_by(8) {
-            emit(
+            bounds.poll()?;
+            output.word(
                 Domain::PackedBytes { length, offset },
                 Activity::When {
                     controller: length,
                     minimum: offset + 1,
                     maximum: capacity,
                 },
+                bounds,
             )?;
         }
         Ok(Self {

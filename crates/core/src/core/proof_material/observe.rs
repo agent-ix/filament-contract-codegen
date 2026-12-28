@@ -89,16 +89,16 @@ impl Packing<'_, '_> {
         else {
             return Ok(None);
         };
+        let Some(shape) = self.program.shape(node.shape) else {
+            return Ok(None);
+        };
         if let Some(native) = &node.native {
             return if self.native_depth == 0 {
-                native.pack(value, self.words, bounds)
+                native.pack(shape, value, self.words, bounds, storage)
             } else {
                 Ok(Some(()))
             };
         }
-        let Some(shape) = self.program.shape(node.shape) else {
-            return Ok(None);
-        };
         let range = node.words.clone();
         encode_checked_leaf(
             shape,
@@ -164,6 +164,8 @@ impl Packing<'_, '_> {
             | Occurrence::JsonNumber(_)
             | Occurrence::PopulationComplete(_)
             | Occurrence::PopulationMember(_)
+            | Occurrence::PopulationRelationship(..)
+            | Occurrence::RelationshipLink(..)
             | Occurrence::Unavailable => return None,
         }
         Some(())

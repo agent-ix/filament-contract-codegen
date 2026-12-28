@@ -60,7 +60,14 @@ impl FiniteLayout {
             writer: None,
             sizing: Some(storage.reserve(0)?),
         };
-        traverse(program, site, root, bounds, &mut stack, &mut sizing)?;
+        traverse(
+            program,
+            site,
+            root,
+            (bounds, storage),
+            &mut stack,
+            &mut sizing,
+        )?;
         let (word_count, node_count) = (sizing.words, sizing.nodes);
         drop(sizing);
         let mut slots = PhysicalSlots::new(word_count, bounds, storage)?;
@@ -71,7 +78,14 @@ impl FiniteLayout {
             writer: Some((&mut slots, &mut nodes)),
             sizing: None,
         };
-        traverse(program, site, root, bounds, &mut stack, &mut output)?;
+        traverse(
+            program,
+            site,
+            root,
+            (bounds, storage),
+            &mut stack,
+            &mut output,
+        )?;
         if output.words != word_count || output.nodes != node_count {
             return Err(MaterialError::UnsupportedSite(site));
         }
@@ -100,7 +114,7 @@ impl FiniteLayout {
     }
 }
 
-struct Output<'out> {
+pub(super) struct Output<'out> {
     words: usize,
     nodes: usize,
     writer: Option<(&'out mut PhysicalSlots, &'out mut Vec<NodeLayout>)>,
@@ -108,7 +122,7 @@ struct Output<'out> {
 }
 
 impl Output<'_> {
-    fn word<'a>(
+    pub(super) fn word<'a>(
         &mut self,
         domain: Domain,
         activity: Activity,
@@ -153,6 +167,25 @@ impl Output<'_> {
                 .checked_add(node_bytes)
                 .ok_or_else(capacity_stop)?;
             sizing.resize(filament_exact::length_amount(bytes))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn preflight_words<'a>(&mut self, words: usize) -> Result<(), MaterialError<'a>> {
+        let bytes = words
+            .checked_mul(size_of::<Lane>())
+            .ok_or_else(capacity_stop)?;
+        self.preflight_bytes(bytes)
+    }
+
+    fn preflight_bytes<'a>(&mut self, bytes: usize) -> Result<(), MaterialError<'a>> {
+        if let Some(sizing) = &mut self.sizing {
+            let original = sizing.bytes();
+            let minimum = original
+                .checked_add(filament_exact::length_amount(bytes))
+                .ok_or_else(capacity_stop)?;
+            sizing.resize(minimum)?;
+            sizing.resize(original)?;
         }
         Ok(())
     }
@@ -203,10 +236,11 @@ fn traverse<'a>(
     program: &Program<'a>,
     site: SiteId,
     root: ShapeId,
-    bounds: &Bounds,
+    execution: (&Bounds, &StorageBudget),
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,
 ) -> Result<(), MaterialError<'a>> {
+    let (bounds, _) = execution;
     let original = Child {
         shape: root,
         edge: None,
@@ -220,7 +254,7 @@ fn traverse<'a>(
         original,
         None,
         Some(program.bounds().depth()),
-        bounds,
+        execution,
         stack,
         output,
     )?;
@@ -247,7 +281,7 @@ fn traverse<'a>(
             child,
             Some(parent_node),
             depth,
-            bounds,
+            execution,
             stack,
             output,
         )?;
@@ -262,10 +296,11 @@ fn enter<'a>(
     child: Child,
     parent: Option<usize>,
     depth: Option<u32>,
-    bounds: &Bounds,
+    execution: (&Bounds, &StorageBudget),
     stack: &mut Vec<Frame>,
     output: &mut Output<'_>,
 ) -> Result<(), MaterialError<'a>> {
+    let (bounds, _) = execution;
     bounds.poll()?;
     let mut activity = child.activity;
     let presence_bound = match child.presence {
@@ -297,10 +332,12 @@ fn enter<'a>(
         .ok_or(MaterialError::UnsupportedSite(site))?;
     let native = if depth.is_some() {
         NativeLayout::plan(
+            shape,
+            site,
             program.shape_domain(child.shape),
             activity,
-            bounds,
-            |domain, activity| output.word(domain, activity, bounds),
+            execution,
+            output,
         )?
     } else {
         None

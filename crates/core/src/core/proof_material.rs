@@ -13,15 +13,18 @@ use fsl_proof_ir::{
     shape::{Declarations, QuantityDomain, ScalarLaw, Shape},
     term::{
         original_reads, prepare_member, BoundId, Bounds as ProofBounds, CheckedOperation,
-        Diagnostic, DiagnosticCode, Encoding, Material, MemberSource, Op, Phase, PhysicalPlan,
-        PreparedMember, Program, ProgramId, ReadBinding, ReadCondition, ReadSite, Receipt,
-        Representation, RepresentationValidity, SiteId, Slot,
+        Diagnostic, DiagnosticCode, Encoding, Op, Phase, PhysicalPlan, PreparedMember, Program,
+        ProgramId, ReadBinding, ReadCondition, ReadSite, Receipt, Representation,
+        RepresentationValidity, Slot,
     },
     transport::{self, TransportError},
 };
 pub use fsl_proof_ir::{
     rule::RuleKind,
-    term::{original_operation, Invocation, MemberOrigin, Occurrence, ProofRefusal, Resolved},
+    term::{
+        original_operation, Invocation, Material, MemberOrigin, MemberSource, Occurrence,
+        ProofRefusal, Resolved, SiteId,
+    },
 };
 use ix_trace_rs::implements;
 
@@ -46,6 +49,7 @@ pub enum MaterialError<'a> {
     },
     Transport(TransportError),
     UnsupportedSite(SiteId),
+    RequiresReferenceDomain(SiteId),
     NoncanonicalSite(SiteId),
     EmitSite(SiteId),
     RequiresBound(SiteId),
@@ -418,6 +422,14 @@ where
         self.representations.iter().zip(&self.sites)
     }
 
+    pub const fn draw_count(&self) -> usize {
+        self.draw_words
+    }
+
+    pub const fn execution_scope(&self) -> (&Bounds, &StorageBudget) {
+        (self.bounds, self.storage)
+    }
+
     /// Emit physical Kani draws and their validity into the current artifact writer.
     ///
     /// Each name's numeric suffix is its concrete playback position.
@@ -427,7 +439,7 @@ where
             self.bounds.poll()?;
             let Some(draw) = &site.draw else { continue };
             let start = draw.start;
-            let binding = |index| format!("cg_draw_{}", start + index);
+            let binding = |index| draw_binding(start + index);
             let activation = |index| format!("cg_active_{}", start + index);
             for (index, lane) in site.physical.slots().lanes().iter().enumerate() {
                 self.bounds.poll()?;
@@ -547,6 +559,11 @@ where
             self.storage,
         )
     }
+}
+
+/// The stable Rust binding name of one indexed playback position.
+pub fn draw_binding(position: usize) -> String {
+    format!("cg_draw_{position}")
 }
 
 /// All recorded words have passed the physical rules of their one original program.

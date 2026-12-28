@@ -66,8 +66,13 @@ impl<'program, 'a> Decode<'program, 'a> {
         node: &NodeLayout,
         values: &mut [Option<ReifiedValue<'program, 'a>>],
     ) -> Result<ReifiedValue<'program, 'a>, MaterialError<'a>> {
+        let shape = self
+            .program
+            .shape(node.shape)
+            .ok_or(MaterialError::UnsupportedSite(self.site))?;
         if let Some(native) = &node.native {
             let value = native.reify(
+                shape,
                 self.program.shape_domain(node.shape),
                 self.words,
                 self.site,
@@ -77,10 +82,6 @@ impl<'program, 'a> Decode<'program, 'a> {
             return ReifiedValue::leaf(self.program, node.shape, value, self.bounds, self.storage)
                 .map_err(MaterialError::Transport);
         }
-        let shape = self
-            .program
-            .shape(node.shape)
-            .ok_or(MaterialError::UnsupportedSite(self.site))?;
         match shape {
             Shape::Product { fields, .. } => {
                 let (fields, _lease) = self.fields(index, fields.len(), None, values)?;
