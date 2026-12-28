@@ -15,7 +15,8 @@ use filament_contract_codegen::{
     },
     negotiate_kani_obligations,
     replay::{
-        compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, StageLimits,
+        compile_package, CompileRequest, CompileUnit, DependencyInput, ReplayLimits, ReplayRefusal,
+        StageLimits,
     },
     InvalidObligationItem, KaniConcretePlayback, KaniConcretePlaybackOutcome, KaniExecutionRequest,
     KaniInstallation, KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome,
@@ -63,6 +64,10 @@ struct Fixture {
 }
 
 fn fixture(source: &str) -> Fixture {
+    try_fixture(source).expect("compile the authored FSL value clause")
+}
+
+fn try_fixture(source: &str) -> Result<Fixture, ReplayRefusal> {
     let authored = format!("{SOURCE_HEADER}{source}");
     let bounds = filament_exact::Bounds::new(
         filament_contract_codegen::oracle::function::kani_harness::BODY_VALUE_LIMITS,
@@ -90,8 +95,7 @@ fn fixture(source: &str) -> Fixture {
             ReplayLimits::default(),
         ),
         &exec,
-    )
-    .expect("compile the authored FSL value clause");
+    )?;
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let CheckedPackageV2BudgetedReadResult::Admitted(package) =
@@ -136,12 +140,12 @@ fn fixture(source: &str) -> Fixture {
     };
     let key = crate::common::v2_claim::resolved_key(&package, root);
     let obligation = ObligationIdentity::new(key, None, 0);
-    Fixture {
+    Ok(Fixture {
         package: *package,
         declaration,
         occurrence,
         obligation,
-    }
+    })
 }
 
 impl Fixture {
@@ -531,13 +535,23 @@ fn fixed_scale_decimal_equality_checks_original_coefficient_draws() {
     assert!(harness.rust.contents.contains(" == 1_i128"));
     assert!(harness.rust.contents.contains("||"));
 
-    let mixed = fixture(
+    let mixed = try_fixture(
         "function Growth using v(a: Decimal[0,1;0,0;exact], b: Decimal[0,10;1,1;exact]):
            Boolean pure { a = b }",
     );
-    let fallback = harness_in_proof_envelope(&mixed);
-    assert_eq!(fallback.identity.oracle_symbol, "oracle_clause");
-    assert!(fallback.rust.contents.contains("rt::planned_equality"));
+    let Err(ReplayRefusal::Recompile { refusal, .. }) = mixed else {
+        panic!("the checker must refuse equality across distinct Decimal types");
+    };
+    let fsl_replay::CompileRefusal::Check { refusals } = refusal.as_ref() else {
+        panic!("expected a checked type refusal, got {refusal:?}");
+    };
+    assert!(matches!(
+        refusals.as_slice(),
+        [located] if matches!(
+            located.cause.as_ref(),
+            fsl_semantics::check::CheckCause::IllTyped(filament_exact::IllTypedCause::TypeMismatch)
+        )
+    ));
 }
 
 #[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-6")]
