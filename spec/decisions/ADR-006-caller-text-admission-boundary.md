@@ -56,15 +56,18 @@ caller-ingress identity with the backend outcome and playback and applies its
 existing report, cover and infrastructure classifications without treating
 the caller claim as `ir_confirmed`.
 
-The generated admission oracle calls Contract Runtime `exact::admit_text` on
-a publicly constructed `TextPayload`. The proof harness selects zero to two
+The generated admission oracle calls `filament_exact::admit_text` on a
+publicly constructed `TextPayload` under the caller's bounds and storage.
+[FR-035](../oracle/functional/FR-035-caller-text-admission.md) defines this
+bounded Exact API and its resource observations. The proof harness selects zero to two
 scalars from `{e, U+0301, U+00E9, U+1F600}`, encodes them as at most eight
 UTF-8 bytes and calls `TextPayload::from_utf8` before the oracle. The class
 contains 21 valid runtime-provenance payloads. Kani compares the generated
-call with a direct runtime call under the same `TextType` and equal fresh
-meters, covers a valid payload after the assertions, and must falsify a
+call with a direct kernel call under the same `TextType`, equivalent bounds,
+and independent storage owners of equal capacity. It covers a valid payload
+after the assertions and must falsify a
 changed admission call. Native tests separately exercise malformed UTF-8 at
-the constructor boundary and injected meter denials. The proof is explicitly
+the constructor boundary and storage denials. The proof is explicitly
 limited to that finite class and declared profile/bounds; source-literal
 provenance, arbitrary UTF-8 strings and text-to-number parsing remain outside
 this claim.
