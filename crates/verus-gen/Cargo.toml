@@ -26,6 +26,7 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 thiserror = "2"
 
 [dev-dependencies]
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "a97e8588e82a6dc4341c675df913b0d3363f9386" }
 filament-process-runner = { path = "../../process-runner" }
 filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "be182ea885637e6cea5152fb66f8a3693a717bc7" }
 fsl-cst.workspace = true

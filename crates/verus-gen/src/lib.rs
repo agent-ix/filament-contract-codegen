@@ -33,6 +33,7 @@ pub use refusal::{
 };
 
 /// A local emission selection for one checked occurrence.
+#[derive(Clone, Copy)]
 pub enum VerusEmissionKind<'a> {
     /// Select the postcondition and its full owner-exported binding projection.
     Postcondition { bindings: &'a BoundItem },
@@ -43,6 +44,7 @@ pub enum VerusEmissionKind<'a> {
 }
 
 /// One explicitly selected checked operation precondition and its complete owner export.
+#[derive(Clone, Copy)]
 pub struct VerusPreconditionSelection<'a> {
     /// The exact checked precondition occurrence in the request's package.
     pub occurrence: &'a OccurrenceKey,
@@ -51,6 +53,7 @@ pub struct VerusPreconditionSelection<'a> {
 }
 
 /// Inputs from the original checked owner and explicitly selected library root.
+#[derive(Clone, Copy)]
 pub struct VerusGenerationRequest<'a> {
     pub package: &'a CheckedPackage,
     pub occurrence: &'a OccurrenceKey,
@@ -159,11 +162,79 @@ pub fn generate_verus_operation_contract(
     generate(request, bounds, storage, &lower::ExactRules)
 }
 
+/// Concrete entry values in receiver-field then operation-parameter order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerusEntryWitness {
+    /// The selected receiver field's entry value.
+    pub receiver: i64,
+    /// The selected integer argument, if the operation takes one.
+    pub parameter: Option<i64>,
+}
+
+/// A rendered candidate that cannot be passed to the legacy installed Verus runner.
+#[derive(Debug)]
+pub struct VerusCandidateArtifact(VerusArtifact);
+
+impl VerusCandidateArtifact {
+    /// Whether this artifact retains the original checked owner.
+    pub fn owns_package(&self, package: &CheckedPackage) -> bool {
+        self.0.owns_package(package)
+    }
+
+    /// The selected postcondition occurrence.
+    pub fn occurrence(&self) -> &OccurrenceKey {
+        self.0.occurrence()
+    }
+
+    /// The original authored precondition, when one was selected.
+    pub fn requires_occurrence(&self) -> Option<&OccurrenceKey> {
+        self.0.requires_occurrence()
+    }
+
+    /// The receiver representation and its selected entry value.
+    pub fn inhabitant(&self) -> &ReceiverInhabitant {
+        self.0.inhabitant()
+    }
+
+    /// The selected parameter entry value.
+    pub fn parameter_witness(&self) -> Option<i64> {
+        self.0.parameter_witness()
+    }
+
+    /// The generated Rust source for inspection.
+    pub fn rust(&self) -> &Artifact {
+        self.0.rust()
+    }
+}
+
+/// Render the selected artifact using values accepted by the caller's feasibility gate.
+/// This renderer checks binding, arity and representation. The caller must validate the
+/// original premise natively before passing its witness. This is a generation candidate.
+pub fn render_verus_candidate_with_entry(
+    request: VerusGenerationRequest<'_>,
+    witness: VerusEntryWitness,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<VerusCandidateArtifact, VerusGenerationError> {
+    generate_at_entry(request, bounds, storage, &lower::ExactRules, Some(witness))
+        .map(VerusCandidateArtifact)
+}
+
 fn generate(
     request: VerusGenerationRequest<'_>,
     bounds: &Bounds,
     storage: &StorageBudget,
     rules: &impl lower::Rules,
+) -> Result<VerusArtifact, VerusGenerationError> {
+    generate_at_entry(request, bounds, storage, rules, None)
+}
+
+fn generate_at_entry(
+    request: VerusGenerationRequest<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+    rules: &impl lower::Rules,
+    witness: Option<VerusEntryWitness>,
 ) -> Result<VerusArtifact, VerusGenerationError> {
     let clause = find_clause(request.package, request.occurrence)?;
     let owner = request.package.checker_record();
@@ -340,7 +411,7 @@ fn generate(
             )
             .into());
         }
-        if !pre_field.holds_for_zero {
+        if witness.is_none() && !pre_field.holds_for_zero {
             return Err(unsupported_precondition(
                 selection.occurrence,
                 UnsupportedPrecondition::ReceiverInhabitant,
@@ -352,6 +423,10 @@ fn generate(
         requires_occurrence = Some(selection.occurrence.clone());
     }
 
+    let entry = witness.unwrap_or(VerusEntryWitness {
+        receiver: 0,
+        parameter: field.parameter.as_ref().map(|_| 0),
+    });
     let annotated = target::annotate(
         request.library_root,
         &fresh,
@@ -362,6 +437,7 @@ fn generate(
         bounds,
         storage,
         rules,
+        entry,
     )?;
     Ok(VerusArtifact {
         owner: request.package.shared_graph(),
@@ -374,7 +450,7 @@ fn generate(
         generated_body: annotated.generated_body,
         representation: field.representation,
         inhabitant: annotated.inhabitant,
-        parameter_witness: field.parameter.as_ref().map(|_| 0),
+        parameter_witness: entry.parameter,
         parameter: field.parameter,
         rust: annotated.rust,
     })

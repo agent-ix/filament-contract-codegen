@@ -46,6 +46,7 @@ pub(super) fn annotate(
     bounds: &Bounds,
     storage: &StorageBudget,
     rules: &impl Rules,
+    entry: crate::VerusEntryWitness,
 ) -> Result<Annotated, VerusGenerationError> {
     let mut range_facts = RangeFacts::default();
     let representation = &field.representation;
@@ -94,7 +95,7 @@ pub(super) fn annotate(
         );
     }
     let return_type = resolved.return_type.as_ref();
-    let inhabitant = checked_inhabitant(root, &resolved, field)?;
+    let inhabitant = checked_inhabitant(root, &resolved, field, entry)?;
 
     let representation = &field.representation;
     let entry = lower::read_entry(&representation.rust_field);
@@ -160,6 +161,7 @@ fn checked_inhabitant(
     root: &Path,
     resolved: &ResolvedFunction,
     field: &lower::Field<'_>,
+    entry: crate::VerusEntryWitness,
 ) -> Result<ReceiverInhabitant, VerusItemRefusal> {
     let range = &field.representation;
     let field_name = &range.rust_field;
@@ -180,21 +182,24 @@ fn checked_inhabitant(
             return Err(unsupported(Unsupported::InexactIntegerRepresentation));
         }
     }
+    let parameter_in_range = match (&field.parameter, entry.parameter) {
+        (Some(parameter), Some(value)) => (parameter.lower..=parameter.upper).contains(&value),
+        (None, None) => true,
+        _ => false,
+    };
     if !resolved.single_field_receiver
-        || !(range.lower..=range.upper).contains(&0)
-        || !field
-            .parameter
-            .iter()
-            .all(lower::IntegerParameter::admits_zero)
+        || !(range.lower..=range.upper).contains(&entry.receiver)
+        || !parameter_in_range
     {
         return Err(unsupported(Unsupported::ReceiverInhabitant));
     }
     Ok(ReceiverInhabitant {
         initializer: format!(
-            "{} {{ {field_name}: 0_i{bits} }}",
-            resolved.receiver.join("::")
+            "{} {{ {field_name}: {}_i{bits} }}",
+            resolved.receiver.join("::"),
+            entry.receiver
         ),
-        model_value: 0,
+        model_value: entry.receiver,
     })
 }
 

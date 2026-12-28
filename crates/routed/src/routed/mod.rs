@@ -6,6 +6,7 @@
 
 pub mod feasibility;
 pub mod live_coverage;
+pub mod verus_candidate;
 
 // The value types settlement is written in; below both arms.
 pub mod vocabulary;

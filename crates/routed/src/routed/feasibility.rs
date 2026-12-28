@@ -54,7 +54,7 @@ pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output
         &Witness,
     ) -> Result<bool, StopRecord>,
     validate_unsat: impl FnOnce(&FeasibilityRequest<'_, Premise>, &Evidence) -> Result<bool, StopRecord>,
-    launch: impl FnOnce(&FeasibilityRequest<'_, Premise>) -> Result<Output, StopRecord>,
+    launch: impl FnOnce(&FeasibilityRequest<'_, Premise>, Witness) -> Result<Output, StopRecord>,
 ) -> Result<Output, FeasibilityFailure<'budget, Evidence>> {
     use FeasibilityFailure::{CoverUnsatisfied, Inconclusive, Stopped};
 
@@ -64,7 +64,7 @@ pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output
     poll()?;
     let response = probe(request);
     poll()?;
-    match response.map_err(latch)? {
+    let witness = match response.map_err(latch)? {
         Feasibility::Sat(witness)
         | Feasibility::Unknown {
             witness: Some(witness),
@@ -74,6 +74,7 @@ pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output
             if !accepted.map_err(latch)? {
                 return Err(Inconclusive(FeasibilityInconclusive::InvalidWitness));
             }
+            witness
         }
         Feasibility::Unsat(evidence) => {
             let accepted = validate_unsat(request, &evidence);
@@ -87,8 +88,8 @@ pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output
         Feasibility::Unknown { witness: None } => {
             return Err(Inconclusive(FeasibilityInconclusive::Unknown));
         }
-    }
-    let output = launch(request);
+    };
+    let output = launch(request, witness);
     poll()?;
     output.map_err(latch)
 }

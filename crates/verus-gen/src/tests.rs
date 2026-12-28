@@ -689,6 +689,167 @@ fn refuses_withdrawal_argument_mismatches_and_empty_zero_witnesses() {
             ..
         }
     ));
+    let (bounds, storage) = request_owners();
+    let accepted = VerusEntryWitness {
+        receiver: 19,
+        parameter: Some(3),
+    };
+    assert!(native_withdrawal_precondition(
+        &outside_zero,
+        &pre,
+        accepted,
+        &bounds,
+        &storage
+    ));
+    assert!(!native_withdrawal_precondition(
+        &outside_zero,
+        &pre,
+        VerusEntryWitness {
+            receiver: 2,
+            parameter: Some(3)
+        },
+        &bounds,
+        &storage
+    ));
+    let candidate = render_verus_candidate_with_entry(
+        post_request_with_pre(
+            &outside_zero,
+            &post,
+            &post_bindings,
+            &pre,
+            &pre_bindings,
+            &root,
+        ),
+        accepted,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    assert!(candidate.owns_package(&outside_zero));
+    assert_eq!(candidate.occurrence(), &post);
+    assert_eq!(candidate.requires_occurrence(), Some(&pre));
+    assert_eq!(candidate.inhabitant().model_value, 19);
+    assert!(candidate
+        .inhabitant()
+        .initializer
+        .contains("balance: 19_i64"));
+    assert_eq!(candidate.parameter_witness(), Some(3));
+    assert!(candidate
+        .rust()
+        .contents
+        .contains("1int <= (amount as ::vstd::prelude::int)"));
+    assert!(candidate
+        .rust()
+        .contents
+        .contains("<= (::vstd::prelude::old(self).balance as ::vstd::prelude::int)"));
+    assert!(candidate.rust().contents.contains("== ((::vstd::prelude::old(self).balance as ::vstd::prelude::int) - (amount as ::vstd::prelude::int))"));
+}
+
+fn native_withdrawal_precondition(
+    package: &CheckedPackage,
+    pre: &OccurrenceKey,
+    witness: VerusEntryWitness,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> bool {
+    use filament_eval::FamilyOutcome;
+    use filament_exact::{Identifier, Outcome, Value};
+    use fsl_eval::{context::EvalContext, value::CheckedPackageEvaluation};
+    use fsl_foundation::QualifiedName;
+    use fsl_semantics::model::{
+        key::PopulationKey,
+        observation::{
+            admit_observations, ClauseFacts, ClauseSelection, ClauseSelectionInput, DocumentRef,
+            OperationFacts, Provisions, SelectedObject, SnapshotValue,
+        },
+    };
+    use std::collections::BTreeMap;
+
+    let snapshot = DocumentRef {
+        authority: "test".into(),
+        identity: "entry".into(),
+    };
+    let snapshots = BTreeMap::from([(
+        snapshot.clone(),
+        serde_json::json!({
+            "format": "filament.state.snapshot/v1",
+            "identity": {"authority": "test", "identity": "entry"},
+            "observation": "pre", "model": {"identity": "test/bank"},
+            "populations": [{"population": "ix://test/bank/accounts", "complete": true,
+                "objects": [{"key": "alice", "type": "ix://test/bank/Account",
+                    "fields": {"balance": {"integer": witness.receiver.to_string()}}}]}],
+        })
+        .to_string()
+        .into_bytes(),
+    )]);
+    let clause = find_clause(package, pre).unwrap();
+    let operation = clause.operation().unwrap();
+    let owner = package.checker_record();
+    let model = withdrawal_model_with_amount_lower(1);
+    let packages = fsl_model_intake::package_input([model.as_slice()], bounds, storage).unwrap();
+    let observations = admit_observations(
+        owner.model_inputs(),
+        owner.scope().types(),
+        &ClauseFacts {
+            identity: clause.identity().clone(),
+            kind: clause.kind(),
+            context: clause.context().clone(),
+            operation: Some(OperationFacts {
+                declaring: operation.declaring().clone(),
+                declaration: operation
+                    .declaration()
+                    .checked_copy(bounds, storage)
+                    .unwrap(),
+            }),
+            operations: owner
+                .scope()
+                .operations()
+                .checked_copy(bounds, storage)
+                .unwrap(),
+            named_populations: fsl_semantics::source::state_clause_named_reads(clause),
+            read_members: None,
+        },
+        &packages,
+        Default::default(),
+        &Provisions {
+            snapshots: &snapshots,
+            invocations: &BTreeMap::new(),
+        },
+        &ClauseSelection {
+            name: "CanAfford".into(),
+            input: ClauseSelectionInput::PreCall {
+                snapshot,
+                self_object: Some(SelectedObject {
+                    population: PopulationKey::decode("ix://test/bank/accounts".to_owned()),
+                    key: "alice".into(),
+                }),
+                parameters: BTreeMap::from([(
+                    Identifier::construct("amount".into(), bounds, storage).unwrap(),
+                    SnapshotValue::integer(witness.parameter.unwrap().to_string()),
+                )]),
+            },
+        },
+        Default::default(),
+        bounds,
+        storage,
+    )
+    .unwrap();
+    let evaluated = package
+        .evaluate_clause(
+            &QualifiedName::unqualified("CanAfford", bounds, storage).unwrap(),
+            &observations,
+            &mut EvalContext::route_root_with_owner(bounds, storage.clone()),
+        )
+        .unwrap();
+    let FamilyOutcome::Evaluated(Outcome::Completed(Value::Boolean(value))) =
+        evaluated.evaluation.outcome
+    else {
+        panic!(
+            "native precondition did not complete: {:?}",
+            evaluated.evaluation.outcome
+        );
+    };
+    value
 }
 
 #[trace("FR-059-AC-8")]

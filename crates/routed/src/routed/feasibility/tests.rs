@@ -7,7 +7,7 @@ use ix_trace_rs::trace;
 use super::*;
 
 #[derive(Debug)]
-struct Witness(bool);
+struct Witness(i64);
 
 #[derive(Debug, Eq, PartialEq)]
 struct UnsatEvidence(bool);
@@ -32,29 +32,36 @@ fn only_a_native_validated_witness_launches_the_proof() {
         budget: &budget,
     };
     for (response, expected) in [
-        (Sat(Witness(true)), Ok(1)),
-        (Sat(Witness(false)), Err(Inconclusive(InvalidWitness))),
-        (Unsat(UnsatEvidence(true)), Err(CoverUnsatisfied(UnsatEvidence(true)))),
-        (Unsat(UnsatEvidence(false)), Err(Inconclusive(InvalidUnsatEvidence))),
+        (Sat(Witness(3)), Ok(1)),
+        (Sat(Witness(0)), Err(Inconclusive(InvalidWitness))),
+        (
+            Unsat(UnsatEvidence(true)),
+            Err(CoverUnsatisfied(UnsatEvidence(true))),
+        ),
+        (
+            Unsat(UnsatEvidence(false)),
+            Err(Inconclusive(InvalidUnsatEvidence)),
+        ),
         (
             Unknown { witness: None },
             Err(Inconclusive(FeasibilityInconclusive::Unknown)),
         ),
         (
             Unknown {
-                witness: Some(Witness(true)),
+                witness: Some(Witness(3)),
             },
             Ok(1),
         ),
         (
             Unknown {
-                witness: Some(Witness(false)),
+                witness: Some(Witness(0)),
             },
             Err(Inconclusive(InvalidWitness)),
         ),
     ] {
         let expected_launches = usize::from(expected.is_ok());
-        let expected_witness_validations = usize::from(matches!(response, Sat(_) | Unknown { witness: Some(_) }));
+        let expected_witness_validations =
+            usize::from(matches!(response, Sat(_) | Unknown { witness: Some(_) }));
         let expected_unsat_validations = usize::from(matches!(response, Unsat(_)));
         let launches = Cell::new(0);
         let witness_validations = Cell::new(0);
@@ -71,15 +78,16 @@ fn only_a_native_validated_witness_launches_the_proof() {
             |seen, witness| {
                 check_request(seen);
                 witness_validations.set(witness_validations.get() + 1);
-                Ok(witness.0)
+                Ok(witness.0 == 3)
             },
             |seen, evidence| {
                 check_request(seen);
                 unsat_validations.set(unsat_validations.get() + 1);
                 Ok(evidence.0)
             },
-            |seen| {
+            |seen, accepted| {
                 check_request(seen);
+                assert_eq!(accepted.0, 3);
                 launches.set(launches.get() + 1);
                 Ok(launches.get())
             },
@@ -144,7 +152,7 @@ fn original_stop_wins_before_probe_launch_and_publication() {
                 Ok(true)
             },
             |_, _| panic!("SAT should not validate an UNSAT certificate"),
-            |seen| {
+            |seen, ()| {
                 launches.set(launches.get() + 1);
                 seen.budget.cancel().cancel(CancelCause::Requested);
                 Ok(())
@@ -193,7 +201,7 @@ fn callback_failures_latch_the_first_stop_on_the_shared_budget() {
                 }
             },
             |_, _| panic!("SAT should not validate an UNSAT certificate"),
-            |_| -> Result<(), StopRecord> { panic!("a stopped proof cannot launch") },
+            |_, ()| -> Result<(), StopRecord> { panic!("a stopped proof cannot launch") },
         );
         let Err(FeasibilityFailure::Stopped(record)) = result else {
             panic!("the callback must stop the shared proof");

@@ -39,6 +39,7 @@ filament-codegen-strategy = { path = "../strategy" }
 filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-kani-run = { path = "../kani-run" }
 filament-codegen-replay = { path = "../replay" }
+filament-codegen-verus-gen = { path = "../verus-gen" }
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
 filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cfb946c3e551d4753a7ece85a4ed9703fb2092c2", features = ["unix-launch"] }
 
