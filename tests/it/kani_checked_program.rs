@@ -33,11 +33,12 @@ use fsl_proof_ir::{
     goal::{GoalKind, GoalValue},
     law::{Law, OperationId},
     shape::Shape,
-    term::{Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
+    term::{Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal, Slot},
     visit::Edge,
 };
 use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::trace;
+use syn::visit::Visit;
 
 use super::kani_population_material::{
     model, with_imported_model, with_proof_observation, OriginalTypes,
@@ -74,30 +75,29 @@ fn checked_decimal_programs(run_backend: bool) {
             amount != 1.0
         }
         function healthy using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
-            (amount = 0.0) or (amount = 1.0)
+            (not (amount != 0.0)) or (amount = 1.0)
         }
         function mutant using proof_value(amount: Decimal[0,1;0,0;exact]): Boolean pure {
             amount = 0.0
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
-            let cases = if run_backend {
+            let cases: [(&str, &[_], _); 2] = if run_backend {
                 [
-                    ("healthy", OperationId::DecimalEq, "== 0_i128", [true, true]),
-                    ("mutant", OperationId::DecimalEq, "== 0_i128", [true, false]),
+                    (
+                        "healthy",
+                        &[(OperationId::DecimalNe, 0), (OperationId::DecimalEq, 1)],
+                        [true, true],
+                    ),
+                    ("mutant", &[(OperationId::DecimalEq, 0)], [true, false]),
                 ]
             } else {
                 [
-                    ("equal", OperationId::DecimalEq, "== 1_i128", [false, true]),
-                    (
-                        "unequal",
-                        OperationId::DecimalNe,
-                        "!= 1_i128",
-                        [true, false],
-                    ),
+                    ("equal", &[(OperationId::DecimalEq, 1)], [false, true]),
+                    ("unequal", &[(OperationId::DecimalNe, 1)], [true, false]),
                 ]
             };
-            for (name, operation, comparison, expected) in cases {
+            for (name, expected_comparisons, expected) in cases {
                 let rule = RuleKind::Value;
                 let (original, job, obligation) =
                     checked_function_job(bare, name, rule, bounds, storage);
@@ -121,16 +121,22 @@ fn checked_decimal_programs(run_backend: bool) {
                 let prepared = prepare(&member, bounds, storage).unwrap();
                 let material = KaniMaterial::admit_fixed_scale_value_clause(&prepared).unwrap();
                 let program = material.program();
-                let equality = program
+                let comparisons: Vec<_> = program
                     .site_instructions()
-                    .find(|instruction| {
-                        matches!(instruction.operation(), Op::Apply(id) if matches!(
-                            program.law(*id),
-                            Some(Law::Catalog(law)) if law.operation() == operation
-                        ))
+                    .filter_map(|instruction| {
+                        let Op::Apply(id) = instruction.operation() else {
+                            return None;
+                        };
+                        let Some(Law::Catalog(law)) = program.law(*id) else {
+                            return None;
+                        };
+                        let operation = law.operation();
+                        matches!(operation, OperationId::DecimalEq | OperationId::DecimalNe)
+                            .then_some((instruction, operation))
                     })
-                    .expect("original checked Decimal equality");
-                let [input, literal] = equality.inputs() else {
+                    .collect();
+                assert_eq!(comparisons.len(), expected_comparisons.len());
+                let [input, literal] = comparisons[0].0.inputs() else {
                     panic!("expected the original Decimal operands");
                 };
                 let (_, layout) = material
@@ -163,7 +169,16 @@ fn checked_decimal_programs(run_backend: bool) {
                     )
                     .unwrap();
                 assert_eq!(harness.identity.arguments.len(), 2);
-                assert!(harness.rust.contents.contains(comparison));
+                let rust = syn::parse_file(&harness.rust.contents).unwrap();
+                for ((instruction, operation), &(expected_operation, coefficient)) in
+                    comparisons.into_iter().zip(expected_comparisons)
+                {
+                    assert_eq!(operation, expected_operation);
+                    let [(output, _)] = instruction.outputs() else {
+                        panic!("a Decimal comparison defines one Boolean slot");
+                    };
+                    assert_decimal_emitted_operator(&rust, *output, operation, coefficient);
+                }
                 assert!(!harness.rust.contents.contains("Decimal::from_coefficient"));
 
                 let native_truth = |words: [Word; 2]| {
@@ -236,6 +251,75 @@ fn checked_decimal_programs(run_backend: bool) {
                 }
             }
         },
+    );
+}
+
+fn assert_decimal_emitted_operator(
+    rust: &syn::File,
+    result: Slot,
+    operation: OperationId,
+    coefficient: i128,
+) {
+    struct Binding<'ast> {
+        name: String,
+        initializer: Option<&'ast syn::Expr>,
+    }
+
+    impl<'ast> Visit<'ast> for Binding<'ast> {
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if matches!(&local.pat, syn::Pat::Type(typed) if matches!(
+                typed.pat.as_ref(),
+                syn::Pat::Ident(binding) if binding.ident == self.name.as_str()
+            )) {
+                let initializer = &local.init.as_ref().expect("the result is assigned").expr;
+                assert!(self.initializer.replace(initializer).is_none());
+            }
+            syn::visit::visit_local(self, local);
+        }
+    }
+
+    let mut binding = Binding {
+        name: format!("cg_proof_{}", result.ordinal()),
+        initializer: None,
+    };
+    binding.visit_file(rust);
+    let mut expression = binding
+        .initializer
+        .expect("emitted original comparison result");
+    while let syn::Expr::Paren(paren) = expression {
+        expression = &paren.expr;
+    }
+    let syn::Expr::Binary(binary) = expression else {
+        panic!("expected a direct comparison at {}", binding.name);
+    };
+    let matches_catalog = |binary: &syn::ExprBinary| {
+        matches!(
+            (operation, &binary.op),
+            (OperationId::DecimalEq, syn::BinOp::Eq(_))
+                | (OperationId::DecimalNe, syn::BinOp::Ne(_))
+        ) && matches!(
+            binary.right.as_ref(),
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(value), .. })
+                if value.suffix() == "i128" && value.base10_parse::<i128>().ok() == Some(coefficient)
+        )
+    };
+    assert!(
+        matches_catalog(binary),
+        "wrong emitted comparison at {}",
+        binding.name
+    );
+
+    // Test each emitted result slot independently. Swapping both operators
+    // can leave the composed Boolean property true.
+    let mut swapped = binary.clone();
+    swapped.op = match operation {
+        OperationId::DecimalEq => syn::parse_quote!(!=),
+        OperationId::DecimalNe => syn::parse_quote!(==),
+        _ => panic!("expected checked Decimal equality or inequality"),
+    };
+    assert!(
+        !matches_catalog(&swapped),
+        "the swapped operator must be detected"
     );
 }
 
