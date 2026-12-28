@@ -37,8 +37,8 @@ fn harness_path() -> HarnessPath {
 fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
     with_imported_model(
         model(),
-        r#"profile value = "filament.value.complete/v1";"#,
-        r#"function completed using value(input: Boolean): Boolean pure {
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function completed using proof_value(input: Boolean): Boolean pure {
             if input then (let inverse = not input in inverse) else input
         }"#,
         1 << 26,
