@@ -5,7 +5,7 @@ use std::{marker::PhantomData, sync::Arc};
 use filament_codegen_core::core::{
     artifact::Artifact,
     identity::HarnessPath,
-    physical_layout::Domain,
+    physical_layout::{Domain, Primitive},
     proof_material::{draw_binding, KaniMaterial, MaterialError},
 };
 use filament_contract_model::ContractSourceV1;
@@ -147,7 +147,7 @@ enum Work<'program, 'source> {
         RegionEnd,
         Option<(sum::Packed<'program>, Tag)>,
     ),
-    Return(&'program Block<'source>, RegionEnd),
+    Return(&'program Block<'source>, RegionEnd, usize),
     Case(Case<'program>),
     CloseCase(Slot, usize),
 }
@@ -337,7 +337,7 @@ where
                 Domain::Unsigned {
                     minimum: 0,
                     maximum,
-                } if sum::is_root_rank(program, position, plan.manifest(), bounds)? => (
+                } if sum::is_rank(program, position, plan.manifest(), bounds)? => (
                     0,
                     i64::try_from(maximum).map_err(|_| at(DiagnosticCode::MissingMember))?,
                 ),
@@ -467,6 +467,7 @@ where
                 }
                 Work::Enter((id, arguments), end, payload) => {
                     let child = &program.blocks()[id.ordinal() as usize];
+                    let aliases = packed.mark();
                     let formals = child
                         .params()
                         .get(arguments.len()..)
@@ -491,7 +492,8 @@ where
                         }
                     }
                     if let Some((selector, tag)) = payload {
-                        let arms = sum::arms(program, selector.binding).ok_or_else(missing)?;
+                        let arms =
+                            sum::shape_arms(program, selector.root().shape).ok_or_else(missing)?;
                         let arm = sum::selected(arms, tag).ok_or_else(missing)?;
                         if formals.len() != arm.payload().len() {
                             return Err(missing().into());
@@ -501,22 +503,29 @@ where
                             if slot.site().is_some() || *shape != field.shape() {
                                 return Err(missing().into());
                             }
-                            let lane = selector
-                                .field_position(tag, field, bounds)?
-                                .ok_or_else(missing)?;
-                            statements.reserve_item()?;
-                            statements
-                                .body
-                                .push(bool_binding(*slot, selector.name(lane))?);
+                            let value =
+                                selector.payload(tag, field, bounds)?.ok_or_else(missing)?;
+                            if !value.has_shape(program, *slot) {
+                                return Err(missing().into());
+                            }
+                            if sum::arms(program, *slot).is_some() {
+                                packed.bind(*slot, value, storage)?;
+                            } else {
+                                statements.reserve_item()?;
+                                statements.body.push(bool_binding(
+                                    *slot,
+                                    value.name(value.root().words.start),
+                                )?);
+                            }
                         }
                     } else if !formals.is_empty() {
                         return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     }
-                    work.push(Work::Return(child, end));
+                    work.push(Work::Return(child, end, aliases));
                     work.push(Work::Body(child.body().iter()));
                     continue;
                 }
-                Work::Return(child, end) => {
+                Work::Return(child, end, aliases) => {
                     let [value] = child.exit().inputs() else {
                         return Err(refusal(DiagnosticCode::InvalidProgram).into());
                     };
@@ -526,6 +535,7 @@ where
                         RegionEnd::Otherwise => Statement::Otherwise(value),
                         RegionEnd::Close => Statement::EndValueRegion(value),
                     });
+                    packed.restore(aliases);
                     continue;
                 }
                 Work::Case(case) => {
@@ -544,7 +554,7 @@ where
                     let condition = if more {
                         Some(expression(format!(
                             "{} == {}_i64",
-                            case.selector.name(0),
+                            case.selector.name(case.selector.root().words.start),
                             tag.position()
                         ))?)
                     } else {
@@ -602,17 +612,14 @@ where
                         let original = sum::Packed {
                             layout: physical,
                             binding: *output,
+                            node: 0,
                         };
                         for (index, draw) in range.clone().enumerate() {
                             bounds.poll()?;
                             statements.reserve_item()?;
                             statements.body.push(Statement::Let(LetBinding {
                                 name: original.name(index),
-                                ty: Some(if index == 0 {
-                                    LetType::I64
-                                } else {
-                                    LetType::Boolean
-                                }),
+                                ty: Some(lane_type(lanes[index].domain)),
                                 mutable: false,
                                 init: Init::Expression(expression(draw_binding(draw))?),
                             }));
@@ -673,6 +680,7 @@ where
                     let original = sum::Packed {
                         layout: &site.physical,
                         binding: *output,
+                        node: 0,
                     };
                     statements.body.push(Statement::Let(LetBinding {
                         name: original.name(0),
@@ -680,29 +688,65 @@ where
                         mutable: false,
                         init: Init::Expression(expression(format!("{}_i64", tag.position()))?),
                     }));
-                    for (_, node) in site.physical.children(0) {
+                    for (node_index, node) in site.physical.children(0) {
                         bounds.poll()?;
                         let Some(Edge::Payload(candidate, field)) = node.edge else {
                             return Err(missing().into());
                         };
-                        let value = if candidate == tag {
+                        let input = if candidate == tag {
                             let index = usize::try_from(node.index).map_err(|_| capacity())?;
                             let declared = arm.payload().get(index).ok_or_else(missing)?;
                             let input = *instruction.inputs().get(index).ok_or_else(missing)?;
                             if declared.name() != field {
                                 return Err(missing().into());
                             }
-                            bool_name(input)?
+                            Some(input)
                         } else {
-                            "false".to_owned()
+                            None
                         };
-                        statements.reserve_item()?;
-                        statements.body.push(Statement::Let(LetBinding {
-                            name: original.name(node.words.start),
-                            ty: Some(LetType::Boolean),
-                            mutable: false,
-                            init: Init::Expression(expression(value)?),
-                        }));
+                        let target = sum::Packed {
+                            node: node_index,
+                            ..original
+                        };
+                        let aggregate = if let Some(input) =
+                            input.filter(|_| sum::shape_arms(program, node.shape).is_some())
+                        {
+                            let source = packed.get(input, bounds)?.ok_or_else(missing)?;
+                            let actual = program
+                                .shape_domain(source.root().shape)
+                                .ok_or_else(missing)?;
+                            let expected = program.shape_domain(node.shape).ok_or_else(missing)?;
+                            if !source.has_shape(program, input)
+                                || !actual.try_eq_bounded(expected, bounds, storage)?
+                                || !target.shares_geometry(source, bounds)?
+                            {
+                                return Err(missing().into());
+                            }
+                            Some(source)
+                        } else {
+                            None
+                        };
+                        for (offset, position) in (node.words.start..node.subtree_end).enumerate() {
+                            bounds.poll()?;
+                            let domain = site.physical.slots().lanes()[position].domain;
+                            let value = match (input, aggregate) {
+                                (_, Some(source)) => {
+                                    source.name(source.root().words.start + offset)
+                                }
+                                (Some(input), None) => bool_name(input)?,
+                                (None, None) => match domain.primitive() {
+                                    Primitive::Boolean => "false".to_owned(),
+                                    Primitive::I64 => "0_i64".to_owned(),
+                                },
+                            };
+                            statements.reserve_item()?;
+                            statements.body.push(Statement::Let(LetBinding {
+                                name: original.name(position),
+                                ty: Some(lane_type(domain)),
+                                mutable: false,
+                                init: Init::Expression(expression(value)?),
+                            }));
+                        }
                     }
                     packed.bind(*output, original, storage)?;
                     continue;
@@ -936,4 +980,11 @@ fn boolean_name(program: &Program<'_>, slot: Slot) -> Option<String> {
 
 fn case_name(output: Slot, index: usize) -> String {
     format!("cg_proof_{}_case_{index}", output.ordinal())
+}
+
+fn lane_type(domain: Domain) -> LetType {
+    match domain.primitive() {
+        Primitive::Boolean => LetType::Boolean,
+        Primitive::I64 => LetType::I64,
+    }
 }

@@ -2,12 +2,12 @@
 
 use filament_codegen_core::core::{
     physical_layout::{Activity, Domain},
-    proof_material::{FiniteLayout, SiteLayout},
+    proof_material::{FiniteLayout, NodeLayout, SiteLayout},
 };
 use filament_exact::{length_amount, Bounds, Stop, StorageBudget, StorageLease};
 use fsl_proof_ir::{
     shape::{Arm, Field, Presence, Shape, SumDeclaration, Tag},
-    term::{Diagnostic, Program, ProofRefusal, Representation, Slot},
+    term::{Diagnostic, Program, ProofRefusal, Representation, ShapeId, Slot},
     visit::Edge,
 };
 
@@ -18,6 +18,7 @@ pub(super) struct Packed<'plan> {
     pub(super) layout: &'plan FiniteLayout,
     // The original Rust binding stays in scope across checked captures.
     pub(super) binding: Slot,
+    pub(super) node: usize,
 }
 
 impl Packed<'_> {
@@ -26,22 +27,65 @@ impl Packed<'_> {
     }
 
     pub(super) fn has_shape(self, program: &Program<'_>, slot: Slot) -> bool {
-        program.slot_shape(slot) == Some(self.layout.nodes()[0].shape)
+        program.slot_shape(slot) == Some(self.root().shape)
     }
 
-    pub(super) fn field_position(
+    pub(super) fn root(&self) -> &NodeLayout {
+        &self.layout.nodes()[self.node]
+    }
+
+    pub(super) fn payload(
         self,
         tag: Tag,
         field: &Field,
         bounds: &Bounds,
-    ) -> Result<Option<usize>, Stop> {
-        for (_, child) in self.layout.children(0) {
+    ) -> Result<Option<Self>, Stop> {
+        for (node, child) in self.layout.children(self.node) {
             bounds.poll()?;
             if child.edge == Some(Edge::Payload(tag, field.name())) {
-                return Ok(Some(child.words.start));
+                return Ok(Some(Self { node, ..self }));
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn shares_geometry(self, other: Self, bounds: &Bounds) -> Result<bool, Stop> {
+        let (left, right) = (self.root(), other.root());
+        let (left_start, right_start) = (left.words.start, right.words.start);
+        let left = &self.layout.slots().lanes()[left_start..left.subtree_end];
+        let right = &other.layout.slots().lanes()[right_start..right.subtree_end];
+        if left.len() != right.len() {
+            return Ok(false);
+        }
+        for (index, (left, right)) in left.iter().zip(right).enumerate() {
+            bounds.poll()?;
+            if left.domain != right.domain {
+                return Ok(false);
+            }
+            if index != 0 {
+                let (
+                    Activity::When {
+                        controller: l,
+                        minimum: lmin,
+                        maximum: lmax,
+                    },
+                    Activity::When {
+                        controller: r,
+                        minimum: rmin,
+                        maximum: rmax,
+                    },
+                ) = (left.activity, right.activity)
+                else {
+                    return Ok(false);
+                };
+                if l.checked_sub(left_start) != r.checked_sub(right_start)
+                    || (lmin, lmax) != (rmin, rmax)
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -66,6 +110,14 @@ impl<'plan> Bindings<'plan> {
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn mark(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(super) fn restore(&mut self, mark: usize) {
+        self.slots.truncate(mark);
     }
 
     pub(super) fn bind(
@@ -99,10 +151,14 @@ pub(super) fn arms<'program, 'source>(
     program: &'program Program<'source>,
     slot: Slot,
 ) -> Option<&'program [Arm]> {
-    match program
-        .slot_shape(slot)
-        .and_then(|shape| program.shape(shape))?
-    {
+    shape_arms(program, program.slot_shape(slot)?)
+}
+
+pub(super) fn shape_arms<'program>(
+    program: &'program Program<'_>,
+    shape: ShapeId,
+) -> Option<&'program [Arm]> {
+    match program.shape(shape)? {
         Shape::Sum {
             declaration: SumDeclaration::Union(_),
             arms,
@@ -116,7 +172,59 @@ pub(super) fn selected(arms: &[Arm], tag: Tag) -> Option<&Arm> {
         .filter(|arm| arm.tag() == tag && arm.member().is_some())
 }
 
-pub(super) fn is_root_rank<'plan>(
+fn rank(layout: &FiniteLayout, node: &NodeLayout, arms: &[Arm]) -> bool {
+    let Some(maximum) = arms
+        .len()
+        .checked_sub(1)
+        .and_then(|n| i64::try_from(n).ok())
+    else {
+        return false;
+    };
+    layout
+        .slots()
+        .lanes()
+        .get(node.words.start)
+        .is_some_and(|lane| {
+            lane.domain
+                == (Domain::Unsigned {
+                    minimum: 0,
+                    maximum: maximum as u64,
+                })
+                && lane.activity == node.activity
+        })
+}
+
+fn payload_edge(
+    node: &NodeLayout,
+    parent: usize,
+    controller: usize,
+    arm: &Arm,
+    index: usize,
+    field: &Field,
+) -> bool {
+    let tag = u64::from(arm.tag().position());
+    node.parent == Some(parent)
+        && node.edge == Some(Edge::Payload(arm.tag(), field.name()))
+        && usize::try_from(node.index).ok() == Some(index)
+        && node.shape == field.shape()
+        && field.presence() == Presence::Required
+        && node.activity
+            == (Activity::When {
+                controller,
+                minimum: tag,
+                maximum: tag,
+            })
+}
+
+fn required_word(index: usize, node: &NodeLayout) -> bool {
+    node.words.start == index
+        && node.words.len() == 1
+        && node.presence_kind == Presence::Required
+        && node.presence.is_none()
+        && node.available.is_none()
+}
+
+pub(super) fn is_rank<'plan>(
     program: &Program<'_>,
     position: usize,
     manifest: impl Iterator<Item = (&'plan Representation, &'plan SiteLayout)>,
@@ -127,17 +235,53 @@ pub(super) fn is_root_rank<'plan>(
         let [slot] = representation.slots() else {
             continue;
         };
-        if site
-            .draw
-            .as_ref()
-            .is_some_and(|range| range.start == position)
-            && slot.site() == Some(representation.site())
-            && arms(program, *slot).is_some()
-            && site.physical.nodes().first().is_some_and(|node| {
-                node.words == (0..1) && program.slot_shape(*slot) == Some(node.shape)
-            })
-        {
-            return Ok(true);
+        let Some(range) = site.draw.as_ref().filter(|range| range.contains(&position)) else {
+            continue;
+        };
+        if slot.site() != Some(representation.site()) || arms(program, *slot).is_none() {
+            return Ok(false);
+        }
+        let layout = &site.physical;
+        let index = position - range.start;
+        let nodes = layout.nodes();
+        let mut current = index;
+        loop {
+            bounds.poll()?;
+            let Some(node) = nodes.get(current) else {
+                return Ok(false);
+            };
+            let Some(arms) = shape_arms(program, node.shape) else {
+                return Ok(false);
+            };
+            if !required_word(current, node) || !rank(layout, node, arms) {
+                return Ok(false);
+            }
+            let Some(parent) = node.parent else {
+                return Ok(current == 0
+                    && node.activity == Activity::Always
+                    && program.slot_shape(*slot) == Some(node.shape));
+            };
+            let Some(parent_node) = nodes.get(parent).filter(|_| parent < current) else {
+                return Ok(false);
+            };
+            let Some(Edge::Payload(tag, _)) = node.edge else {
+                return Ok(false);
+            };
+            let Some(arm) =
+                shape_arms(program, parent_node.shape).and_then(|arms| selected(arms, tag))
+            else {
+                return Ok(false);
+            };
+            let Some((index, field)) = usize::try_from(node.index)
+                .ok()
+                .and_then(|index| arm.payload().get(index).map(|field| (index, field)))
+            else {
+                return Ok(false);
+            };
+            if !payload_edge(node, parent, parent_node.words.start, arm, index, field) {
+                return Ok(false);
+            }
+            current = parent;
         }
     }
     Ok(false)
@@ -150,7 +294,7 @@ pub(super) fn layout<'plan, 'source>(
     bounds: &Bounds,
     missing: Diagnostic<'source>,
 ) -> Result<&'plan SiteLayout, ProofRefusal<'source>> {
-    let arms = arms(program, slot).ok_or(missing)?;
+    arms(program, slot).ok_or(missing)?;
     let id = slot.site().ok_or(missing)?;
     for (representation, site) in manifest {
         bounds.poll()?;
@@ -160,61 +304,50 @@ pub(super) fn layout<'plan, 'source>(
         let physical = &site.physical;
         let root = physical.nodes().first().ok_or(missing)?;
         let lanes = physical.slots().lanes();
-        let maximum =
-            u64::try_from(arms.len().checked_sub(1).ok_or(missing)?).map_err(|_| capacity())?;
         if representation.slots() != [slot]
             || program.slot_shape(slot) != Some(root.shape)
             || root.parent.is_some()
-            || root.words != (0..1)
             || root.activity != Activity::Always
-            || lanes.first().is_none_or(|lane| {
-                lane.domain
-                    != (Domain::Unsigned {
-                        minimum: 0,
-                        maximum,
-                    })
-                    || lane.activity != Activity::Always
-            })
-            || i64::try_from(maximum).is_err()
+            || lanes.len() != physical.nodes().len()
+            || root.subtree_end != lanes.len()
         {
             return Err(missing.into());
         }
-        let mut children = physical.children(0);
-        for arm in arms {
+        for (parent, node) in physical.nodes().iter().enumerate() {
             bounds.poll()?;
-            if arm.member().is_none() || !arm.clock_places().is_empty() {
+            if !required_word(parent, node) {
                 return Err(missing.into());
             }
-            let rank = u64::from(arm.tag().position());
-            let active = Activity::When {
-                controller: root.words.start,
-                minimum: rank,
-                maximum: rank,
-            };
-            for (index, field) in arm.payload().iter().enumerate() {
-                bounds.poll()?;
-                let (_, child) = children.next().ok_or(missing)?;
-                if child.parent != Some(0)
-                    || child.edge != Some(Edge::Payload(arm.tag(), field.name()))
-                    || child.index != u64::try_from(index).map_err(|_| capacity())?
-                    || child.shape != field.shape()
-                    || child.presence_kind != Presence::Required
-                    || field.presence() != Presence::Required
-                    || child.presence.is_some()
-                    || child.available.is_some()
-                    || child.activity != active
-                    || !matches!(program.shape(field.shape()), Some(Shape::Bool))
-                    || child.words.len() != 1
-                    || lanes.get(child.words.start).is_none_or(|lane| {
-                        lane.domain != Domain::Boolean || lane.activity != active
-                    })
+            if matches!(program.shape(node.shape), Some(Shape::Bool)) {
+                if node.subtree_end != parent + 1
+                    || lanes[parent].domain != Domain::Boolean
+                    || lanes[parent].activity != node.activity
                 {
                     return Err(missing.into());
                 }
+                continue;
             }
-        }
-        if children.next().is_some() || lanes.len() != physical.nodes().len() {
-            return Err(missing.into());
+            let arms = shape_arms(program, node.shape).ok_or(missing)?;
+            if !rank(physical, node, arms) {
+                return Err(missing.into());
+            }
+            let mut children = physical.children(parent);
+            for arm in arms {
+                bounds.poll()?;
+                if arm.member().is_none() || !arm.clock_places().is_empty() {
+                    return Err(missing.into());
+                }
+                for (index, field) in arm.payload().iter().enumerate() {
+                    bounds.poll()?;
+                    let (_, child) = children.next().ok_or(missing)?;
+                    if !payload_edge(child, parent, node.words.start, arm, index, field) {
+                        return Err(missing.into());
+                    }
+                }
+            }
+            if children.next().is_some() {
+                return Err(missing.into());
+            }
         }
         return Ok(site);
     }
