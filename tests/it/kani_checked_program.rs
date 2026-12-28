@@ -166,8 +166,8 @@ fn checked_decimal_programs(run_backend: bool) {
                 assert!(harness.rust.contents.contains(comparison));
                 assert!(!harness.rust.contents.contains("Decimal::from_coefficient"));
 
-                let native_truth = |words| {
-                    let candidate = material.plan().validate_playback(words).unwrap();
+                let native_truth = |words: [Word; 2]| {
+                    let candidate = material.plan().validate_playback(&words).unwrap();
                     let native = goal.evaluate(|site, _| {
                         let value = material
                             .plan()
@@ -182,7 +182,7 @@ fn checked_decimal_programs(run_backend: bool) {
                 };
                 for (coefficient, expected) in [0, 1].into_iter().zip(expected) {
                     assert_eq!(
-                        native_truth(&[Word::I64(coefficient), Word::I64(0)]),
+                        native_truth([Word::I64(coefficient), Word::I64(0)]),
                         expected
                     );
                 }
@@ -231,7 +231,7 @@ fn checked_decimal_programs(run_backend: bool) {
                             Word::I64(i64::try_from(*high).unwrap()),
                         ];
                         assert_eq!(words, [Word::I64(1), Word::I64(0)]);
-                        assert!(!native_truth(&words));
+                        assert!(!native_truth(words));
                     }
                 }
             }
