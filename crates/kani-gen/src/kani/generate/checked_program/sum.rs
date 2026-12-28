@@ -19,6 +19,7 @@ pub(super) struct Packed<'plan> {
     // The original Rust binding stays in scope across checked captures.
     pub(super) binding: Slot,
     pub(super) node: usize,
+    pub(super) logical_shape: Option<ShapeId>,
 }
 
 impl Packed<'_> {
@@ -27,11 +28,23 @@ impl Packed<'_> {
     }
 
     pub(super) fn has_shape(self, program: &Program<'_>, slot: Slot) -> bool {
-        program.slot_shape(slot) == Some(self.root().shape)
+        program.slot_shape(slot) == Some(self.logical_shape.unwrap_or(self.root().shape))
     }
 
     pub(super) fn root(&self) -> &NodeLayout {
         &self.layout.nodes()[self.node]
+    }
+
+    /// The physical words from this node through its final descendant.
+    pub(super) fn subtree_words(self) -> Option<std::ops::Range<usize>> {
+        let nodes = self.layout.nodes();
+        let root = nodes.get(self.node)?;
+        let last = nodes.get(root.subtree_end.checked_sub(1)?)?;
+        let range = root.words.start..last.words.end;
+        (root.subtree_end > self.node
+            && !range.is_empty()
+            && self.layout.slots().lanes().get(range.clone()).is_some())
+        .then_some(range)
     }
 
     fn same_position(self, other: Self) -> bool {
@@ -49,17 +62,23 @@ impl Packed<'_> {
         for (node, child) in self.layout.children(self.node) {
             bounds.poll()?;
             if child.edge == Some(Edge::Payload(tag, field.name())) {
-                return Ok(Some(Self { node, ..self }));
+                return Ok(Some(Self {
+                    node,
+                    logical_shape: None,
+                    ..self
+                }));
             }
         }
         Ok(None)
     }
 
     pub(super) fn shares_geometry(self, other: Self, bounds: &Bounds) -> Result<bool, Stop> {
-        let (left, right) = (self.root(), other.root());
-        let (left_start, right_start) = (left.words.start, right.words.start);
-        let left = &self.layout.slots().lanes()[left_start..left.subtree_end];
-        let right = &other.layout.slots().lanes()[right_start..right.subtree_end];
+        let (Some(left), Some(right)) = (self.subtree_words(), other.subtree_words()) else {
+            return Ok(false);
+        };
+        let (left_start, right_start) = (left.start, right.start);
+        let left = &self.layout.slots().lanes()[left];
+        let right = &other.layout.slots().lanes()[right];
         if left.len() != right.len() {
             return Ok(false);
         }
@@ -84,7 +103,10 @@ impl Packed<'_> {
                 else {
                     return Ok(false);
                 };
-                if l.checked_sub(left_start) != r.checked_sub(right_start)
+                if !l
+                    .checked_sub(left_start)
+                    .zip(r.checked_sub(right_start))
+                    .is_some_and(|(l, r)| l == r && l < index)
                     || (lmin, lmax) != (rmin, rmax)
                 {
                     return Ok(false);

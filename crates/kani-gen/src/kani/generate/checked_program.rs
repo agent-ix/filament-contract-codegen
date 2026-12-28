@@ -684,6 +684,7 @@ where
                             layout: physical,
                             binding: *output,
                             node: 0,
+                            logical_shape: None,
                         };
                         for (index, draw) in range.clone().enumerate() {
                             bounds.poll()?;
@@ -752,6 +753,7 @@ where
                         layout: &site.physical,
                         binding: *output,
                         node: 0,
+                        logical_shape: None,
                     };
                     statements.body.push(Statement::Let(LetBinding {
                         name: original.name(0),
@@ -797,7 +799,8 @@ where
                         } else {
                             None
                         };
-                        for (offset, position) in (node.words.start..node.subtree_end).enumerate() {
+                        let words = target.subtree_words().ok_or_else(missing)?;
+                        for (offset, position) in words.enumerate() {
                             bounds.poll()?;
                             let domain = site.physical.slots().lanes()[position].domain;
                             let value = match (input, aggregate) {
@@ -969,10 +972,31 @@ where
                             let [(output, shape)] = outputs else {
                                 return Err(need_guard().into());
                             };
-                            if raw_identity_shape(program, *shape).is_some()
-                                && payload.has_shape(program, *output)
-                            {
-                                packed.bind(*output, payload, storage)?;
+                            if let Some(kind) = raw_identity_shape(program, *shape) {
+                                let original_shape = payload.root().shape;
+                                let original_domain = program
+                                    .shape_domain(original_shape)
+                                    .ok_or_else(need_guard)?;
+                                let logical_domain =
+                                    program.shape_domain(*shape).ok_or_else(need_guard)?;
+                                if raw_identity_shape(program, original_shape) != Some(kind)
+                                    || program.slot_shape(*output) != Some(*shape)
+                                    || !original_domain.try_eq_bounded(
+                                        logical_domain,
+                                        bounds,
+                                        storage,
+                                    )?
+                                {
+                                    return Err(need_guard().into());
+                                }
+                                packed.bind(
+                                    *output,
+                                    sum::Packed {
+                                        logical_shape: Some(*shape),
+                                        ..payload
+                                    },
+                                    storage,
+                                )?;
                                 continue;
                             }
                             if !matches!(program.shape(payload.root().shape), Some(Shape::Bool)) {

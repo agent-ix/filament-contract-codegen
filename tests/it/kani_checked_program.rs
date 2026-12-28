@@ -855,6 +855,124 @@ fn checked_option_string_inequality_reads_only_the_guarded_original_payload() {
     );
 }
 
+#[test]
+#[trace("FR-015-AC-191", "FR-060-AC-6")]
+fn constructor_copies_boolean_payload_after_a_multiword_sibling() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"union Mixed { Empty, Item(String, Option<Boolean>) }
+        union Wrapper { Empty, Item(Option<Boolean>) }
+        function inspect using proof_value(input: Mixed): Boolean pure {
+            case input {
+                Empty: false;
+                Item(text, flag): let wrapped = Wrapper::Item(flag) in
+                    case wrapped { Empty: false; Item(inner): if present(inner) then value(inner) else false; };
+            }
+        }"#,
+        1 << 26,
+        |bare, _, _, original_bounds, storage| {
+            let mut limits = *original_bounds.limits();
+            limits.text_input_bytes = 64;
+            limits.text_scalars = 8;
+            let bounds = ExecutionBounds::new(limits, original_bounds.cancel().clone());
+            let (original, job, obligation) =
+                checked_function_job(bare, "inspect", RuleKind::Value, &bounds, storage);
+            let bindings = SourceNominalBindings::admit(
+                original,
+                bare.identities().unwrap(),
+                &bounds,
+                storage,
+            )
+            .unwrap();
+            let views = bindings.views().unwrap();
+            let declarations = views.declarations();
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            let types = SourceReadTypes::project(
+                SourceSelection {
+                    origin: MemberOrigin::Function(original),
+                    original,
+                    rule: RuleKind::Value,
+                    scope: &scope,
+                    invocation: &invocation,
+                },
+                &declarations,
+                &bounds,
+                storage,
+            )
+            .unwrap();
+            let member = types.member().unwrap();
+            let prepared = prepare(&member, &bounds, storage).unwrap();
+            let material = KaniMaterial::admit(&prepared).unwrap();
+            let program = material.program();
+            let goal = program.goals().next().unwrap();
+            let [site] = program.read_site_ids() else {
+                panic!("one original mixed union draw")
+            };
+            let (input, layout) = material
+                .plan()
+                .manifest()
+                .find(|(representation, _)| representation.site() == *site)
+                .unwrap();
+            let mut children = layout.physical.children(0);
+            let (_, text) = children.next().unwrap();
+            let (flag_index, flag) = children.next().unwrap();
+            assert!(text.words.len() > 1);
+            assert!(
+                flag.words.start > flag.subtree_end,
+                "old node/word coordinates give a reversed range"
+            );
+            let (_, inner) = layout.physical.children(flag_index).next().unwrap();
+            let ctor = program
+                .blocks()
+                .iter()
+                .flat_map(|block| block.body())
+                .find(|instruction| matches!(instruction.operation(), Op::Construct(_)))
+                .unwrap();
+            let [(output, _)] = ctor.outputs() else {
+                panic!("one original constructor result")
+            };
+            let (_, built) = material
+                .plan()
+                .manifest()
+                .find(|(representation, _)| representation.slots() == [*output])
+                .unwrap();
+            let (destination, dest_flag) = built.physical.children(0).next().unwrap();
+            let (_, dest_inner) = built.physical.children(destination).next().unwrap();
+            let mut emitter = KaniProgramEmitter::new(
+                goal.evidence(),
+                harness_path(),
+                KaniUnwind::Explicit(1),
+                KaniSolver::Cadical,
+            );
+            let artifact = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(120),
+                    },
+                )
+                .unwrap();
+            let source = &artifact.rust.contents;
+            syn::parse_file(source).unwrap();
+            for (from, to, primitive) in [
+                (flag.words.start, dest_flag.words.start, "i64"),
+                (inner.words.start, dest_inner.words.start, "bool"),
+            ] {
+                assert!(source.contains(&format!(
+                    "let cg_proof_{}_{to}: {primitive} = cg_proof_{}_{from};",
+                    output.ordinal(),
+                    input.slots()[0].ordinal()
+                )));
+            }
+        },
+    );
+}
+
 fn checked_function_job<'a>(
     bare: &BarePackage<'a>,
     name: &str,
