@@ -14,7 +14,7 @@
       {
         "format": "native-model-unit/1",
         "source": {
-          "file": "model.fsl",
+          "file": "queue-concrete.fsl",
           "authority": "agent-ix",
           "identity": "w01/model",
           "document": "Model",

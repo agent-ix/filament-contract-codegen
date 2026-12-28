@@ -6,9 +6,9 @@ model A = "w01/abstract-queue";
 
 abstraction QueueView using State {
   type M::Ring to "Ring" construct "Ring::new"(head,occupancy,slots) {
-    head to "head";
-    occupancy to "size";
-    slots to "slots";
+    head to "head" means Int[0,1];
+    occupancy to "size" means Int[0,2];
+    slots to "slots" means Sequence<Option<Boolean>>[2,2];
   };
   operation M::Ring::enqueue to "Ring::enqueue" receiver "self"
     (item to "item") effects (occupancy,slots);

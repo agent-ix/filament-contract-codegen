@@ -2,7 +2,10 @@
 //! Ordinary library subjects called by the installed W01 proof fixtures.
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Short;
+pub enum DebitResult {
+    Success,
+    Short,
+}
 
 pub struct Wallet {
     balance: u32,
@@ -27,12 +30,12 @@ impl Wallet {
         self.balance
     }
 
-    pub fn debit(&mut self, a: u32) -> Result<(), Short> {
+    pub fn debit(&mut self, a: u32) -> DebitResult {
         if self.balance < a {
-            return Err(Short);
+            return DebitResult::Short;
         }
         self.balance -= a;
-        Ok(())
+        DebitResult::Success
     }
 }
 

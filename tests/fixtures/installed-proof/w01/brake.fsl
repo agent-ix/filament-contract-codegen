@@ -5,17 +5,17 @@ model M = "w01/proof-fixture";
 
 abstraction BrakeView using State {
   type M::Controller to "Controller" {
-    speed to "speed";
+    speed to "speed" means Int[17,19];
     valid to "valid";
     stale to "stale";
     brake to "brake";
   };
   operation M::Controller::tick to "Controller::tick" receiver "self"
-    (packet to "packet") effects (speed,valid,stale,brake);
+    (packet to "packet" means M::Packet { 0 to "0" means Int[17,19]; 1 to "1" means Boolean; 2 to "2" means Int[0,1]; }) effects (speed,valid,stale,brake);
 }
 
 post DecodeMatches using State on M::Controller::tick {
-  self.speed = packet.0 and self.valid = packet.1 and self.stale = (packet.2 > 0)
+  self.speed = packet[0] and self.valid = packet[1] and self.stale = (packet[2] > 0)
 }
 
 temporal Safe using Events over (c: M::Controller) clock "model-steps" on origin {

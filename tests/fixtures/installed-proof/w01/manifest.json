@@ -133,8 +133,8 @@
       },
       "edit": {
         "file": "src/lib.rs",
-        "before": "if self.balance < a {\n            return Err(Short);\n        }",
-        "after": "if self.balance < a {\n            return Ok(());\n        }"
+        "before": "if self.balance < a {\n            return DebitResult::Short;\n        }",
+        "after": "if self.balance < a {\n            return DebitResult::Success;\n        }"
       },
       "replay": {
         "calls": 1,
@@ -154,8 +154,8 @@
       },
       "edit": {
         "file": "src/lib.rs",
-        "before": "if self.balance < a {\n            return Err(Short);\n        }",
-        "after": "if self.balance < a {\n            self.audit = 0;\n            return Err(Short);\n        }"
+        "before": "if self.balance < a {\n            return DebitResult::Short;\n        }",
+        "after": "if self.balance < a {\n            self.audit = 0;\n            return DebitResult::Short;\n        }"
       },
       "replay": {
         "calls": 1,
