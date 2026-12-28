@@ -400,10 +400,9 @@ fn graph_inputs_for<'a>(
             dependencies: Vec::new(),
             bounds,
             storage,
-            stage_limits: std::collections::BTreeMap::from([(
-                "s1.input_bytes".to_owned(),
-                DEFAULT_REPLAY_INPUT_BYTES,
-            )]),
+            stage_limits: fsl_replay::StageLimits::default()
+                .with_named("s1.input_bytes", DEFAULT_REPLAY_INPUT_BYTES)
+                .unwrap(),
             supplied_limits: None,
             declared_domains: Vec::new(),
             replay_limits: ReplayLimits::default(),

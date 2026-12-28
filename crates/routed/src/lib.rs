@@ -62,7 +62,7 @@ pub use routed::generate::{
     generate_routed, generate_routed_admitted, generate_routed_native, GenerationContexts,
     KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
-    RoutedItemConstructionError, RoutedItemOutput,
+    RoutedItemConstructionError, RoutedItemOutput, RoutedProofRefusal,
 };
 #[cfg(test)]
 pub use routed::vocabulary::{

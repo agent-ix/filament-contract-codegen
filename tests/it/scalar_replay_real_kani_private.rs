@@ -30,7 +30,7 @@ use filament_contract_model::{
     ContractPackageReadResult, ContractPackageWireV1,
 };
 use fsl_replay::{
-    compile_package, DependencyInput, NativeOutcome, OperatorParityResult, ReplayLimits,
+    DependencyInput, NativeOutcome, OperatorParityResult, ReplayLimits,
     SourceIdentity, StageLimits, TerminalValue,
 };
 use ix_trace_rs::trace;
@@ -46,6 +46,7 @@ struct Fixture {
     harness: KaniScalarObligationHarness,
     checked: CheckedPackageV2,
     raw_package: fsl_replay::ReplayPackage,
+    emitted: fsl_replay::CheckedClosureCompilation,
     artifacts: Vec<Artifact>,
 }
 
@@ -62,26 +63,24 @@ fn native_fixture() -> Fixture {
         &bounds,
         fsl_foundation::exec::StorageOwner::new(storage.clone(), "storage.builder_bytes"),
     );
-    let compiled = compile_package(
-        fsl_replay::CompileRequest::new(
-            fsl_replay::CompileUnit {
-                source: SourceIdentity::new("test", "scalar-playback.native"),
-                package_name: "scalar-playback".to_owned(),
-                path: "scalar-playback.native",
-                bytes: SOURCE.as_bytes(),
-            },
-            &crate::empty_model_packages(),
-            &DependencyInput::default(),
-            StageLimits::default(),
-            ReplayLimits::default(),
-        ),
+    let compiled = fsl_replay::acquire_checked_closure(
+        fsl_replay::CompileUnit {
+            source: SourceIdentity::new("test", "scalar-playback.native"),
+            package_name: "scalar-playback".to_owned(),
+            path: "scalar-playback.native",
+            bytes: SOURCE.as_bytes(),
+        },
+        &crate::empty_model_packages(),
+        &DependencyInput::default(),
+        StageLimits::default(),
+        ReplayLimits::default(),
         &exec,
     )
     .expect("FSL compiles the authored scalar source");
     let mut evidence = CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     let CheckedPackageV2ReadResult::Admitted(checked) = CheckedPackageV2::read(
-        compiled.package().bytes(),
+        compiled.context().package_bytes(),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     ) else {
@@ -193,7 +192,8 @@ fn native_fixture() -> Fixture {
     Fixture {
         harness: (**harness).clone(),
         checked: (*checked).clone(),
-        raw_package: fsl_replay::ReplayPackage::read(compiled.package().bytes(), u64::MAX).unwrap(),
+        raw_package: fsl_replay::ReplayPackage::read(compiled.context().package_bytes(), u64::MAX).unwrap(),
+        emitted: compiled,
         artifacts: generated.oracle_artifacts.expect("retained oracle package"),
     }
 }
@@ -269,7 +269,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
     let context = OriginalScalarContext::new(
         healthy.checked.clone(),
         healthy.raw_package.clone(),
-        &source,
+        &healthy.emitted,
         ReplayInputs {
             clocks: Default::default(),
             decode_limits: WitnessDecodeLimits {
@@ -289,7 +289,7 @@ fn a_real_falsified_native_mutant_plans_observes_and_settles_diverged_failed() {
             dependencies: vec![],
             bounds: Arc::clone(&bounds),
             storage: Arc::clone(&storage),
-            stage_limits: BTreeMap::new(),
+            stage_limits: fsl_replay::StageLimits::default(),
             supplied_limits: None,
             declared_domains: vec![],
             replay_limits: ReplayLimits::default(),
