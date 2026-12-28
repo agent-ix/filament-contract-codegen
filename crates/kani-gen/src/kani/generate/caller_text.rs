@@ -17,6 +17,12 @@ use crate::kani::{
 /// The exact symbolic input class supported by caller Text admission proofs.
 pub const CALLER_TEXT_PAYLOAD_CLASS: &str = "zero-to-two-scalars:e,u+0301,u+00e9,u+1f600";
 
+/// The agreement assertion identified in source and in Kani concrete playback.
+pub const CALLER_TEXT_ASSERTION: &str = "generated caller Text admission agrees with Exact";
+
+/// The order and inclusive upper bounds of the three symbolic draws.
+pub const CALLER_TEXT_DRAWS: [(&str, i64); 3] = [("length", 2), ("first", 3), ("second", 3)];
+
 /// A caller-ingress claim has its own type and provenance.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,12 +52,41 @@ pub struct CallerTextIdentity {
 /// Generated caller Text source and its identity record.
 #[derive(Debug)]
 pub struct CallerTextHarness {
+    identity: CallerTextIdentity,
+    rust: Artifact,
+    record: Artifact,
+}
+
+impl CallerTextHarness {
     /// Caller-only identity for the generated artifact.
-    pub identity: CallerTextIdentity,
+    pub fn identity(&self) -> &CallerTextIdentity {
+        &self.identity
+    }
+
     /// Complete Rust source with one harness and its oracle.
-    pub rust: Artifact,
+    pub fn rust(&self) -> &Artifact {
+        &self.rust
+    }
+
     /// Persisted claim identity.
-    pub record: Artifact,
+    pub fn record(&self) -> &Artifact {
+        &self.record
+    }
+
+    /// Use a widened length interval on the generated oracle side of the control.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn wrong_admission_for_test(mut self) -> Self {
+        const CALL: &str = "let actual = admit_caller_text(&payload, &text_type,";
+        assert_eq!(self.rust.contents.matches(CALL).count(), 1);
+        self.rust.contents = self.rust.contents.replacen(
+            CALL,
+            "let wrong_type = rt::TextType::new(0, 8, text_type.profile()).unwrap();\n    \
+             let actual = admit_caller_text(&payload, &wrong_type,",
+            1,
+        );
+        self
+    }
 }
 
 /// Why caller Text proof generation produced no harness.
@@ -113,7 +148,11 @@ pub fn generate_caller_text_kani_harness(
     let body = include_str!("caller_text_harness.rs.in")
         .replace("__PROFILE__", profile_source(profile))
         .replace("__MIN__", &bounds[0].to_string())
-        .replace("__MAX__", &bounds[1].to_string());
+        .replace("__MAX__", &bounds[1].to_string())
+        .replace("__LENGTH_MAX__", &CALLER_TEXT_DRAWS[0].1.to_string())
+        .replace("__FIRST_MAX__", &CALLER_TEXT_DRAWS[1].1.to_string())
+        .replace("__SECOND_MAX__", &CALLER_TEXT_DRAWS[2].1.to_string())
+        .replace("__ASSERTION__", &format!("{CALLER_TEXT_ASSERTION:?}"));
     let contents = format!(
         "pub mod {module} {{\n{}\n{body}\n}}\n",
         oracle.source.contents

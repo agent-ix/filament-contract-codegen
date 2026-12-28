@@ -97,8 +97,8 @@ pub fn counterexample_from_blocks(
         })
 }
 
-/// Select playback of the invariant assertion even if another check also failed.
-pub(crate) fn preservation_counterexample(
+/// Select playback of the named assertion even if another check also failed.
+pub(crate) fn named_assertion_counterexample(
     blocks: &[PlaybackBlock<'_>],
     harness: &str,
     assertion: &str,

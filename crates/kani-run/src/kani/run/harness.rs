@@ -3,7 +3,10 @@
 
 use crate::{
     core::artifact::Artifact,
-    kani::abi::KaniSolver,
+    kani::abi::{KaniSolver, KaniUnwind},
+    kani::generate::caller_text::{
+        CallerTextHarness, CallerTextIdentity, CALLER_TEXT_ASSERTION, CALLER_TEXT_DRAWS,
+    },
     kani::identity::{
         CollectionElementIdentity, CollectionObligationIdentity, KaniCollectionObligationHarness,
         KaniGraphObligationHarness, KaniObligationHarness, KaniScalarObligationHarness,
@@ -22,6 +25,8 @@ pub enum KaniExecutableHarness<'a> {
     Constrained(&'a crate::kani::identity::constrained::KaniConstrainedMethodHarness),
     /// A caller-built FR-017 contract execution input.
     Contract(&'a KaniObligationHarness),
+    /// A generated proof of caller Text admission (FR-035).
+    CallerText(&'a CallerTextHarness),
     /// A V2 exact-scalar harness, as `generate_routed` returns it (FR-022).
     Scalar(&'a KaniScalarObligationHarness),
     /// A V2 state-clause operation-contract or frame-effect harness (IR-412).
@@ -40,6 +45,12 @@ pub enum KaniExecutableHarness<'a> {
 impl<'a> From<&'a KaniObligationHarness> for KaniExecutableHarness<'a> {
     fn from(harness: &'a KaniObligationHarness) -> Self {
         Self::Contract(harness)
+    }
+}
+
+impl<'a> From<&'a CallerTextHarness> for KaniExecutableHarness<'a> {
+    fn from(harness: &'a CallerTextHarness) -> Self {
+        Self::CallerText(harness)
     }
 }
 
@@ -98,6 +109,20 @@ pub(super) struct HarnessView<'a> {
 }
 
 impl<'a> KaniExecutableHarness<'a> {
+    pub(super) fn caller_text_identity(self) -> Option<&'a CallerTextIdentity> {
+        match self {
+            Self::CallerText(harness) => Some(harness.identity()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn playback_assertion(self) -> Option<&'a str> {
+        match self {
+            Self::CallerText(_) => Some(CALLER_TEXT_ASSERTION),
+            _ => self.preservation_assertion(),
+        }
+    }
+
     pub(super) fn preservation_assertion(self) -> Option<&'a str> {
         let Self::V2Clause(harness) = self else {
             return None;
@@ -115,6 +140,7 @@ impl<'a> KaniExecutableHarness<'a> {
         match self {
             Self::V2Clause(harness) => harness.identity.collection_precondition.as_ref(),
             Self::Contract(_)
+            | Self::CallerText(_)
             | Self::Scalar(_)
             | Self::StateFrame(_)
             | Self::Collection(_)
@@ -138,6 +164,7 @@ impl<'a> KaniExecutableHarness<'a> {
             Self::V2Clause(harness) if harness.has_valid_fixture_seal() => true,
             Self::V2Clause(harness) => harness.has_valid_provenance(),
             Self::Contract(_)
+            | Self::CallerText(_)
             | Self::Scalar(_)
             | Self::StateFrame(_)
             | Self::Shadow(_)
@@ -204,6 +231,16 @@ impl<'a> KaniExecutableHarness<'a> {
                     })
                     .collect()
             }
+            Self::CallerText(_) => CALLER_TEXT_DRAWS
+                .into_iter()
+                .map(|(identifier, maximum)| SymbolicArgumentBounds {
+                    identifier: identifier.to_owned(),
+                    bounds: SymbolicBounds::Integer {
+                        minimum: 0,
+                        maximum,
+                    },
+                })
+                .collect(),
             Self::Scalar(harness) => {
                 let identity = &harness.identity;
                 let boolean =
@@ -324,6 +361,20 @@ impl<'a> KaniExecutableHarness<'a> {
                 witness_options: &harness.identity.witness_options,
                 shadow_size: None,
             },
+            Self::CallerText(harness) => {
+                let identity = harness.identity();
+                HarnessView {
+                    ceilings: identity.ceilings,
+                    rust: harness.rust(),
+                    selection: identity.harness_path.clone(),
+                    kind: None,
+                    unwind: KaniUnwind::Explicit(identity.unwind),
+                    solver: identity.solver,
+                    options: &identity.options,
+                    witness_options: &identity.witness_options,
+                    shadow_size: None,
+                }
+            }
             Self::Contract(harness) => {
                 let identity = &harness.identity;
                 HarnessView {

@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Host controls for the emitted caller Text oracle.
+//! Caller Text oracle controls and its installed Kani proof gate.
 
-use filament_contract_codegen::oracle::caller_text::generate_caller_text_oracle;
+use std::{fs, path::PathBuf};
+
+use filament_contract_codegen::{
+    execute_kani_obligation,
+    kani::generate::caller_text::{
+        generate_caller_text_kani_harness, CallerTextHarness, CALLER_TEXT_ASSERTION,
+        CALLER_TEXT_PAYLOAD_CLASS,
+    },
+    oracle::caller_text::generate_caller_text_oracle,
+    KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
+};
 use filament_exact::{TextProfile, TextType};
 use ix_trace_rs::trace;
 
@@ -143,4 +153,58 @@ fn caller_text_oracle_executes_exact_on_the_host() {
     let scratch = ScratchCrate::new("caller-text-agreement", &library, None);
     let (passed, output) = scratch.host_test("caller_text_");
     assert!(passed && output.contains("2 passed"), "{output}");
+}
+
+#[test]
+#[ignore = "requires installed Kani and the Exact bounded UTF-8 constructor"]
+#[trace("TC-050", "FR-035-AC-4", "FR-035-AC-5", "FR-017-AC-26")]
+fn tc_050_installed_kani_proves_caller_text_and_falsifies_widened_admission() {
+    let install = KaniInstallation::discover().expect("cargo-kani is installed");
+    let cancel = filament_exact::Cancel::new();
+    let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir837-kani-target");
+    let scratch = ScratchCrate::new("text-kani", "", None);
+    let root = &scratch.directory.path;
+    let run = |harness: &CallerTextHarness| {
+        fs::write(root.join("src/lib.rs"), &harness.rust().contents).unwrap();
+        let evidence = execute_kani_obligation(&KaniExecutionRequest {
+            cancel: &cancel,
+            installation: &install,
+            harness: harness.into(),
+            crate_directory: root,
+            target_directory: &target,
+            home_directory: None,
+        })
+        .unwrap_or_else(|refusal| panic!("{}: {refusal}", harness.identity().harness_path));
+        assert_eq!(evidence.caller_text.as_ref(), Some(harness.identity()));
+        assert_eq!(
+            evidence.selected_harness_path.as_deref(),
+            Some(harness.identity().harness_path.as_str())
+        );
+        assert_eq!(evidence.kind, None);
+        evidence
+    };
+    let generate = |profile, minimum, maximum| {
+        let text_type = TextType::new(minimum, maximum, profile).unwrap();
+        generate_caller_text_kani_harness(text_type, CALLER_TEXT_PAYLOAD_CLASS).unwrap()
+    };
+
+    for profile in TextProfile::ALL {
+        for (minimum, maximum) in [(0, 8), (1, 1)] {
+            let harness = generate(profile, minimum, maximum);
+            let evidence = run(&harness);
+            assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+        }
+    }
+
+    let mutant = generate(TextProfile::Nfc, 1, 1).wrong_admission_for_test();
+    let evidence = run(&mutant);
+    assert!(
+        matches!(&evidence.outcome, KaniRunOutcome::Falsified { counterexample }
+            if counterexample.contains(CALLER_TEXT_ASSERTION)),
+        "{evidence:?}"
+    );
+    let restored = generate(TextProfile::Nfc, 1, 1);
+    assert_eq!(restored.identity(), mutant.identity());
+    let evidence = run(&restored);
+    assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
 }

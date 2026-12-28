@@ -13,9 +13,9 @@ pub fn admission_agrees() {
     let length: i64 = kani::any();
     let first: i64 = kani::any();
     let second: i64 = kani::any();
-    kani::assume((0..=2).contains(&length));
-    kani::assume((0..4).contains(&first));
-    kani::assume((0..4).contains(&second));
+    kani::assume((0..=__LENGTH_MAX__).contains(&length));
+    kani::assume((0..=__FIRST_MAX__).contains(&first));
+    kani::assume((0..=__SECOND_MAX__).contains(&second));
 
     let mut utf8 = [0_u8; 8];
     let mut used = 0;
@@ -56,6 +56,6 @@ pub fn admission_agrees() {
         (rt::Outcome::Stopped(actual), rt::Outcome::Stopped(expected)) => actual == expected,
         _ => false,
     };
-    assert!(agrees, "generated caller Text admission agrees with Exact");
+    assert!(agrees, __ASSERTION__);
     kani::cover!(true, "a constructed member of the finite caller Text class is reached");
 }
