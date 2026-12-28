@@ -1,9 +1,10 @@
 //! Print a sealed proof member with the current Kani harness renderer.
 
-use std::{marker::PhantomData, ops::Range, sync::Arc};
+use std::{marker::PhantomData, num::NonZeroU64, ops::Range, sync::Arc};
 
 use filament_codegen_core::core::{
     artifact::Artifact,
+    canonical::{funded_projection_len, FundedProjectionError},
     identity::HarnessPath,
     physical_layout::{Activity, Domain, Primitive, Signed128},
     proof_material::{
@@ -11,10 +12,12 @@ use filament_codegen_core::core::{
     },
     requirement::RequirementOccurrence,
 };
-use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment, ContractSourceV1};
+use filament_contract_model::{
+    CheckedNodeId, CheckedNodePathSegment, CheckedParameterDeclaration, ContractSourceV1,
+};
 use filament_exact::{
-    length_amount, Bounds, NativeIntegerInterval, Needed, PhysicalStop, Stop, StorageLease, Value,
-    ValueType,
+    length_amount, Bounds, NativeIntegerInterval, Needed, PhysicalStop, Stop, StorageBudget,
+    StorageLease, Value, ValueType,
 };
 use fsl_package::{
     proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget},
@@ -35,7 +38,7 @@ use ix_trace_rs::implements;
 
 use super::{
     clause::value::SCOPE,
-    record::record,
+    record::{scoped_record, ScopedRecordError},
     render,
     spec::{Cover, ExprText, HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement},
 };
@@ -211,7 +214,7 @@ fn value_clause_parameter(read: ReadSite<'_>) -> Option<(&CheckedNodeId, Symboli
 fn value_clause_scope<'a>(
     program: &Program<'a>,
     job: &ProofJob<'a>,
-    bounds: &Bounds,
+    (bounds, storage): (&Bounds, &StorageBudget),
     source: &mut StorageLease,
 ) -> Result<Option<ValueClauseScope>, ProofRefusal<'a>> {
     let ProofSource::Function(declaration) = job.source() else {
@@ -250,13 +253,37 @@ fn value_clause_scope<'a>(
         let read = site.read();
         let missing = || Diagnostic::at(DiagnosticCode::MissingMember, read.occurrence());
         let (target, domain) = value_clause_parameter(read).ok_or_else(missing)?;
-        let declared = selected
+        let path_bytes = target
+            .path
+            .len()
+            .checked_mul(std::mem::size_of::<CheckedNodePathSegment>())
+            .ok_or_else(capacity)?;
+        let mut declaration_storage = storage.reserve(length_amount(path_bytes))?;
+        // The original parameter term includes the two strings copied by the reader.
+        funded_projection_len(
+            read.path(),
+            bounds,
+            &mut declaration_storage,
+            NonZeroU64::MIN,
+        )
+        .map_err(|error| match error {
+            FundedProjectionError::Projection(_) => ProofRefusal::from(missing()),
+            FundedProjectionError::Stopped(stop) => ProofRefusal::Stopped(stop),
+        })?;
+        let CheckedParameterDeclaration { name, node, level } = selected
             .package()
             .parameter_declaration(target)
             .map_err(|_| missing())?;
-        retain_scope_copies(source, declared.name.len())?;
+        drop((node, level));
+        let name_bytes = length_amount(name.len())
+            .checked_mul(2)
+            .ok_or_else(capacity)?;
+        declaration_storage.resize(name_bytes)?;
+        source
+            .merge(declaration_storage)
+            .map_err(|_| Diagnostic::at(DiagnosticCode::ForeignOwner, read.occurrence()))?;
         parameters.push(SymbolicArgumentBounds {
-            identifier: declared.name.into(),
+            identifier: name.into(),
             bounds: domain,
         });
     }
@@ -483,7 +510,8 @@ where
             });
         }
         let path = self.path.to_string();
-        let value_clause = value_clause_scope(program, job, bounds, &mut emitted.source)?;
+        let value_clause =
+            value_clause_scope(program, job, (bounds, storage), &mut emitted.source)?;
         let identity = V2ClauseObligationIdentity {
             dependencies: Vec::new(),
             readiness: dependency_readiness(&[]),
@@ -516,16 +544,19 @@ where
             options: adapter_options(&path, self.unwind, self.solver, false),
             witness_options: witness_options(&path, self.unwind, self.solver, false),
         };
-        let record = record(identity.module_symbol.as_str(), &identity, emitted.rust())
-            .map_err(|_| at(DiagnosticCode::InvalidProgram))?;
-        if identity.value_clause.is_some() {
-            let bytes = record
-                .contents
-                .len()
-                .checked_add(record.path.len())
-                .ok_or_else(capacity)?;
-            retain_scope_copies(&mut emitted.source, bytes)?;
-        }
+        let record = scoped_record(
+            identity.module_symbol.as_str(),
+            &identity,
+            &emitted.rust,
+            (bounds, storage),
+            &mut emitted.source,
+        )
+        .map_err(|error| match error {
+            ScopedRecordError::RenderFailed => {
+                ProofRefusal::from(at(DiagnosticCode::InvalidProgram))
+            }
+            ScopedRecordError::Stopped(stop) => ProofRefusal::Stopped(stop),
+        })?;
         Ok(KaniV2ClauseObligationHarness::generated_from_program(
             identity, obligation, emitted, record,
         ))

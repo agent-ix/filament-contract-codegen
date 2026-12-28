@@ -3,9 +3,10 @@
 //! A digest preimage is encoded here and nowhere else. Serde may project an owning record into a
 //! bounded JSON value; only `filament-canonical` orders and hashes its bytes.
 
-use std::{fmt, io};
+use std::{fmt, io, num::NonZeroU64};
 
 use filament_canonical::{Encode, Limits};
+use filament_exact::{length_amount, Bounds, Needed, PhysicalStop, Stop, StorageLease};
 use serde::Serialize;
 
 use crate::core::artifact::MAX_ARTIFACT_BYTES;
@@ -149,17 +150,11 @@ pub trait ArtifactJsonRecord: Serialize {}
 
 /// Discards a serde projection while bounding the bytes it can ask us to write. The preflight
 /// runs before `to_value`, so an oversized record never materializes an unbounded JSON tree.
-struct ProjectionCounter {
-    remaining: usize,
-    error: &'static str,
-}
+struct ProjectionCounter<F>(F);
 
-impl io::Write for ProjectionCounter {
+impl<F: FnMut(usize) -> io::Result<()>> io::Write for ProjectionCounter<F> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > self.remaining {
-            return Err(io::Error::other(self.error));
-        }
-        self.remaining -= bytes.len();
+        (self.0)(bytes.len())?;
         Ok(bytes.len())
     }
 
@@ -173,13 +168,80 @@ fn counted_projection<T: Serialize + ?Sized>(
     limit: usize,
     message: &'static str,
 ) -> Result<(), serde_json::Error> {
+    let mut remaining = limit;
     serde_json::to_writer(
-        ProjectionCounter {
-            remaining: limit,
-            error: message,
-        },
+        ProjectionCounter(|bytes| {
+            remaining = remaining
+                .checked_sub(bytes)
+                .ok_or_else(|| io::Error::other(message))?;
+            Ok(())
+        }),
         value,
     )
+}
+
+/// Why a storage-funded serde projection could not be counted.
+#[derive(Debug)]
+pub enum FundedProjectionError {
+    /// The serializer refused the value.
+    Projection(serde_json::Error),
+    /// The original execution or storage owner stopped the projection.
+    Stopped(Stop),
+}
+
+/// Count a serde JSON projection and fund the specified copies before they are allocated.
+/// The lease keeps its original charge on error. JSON output retains serde's own field order.
+///
+/// # Errors
+/// Returns the original stop or the serializer's error.
+pub fn funded_projection_len<T: Serialize + ?Sized>(
+    value: &T,
+    bounds: &Bounds,
+    lease: &mut StorageLease,
+    copies: NonZeroU64,
+) -> Result<usize, FundedProjectionError> {
+    use FundedProjectionError::{Projection, Stopped};
+
+    let before = lease.bytes();
+    let mut counted = 0usize;
+    let mut stopped = None;
+    let capacity = || {
+        Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Unrepresentable,
+        })
+    };
+    bounds.poll().map_err(Stopped)?;
+    let projection = serde_json::to_writer(
+        ProjectionCounter(|bytes| {
+            let mut fund = || {
+                bounds.poll()?;
+                let size = counted.checked_add(bytes).ok_or_else(capacity)?;
+                let retained = length_amount(size)
+                    .checked_mul(copies.get())
+                    .and_then(|retained| before.checked_add(retained))
+                    .ok_or_else(capacity)?;
+                lease.resize(retained)?;
+                counted = size;
+                Ok::<_, Stop>(())
+            };
+            fund().map_err(|stop| {
+                stopped = Some(stop);
+                io::Error::other("funded JSON projection stopped")
+            })
+        }),
+        value,
+    );
+    let result = match stopped {
+        Some(stop) => Err(Stopped(stop)),
+        None => projection
+            .map_err(Projection)
+            .and_then(|()| bounds.poll().map_err(Stopped)),
+    };
+    if let Err(error) = result {
+        lease.resize(before).map_err(Stopped)?;
+        return Err(error);
+    }
+    Ok(counted)
 }
 
 impl fmt::Display for ArtifactJsonError {
