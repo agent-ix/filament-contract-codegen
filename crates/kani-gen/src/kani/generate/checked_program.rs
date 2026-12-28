@@ -775,9 +775,7 @@ where
                     continue;
                 }
                 Op::Apply(id) => {
-                    let (Some(Law::Catalog(law)), [operand]) =
-                        (program.law(*id), instruction.inputs())
-                    else {
+                    let Some(Law::Catalog(law)) = program.law(*id) else {
                         return Err(missing().into());
                     };
                     if !matches!(
@@ -786,9 +784,26 @@ where
                     ) {
                         return Err(missing().into());
                     }
-                    match law.operation() {
-                        OperationId::BooleanNot => binding(format!("!{}", bool_name(*operand)?))?,
-                        OperationId::OptionPresent => {
+                    match (law.operation(), instruction.inputs()) {
+                        (OperationId::BooleanNot, [operand]) => {
+                            binding(format!("!{}", bool_name(*operand)?))?
+                        }
+                        (
+                            operation @ (OperationId::BooleanEq | OperationId::BooleanNe),
+                            [left, right],
+                        ) => {
+                            let comparison = if operation == OperationId::BooleanEq {
+                                "=="
+                            } else {
+                                "!="
+                            };
+                            binding(format!(
+                                "{} {comparison} {}",
+                                bool_name(*left)?,
+                                bool_name(*right)?
+                            ))?
+                        }
+                        (OperationId::OptionPresent, [operand]) => {
                             let [(output, _)] = outputs else {
                                 return Err(missing().into());
                             };
@@ -805,7 +820,7 @@ where
                                 tag.position()
                             ))?
                         }
-                        OperationId::OptionValue => {
+                        (OperationId::OptionValue, [operand]) => {
                             let need_guard = || {
                                 Diagnostic::at(DiagnosticCode::MissingMember, instruction.origin())
                             };
@@ -827,7 +842,7 @@ where
                             }
                             binding(payload.name(payload.root().words.start))?
                         }
-                        OperationId::ControlLet => {
+                        (OperationId::ControlLet, [_]) => {
                             let ([(output, _)], [child]) = (outputs, instruction.children()) else {
                                 return Err(refusal(DiagnosticCode::InvalidProgram).into());
                             };
