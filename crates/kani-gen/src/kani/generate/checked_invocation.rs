@@ -586,7 +586,11 @@ mod prepared_path_tests {
         let resolved = link
             .resolve_for_occurrence(
                 &package,
-                &crate::core::requirement::RequirementOccurrence::from(&occurrence.occurrence),
+                &crate::core::requirement::RequirementOccurrence {
+                    node_id: occurrence.node().clone(),
+                    role: occurrence.site().role.clone(),
+                    ordinal: occurrence.site().ordinal,
+                },
                 &facts,
                 &execution,
                 &storage,
