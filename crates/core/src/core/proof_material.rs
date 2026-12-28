@@ -6,7 +6,8 @@ use std::{cmp::Ordering, fmt::Write as _, marker::PhantomData, mem::size_of, ops
 use filament_contract_model::{ExactTypeProjection, ExactTypeProjectionBoundedError};
 use filament_exact::{
     Bounds, Decimal, EnumMember, IeeeValue, IeeeWidth, Integer, Needed, PhysicalStop, Quantity,
-    QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value, ValueType,
+    QuantityCarrier, Rational, Stop, StorageBudget, StorageLease, Timestamp, Uuid, Value,
+    ValueType,
 };
 use fsl_package_read::{ProofPopulationScope, ProofPopulationSnapshot};
 use fsl_proof_ir::{
@@ -42,11 +43,13 @@ mod population_references;
 mod population_replay;
 mod quantity;
 mod scalar_inputs;
+mod source_nominals;
 #[cfg(test)]
 mod tests;
 pub use finite::{FiniteLayout, NodeLayout};
 pub use population_replay::{PopulationReplayError, PopulationSiteWords};
 pub use scalar_inputs::{function_scalar_inputs, ScalarInputFailure};
+pub use source_nominals::{SourceNominalBindings, SourceNominalViews, SourceNominals};
 
 /// A preparation, layout or replay refusal at the original checked site.
 #[derive(Debug)]

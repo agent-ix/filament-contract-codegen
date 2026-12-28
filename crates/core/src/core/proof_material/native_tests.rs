@@ -12,20 +12,20 @@ pub(in crate::core::proof_material) fn with_native_reads(
     storage: &StorageBudget,
     check: impl for<'a> FnOnce(
         &Program<'a>,
-        &KaniMaterial<'_, 'a, CheckedSource<'a, NativeDeclarations, (), ()>, (), ()>,
+        &KaniMaterial<'_, 'a, CheckedSource<'a, SourceNominals<'a>, (), ()>, (), ()>,
     ),
 ) {
     with_authored_reads("", parameters, bounds, storage, check);
 }
 
-fn with_authored_reads(
+pub(super) fn with_authored_reads(
     declarations: &str,
     parameters: &str,
     bounds: &Bounds,
     storage: &StorageBudget,
     check: impl for<'a> FnOnce(
         &Program<'a>,
-        &KaniMaterial<'_, 'a, CheckedSource<'a, NativeDeclarations, (), ()>, (), ()>,
+        &KaniMaterial<'_, 'a, CheckedSource<'a, SourceNominals<'a>, (), ()>, (), ()>,
     ),
 ) {
     let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
@@ -42,7 +42,9 @@ fn with_authored_reads(
     let original = original_function(&package, "keep");
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
-    let declarations = NativeDeclarations(identities);
+    let bindings = SourceNominalBindings::admit(original, &identities, bounds, storage).unwrap();
+    let views = bindings.views(bounds, storage).unwrap();
+    let declarations = views.declarations();
     let types = SourceReadTypes::project(
         SourceSelection {
             original,

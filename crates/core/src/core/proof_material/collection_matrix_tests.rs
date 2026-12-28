@@ -1,8 +1,107 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use filament_exact::Integer;
+use filament_exact::{FieldValue, Integer};
 
 use super::{native_tests::*, *};
+
+#[trace("FR-060-AC-1", "FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn authored_nominals_keep_presence_field_order_and_union_payloads() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_reads(
+        "record R { amount: Int[0, 7]; flag?: Boolean; }\n\
+         tuple Pair(Boolean, Int[0, 7]);\n\
+         union Pick { Left(Int[0, 7]), Right(Boolean), Empty }",
+        "r: R, p: Pair, u: Pick",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let [record, tuple, union, _] = program.read_site_ids() else {
+                panic!("three typed original inputs")
+            };
+            let layouts: Vec<_> = plan
+                .manifest()
+                .filter_map(|(_, layout)| layout.draw.clone())
+                .collect();
+            assert_eq!(layouts, [0..3, 3..5, 5..8]);
+            let mut words = [
+                Word::I64(5),
+                Word::I64(0),
+                Word::Boolean(false),
+                Word::Boolean(true),
+                Word::I64(7),
+                Word::I64(0),
+                Word::I64(6),
+                Word::Boolean(false),
+            ];
+            for (presence, flag, tag, integer, boolean) in [
+                (0, true, 0, 6, false),
+                (1, false, 1, 0, true),
+                (2, false, 2, 0, false),
+            ] {
+                words[1] = Word::I64(presence);
+                words[2] = Word::Boolean(flag);
+                words[5] = Word::I64(tag);
+                words[6] = Word::I64(integer);
+                words[7] = Word::Boolean(boolean);
+                let playback = plan.validate_playback(&words).unwrap();
+                let record_value = plan.reify_draw(program, *record, playback).unwrap();
+                let Value::Composite(value) = &record_value else {
+                    panic!("the original record")
+                };
+                let [FieldValue::Present(Value::Integer(amount)), field] = value.slots() else {
+                    panic!("original declaration field order")
+                };
+                assert_eq!(amount.to_u64(), Some(5));
+                assert!(matches!(
+                    (presence, field),
+                    (0, FieldValue::Present(Value::Boolean(true)))
+                        | (1, FieldValue::Absent)
+                        | (2, FieldValue::Null)
+                ));
+                let tuple_value = plan.reify_draw(program, *tuple, playback).unwrap();
+                let Value::Composite(value) = &tuple_value else {
+                    panic!("the original tuple")
+                };
+                assert!(
+                    matches!(value.slots(), [FieldValue::Present(Value::Boolean(true)), FieldValue::Present(Value::Integer(n))] if n.to_u64() == Some(7))
+                );
+                let union_value = plan.reify_draw(program, *union, playback).unwrap();
+                let Value::Union(value) = &union_value else {
+                    panic!("the original union")
+                };
+                assert!(match (tag, value.payload()) {
+                    (0, [Value::Integer(n)]) => n.to_u64() == Some(6),
+                    (1, [Value::Boolean(true)]) | (2, []) => true,
+                    _ => false,
+                });
+                let mut packed = [Word::I64(0); 8];
+                for ((site, value), range) in [
+                    (*record, &record_value),
+                    (*tuple, &tuple_value),
+                    (*union, &union_value),
+                ]
+                .into_iter()
+                .zip(&layouts)
+                {
+                    plan.observe(program, site, value, &mut packed[range.clone()])
+                        .unwrap();
+                }
+                assert_eq!(packed, words);
+            }
+            words[7] = Word::Boolean(true);
+            assert!(
+                matches!(plan.validate_playback(&words), Err(MaterialError::SiteLayout { site, cause: LayoutError::Padding { position: 2 } }) if site == *union)
+            );
+            words[7] = Word::Boolean(false);
+            words[5] = Word::I64(3);
+            assert!(
+                matches!(plan.validate_playback(&words), Err(MaterialError::SiteLayout { site, cause: LayoutError::Domain { position: 0 } }) if site == *union)
+            );
+        },
+    );
+}
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
@@ -137,9 +236,8 @@ fn map_keys_reject_collisions_and_replay_original_physical_order() {
             let playback = plan.validate_playback(&words).unwrap();
             assert!(matches!(
                 plan.reify_draw(program, site, playback),
-                Err(MaterialError::Transport(TransportError::Stopped(
-                    Stop::Semantic(_)
-                )))
+                Err(MaterialError::Transport(TransportError::DuplicateMember(shape)))
+                    if shape == program.site(site).unwrap().shape()
             ));
         },
     );
