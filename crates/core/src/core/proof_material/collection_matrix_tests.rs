@@ -395,6 +395,55 @@ fn nested_options_keep_none_some_none_and_some_some_distinct() {
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
+fn tuple_positions_retain_an_absent_option_without_its_payload() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_reads(
+        "tuple Pair(Option<Boolean>, Int[1, 3]);",
+        "pair: Pair",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let absent = [Word::I64(0), Word::Boolean(false), Word::I64(1)];
+            let present = [Word::I64(1), Word::Boolean(true), Word::I64(1)];
+            for (words, expected) in [(absent, None), (present, Some(true))] {
+                let playback = plan.validate_playback(&words).unwrap();
+                let value = plan.reify_draw(program, site, playback).unwrap();
+                let Value::Composite(tuple) = &value else {
+                    panic!("the original tuple");
+                };
+                let [FieldValue::Present(Value::Option(option)), FieldValue::Present(Value::Integer(integer))] =
+                    tuple.slots()
+                else {
+                    panic!("the option and integer stay in their declared positions");
+                };
+                assert_eq!(integer.to_u64(), Some(2));
+                match expected {
+                    None => assert!(option.payload().is_none()),
+                    Some(expected) => assert!(matches!(
+                        option.payload(),
+                        Some(Value::Boolean(actual)) if *actual == expected
+                    )),
+                }
+                let mut packed = [Word::I64(0); 3];
+                plan.observe(program, site, &value, &mut packed).unwrap();
+                assert_eq!(packed, words);
+            }
+            let inactive_payload = [Word::I64(0), Word::Boolean(true), Word::I64(1)];
+            assert!(matches!(
+                plan.validate_playback(&inactive_payload),
+                Err(MaterialError::SiteLayout {
+                    site: refused,
+                    cause: LayoutError::Padding { position: 1 },
+                }) if refused == site
+            ));
+        },
+    );
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
 fn grouped_collections_keep_their_own_order_and_duplicate_laws() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
