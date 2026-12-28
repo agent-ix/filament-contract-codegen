@@ -20,6 +20,8 @@ use crate::{
     scratch_crate::{resolve_seeded_lock_with_git_source, write_manifest, TemporaryDirectory},
 };
 
+mod verus;
+
 /// Optional full Exact commit for qualifying the scratch proof independently of workspace pins.
 const EXACT_REVISION_ENV: &str = "FILAMENT_TC_050_EXACT_REV";
 

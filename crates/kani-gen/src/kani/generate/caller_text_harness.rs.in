@@ -8,15 +8,7 @@ fn scalar_bytes(index: usize) -> ([u8; 4], usize) {
     }
 }
 
-#[kani::proof]
-pub fn __HARNESS__() {
-    let length: i64 = kani::any();
-    let first: i64 = kani::any();
-    let second: i64 = kani::any();
-    kani::assume((0..=__LENGTH_MAX__).contains(&length));
-    kani::assume((0..=__FIRST_MAX__).contains(&first));
-    kani::assume((0..=__SECOND_MAX__).contains(&second));
-
+fn caller_text_agrees(length: i64, first: i64, second: i64) -> bool {
     let mut utf8 = [0_u8; 8];
     let mut used = 0;
     for (position, index) in [first, second].into_iter().enumerate() {
@@ -48,7 +40,7 @@ pub fn __HARNESS__() {
         .expect("generated Text type");
     let actual = admit_caller_text(&payload, &text_type, &bounds, &storage());
     let expected = rt::admit_text(&payload, &text_type, &bounds, &storage());
-    let agrees = match (&actual, &expected) {
+    match (&actual, &expected) {
         (rt::Outcome::Completed(actual), rt::Outcome::Completed(expected)) => {
             actual.text_type() == expected.text_type()
                 && actual.retained() == expected.retained()
@@ -56,7 +48,18 @@ pub fn __HARNESS__() {
         }
         (rt::Outcome::Stopped(actual), rt::Outcome::Stopped(expected)) => actual == expected,
         _ => false,
-    };
+    }
+}
+
+#[kani::proof]
+pub fn __HARNESS__() {
+    let length: i64 = kani::any();
+    let first: i64 = kani::any();
+    let second: i64 = kani::any();
+    kani::assume((0..=__LENGTH_MAX__).contains(&length));
+    kani::assume((0..=__FIRST_MAX__).contains(&first));
+    kani::assume((0..=__SECOND_MAX__).contains(&second));
+    let agrees = caller_text_agrees(length, first, second);
     assert!(agrees, __ASSERTION__);
     kani::cover!(true, "a constructed member of the finite caller Text class is reached");
 }
