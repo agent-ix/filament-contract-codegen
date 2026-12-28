@@ -157,6 +157,53 @@ fn required_recursive_record_has_no_finite_draw() {
     );
 }
 
+#[trace("FR-060-AC-2", "FR-060-AC-4")]
+#[test]
+fn a_recursive_union_can_take_its_wrapped_base_case_at_the_depth_boundary() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_depth(
+        "union Chain { Stop, Step(Option<Chain>) }",
+        "chain: Chain",
+        1,
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let mut words = [
+                Word::I64(1),
+                Word::I64(1),
+                Word::I64(1),
+                Word::I64(0),
+                Word::I64(0),
+            ];
+            let playback = plan.validate_playback(&words).unwrap();
+            let value = plan.reify_draw(program, site, playback).unwrap();
+            let Value::Union(outer) = &value else {
+                panic!("the original Chain")
+            };
+            let [Value::Option(next)] = outer.payload() else {
+                panic!("Step holds its original Option")
+            };
+            let Some(Value::Union(inner)) = next.payload() else {
+                panic!("the first unfolding is live")
+            };
+            assert!(matches!(inner.payload(), [Value::Option(last)] if last.payload().is_none()));
+            let mut packed = [Word::I64(0); 5];
+            plan.observe(program, site, &value, &mut packed).unwrap();
+            assert_eq!(packed, words);
+            words[3] = Word::I64(1);
+            assert!(matches!(
+                plan.validate_playback(&words),
+                Err(MaterialError::SiteLayout {
+                    cause: LayoutError::Domain { position: 4 },
+                    ..
+                })
+            ));
+        },
+    );
+}
+
 #[trace("FR-060-AC-1", "FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
 fn authored_nominals_keep_presence_field_order_and_union_payloads() {

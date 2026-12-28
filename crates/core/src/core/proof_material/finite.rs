@@ -315,7 +315,14 @@ fn traverse<'a>(
         };
         let parent_node = parent.node;
         let depth = parent.depth;
-        let depth = if stack.iter().any(|frame| frame.shape == child.shape) {
+        // A cycle closes when a shape repeats in this unfolding. A wrapper
+        // already seen in an earlier unfolding can still take its base case.
+        let repeated = stack
+            .iter()
+            .rev()
+            .take_while(|frame| frame.depth == depth)
+            .any(|frame| frame.shape == child.shape);
+        let depth = if repeated {
             depth.checked_sub(1)
         } else {
             Some(depth)
