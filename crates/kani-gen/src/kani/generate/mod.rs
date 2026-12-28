@@ -4,10 +4,8 @@
 // Dependency census validation shared with bounded corpus generation.
 mod agreement;
 pub mod census_validation;
-// The prepared binding comparison remains in qualification until the
-// production Driver build and Verus erasure producers can authorize it.
-#[cfg(test)]
-pub(crate) mod checked_invocation;
+/// The concrete resolver loan for an FSL prepared proof member.
+pub mod checked_invocation;
 pub mod checked_rule;
 pub mod context;
 // Admitted V2 clause lowering.

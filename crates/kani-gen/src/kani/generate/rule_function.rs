@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use filament_codegen_rule_function::resolve_expanded;
 use filament_codegen_rule_function::{
     resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
     ResolveError, ResolvedFunction, ResolvedPreservationFunction,
@@ -60,17 +58,6 @@ impl RuleFunctionLink<'_> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
-        self.check_clause(package, clause, bounds, storage)?;
-        self.resolve(facts, bounds, storage)
-    }
-
-    fn check_clause(
-        self,
-        package: &CheckedPackageV2,
-        clause: &CheckedNodeId,
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-    ) -> Result<(), ResolveError> {
         // Check structural membership in the selected IR package. The caller pairs
         // the full FSL occurrence, including its source role and ordinal.
         if checked_structural_key(
@@ -86,7 +73,7 @@ impl RuleFunctionLink<'_> {
                 format!("{:?}", self.bound.item),
             ));
         }
-        Ok(())
+        self.resolve(facts, bounds, storage)
     }
 
     pub(super) fn resolve_for_occurrence(
@@ -97,11 +84,6 @@ impl RuleFunctionLink<'_> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
-        self.check_occurrence(occurrence)?;
-        self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
-    }
-
-    fn check_occurrence(self, occurrence: &RequirementOccurrence) -> Result<(), ResolveError> {
         let origin = self.bound.item.origin();
         if origin.ordinal() != occurrence.ordinal
             || origin.role().as_str() != occurrence.role.as_wire()
@@ -111,22 +93,7 @@ impl RuleFunctionLink<'_> {
                 format!("{:?}", self.bound.item),
             ));
         }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) fn resolve_expansion_for_occurrence(
-        self,
-        package: &CheckedPackageV2,
-        occurrence: &RequirementOccurrence,
-        expanded: &str,
-        facts: &RangeFacts,
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-    ) -> Result<ResolvedFunction, ResolveError> {
-        self.check_occurrence(occurrence)?;
-        self.check_clause(package, &occurrence.node_id, bounds, storage)?;
-        resolve_expanded(self.bound, expanded, facts, bounds, storage)
+        self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
     }
 
     /// Resolve an operation link against its checked frame node and the invariant's context.

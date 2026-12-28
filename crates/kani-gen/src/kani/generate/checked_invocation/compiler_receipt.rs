@@ -2,9 +2,33 @@
 //! Compiler item and candidate erasure comparison for resolver qualification.
 
 use filament_canonical::{sha256_with_domain, Limits, Sha256Digest};
+use filament_codegen_rule_function::{
+    resolve_expanded, RangeFacts, ResolveCode, ResolveError, ResolvedFunction,
+};
 use filament_codegen_user_source::{compiler::CapturedCompilations, SnapshotError};
+use filament_exact::{Bounds, StorageBudget};
+use fsl_proof_ir::term::{Diagnostic, Emit, Material};
 use ix_trace_rs::implements;
 use quote::ToTokens;
+
+use super::{
+    ensure_snapshot_identity, link_error, PreparedResolverPlan, ResolvedFunctionEmitter,
+    ResolverProjection,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum QualificationError<'program> {
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    #[error("source resolver refused prepared material: {0:?}")]
+    Material(Diagnostic<'program>),
+}
+
+pub(super) struct QualifiedProjection<'comparison, 'source> {
+    pub(super) source: ResolverProjection,
+    pub(super) expanded: ResolvedFunction,
+    pub(super) receipt: &'comparison CompilerReceipt<'source>,
+}
 
 /// Why compiler evidence did not identify an equivalent implementation.
 #[derive(Debug, thiserror::Error)]
@@ -99,11 +123,43 @@ impl<'source> CompilerReceipt<'source> {
         self.tokens_sha256
     }
 
-    pub(super) fn names(&self, function: &[String]) -> bool {
-        self.function == function
+    #[implements("FR-059-AC-14")]
+    pub(super) fn qualify<'comparison, 'member, 'program: 'member, Job>(
+        &'comparison self,
+        material: &Material<'_, 'program, PreparedResolverPlan<'member, 'program, Job>>,
+        facts: &RangeFacts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<QualifiedProjection<'comparison, 'source>, QualificationError<'program>> {
+        let loan = material.plan().loan();
+        let operation = loan.operation().operation();
+        ensure_snapshot_identity(loan.source(), self.captures.ordinary_source(), operation)?;
+        if self.function != loan.resolved().function {
+            return Err(link_error(ResolveCode::WrongSelection, operation).into());
+        }
+        self.verify_sources()
+            .map_err(|error| link_error(ResolveCode::SourceRead, error.to_string()))?;
+        let expanded = resolve_expanded(
+            loan.selected(),
+            self.captures.ordinary().expanded(),
+            facts,
+            bounds,
+            storage,
+        )?;
+        if loan.resolved().abi() != expanded.abi() {
+            return Err(link_error(ResolveCode::WrongSelection, operation).into());
+        }
+        let source = ResolvedFunctionEmitter::new()
+            .emit(material)
+            .map_err(QualificationError::Material)?;
+        Ok(QualifiedProjection {
+            source,
+            expanded,
+            receipt: self,
+        })
     }
 
-    pub(super) fn verify_sources(&self) -> Result<(), SnapshotError> {
+    fn verify_sources(&self) -> Result<(), SnapshotError> {
         self.captures.ordinary_source().verify()?;
         self.captures.candidate_source().verify()
     }

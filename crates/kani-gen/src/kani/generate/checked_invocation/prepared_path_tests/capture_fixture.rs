@@ -15,7 +15,7 @@ use filament_codegen_user_source::{
 use filament_exact::Cancel;
 use ix_trace_rs::trace;
 
-use super::super::{CompilerReceipt, CompilerReceiptError};
+use super::super::compiler_receipt::{CompilerReceipt, CompilerReceiptError};
 
 pub(super) const MODULE: &str = r#"
 use dependency::amount;
