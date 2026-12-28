@@ -43,14 +43,14 @@ pub fn generate_verus_after_feasibility<'budget, 'source, Evidence>(
     budget: &'budget ProofBudget,
     value_limits: ValueLimits,
     probe: impl FnOnce(
-        &FeasibilityRequest<'_, VerusGenerationRequest<'source>>,
+        &FeasibilityRequest<'_, 'budget, VerusGenerationRequest<'source>>,
     ) -> Result<Feasibility<VerusEntryWitness, Evidence>, StopRecord>,
     validate_witness: impl FnOnce(
-        &FeasibilityRequest<'_, VerusGenerationRequest<'source>>,
+        &FeasibilityRequest<'_, 'budget, VerusGenerationRequest<'source>>,
         &VerusEntryWitness,
     ) -> Result<bool, StopRecord>,
     validate_unsat: impl FnOnce(
-        &FeasibilityRequest<'_, VerusGenerationRequest<'source>>,
+        &FeasibilityRequest<'_, 'budget, VerusGenerationRequest<'source>>,
         &Evidence,
     ) -> Result<bool, StopRecord>,
 ) -> Result<VerusCandidateArtifact, VerusCandidateFailure<'budget, Evidence>> {

@@ -6,9 +6,9 @@ use ix_trace_rs::implements;
 
 /// The admitted ordered premise and the caller's effective proof limits.
 /// Both validation and launch receive this same request.
-pub struct FeasibilityRequest<'a, Premise: ?Sized> {
-    pub premise: &'a Premise,
-    pub budget: &'a ProofBudget,
+pub struct FeasibilityRequest<'premise, 'budget, Premise: ?Sized> {
+    pub premise: &'premise Premise,
+    pub budget: &'budget ProofBudget,
 }
 
 /// A probe response awaiting validation against the original premise.
@@ -44,17 +44,23 @@ pub enum FeasibilityInconclusive {
 /// Returns validated unsatisfiability, an inconclusive probe, or the first
 /// observed execution stop. Only successful validation reaches the launch.
 #[implements("FSpec-FR-833-AC-28")]
-pub fn run_after_feasibility<'budget, Premise: ?Sized, Witness, Evidence, Output>(
-    request: &FeasibilityRequest<'budget, Premise>,
+pub fn run_after_feasibility<'premise, 'budget, Premise: ?Sized, Witness, Evidence, Output>(
+    request: &FeasibilityRequest<'premise, 'budget, Premise>,
     probe: impl FnOnce(
-        &FeasibilityRequest<'_, Premise>,
+        &FeasibilityRequest<'premise, 'budget, Premise>,
     ) -> Result<Feasibility<Witness, Evidence>, StopRecord>,
     validate_witness: impl FnOnce(
-        &FeasibilityRequest<'_, Premise>,
+        &FeasibilityRequest<'premise, 'budget, Premise>,
         &Witness,
     ) -> Result<bool, StopRecord>,
-    validate_unsat: impl FnOnce(&FeasibilityRequest<'_, Premise>, &Evidence) -> Result<bool, StopRecord>,
-    launch: impl FnOnce(&FeasibilityRequest<'_, Premise>, Witness) -> Result<Output, StopRecord>,
+    validate_unsat: impl FnOnce(
+        &FeasibilityRequest<'premise, 'budget, Premise>,
+        &Evidence,
+    ) -> Result<bool, StopRecord>,
+    launch: impl FnOnce(
+        &FeasibilityRequest<'premise, 'budget, Premise>,
+        Witness,
+    ) -> Result<Output, StopRecord>,
 ) -> Result<Output, FeasibilityFailure<'budget, Evidence>> {
     use FeasibilityFailure::{CoverUnsatisfied, Inconclusive, Stopped};
 

@@ -85,7 +85,7 @@ fn guarded_verus_uses_the_native_comparison_and_retains_only_accepted_rendering(
         None,
         &Cancel::new(),
     );
-    let check = |seen: &FeasibilityRequest<'_, VerusGenerationRequest<'_>>,
+    let check = |seen: &FeasibilityRequest<'_, '_, VerusGenerationRequest<'_>>,
                  witness: &VerusEntryWitness| {
         assert!(std::ptr::eq(seen.premise.package, &package));
         let accepted_precondition = seen.premise.requires.unwrap();

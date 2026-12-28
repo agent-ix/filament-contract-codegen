@@ -66,7 +66,7 @@ fn only_a_native_validated_witness_launches_the_proof() {
         let launches = Cell::new(0);
         let witness_validations = Cell::new(0);
         let unsat_validations = Cell::new(0);
-        let check_request = |seen: &FeasibilityRequest<'_, [&str]>| {
+        let check_request = |seen: &FeasibilityRequest<'_, '_, [&str]>| {
             assert!(std::ptr::eq(seen, &request));
         };
         let result = run_after_feasibility(
@@ -104,6 +104,42 @@ fn only_a_native_validated_witness_launches_the_proof() {
         assert_eq!(witness_validations.get(), expected_witness_validations);
         assert_eq!(unsat_validations.get(), expected_unsat_validations);
     }
+}
+
+#[test]
+#[trace("FSpec-FR-833-AC-28")]
+fn feasibility_stop_borrows_the_budget_after_the_premise_is_gone() {
+    let budget = ProofBudget::new(
+        Instant::now(),
+        ProofCeilings::default(),
+        None,
+        None,
+        &Cancel::new(),
+    );
+    let result = {
+        let local_premise = [String::from("ordered precondition")];
+        let request = FeasibilityRequest {
+            premise: &local_premise,
+            budget: &budget,
+        };
+        run_after_feasibility(
+            &request,
+            |seen| {
+                assert!(std::ptr::eq(seen.premise, &local_premise));
+                Ok(Feasibility::<_, ()>::Sat(()))
+            },
+            |seen, ()| {
+                assert!(std::ptr::eq(seen.premise, &local_premise));
+                Err(StopRecord::search_limit("native.max_work", 20, 21))
+            },
+            |_, _| panic!("SAT has no UNSAT evidence"),
+            |_, ()| -> Result<(), StopRecord> { panic!("a stopped validator cannot launch") },
+        )
+    };
+    let Err(FeasibilityFailure::Stopped(stop)) = result else {
+        panic!("expected original stop");
+    };
+    assert!(std::ptr::eq(stop, budget.stopped().unwrap()));
 }
 
 #[test]
