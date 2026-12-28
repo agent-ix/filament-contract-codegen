@@ -554,7 +554,8 @@ pub struct KaniExecutionEvidence {
 
 /// A backend report and its invocation metadata, without an attestation of resource enforcement.
 /// Production attaches its actual observation only after the bounded launcher concludes.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReportedExecution {
     symbolic_arguments: Vec<crate::kani::identity::SymbolicArgumentBounds>,
     value_clause: Option<crate::kani::identity::ValueClauseScope>,
@@ -661,6 +662,44 @@ pub fn execute_kani_concrete_playback(
     playback: &KaniConcretePlayback<'_>,
 ) -> Result<KaniConcretePlaybackOutcome, KaniExecutionRefusal> {
     require_concrete_playback_in_crate(request, playback)?;
+    let (launch, _, _) = start(
+        request,
+        concrete_playback_command(request, playback),
+        request.harness.view().ceilings.wall_clock,
+        NonZeroUsize::MIN,
+    )?;
+    let memory = launch.memory;
+    let concluded = match launch_memory_stop(&launch.memory_stop)? {
+        Some(concluded) => concluded,
+        None => settle(launch.outcome)?,
+    };
+    match concluded {
+        Concluded::Completed {
+            exited_successfully,
+            exit_code,
+            streams,
+        } => {
+            check_concrete_playback_completion(exited_successfully, &streams.stdout, playback)?;
+            Ok(KaniConcretePlaybackOutcome::Completed {
+                succeeded: exited_successfully,
+                exit_code,
+                stdout: streams.stdout,
+                stderr: streams.stderr,
+                memory,
+            })
+        }
+        Concluded::TimedOut => Ok(KaniConcretePlaybackOutcome::TimedOut { memory }),
+        Concluded::MemoryExhausted => Ok(KaniConcretePlaybackOutcome::MemoryExhausted { memory }),
+        Concluded::Cancelled { source } => {
+            Ok(KaniConcretePlaybackOutcome::Cancelled { source, memory })
+        }
+    }
+}
+
+fn concrete_playback_command(
+    request: &KaniExecutionRequest<'_>,
+    playback: &KaniConcretePlayback<'_>,
+) -> Command {
     let arguments = [
         "kani",
         "playback",
@@ -681,42 +720,20 @@ pub fn execute_kani_concrete_playback(
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TARGET_DIR", request.target_directory)
         .current_dir(request.crate_directory);
-    let (launch, _, _) = start(
-        request,
-        command,
-        request.harness.view().ceilings.wall_clock,
-        NonZeroUsize::MIN,
-    )?;
-    let memory = launch.memory;
-    let concluded = match launch_memory_stop(&launch.memory_stop)? {
-        Some(concluded) => concluded,
-        None => settle(launch.outcome)?,
-    };
-    match concluded {
-        Concluded::Completed {
-            exited_successfully,
-            exit_code,
-            streams,
-        } => {
-            if exited_successfully && !playback_test_passed(&streams.stdout, playback.test_name) {
-                return Err(KaniExecutionRefusal::ConcretePlaybackTestNotObserved {
-                    test_name: playback.test_name.to_owned(),
-                });
-            }
-            Ok(KaniConcretePlaybackOutcome::Completed {
-                succeeded: exited_successfully,
-                exit_code,
-                stdout: streams.stdout,
-                stderr: streams.stderr,
-                memory,
-            })
-        }
-        Concluded::TimedOut => Ok(KaniConcretePlaybackOutcome::TimedOut { memory }),
-        Concluded::MemoryExhausted => Ok(KaniConcretePlaybackOutcome::MemoryExhausted { memory }),
-        Concluded::Cancelled { source } => {
-            Ok(KaniConcretePlaybackOutcome::Cancelled { source, memory })
-        }
+    command
+}
+
+fn check_concrete_playback_completion(
+    successful: bool,
+    stdout: &[u8],
+    playback: &KaniConcretePlayback<'_>,
+) -> Result<(), KaniExecutionRefusal> {
+    if successful && !playback_test_passed(stdout, playback.test_name) {
+        return Err(KaniExecutionRefusal::ConcretePlaybackTestNotObserved {
+            test_name: playback.test_name.to_owned(),
+        });
     }
+    Ok(())
 }
 
 /// Libtest must name the exact selected test and report one pass after it.
@@ -1500,9 +1517,9 @@ impl Record {
     fn of(
         run: &ClassifiedRun,
         exit_status: Option<&str>,
-        streams: Option<&CapturedStreams>,
+        streams: Option<StreamView<'_>>,
         directories: &KnownDirectories<'_>,
-        diagnose: impl FnOnce(&CapturedStreams) -> KaniNoVerdictDiagnostics,
+        diagnose: impl FnOnce(StreamView<'_>) -> KaniNoVerdictDiagnostics,
     ) -> Self {
         let failure_cause = is_failed_without_counterexample(run)
             .then_some(exit_status)
@@ -1554,13 +1571,17 @@ fn failed_properties(checks: &[KaniCheckResult]) -> Vec<(&KaniCheckClass, &KaniC
 /// Whether the proof phase `proof` reported a failed non-unwinding check that only a witness
 /// phase may settle. An exhausted unwind bound classifies on its own and so is never held.
 fn wants_witness(proof: &KaniExecutionEvidence) -> bool {
+    needs_witness(&proof.outcome, &proof.checks)
+}
+
+fn needs_witness(outcome: &KaniRunOutcome, checks: &[KaniCheckResult]) -> bool {
     matches!(
-        proof.outcome,
+        outcome,
         KaniRunOutcome::Falsified { .. }
             | KaniRunOutcome::Inconclusive {
                 reason: KaniInconclusiveReason::FailedWithoutCounterexample
             }
-    ) && !failed_properties(&proof.checks).is_empty()
+    ) && !failed_properties(checks).is_empty()
 }
 
 /// The run's evidence once its witness phase has concluded (FR-017-AC-5, FR-017-AC-63): the
@@ -1569,22 +1590,44 @@ fn conclude_witness(
     proof: KaniExecutionEvidence,
     mut witness: KaniExecutionEvidence,
 ) -> KaniExecutionEvidence {
+    if !witness_agrees(
+        &proof.checks,
+        &witness.checks,
+        &witness.outcome,
+        witness.failure_cause.as_ref(),
+    ) {
+        witness.outcome = KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::WitnessDisagreed,
+        };
+        witness.diagnostics = None;
+        witness.failure_cause = None;
+    }
+    witness.proof_phase = Some(Box::new(proof));
+    witness
+}
+
+fn witness_agrees(
+    proof_checks: &[KaniCheckResult],
+    witness_checks: &[KaniCheckResult],
+    witness_outcome: &KaniRunOutcome,
+    failure_cause: Option<&KaniFailureCause>,
+) -> bool {
     let same_failures = {
         let (proved, witnessed) = (
-            failed_properties(&proof.checks),
-            failed_properties(&witness.checks),
+            failed_properties(proof_checks),
+            failed_properties(witness_checks),
         );
         proved.iter().all(|failure| witnessed.contains(failure))
             && witnessed.iter().all(|failure| proved.contains(failure))
     };
-    let agrees = match &witness.outcome {
+    match witness_outcome {
         KaniRunOutcome::Falsified { .. } => same_failures,
         // A report stating `out_of_memory` lists no checks, so it cannot reproduce the proof
         // phase's failures; the environment ended the witness, and that is the outcome
         // (FR-017-AC-63(c), FR-028-AC-25).
         KaniRunOutcome::Inconclusive {
             reason: KaniInconclusiveReason::FailedWithoutCounterexample,
-        } => same_failures || matches!(witness.failure_cause, Some(KaniFailureCause::OutOfMemory)),
+        } => same_failures || matches!(failure_cause, Some(KaniFailureCause::OutOfMemory)),
         KaniRunOutcome::Cancelled { .. }
         | KaniRunOutcome::Inconclusive {
             reason:
@@ -1601,16 +1644,7 @@ fn conclude_witness(
                 | KaniInconclusiveReason::UnwindBoundExhausted
                 | KaniInconclusiveReason::WitnessDisagreed,
         } => false,
-    };
-    if !agrees {
-        witness.outcome = KaniRunOutcome::Inconclusive {
-            reason: KaniInconclusiveReason::WitnessDisagreed,
-        };
-        witness.diagnostics = None;
-        witness.failure_cause = None;
     }
-    witness.proof_phase = Some(Box::new(proof));
-    witness
 }
 
 /// A refused witness step: the refusal, wrapped with the proof evidence it must not drop.
@@ -1698,11 +1732,48 @@ fn finish_single(
     check_sites: &BoundCheckSites,
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
-    let preservation = request
-        .harness
-        .preservation_assertion()
-        .map(|assertion| (harness.selection.as_str(), assertion));
-    if let Some(bytes) = report.as_deref().filter(|_| {
+    check_report_members(&harness, report.as_deref(), check_sites)?;
+    let (run, exit_code, streams) = launch_evidence_with_preservation(
+        outcome,
+        report.as_deref(),
+        harness.kind,
+        request
+            .harness
+            .preservation_assertion()
+            .map(|assertion| (harness.selection.as_str(), assertion)),
+    )?;
+    finish_reported_single(
+        request,
+        arguments,
+        run,
+        exit_code,
+        streams.as_ref().map(StreamView::of),
+        report.as_deref(),
+        check_sites,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct StreamView<'a> {
+    stdout: &'a [u8],
+    stderr: &'a [u8],
+}
+
+impl<'a> StreamView<'a> {
+    fn of(streams: &'a CapturedStreams) -> Self {
+        Self {
+            stdout: &streams.stdout,
+            stderr: &streams.stderr,
+        }
+    }
+}
+
+fn check_report_members(
+    harness: &HarnessView<'_>,
+    report: Option<&[u8]>,
+    check_sites: &BoundCheckSites,
+) -> Result<(), KaniExecutionRefusal> {
+    if let Some(bytes) = report.filter(|_| {
         check_sites.postcondition.is_some() || check_sites.preservation_return.is_some()
     }) {
         members_in_request_order(
@@ -1710,16 +1781,27 @@ fn finish_single(
             &KaniHarnessReport::parse_batch(bytes)?,
         )?;
     }
-    let (run, exit_code, streams) =
-        launch_evidence_with_preservation(outcome, report.as_deref(), harness.kind, preservation)?;
-    let exit_status = single_exit_status(&run, report.as_deref());
+    Ok(())
+}
+
+fn finish_reported_single(
+    request: &KaniExecutionRequest<'_>,
+    arguments: Vec<String>,
+    run: ClassifiedRun,
+    exit_code: Option<i32>,
+    streams: Option<StreamView<'_>>,
+    report: Option<&[u8]>,
+    check_sites: &BoundCheckSites,
+) -> Result<ReportedExecution, KaniExecutionRefusal> {
+    let harness = request.harness.view();
+    let exit_status = single_exit_status(&run, report);
     let record = Record::of(
         &run,
         exit_status.as_deref(),
-        streams.as_ref(),
+        streams,
         &directories_of(request),
         |streams| {
-            process_output(
+            process_output_view(
                 request,
                 streams,
                 std::slice::from_ref(&harness.selection),
@@ -1779,9 +1861,25 @@ fn process_output<'a>(
     arguments: &'a [String],
     report_exported: bool,
 ) -> ProcessOutput<'a> {
+    process_output_view(
+        request,
+        StreamView::of(streams),
+        selections,
+        arguments,
+        report_exported,
+    )
+}
+
+fn process_output_view<'a>(
+    request: &'a KaniExecutionRequest<'_>,
+    streams: StreamView<'a>,
+    selections: &'a [String],
+    arguments: &'a [String],
+    report_exported: bool,
+) -> ProcessOutput<'a> {
     ProcessOutput {
-        stdout: &streams.stdout,
-        stderr: &streams.stderr,
+        stdout: streams.stdout,
+        stderr: streams.stderr,
         selections,
         arguments,
         report_exported,
@@ -2263,7 +2361,7 @@ fn finish_group(
                 let record = Record::of(
                     &run,
                     exit_status,
-                    Some(streams),
+                    Some(StreamView::of(streams)),
                     &output.directories,
                     |_| {
                         shared
@@ -2540,18 +2638,12 @@ fn launch_evidence_with_preservation(
             exit_code,
             streams,
         } => Ok((
-            classify_kani_run(
+            classify_single_completion(
                 exited_successfully,
                 report,
-                match preservation {
-                    Some((harness, assertion)) => preservation_counterexample(
-                        &playback_blocks(&streams.merged_text()),
-                        harness,
-                        assertion,
-                    ),
-                    None => select_counterexample(&streams.merged_text(), None),
-                },
+                StreamView::of(&streams),
                 kind,
+                preservation,
             )?,
             exit_code,
             Some(streams),
@@ -2568,6 +2660,32 @@ fn launch_evidence_with_preservation(
         Concluded::TimedOut => Ok(stopped(KaniInconclusiveReason::TimedOut)),
         Concluded::MemoryExhausted => Ok(stopped(KaniInconclusiveReason::MemoryExhausted)),
     }
+}
+
+fn classify_single_completion(
+    exited_successfully: bool,
+    report: Option<&[u8]>,
+    streams: StreamView<'_>,
+    kind: Option<ObligationKind>,
+    preservation: Option<(&str, &str)>,
+) -> Result<ClassifiedRun, KaniExecutionRefusal> {
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(streams.stdout),
+        String::from_utf8_lossy(streams.stderr)
+    );
+    let playback = match preservation {
+        Some((harness, assertion)) => {
+            preservation_counterexample(&playback_blocks(&text), harness, assertion)
+        }
+        None => select_counterexample(&text, None),
+    };
+    Ok(classify_kani_run(
+        exited_successfully,
+        report,
+        playback,
+        kind,
+    )?)
 }
 
 fn read_file(tool: KaniTool, path: &Path) -> Result<Vec<u8>, KaniToolError> {
