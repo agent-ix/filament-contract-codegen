@@ -5,8 +5,9 @@
 //! Replays one linked Rust function in a confined package copied from a sealed user snapshot.
 //!
 //! This crate owns process construction and the bounded result envelope. The generated item's
-//! existing Rust link and type spellings are the only mapping inputs; this crate does not map FSL
-//! types to Rust types and does not depend on Kani generation or execution.
+//! Rust link and checked value views provide the layout for constructing and observing values.
+
+mod value_adapter;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +21,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use filament_codegen_rule_function::{ResolvedFunction, ResolvedParameter};
+use filament_codegen_rule_function::{AggregatePassing, ResolvedFunction, ResolvedParameter};
 use filament_codegen_user_source::{
     create_confined_launcher, SnapshotError, UserProofBoundaryError, UserSourceSnapshot,
 };
@@ -30,6 +31,7 @@ use filament_process_runner::process::{
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
+use value_adapter::{write_named, write_scalar, ValueAdapter};
 
 /// Maximum source generated for one concrete call target.
 pub const MAX_TARGET_SOURCE_BYTES: usize = 512 * 1024;
@@ -43,11 +45,11 @@ static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct NamedInput {
     /// The declaration name from the generated item.
     pub name: String,
-    /// Concrete scalar input.
+    /// Concrete input selected by its model name.
     pub value: InputValue,
 }
 
-/// Concrete input scalar supported by the current generated Rust ABI.
+/// A concrete model value supported by the linked Rust ABI.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum InputValue {
@@ -55,6 +57,15 @@ pub enum InputValue {
     Boolean(bool),
     /// Signed integer input, checked against the linked Rust width before launch.
     Integer(i128),
+    /// Record fields keyed by model name.
+    Record(BTreeMap<String, InputValue>),
+    /// A nominal model union value.
+    Union {
+        /// Model union tag.
+        tag: String,
+        /// Payload values in model declaration order.
+        payload: Vec<InputValue>,
+    },
 }
 
 /// Resource ceilings for building and executing the isolated run target.
@@ -88,7 +99,7 @@ pub struct FunctionRunRequest<'a> {
     pub cancel: &'a Cancel,
 }
 
-/// A concrete scalar or Result observed in a linked user-function invocation.
+/// A concrete value observed in a linked user-function invocation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -107,6 +118,15 @@ pub enum ConcreteValue {
     ResultOk(Box<ConcreteValue>),
     /// An error Result return and its scalar payload.
     ResultErr(Box<ConcreteValue>),
+    /// Fields ordered by model name.
+    Record(Vec<NamedConcreteValue>),
+    /// A nominal union observed through its checked model tag.
+    Union {
+        /// Model union tag.
+        tag: String,
+        /// Observed payload in model declaration order.
+        payload: Vec<ConcreteValue>,
+    },
 }
 
 /// One named, Rust-typed input or observed value.
@@ -117,7 +137,7 @@ pub struct NamedConcreteValue {
     pub name: String,
     /// Rust type spelling supplied by the generated item.
     pub rust_type: String,
-    /// Concrete scalar value.
+    /// Observed value.
     pub value: ConcreteValue,
 }
 
@@ -555,6 +575,7 @@ struct Expected {
     function: String,
     pre_state: Vec<(String, String)>,
     arguments: Vec<(String, String)>,
+    argument_adapters: BTreeMap<String, ValueAdapter>,
     result: ResultAbi,
 }
 
@@ -562,13 +583,23 @@ struct Expected {
 struct ResultAbi {
     success: String,
     error: Option<String>,
+    adapter: Option<ValueAdapter>,
 }
 
 impl ResultAbi {
+    #[cfg(test)]
     #[implements("FR-017-AC-76")]
     fn new(success: Option<&str>, error: Option<&str>) -> Result<Self, FunctionRunError> {
+        Self::resolved(success, error, None)
+    }
+
+    fn resolved(
+        success: Option<&str>,
+        error: Option<&str>,
+        adapter: Option<ValueAdapter>,
+    ) -> Result<Self, FunctionRunError> {
         let success = success.unwrap_or("()");
-        if success != "()" && !scalar_type(success) {
+        if adapter.is_none() && success != "()" && !scalar_type(success) {
             return Err(refusal(
                 if error.is_some() { success } else { "result" },
                 "linked return type is not a supported scalar",
@@ -585,6 +616,7 @@ impl ResultAbi {
         Ok(Self {
             success: success.to_owned(),
             error: error.map(str::to_owned),
+            adapter,
         })
     }
 
@@ -600,21 +632,16 @@ impl ResultAbi {
         if result.name != "result" || result.rust_type != self.rust_type() {
             return false;
         }
-        let (value, rust_type) = match (&result.value, self.error.as_deref()) {
-            (ConcreteValue::ResultOk(value), Some(_)) => (value.as_ref(), self.success.as_str()),
-            (ConcreteValue::ResultErr(value), Some(error)) => (value.as_ref(), error),
-            (value, None) => (value, self.success.as_str()),
+        let value = match (&result.value, self.error.as_deref()) {
+            (ConcreteValue::ResultOk(value), Some(_)) => value.as_ref(),
+            (ConcreteValue::ResultErr(value), Some(error)) => return scalar_matches(value, error),
+            (value, None) => value,
             _ => return false,
         };
-        match (value, rust_type) {
-            (ConcreteValue::Boolean(_), "bool") | (ConcreteValue::Unit, "()") => true,
-            (ConcreteValue::Integer(text), ty) => signed_width(ty).is_some_and(|width| {
-                text.parse::<i128>().is_ok_and(|value| {
-                    fits_signed_width(value, width) && value.to_string() == *text
-                })
-            }),
-            _ => false,
-        }
+        self.adapter.as_ref().map_or_else(
+            || scalar_matches(value, &self.success),
+            |adapter| adapter.observes(value),
+        )
     }
 }
 
@@ -626,27 +653,24 @@ fn render_target(
     run_value: &str,
     result_relative: &str,
 ) -> Result<(String, Expected), FunctionRunError> {
-    let result = ResultAbi::new(function.return_type.as_deref(), result_error_type)?;
-    if function
-        .value_views
-        .fields
-        .values()
-        .any(has_nested_value_view)
-        || function
-            .value_views
-            .parameters
-            .values()
-            .any(has_nested_value_view)
-        || function
-            .value_views
-            .result
-            .as_ref()
-            .is_some_and(has_nested_value_view)
-    {
-        return Err(refusal(
-            "binding",
-            "nested checked value views need a prepared Rust value adapter",
-        ));
+    let result_adapter = ValueAdapter::prepare(
+        "result",
+        function.value_views.result.as_ref(),
+        function.return_aggregate.as_ref(),
+        function.return_union.as_ref(),
+    )?;
+    let result = ResultAbi::resolved(
+        function.return_type.as_deref(),
+        result_error_type,
+        result_adapter,
+    )?;
+    for (name, view) in &function.value_views.fields {
+        if !view.members.is_empty() {
+            return Err(refusal(
+                name.as_str(),
+                "receiver field needs a prepared Rust value adapter",
+            ));
+        }
     }
     if function.fields.len() != function.receiver_field_count {
         return Err(refusal(
@@ -774,6 +798,7 @@ fn run_linked_function() {
         function: function_path.clone(),
         pre_state: Vec::new(),
         arguments: Vec::new(),
+        argument_adapters: BTreeMap::new(),
         result,
     };
     for (index, field) in function.fields.iter().enumerate() {
@@ -803,6 +828,7 @@ fn run_linked_function() {
     .ok();
     let mut parameters: Vec<&ResolvedParameter> = function.parameters.iter().collect();
     parameters.sort_by_key(|parameter| parameter.rust_position);
+    let mut arguments = Vec::with_capacity(parameters.len());
     for (index, parameter) in parameters.iter().enumerate() {
         if parameter.rust_position != index {
             return Err(refusal(
@@ -812,27 +838,77 @@ fn run_linked_function() {
         }
         let ident = format!("parameter_{index}");
         let value = values[parameter.model_name.as_str()];
-        let expression = rust_literal(&parameter.rust_type, value, &parameter.model_name)?;
-        writeln!(
-            source,
-            "let {ident}: {} = {expression};",
-            parameter.rust_type
-        )
-        .ok();
+        let view = function
+            .value_views
+            .parameters
+            .iter()
+            .find(|(name, _)| name.as_str() == parameter.model_name)
+            .map(|(_, view)| view);
+        let adapter = ValueAdapter::prepare(
+            &parameter.model_name,
+            view,
+            parameter.aggregate.as_ref(),
+            parameter.union.as_ref(),
+        )?;
+        if let Some(adapter) = adapter {
+            let passing = parameter
+                .aggregate
+                .as_ref()
+                .map_or(AggregatePassing::Value, |item| item.passing);
+            if passing == AggregatePassing::Mutable {
+                return Err(refusal(
+                    &parameter.model_name,
+                    "mutable argument needs a checked post-state observation",
+                ));
+            }
+            if parameter.rust_type.starts_with("Option<") {
+                return Err(refusal(
+                    &parameter.model_name,
+                    "optional aggregate needs a checked option adapter",
+                ));
+            }
+            let expression = adapter.construct(&parameter.model_name, value)?;
+            let record = format!("observed_parameter_{index}");
+            let body = adapter.write_value(&record, &ident);
+            let observation =
+                write_named(&record, &parameter.model_name, &parameter.rust_type, &body);
+            writeln!(source, "let {ident}: {} = {expression};", adapter.rust_path).ok();
+            writeln!(source, "let mut {record} = String::new(); {observation}").ok();
+            expected
+                .argument_adapters
+                .insert(parameter.model_name.clone(), adapter);
+            if passing == AggregatePassing::Shared {
+                arguments.push(format!("&{ident}"));
+            } else {
+                arguments.push(ident);
+            }
+        } else {
+            let expression = rust_literal(&parameter.rust_type, value, &parameter.model_name)?;
+            writeln!(
+                source,
+                "let {ident}: {} = {expression};",
+                parameter.rust_type
+            )
+            .ok();
+            arguments.push(ident);
+        }
         expected
             .arguments
             .push((parameter.model_name.clone(), parameter.rust_type.clone()));
     }
-    let arguments = (0..parameters.len())
-        .map(|index| format!("parameter_{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let arguments = arguments.join(", ");
     let comma = if arguments.is_empty() { "" } else { ", " };
     let call = format!("::replay_user_crate::{function_path}(&mut receiver{comma}{arguments})");
     let result_annotation = if let Some(error) = &expected.result.error {
         format!(
             ": ::std::result::Result<{}, {error}>",
-            expected.result.success
+            expected
+                .result
+                .adapter
+                .as_ref()
+                .map_or(expected.result.success.as_str(), |adapter| adapter
+                    .rust_path
+                    .as_str())
         )
     } else {
         String::new()
@@ -885,16 +961,23 @@ fn run_linked_function() {
         if index > 0 {
             source.push_str("record.push(',');\n");
         }
-        writeln!(
-            source,
-            "{}",
-            json_value_expression(
-                &parameter.model_name,
-                &parameter.rust_type,
-                &format!("parameter_{index}"),
+        if expected
+            .argument_adapters
+            .contains_key(&parameter.model_name)
+        {
+            writeln!(source, "record.push_str(&observed_parameter_{index});").ok();
+        } else {
+            writeln!(
+                source,
+                "{}",
+                json_value_expression(
+                    &parameter.model_name,
+                    &parameter.rust_type,
+                    &format!("parameter_{index}"),
+                )
             )
-        )
-        .ok();
+            .ok();
+        }
     }
     source.push_str("record.push_str(\"],\\\"result\\\":\");\n");
     source.push_str(&json_result_expression(&expected.result));
@@ -972,14 +1055,6 @@ fn write_record_unit(output: &mut String, name: &str, rust_type: &str, _value: (
     Ok((source, expected))
 }
 
-fn has_nested_value_view(view: &fsl_semantics::check::ValueView) -> bool {
-    !view.members.is_empty()
-        || view
-            .members
-            .values()
-            .any(|member| has_nested_value_view(&member.view))
-}
-
 fn json_value_expression(name: &str, rust_type: &str, expression: &str) -> String {
     let name = json_string(name);
     let rust_type_literal = json_string(rust_type);
@@ -993,31 +1068,28 @@ fn json_value_expression(name: &str, rust_type: &str, expression: &str) -> Strin
 }
 
 fn json_result_expression(abi: &ResultAbi) -> String {
-    let Some(error) = &abi.error else {
-        return json_value_expression("result", &abi.success, "result");
+    let success = |value: &str| {
+        abi.adapter.as_ref().map_or_else(
+            || write_scalar("record", value, &abi.success),
+            |adapter| adapter.write_value("record", value),
+        )
     };
-    let prefix = format!(
-        r#"{{"name":"result","rust_type":{},"value":"#,
-        json_string(&abi.rust_type())
-    );
-    let branch = |tag: &str, ty: &str| {
-        let (kind, payload) = match ty {
-            "()" => ("unit", "\"\""),
-            "bool" => ("boolean", "&_payload.to_string()"),
-            _ => ("integer", "&_payload.to_string()"),
-        };
+    let Some(error) = &abi.error else {
+        return write_named("record", "result", &abi.success, &success("result"));
+    };
+    let branch = |tag: &str, payload: &str| {
         let start = format!(r#"{{"kind":"{tag}","value":"#);
         format!(
-            "{{ record.push_str({}); push_value(&mut record, {kind:?}, {payload}); record.push('}}'); }}",
+            "{{ record.push_str({}); {payload} record.push('}}'); }}",
             json_string(&start)
         )
     };
-    format!(
-        "record.push_str({}); match result {{ Ok(_payload) => {}, Err(_payload) => {} }} record.push('}}');",
-        json_string(&prefix),
-        branch("result_ok", &abi.success),
-        branch("result_err", error),
-    )
+    let body = format!(
+        "match result {{ Ok(_payload) => {}, Err(_payload) => {} }}",
+        branch("result_ok", &success("_payload")),
+        branch("result_err", &write_scalar("record", "_payload", error)),
+    );
+    write_named("record", "result", &abi.rust_type(), &body)
 }
 
 fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ResultRecordIssue> {
@@ -1091,18 +1163,46 @@ fn matches_expected(observation: &ConcreteObservation, expected: &Expected) -> b
         && observation.trust_assumption == ReplayTrustAssumption::UserCodeRunsAsWritten
         && observation.receiver_type == expected.receiver_type
         && observation.function == expected.function
-        && named_match(&observation.pre_state, &expected.pre_state)
-        && named_match(&observation.arguments, &expected.arguments)
+        && named_match(&observation.pre_state, &expected.pre_state, None)
+        && named_match(
+            &observation.arguments,
+            &expected.arguments,
+            Some(&expected.argument_adapters),
+        )
         && expected.result.matches(&observation.result)
-        && named_match(&observation.post_state, &expected.pre_state)
+        && named_match(&observation.post_state, &expected.pre_state, None)
 }
 
-fn named_match(values: &[NamedConcreteValue], expected: &[(String, String)]) -> bool {
+fn named_match(
+    values: &[NamedConcreteValue],
+    expected: &[(String, String)],
+    adapters: Option<&BTreeMap<String, ValueAdapter>>,
+) -> bool {
     values.len() == expected.len()
         && values
             .iter()
             .zip(expected)
-            .all(|(value, (name, rust_type))| value.name == *name && value.rust_type == *rust_type)
+            .all(|(value, (name, rust_type))| {
+                value.name == *name
+                    && value.rust_type == *rust_type
+                    && adapters
+                        .and_then(|adapters| adapters.get(name))
+                        .map_or_else(
+                            || scalar_matches(&value.value, rust_type),
+                            |adapter| adapter.observes(&value.value),
+                        )
+            })
+}
+
+fn scalar_matches(value: &ConcreteValue, rust_type: &str) -> bool {
+    match (value, rust_type) {
+        (ConcreteValue::Boolean(_), "bool") | (ConcreteValue::Unit, "()") => true,
+        (ConcreteValue::Integer(text), ty) => signed_width(ty).is_some_and(|width| {
+            text.parse::<i128>()
+                .is_ok_and(|value| fits_signed_width(value, width) && value.to_string() == *text)
+        }),
+        _ => false,
+    }
 }
 
 fn rust_literal(
@@ -1333,6 +1433,7 @@ mod tests {
             function: "sample::Counter::step".to_owned(),
             pre_state: vec![("count".to_owned(), "i64".to_owned())],
             arguments: vec![("delta".to_owned(), "i64".to_owned())],
+            argument_adapters: BTreeMap::new(),
             result: ResultAbi::new(Some("bool"), None).unwrap(),
         }
     }
@@ -1430,7 +1531,7 @@ mod tests {
 
     #[trace("FSpec-FR-451-AC-1")]
     #[test]
-    fn generated_target_refuses_nested_checked_value_views_without_an_adapter() {
+    fn binding_refuses_nested_receiver_field_without_an_adapter() {
         let mut linked = function();
         let type_node = linked.declaring_object.clone();
         linked.value_views.fields.insert(
@@ -1454,6 +1555,142 @@ mod tests {
         let error = render_target(&linked, None, &inputs(), "run-1", "target/result.json")
             .expect_err("the scalar runner must not silently drop a recursive checked view");
         assert!(error.to_string().contains("prepared Rust value adapter"));
+    }
+
+    fn alias_view(model: &str, rust: &str) -> ValueView {
+        ValueView {
+            type_node: node_key("aggregate"),
+            members: BTreeMap::from([(
+                model.to_owned(),
+                ValueViewMember {
+                    rust_name: RustMemberName::Identifier(
+                        fsl_semantics::check::RustIdentifier::new(rust),
+                    ),
+                    view: Box::new(ValueView {
+                        type_node: node_key("primitive"),
+                        members: BTreeMap::new(),
+                    }),
+                },
+            )]),
+        }
+    }
+
+    #[trace("FSpec-FR-451-AC-1")]
+    #[test]
+    fn binding_record_constructs_and_observes_model_named_fields() {
+        let mut linked = function();
+        let record = filament_codegen_rule_function::ResolvedAggregate {
+            path: vec!["sample".to_owned(), "Change".to_owned()],
+            passing: AggregatePassing::Value,
+            fields: vec![ResolvedField {
+                model_name: "rust_delta".to_owned(),
+                rust_name: "rust_delta".to_owned(),
+                rust_type: "i8".to_owned(),
+                rust_width: Some(8),
+                model_range: None,
+            }],
+        };
+        linked.parameters[0].rust_type = "Change".to_owned();
+        linked.parameters[0].aggregate = Some(record.clone());
+        linked.return_type = Some("Change".to_owned());
+        linked.return_aggregate = Some(record);
+        let view = alias_view("amount", "rust_delta");
+        linked
+            .value_views
+            .parameters
+            .insert(identifier("delta"), view.clone());
+        linked.value_views.result = Some(view);
+        let mut values = inputs();
+        values[1].value = InputValue::Record(BTreeMap::from([(
+            "amount".to_owned(),
+            InputValue::Integer(2),
+        )]));
+        let (source, expected) =
+            render_target(&linked, None, &values, "record-run", "target/result.json").unwrap();
+        syn::parse_file(&source).expect("the observer and constructor form one valid Rust program");
+        assert!(source.contains("::replay_user_crate::sample::Change { rust_delta: 2i8 }"));
+        assert!(source.contains("result.rust_delta"));
+        assert!(source.contains("parameter_0.rust_delta"));
+        assert!(
+            source.find("parameter_0.rust_delta").unwrap() < source.find("catch_unwind").unwrap()
+        );
+
+        let mut observed = observation("record-run", false);
+        let record = ConcreteValue::Record(vec![NamedConcreteValue {
+            name: "amount".to_owned(),
+            rust_type: "i8".to_owned(),
+            value: ConcreteValue::Integer("2".to_owned()),
+        }]);
+        observed.arguments[0].rust_type = "Change".to_owned();
+        observed.arguments[0].value = record.clone();
+        observed.result.rust_type = "Change".to_owned();
+        observed.result.value = record;
+        assert!(matches_expected(&observed, &expected));
+        let ConcreteValue::Record(fields) = &mut observed.result.value else {
+            panic!("record result");
+        };
+        fields[0].name = "rust_delta".to_owned();
+        assert!(!matches_expected(&observed, &expected));
+
+        linked.value_views.result = Some(alias_view("amount", "foreign"));
+        let error =
+            render_target(&linked, None, &values, "record-run", "target/result.json").unwrap_err();
+        assert!(matches!(error, FunctionRunError::Refused { name, .. } if name == "result.amount"));
+    }
+
+    #[trace("FSpec-FR-450-AC-14", "FSpec-FR-451-AC-13")]
+    #[test]
+    fn binding_union_constructs_and_observes_model_tags_and_payloads() {
+        let mut linked = function();
+        let union = filament_codegen_rule_function::ResolvedUnion {
+            path: vec!["sample".to_owned(), "Change".to_owned()],
+            variants: BTreeMap::from([("Changed".to_owned(), vec!["i8".to_owned()])]),
+            outcomes: None,
+        };
+        linked.parameters[0].rust_type = "Change".to_owned();
+        linked.parameters[0].union = Some(union.clone());
+        linked.return_type = Some("Change".to_owned());
+        linked.return_union = Some(union);
+        let view = alias_view("success", "Changed");
+        linked
+            .value_views
+            .parameters
+            .insert(identifier("delta"), view.clone());
+        linked.value_views.result = Some(view);
+        let mut values = inputs();
+        values[1].value = InputValue::Union {
+            tag: "success".to_owned(),
+            payload: vec![InputValue::Integer(2)],
+        };
+        let (source, expected) =
+            render_target(&linked, None, &values, "union-run", "target/result.json").unwrap();
+        syn::parse_file(&source).expect("the observer and constructor form one valid Rust program");
+        assert!(source.contains("::replay_user_crate::sample::Change::Changed(2i8)"));
+        assert!(source.contains("::replay_user_crate::sample::Change::Changed(payload_0)"));
+
+        let mut observed = observation("union-run", false);
+        let observed_value = ConcreteValue::Union {
+            tag: "success".to_owned(),
+            payload: vec![ConcreteValue::Integer("2".to_owned())],
+        };
+        observed.arguments[0].rust_type = "Change".to_owned();
+        observed.arguments[0].value = observed_value.clone();
+        observed.result.rust_type = "Change".to_owned();
+        observed.result.value = observed_value;
+        assert!(matches_expected(&observed, &expected));
+        let ConcreteValue::Union { payload, .. } = &mut observed.result.value else {
+            panic!("union result");
+        };
+        payload.clear();
+        assert!(!matches_expected(&observed, &expected));
+
+        values[1].value = InputValue::Union {
+            tag: "Changed".to_owned(),
+            payload: vec![InputValue::Integer(2)],
+        };
+        let error =
+            render_target(&linked, None, &values, "union-run", "target/result.json").unwrap_err();
+        assert!(matches!(error, FunctionRunError::Refused { name, .. } if name == "delta.Changed"));
     }
 
     #[trace("FR-017-AC-74", "FR-017-AC-76")]
