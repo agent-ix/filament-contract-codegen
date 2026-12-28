@@ -1825,9 +1825,6 @@ protocol Store using p over (input: M::Node) on origin {{
             .expect("the reference belongs to its admitted package");
         let job = ProofJob::for_function(occurrence, &function, &bounds, &storage)
             .expect("the exact original Boolean body supplies the proof");
-        let target = job
-            .target(&bounds, &storage)
-            .expect("the job's original target");
         let obligation = ObligationIdentity::new(
             body.node,
             None,
@@ -1847,7 +1844,7 @@ protocol Store using p over (input: M::Node) on origin {{
             .with_checked_value_clause(function.node.clone(), obligation.clone())
             .with_requirement(requirement.clone());
         let selected = routed
-            .check_proof_job(package, &job, &target, (&bounds, &storage))
+            .check_proof_job(package, &job, (&bounds, &storage))
             .expect("Codegen accepts the original routed proof job");
         let [selected] = selected.as_slice() else {
             panic!("the original function reaches one checked protocol target");
@@ -1869,7 +1866,7 @@ protocol Store using p over (input: M::Node) on origin {{
             wrong_site.occurrence.ordinal += 1;
             let wrong_site_route = routed.clone().with_requirement(wrong_site);
             assert!(matches!(
-                wrong_site_route.check_proof_job(package, &job, &target, (&bounds, &storage)),
+                wrong_site_route.check_proof_job(package, &job, (&bounds, &storage)),
                 Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
             ));
 
@@ -1880,7 +1877,7 @@ protocol Store using p over (input: M::Node) on origin {{
                 .clone()
                 .with_checked_value_clause(decoy.node.clone(), obligation.clone());
             assert!(matches!(
-                wrong_function_route.check_proof_job(package, &job, &target, (&bounds, &storage)),
+                wrong_function_route.check_proof_job(package, &job, (&bounds, &storage)),
                 Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
             ));
 
@@ -1894,7 +1891,7 @@ protocol Store using p over (input: M::Node) on origin {{
                 ObligationIdentity::new(decoy_body.node.clone(), None, obligation.ordinal()),
             );
             assert!(matches!(
-                wrong_obligation_route.check_proof_job(package, &job, &target, (&bounds, &storage)),
+                wrong_obligation_route.check_proof_job(package, &job, (&bounds, &storage)),
                 Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
             ));
 
@@ -1913,17 +1910,15 @@ protocol Store using p over (input: M::Node) on origin {{
                 },
             )
             .expect("the decoy's admitted reference occurrence");
-            let decoy_target = ProofJob::for_function(decoy_occurrence, &decoy, &bounds, &storage)
-                .expect("a genuine sibling proof job")
-                .target(&bounds, &storage)
-                .expect("a genuine sibling proof target");
+            let decoy_job = ProofJob::for_function(decoy_occurrence, &decoy, &bounds, &storage)
+                .expect("a genuine sibling proof job");
             assert!(matches!(
-                routed.check_proof_job(package, &job, &decoy_target, (&bounds, &storage)),
+                routed.check_proof_job(package, &decoy_job, (&bounds, &storage)),
                 Err(filament_contract_codegen::RoutedProofRefusal::Occurrence)
             ));
 
             assert!(matches!(
-                routed.check_proof_job(foreign, &job, &target, (&bounds, &storage)),
+                routed.check_proof_job(foreign, &job, (&bounds, &storage)),
                 Err(filament_contract_codegen::RoutedProofRefusal::Package)
             ));
         }

@@ -128,9 +128,13 @@ impl OriginalScalarContext {
             let original_package = harness
                 .scalar_original_package()
                 .map_err(ScalarBuildError::Authority)?;
-            if original_package.as_ref() != self.context.original.as_ref() {
-                return Err(ScalarBuildError::BodyMismatch);
-            }
+            self.context
+                .check_original_closure(original_package)
+                .map_err(|cause| match cause {
+                    CompositeBuildError::ContextMismatch => ScalarBuildError::BodyMismatch,
+                    CompositeBuildError::Stopped(stop) => ScalarBuildError::Stopped(stop),
+                    other => ScalarBuildError::Context(Box::new(other)),
+                })?;
         }
         // A harness built outside routed generation retains no artifact package to compare.
         if (available || harness.retains_artifact_package())

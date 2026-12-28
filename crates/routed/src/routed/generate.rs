@@ -22,9 +22,7 @@ use filament_contract_model::{
 };
 use filament_exact::{Bounds, Stop, StorageBudget};
 use fsl_foundation::eval_storage::LeasedVec;
-use fsl_package::proof::{
-    ProofJob, ProofSelectionRefusal, ProofSource, ProofTarget, ProtocolTarget,
-};
+use fsl_package::proof::{ProofJob, ProofSelectionRefusal, ProofSource, ProtocolTarget};
 use fsl_package::{BarePackage, ObligationIdentity};
 use ix_trace_rs::implements;
 use serde::{ser::SerializeStruct, Serialize, Serializer};
@@ -184,7 +182,6 @@ impl RoutedGenerationItem {
         &self,
         package: &'source CheckedPackageV2,
         original: &ProofJob<'source>,
-        target: &ProofTarget<'source>,
         owner: (&Bounds, &StorageBudget),
     ) -> Result<LeasedVec<ProtocolTarget<'source>>, RoutedProofRefusal> {
         let (bounds, storage) = owner;
@@ -192,13 +189,6 @@ impl RoutedGenerationItem {
         let occurrence = original.original();
         if !std::ptr::eq(package, occurrence.package()) {
             return Err(RoutedProofRefusal::Package);
-        }
-        let selected = target.subject().occurrence();
-        if !std::ptr::eq(package, selected.package())
-            || !std::ptr::eq(occurrence.original(), selected.original())
-            || occurrence.site() != selected.site()
-        {
-            return Err(RoutedProofRefusal::Occurrence);
         }
         let Some(requirement) = &self.requirement else {
             return Err(RoutedProofRefusal::Occurrence);
@@ -234,6 +224,7 @@ impl RoutedGenerationItem {
                 return Err(RoutedProofRefusal::Occurrence);
             }
         }
+        original.target(bounds, storage)?;
         original
             .protocol_targets(bounds, storage)
             .map_err(Into::into)

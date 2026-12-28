@@ -17,9 +17,9 @@ use ix_trace_rs::implements;
 use filament_contract_model::{
     read_checked_package_bounded, CheckedCompositeOperandDomain, CheckedCompositeOperandError,
     CheckedCompositeOperands, CheckedCompositeOperator, CheckedNodeId, CheckedOccurrence,
-    CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageIncomplete,
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageV2, CheckedScalarOperandChild,
-    CheckedSourceRef, ContractSourceKeyV1,
+    CheckedPackageDispatchResult, CheckedPackageIncomplete, CheckedPackageReadLimits,
+    CheckedPackageRefusal, CheckedPackageV2, CheckedScalarOperandChild, CheckedSourceRef,
+    ContractSourceKeyV1,
 };
 use filament_exact::{Bounds, Identifier, Origin, Role, StorageBudget};
 use filament_semantic_value::bound::DomainKey;
@@ -877,7 +877,6 @@ pub struct OriginalReplayContext {
     pub(super) raw_package: fsl_replay_base::request::ReplayPackage,
     pub(super) inputs: Arc<ReplayInputs>,
     dependencies: DependencyInput,
-    dependency_evidence: CheckedPackageEvidence,
     pub(super) selection: QualifiedName,
     read_limits: CheckedPackageReadLimits,
     admitted: Mutex<Option<Arc<EmittedUnit<AdmittedContext>>>>,
@@ -923,10 +922,6 @@ impl OriginalReplayContext {
         let (inputs, dependencies, _clocks) =
             inputs.admit().map_err(CompositeBuildError::Dependencies)?;
         check_dependency_provision(&original, original_emission, &inputs)?;
-        let mut dependency_evidence = original_emission.evidence().clone();
-        original_emission
-            .supply_admitted_dependencies(&mut dependency_evidence, &inputs.bounds)
-            .map_err(dependency_refusal)?;
         original
             .resolved_graph()
             .nodes
@@ -944,7 +939,6 @@ impl OriginalReplayContext {
             original: std::sync::Arc::new(original),
             inputs: std::sync::Arc::new(inputs),
             dependencies,
-            dependency_evidence,
             selection,
             read_limits,
             admitted: Mutex::new(None),
@@ -954,6 +948,23 @@ impl OriginalReplayContext {
     /// The original typed stage limits admitted by FSL.
     pub fn stage_limits(&self) -> &StageLimits {
         &self.inputs.stage_limits
+    }
+
+    pub(super) fn check_original_closure(
+        &self,
+        candidate: &CheckedPackageV2,
+    ) -> Result<(), CompositeBuildError> {
+        compare_original_closure(&self.original, candidate, &self.exec())
+    }
+
+    fn exec(&self) -> Exec<'_> {
+        Exec::route_root(
+            &self.inputs.bounds,
+            StorageOwner::new(
+                self.inputs.storage.as_ref().clone(),
+                "storage.builder_bytes",
+            ),
+        )
     }
 
     /// Check the replacement request against the originally authenticated compile.
@@ -995,13 +1006,7 @@ impl OriginalReplayContext {
                 .map_err(CompositeBuildError::Stopped)?;
             return Ok(Arc::clone(compiled));
         }
-        let exec = Exec::route_root(
-            &self.inputs.bounds,
-            StorageOwner::new(
-                self.inputs.storage.as_ref().clone(),
-                "storage.builder_bytes",
-            ),
-        );
+        let exec = self.exec();
         let division = self
             .raw_package
             .admit_integer_division(|| self.inputs.bounds.poll())
@@ -1025,32 +1030,13 @@ impl OriginalReplayContext {
         if compiled.package().bytes() != self.raw_package.bytes() {
             return Err(CompositeBuildError::ContextMismatch);
         }
-        let mut evidence = self.dependency_evidence.clone();
-        compiled
-            .supply_admitted_dependencies(&mut evidence, &self.inputs.bounds)
-            .map_err(dependency_refusal)?;
-        let recompiled = match read_checked_package_bounded(
-            compiled.package().bytes(),
+        authenticate_compiled_closure(
+            &self.original,
+            &compiled,
             self.read_limits,
-            &evidence,
-            &self.inputs.bounds,
             &self.inputs.storage,
-        ) {
-            CheckedPackageDispatchResult::AdmittedV2(package) => package,
-            CheckedPackageDispatchResult::CatalogUnavailable(cause) => {
-                return Err(CompositeBuildError::CatalogUnavailable(cause));
-            }
-            CheckedPackageDispatchResult::Refused(cause) => {
-                return Err(CompositeBuildError::PackageRead(Box::new(cause)));
-            }
-            CheckedPackageDispatchResult::Incomplete(cause) => {
-                return Err(CompositeBuildError::PackageReadLimit(cause));
-            }
-            CheckedPackageDispatchResult::Stopped(stop) => {
-                return Err(CompositeBuildError::Stopped(stop));
-            }
-        };
-        compare_original_closure(&self.original, &recompiled, &exec)?;
+            &exec,
+        )?;
         self.inputs
             .bounds
             .poll()
@@ -1059,6 +1045,43 @@ impl OriginalReplayContext {
         *admitted = Some(Arc::clone(&compiled));
         Ok(compiled)
     }
+}
+
+fn authenticate_compiled_closure<C>(
+    original: &CheckedPackageV2,
+    compiled: &EmittedUnit<C>,
+    read_limits: CheckedPackageReadLimits,
+    storage: &StorageBudget,
+    exec: &Exec<'_>,
+) -> Result<(), CompositeBuildError> {
+    // Dependency insertion retains the first equal direct package. Start with
+    // the recompile's evidence so the closure comparison visits its actual imports.
+    let mut evidence = compiled.evidence().clone();
+    compiled
+        .supply_admitted_dependencies(&mut evidence, exec.bounds())
+        .map_err(dependency_refusal)?;
+    let recompiled = match read_checked_package_bounded(
+        compiled.package().bytes(),
+        read_limits,
+        &evidence,
+        exec.bounds(),
+        storage,
+    ) {
+        CheckedPackageDispatchResult::AdmittedV2(package) => package,
+        CheckedPackageDispatchResult::CatalogUnavailable(cause) => {
+            return Err(CompositeBuildError::CatalogUnavailable(cause));
+        }
+        CheckedPackageDispatchResult::Refused(cause) => {
+            return Err(CompositeBuildError::PackageRead(Box::new(cause)));
+        }
+        CheckedPackageDispatchResult::Incomplete(cause) => {
+            return Err(CompositeBuildError::PackageReadLimit(cause));
+        }
+        CheckedPackageDispatchResult::Stopped(stop) => {
+            return Err(CompositeBuildError::Stopped(stop));
+        }
+    };
+    compare_original_closure(original, &recompiled, exec)
 }
 
 fn dependency_refusal(refusal: EmittedDependencyRefusal) -> CompositeBuildError {
@@ -1182,4 +1205,136 @@ fn compare_original_closure(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filament_exact::{Cancel, StorageClass};
+    use fsl_replay::{acquire_checked_closure, ReplayLimits, SourceIdentity, SuppliedLibrary};
+    use ix_trace_rs::trace;
+
+    #[trace("FR-032-AC-26", "FSpec-FR-323-AC-7")]
+    #[test]
+    fn recompiled_closure_checks_nested_imports_of_equal_direct_packages() {
+        const ROOT: &str = "language \"ix:native\" edition \"1-draft\";
+            profile v = \"filament.value.complete/v1\";
+            import \"test/replay-parent\" as parent;
+            function f using v(x: Int[0, 9]): Boolean pure { parent::big(x) }";
+        const PARENT: &str = "language \"ix:native\" edition \"1-draft\";
+            profile v = \"filament.value.complete/v1\";
+            import \"test/replay-leaf\" as leaf;
+            function big using v(x: Int[0, 9]): Boolean pure { leaf::stable(x) }";
+        const LEAF: &str = "language \"ix:native\" edition \"1-draft\";
+            profile v = \"filament.value.complete/v1\";
+            function stable using v(x: Int[0, 9]): Boolean pure { x > 0 }
+            function spare using v(x: Int[0, 9]): Boolean pure { x > 1 }";
+
+        let bounds = Bounds::new(
+            filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
+            Cancel::new(),
+        );
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+        let exec = Exec::route_root(
+            &bounds,
+            StorageOwner::new(storage.clone(), "storage.builder_bytes"),
+        );
+        let compile = |leaf: &str| {
+            let dependencies = DependencyInput::new(
+                [
+                    ("test/replay-parent", "parent.native", PARENT),
+                    ("test/replay-leaf", "leaf.native", leaf),
+                ]
+                .map(|(identity, path, source)| SuppliedLibrary {
+                    identity: identity.to_owned(),
+                    source: SourceIdentity::new("test", path),
+                    path: path.to_owned(),
+                    bytes: source.as_bytes().to_vec(),
+                }),
+            )
+            .expect("two authored dependency sources");
+            acquire_checked_closure(
+                CompileUnit {
+                    source: SourceIdentity::new("test", "root.native"),
+                    package_name: "test-replay-root".to_owned(),
+                    path: "root.native",
+                    bytes: ROOT.as_bytes(),
+                },
+                &fsl_model_intake::ModelPackageInput::new(),
+                &dependencies,
+                StageLimits::default(),
+                ReplayLimits::default(),
+                &exec,
+            )
+            .expect("the authentic source closure compiles")
+        };
+        let original = compile(LEAF);
+        let equivalent = compile(LEAF);
+        let changed = compile(&LEAF.replace("x > 1", "x > 2"));
+        let strictly_read = |bytes, evidence| match read_checked_package_bounded(
+            bytes,
+            CheckedPackageReadLimits::bounded(),
+            evidence,
+            &bounds,
+            &storage,
+        ) {
+            CheckedPackageDispatchResult::AdmittedV2(package) => package,
+            other => panic!("the genuine FSL output must admit: {other:?}"),
+        };
+        let mut original_evidence = original.package().evidence().clone();
+        original
+            .package()
+            .supply_admitted_dependencies(&mut original_evidence, &bounds)
+            .unwrap();
+        let admitted = strictly_read(original.package().package().bytes(), &original_evidence);
+        assert_eq!(
+            original.package().package().bytes(),
+            changed.package().package().bytes()
+        );
+
+        let recompile_limits = CheckedPackageReadLimits::bounded();
+        authenticate_compiled_closure(
+            &admitted,
+            equivalent.package(),
+            recompile_limits,
+            &storage,
+            &exec,
+        )
+        .expect("an independently admitted equal closure passes");
+
+        let parent = LibraryName::new("test/replay-parent").unwrap();
+        let original_parent = original.package().admitted_dependency(&parent).unwrap();
+        let changed_parent = changed.package().admitted_dependency(&parent).unwrap();
+        assert_eq!(original_parent, changed_parent);
+        assert_eq!(original_parent.direct_dependencies().len(), 1);
+        assert_eq!(changed_parent.direct_dependencies().len(), 1);
+        assert_ne!(
+            original_parent.direct_dependencies().next(),
+            changed_parent.direct_dependencies().next()
+        );
+
+        // The former evidence order accepts the new equal parent without retaining it.
+        changed
+            .package()
+            .supply_admitted_dependencies(&mut original_evidence, &bounds)
+            .unwrap();
+        let masked = strictly_read(changed.package().package().bytes(), &original_evidence);
+        assert!(std::ptr::eq(
+            masked.direct_dependencies().next().unwrap(),
+            original_parent.as_ref()
+        ));
+        compare_original_closure(&admitted, &masked, &exec)
+            .expect("pre-seeding original evidence masks the changed child");
+
+        assert!(matches!(
+            authenticate_compiled_closure(
+                &admitted,
+                changed.package(),
+                recompile_limits,
+                &storage,
+                &exec
+            ),
+            Err(CompositeBuildError::ContextMismatch)
+        ));
+    }
 }
