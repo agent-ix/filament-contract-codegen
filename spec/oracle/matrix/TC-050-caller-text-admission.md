@@ -179,5 +179,10 @@ restored NFC `[1,1]` case returned `Inconclusive { reason: MemoryExhausted }`.
 Per-run process-group RSS peaks ranged from 1,084,121,088 to 1,090,600,960
 bytes. The nested cgroup recorded a peak of 1,073,741,824 bytes.
 
-FR-035 AC-4 and AC-5 require the installed evidence selected after the
-16 GB baseline measurement.
+Titan q7529/r46865 ran the healthy `UnicodeScalars` `Text[0,8]` baseline
+from `ba2aa2d6` at 16,000,000,000 bytes and 300 s. It used the same
+Kani 0.68.0, CBMC 6.11.0, Cadical, unwind 8 and Exact `30c0bb54`. The
+executor returned `Inconclusive { reason: TimedOut }` after 300.230 s
+with zero completed checks and peak process-group RSS of 2,606,546,944
+bytes. The applied memory limit remained in force. This deadline result
+selects the finite Verus proof of record for FR-035 AC-4 and AC-5.
