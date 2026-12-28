@@ -1899,6 +1899,38 @@ mod tests {
         )
     }
 
+    #[trace("FSpec-FR-478-AC-13", "FR-017-AC-43")]
+    #[test]
+    fn native_decoder_requires_the_malformed_number_scalar_index() {
+        let limits = unequal_limits();
+        let capacity = crate::kani::abi::SCALAR_HARNESS_STORAGE_BYTES;
+        let (bounds, storage) = decoding_owner(limits, capacity);
+        let text = helper_output(&limits_array(limits), capacity);
+        for (spelling, scalar_index) in [("0", 0), ("3", 3), ("18446744073709551615", u64::MAX)] {
+            let output = text.replace(
+                "completed\t5",
+                &format!("undefined\tmalformed_number\t{spelling}"),
+            );
+            let (outcome, _) = decode_native_output(&output, &bounds, &storage).unwrap();
+            assert_eq!(
+                outcome,
+                Outcome::Stopped(Stop::Semantic(SemanticStop::Undefined(
+                    Undefined::MalformedNumber { scalar_index },
+                )))
+            );
+        }
+        for malformed in [
+            "undefined\tmalformed_number",
+            "undefined\tmalformed_number\t03",
+            "undefined\tmalformed_number\t+3",
+            "undefined\tmalformed_number\t18446744073709551616",
+            "undefined\tmalformed_number\t3\textra",
+        ] {
+            let output = text.replace("completed\t5", malformed);
+            assert_native_result(decode_native_output(&output, &bounds, &storage));
+        }
+    }
+
     #[trace("FR-017-AC-43", "FR-017-AC-50")]
     #[test]
     fn native_decoder_retains_actual_limits_and_rejects_each_mismatch() {
