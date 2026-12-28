@@ -47,6 +47,7 @@ use serde_json::{json, Value};
 pub(super) const DOMAIN: &str = "ir268.test/domain";
 pub(super) const NODE: &str = "ix://ir268.test/domain/Node";
 pub(super) const POPULATION: &str = "ix://ir268.test/domain/CollectionNodes";
+pub(super) const POPULATION_BOUND: &str = "bound Nodes on M::CollectionNodes [2]";
 const SOURCE: &str = "ix://ir268.test/spec";
 const RELATIONSHIP: &str = "ix://ir268.test/domain/relationship/Node-links-Node";
 
@@ -337,6 +338,7 @@ fn relationship<'a>(
 
 pub(super) fn with_imported_model(
     model: Value,
+    profiles: &str,
     declarations: &str,
     run: impl FnOnce(
         &BarePackage<'_>,
@@ -362,8 +364,8 @@ pub(super) fn with_imported_model(
     let source = format!(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.model.complete/v1\";\n\
+         {profiles}\n\
          model M = \"{DOMAIN}\";\n\
-         bound Nodes on M::CollectionNodes [2]\n\
          {declarations}\n"
     );
     let emitted = compile_admitted(
@@ -419,85 +421,91 @@ fn with_proof_observation(
         &StorageBudget,
     ),
 ) {
-    with_imported_model(model(), clause, |bare, packages, _, bounds, storage| {
-        let selections = [DomainPackageRef {
-            identity: DOMAIN.into(),
-        }];
-        let world = bare.world(bounds, storage).unwrap();
-        let model = bare
-            .prepare_protocol_model(
-                &world,
-                ModelSelections::new(&selections, &[]),
-                packages,
-                ModelNormalizationLimits::default(),
-                &bounds,
-                &storage,
-            )
-            .unwrap();
-        let limits = ObservationLimits {
-            document_bytes: 4096,
-            objects_per_document: 2,
-            values_per_document: 64,
-            ..ObservationLimits::default()
-        };
-        let state = model
-            .model()
-            .admit_initial(
-                &initial_snapshot(None),
-                &identity(),
-                limits,
-                bounds,
-                storage,
-            )
-            .unwrap()
-            .0;
-        let native = bare
-            .admit_prepared_protocol_state(
-                &model,
-                &selections[0],
-                &state,
-                identity(),
-                &bounds,
-                &storage,
-            )
-            .unwrap();
-        let native = bare
-            .proof_observation(&model, native.authority().unwrap())
-            .unwrap();
-        let instances = [link("b")];
-        let relationships = [relationship(&instances)];
-        let first = bare
-            .admit_proof_snapshot(
-                native,
-                ProofSnapshotCandidate {
-                    populations: &[population("1", "b")],
-                    relationships: &relationships,
-                },
-                limits,
-                &bounds,
-                &storage,
-            )
-            .unwrap();
-        let original = bare
-            .proof_observation(&model, first.authority().unwrap())
-            .unwrap();
-        let instances = [link("c")];
-        let relationships = [relationship(&instances)];
-        let changed = bare
-            .admit_proof_snapshot(
-                original,
-                ProofSnapshotCandidate {
-                    populations: &[population("2", "c")],
-                    relationships: &relationships,
-                },
-                limits,
-                &bounds,
-                &storage,
-            )
-            .unwrap();
-        let changed = original
-            .candidate_rows(changed.authority().unwrap())
-            .unwrap();
-        run(bare, original, &changed, bounds, storage);
-    });
+    let declarations = format!("{POPULATION_BOUND}\n{clause}");
+    with_imported_model(
+        model(),
+        "",
+        &declarations,
+        |bare, packages, _, bounds, storage| {
+            let selections = [DomainPackageRef {
+                identity: DOMAIN.into(),
+            }];
+            let world = bare.world(bounds, storage).unwrap();
+            let model = bare
+                .prepare_protocol_model(
+                    &world,
+                    ModelSelections::new(&selections, &[]),
+                    packages,
+                    ModelNormalizationLimits::default(),
+                    &bounds,
+                    &storage,
+                )
+                .unwrap();
+            let limits = ObservationLimits {
+                document_bytes: 4096,
+                objects_per_document: 2,
+                values_per_document: 64,
+                ..ObservationLimits::default()
+            };
+            let state = model
+                .model()
+                .admit_initial(
+                    &initial_snapshot(None),
+                    &identity(),
+                    limits,
+                    bounds,
+                    storage,
+                )
+                .unwrap()
+                .0;
+            let native = bare
+                .admit_prepared_protocol_state(
+                    &model,
+                    &selections[0],
+                    &state,
+                    identity(),
+                    &bounds,
+                    &storage,
+                )
+                .unwrap();
+            let native = bare
+                .proof_observation(&model, native.authority().unwrap())
+                .unwrap();
+            let instances = [link("b")];
+            let relationships = [relationship(&instances)];
+            let first = bare
+                .admit_proof_snapshot(
+                    native,
+                    ProofSnapshotCandidate {
+                        populations: &[population("1", "b")],
+                        relationships: &relationships,
+                    },
+                    limits,
+                    &bounds,
+                    &storage,
+                )
+                .unwrap();
+            let original = bare
+                .proof_observation(&model, first.authority().unwrap())
+                .unwrap();
+            let instances = [link("c")];
+            let relationships = [relationship(&instances)];
+            let changed = bare
+                .admit_proof_snapshot(
+                    original,
+                    ProofSnapshotCandidate {
+                        populations: &[population("2", "c")],
+                        relationships: &relationships,
+                    },
+                    limits,
+                    &bounds,
+                    &storage,
+                )
+                .unwrap();
+            let changed = original
+                .candidate_rows(changed.authority().unwrap())
+                .unwrap();
+            run(bare, original, &changed, bounds, storage);
+        },
+    );
 }

@@ -35,7 +35,7 @@ use serde_json::json;
 
 use super::kani_population_material::{
     identity, initial_snapshot, model, with_imported_model, OriginalTypes, DOMAIN, NODE,
-    POPULATION, PRECONDITION,
+    POPULATION, POPULATION_BOUND, PRECONDITION,
 };
 
 fn clock_model() -> serde_json::Value {
@@ -71,12 +71,13 @@ fn clock_model() -> serde_json::Value {
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 fn checked_clock_reference_retains_the_declared_place_universe_and_slot() {
     let source = format!(
-        "profile t = \"filament.temporal.complete/v1\";\n\
-         dimension Time; unit ms : Time = rational(1, 1); time M dense unit ms;\n\
+        "dimension Time; unit ms : Time = rational(1, 1); time M dense unit ms;\n\
+         {POPULATION_BOUND}\n\
          {PRECONDITION}"
     );
     with_imported_model(
         clock_model(),
+        "profile t = \"filament.temporal.complete/v1\";",
         &source,
         |bare, packages, emitted, bounds, storage| {
             let selection = [DomainPackageRef {
