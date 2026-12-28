@@ -1368,12 +1368,34 @@ fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
 }
 
 #[test]
-#[trace("FR-015-AC-196", "FR-015-AC-193", "TC-025")]
+#[trace("FR-015-AC-196", "FR-015-AC-192", "FR-015-AC-193", "TC-025")]
 #[ignore = "requires the installed Kani backend"]
 fn checked_program_runs_both_original_proof_roles_serially() {
     checked_false_value_control(RuleKind::Function, true);
     checked_false_value_control(RuleKind::Value, true);
-    checked_string_runs_original_equality_and_mutant();
+    checked_rule_runs_original_and_mutant(
+        "String equality",
+        r#"function healthy using proof_value(left: String, right: String): Boolean pure {
+            (left = right) = not (right != left)
+        }
+        function mutant using proof_value(left: String, right: String): Boolean pure {
+            (left = right) = (right != left)
+        }"#,
+        Some(3),
+    );
+    checked_rule_runs_original_and_mutant(
+        "union case",
+        r#"union Flag { Empty, Present(Boolean), Invert(Boolean) }
+        function healthy using proof_value(flag: Flag): Boolean pure {
+            case flag { Invert(inverted): not inverted or inverted; Empty: true;
+                        Present(shown): shown or not shown; }
+        }
+        function mutant using proof_value(flag: Flag): Boolean pure {
+            case flag { Invert(inverted): not inverted or inverted; Empty: true;
+                        Present(shown): shown; }
+        }"#,
+        None,
+    );
 }
 
 fn run_installed_checked_harness(
@@ -1444,31 +1466,40 @@ fn playback_excerpt(output: &[u8]) -> Vec<u8> {
     available[..len].to_vec()
 }
 
-fn checked_string_runs_original_equality_and_mutant() {
+fn checked_rule_runs_original_and_mutant(
+    label: &str,
+    declarations: &str,
+    text_scalars: Option<u64>,
+) {
     with_imported_model(
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
-        r#"function healthy using proof_value(left: String, right: String): Boolean pure {
-            (left = right) = not (right != left)
-        }
-        function mutant using proof_value(left: String, right: String): Boolean pure {
-            (left = right) = (right != left)
-        }"#,
+        declarations,
         1 << 26,
         |bare, _, _, original_bounds, storage| {
             let mut limits = *original_bounds.limits();
-            limits.text_input_bytes = 64;
-            limits.text_scalars = 3;
+            if let Some(text_scalars) = text_scalars {
+                limits.text_input_bytes = 64;
+                limits.text_scalars = text_scalars;
+            }
             let bounds = ExecutionBounds::new(limits, original_bounds.cancel().clone());
             let exec = Exec::route_root(
                 &bounds,
-                StorageOwner::new(storage.clone(), "test.checked_string_execution"),
+                StorageOwner::new(storage.clone(), "test.checked_rule_execution"),
             );
             for (name, should_verify) in [("healthy", true), ("mutant", false)] {
                 let rule = RuleKind::Value;
                 let (original, job, obligation) =
                     checked_function_job(bare, name, rule, &bounds, storage);
-                let declarations = OriginalTypes(bare.identities().unwrap());
+                let bindings = SourceNominalBindings::admit(
+                    original,
+                    bare.identities().unwrap(),
+                    &bounds,
+                    storage,
+                )
+                .unwrap();
+                let views = bindings.views().unwrap();
+                let declarations = views.declarations();
                 let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
                 let invocation = Invocation::<(), ()>::InputsOnly;
                 let types = SourceReadTypes::project(
@@ -1510,18 +1541,22 @@ fn checked_string_runs_original_equality_and_mutant() {
                     (!should_verify).then(|| Arc::clone(&excerpt) as Arc<dyn KaniLaunchObserver>);
                 let evidence = run_installed_checked_harness(&executable, &bounds, observer);
                 if should_verify {
-                    assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+                    assert_eq!(
+                        evidence.outcome,
+                        KaniRunOutcome::Verified,
+                        "{label}: {evidence:?}"
+                    );
                     continue;
                 }
                 let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
                     let capture = excerpt.0.lock().unwrap();
                     let Some((stdout, stderr)) = capture.as_ref() else {
-                        panic!("the authored String mutant must fail: {:?}. No completed witness streams.", evidence.outcome);
+                        panic!("the authored {label} mutant must fail: {:?}. No completed witness streams.", evidence.outcome);
                     };
                     let stdout = String::from_utf8_lossy(stdout);
                     let stderr = String::from_utf8_lossy(stderr);
                     panic!(
-                        "the authored String mutant must fail: {:?}\nWitness stdout excerpt:\n{stdout}\nWitness stderr excerpt:\n{stderr}",
+                        "the authored {label} mutant must fail: {:?}\nWitness stdout excerpt:\n{stdout}\nWitness stderr excerpt:\n{stderr}",
                         evidence.outcome,
                     );
                 };
@@ -1541,11 +1576,10 @@ fn checked_string_runs_original_equality_and_mutant() {
                     decode_v2_clause_falsification(&executable, &playback, limits, &exec).unwrap();
                 let words: Vec<_> = values
                     .into_iter()
-                    .map(|(_, value)| {
-                        let WitnessValue::Integer(raw) = value else {
-                            panic!("the checked String encoding draws only raw i64s");
-                        };
-                        Word::I64(i64::try_from(raw).unwrap())
+                    .map(|(_, value)| match value {
+                        WitnessValue::Integer(raw) => Word::I64(i64::try_from(raw).unwrap()),
+                        WitnessValue::Boolean(raw) => Word::Boolean(raw),
+                        _ => panic!("the checked {label} encoding draws words and Booleans"),
                     })
                     .collect();
                 let candidate = material.plan().validate_playback(&words).unwrap();
@@ -1553,7 +1587,7 @@ fn checked_string_runs_original_equality_and_mutant() {
                     let value = material
                         .plan()
                         .reify_draw(material.program(), site, candidate)
-                        .expect("the original admitted String input");
+                        .expect("the original admitted input");
                     Eval::Val(value, ())
                 });
                 assert!(matches!(
