@@ -5,7 +5,7 @@ model M = "w01/proof-fixture";
 model A = "w01/abstract-queue";
 
 abstraction QueueView using State {
-  type M::Ring to "Ring" construct "Ring::new"(head,size,slots) {
+  type M::Ring to "Ring" construct "Ring::new"(head,occupancy,slots) {
     head to "head";
     occupancy to "size";
     slots to "slots";

@@ -74,9 +74,12 @@ fn w01_ring_maps_nonreserved_model_occupancy_to_rust_size() {
     assert!(model.contains("occupancy: Int[0,2];"));
     assert!(model.contains("modifies self.occupancy, self.slots;"));
     assert!(!model.contains("size: Int[0,2];"));
+    assert!(program.contains("construct \"Ring::new\"(head,occupancy,slots)"));
     assert!(program.contains("occupancy to \"size\";"));
     assert!(program.contains("effects (occupancy,slots);"));
     assert!(program.contains("self.occupancy"));
+    assert!(!program.contains("Ring::new\"(head,size,slots)"));
+    assert!(!program.contains("effects (size,slots)"));
     assert!(!program.contains("self.size"));
 }
 
