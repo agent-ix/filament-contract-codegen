@@ -762,7 +762,7 @@ fn lower_with_census<'a>(
                 || oracle.descriptor.inputs.len() == 1
         }
         ObligationKind::Invariant => true,
-        ObligationKind::Frame | ObligationKind::ValueClause => false,
+        ObligationKind::Frame | ObligationKind::ValueClause | ObligationKind::Definedness => false,
     };
     if state_postcondition.is_none()
         && (!input_count_supported
@@ -785,7 +785,9 @@ fn lower_with_census<'a>(
                     ObligationKind::Invariant => {
                         input.name.starts_with("current_") && input.state_field.is_some()
                     }
-                    ObligationKind::Frame | ObligationKind::ValueClause => false,
+                    ObligationKind::Frame
+                    | ObligationKind::ValueClause
+                    | ObligationKind::Definedness => false,
                 };
                 !supported
                     || (input.boolean

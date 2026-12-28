@@ -98,6 +98,15 @@ pub(super) struct HarnessView<'a> {
 }
 
 impl<'a> KaniExecutableHarness<'a> {
+    pub(super) fn program_checks(
+        self,
+    ) -> Option<crate::kani::generate::checked_program::ProgramChecks> {
+        match self {
+            Self::V2Clause(harness) => harness.program_checks(),
+            _ => None,
+        }
+    }
+
     pub(super) fn preservation_assertion(self) -> Option<&'a str> {
         let Self::V2Clause(harness) = self else {
             return None;
@@ -300,9 +309,18 @@ impl<'a> KaniExecutableHarness<'a> {
                         .iter()
                         .map(|argument| SymbolicArgumentBounds {
                             identifier: argument.identifier.clone(),
-                            bounds: SymbolicBounds::Integer {
-                                minimum: argument.minimum,
-                                maximum: argument.maximum,
+                            bounds: if harness.program_checks().is_some()
+                                && harness
+                                    .identity
+                                    .boolean_draws
+                                    .contains(&argument.identifier)
+                            {
+                                SymbolicBounds::Boolean
+                            } else {
+                                SymbolicBounds::Integer {
+                                    minimum: argument.minimum,
+                                    maximum: argument.maximum,
+                                }
                             },
                         })
                         .collect()

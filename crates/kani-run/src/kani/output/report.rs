@@ -14,7 +14,7 @@
 //! (it is an unstable interface) and this module needs only those it names. The vocabulary of
 //! check statuses is closed, because a status this module does not know could be a verdict.
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -469,6 +469,19 @@ pub struct KaniMemberReport {
     pub timed_out: bool,
 }
 
+pub(in crate::kani) fn require_unique_selections(
+    requested: impl IntoIterator<Item = String>,
+) -> Result<(), KaniReportRefusal> {
+    let mut selections = BTreeSet::new();
+    for harness in requested {
+        if selections.contains(&harness) {
+            return Err(KaniReportRefusal::HarnessDuplicated { harness });
+        }
+        selections.insert(harness);
+    }
+    Ok(())
+}
+
 /// The harness results of `members` in the order `requested` names them, one each.
 ///
 /// A result for a harness not requested, two for one harness, and a requested harness with none
@@ -478,6 +491,7 @@ pub fn members_in_request_order(
     requested: &[String],
     members: &[KaniMemberReport],
 ) -> Result<Vec<KaniMemberReport>, KaniReportRefusal> {
+    require_unique_selections(requested.iter().cloned())?;
     for member in members {
         if !requested.contains(&member.harness_id) {
             return Err(KaniReportRefusal::HarnessUnrequested {

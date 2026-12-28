@@ -530,6 +530,12 @@ where
         self.draw_words
     }
 
+    /// The physical lanes consumed by generation and playback, in draw order.
+    pub fn draw_lanes(&self) -> impl Iterator<Item = (usize, &Lane)> {
+        self.draws()
+            .flat_map(|(_, site, range)| range.clone().zip(site.physical.slots().lanes()))
+    }
+
     pub const fn execution_scope(&self) -> (&Bounds, &StorageBudget) {
         (self.bounds, self.storage)
     }

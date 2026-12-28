@@ -15,6 +15,7 @@ use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
 use fsl_package::ObligationIdentity;
 
+use crate::kani::generate::checked_program::{EmittedProgram, ProgramChecks, ProgramEvidence};
 use crate::{
     core::artifact::Artifact,
     core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol},
@@ -82,6 +83,8 @@ pub enum ObligationKind {
     Invariant,
     /// Asserts a checked Boolean expression over every declared parameter assignment.
     ValueClause,
+    /// Asserts completion of a checked evaluation independently of the returned value.
+    Definedness,
     /// A frame's effects; generated from its operation's `state_clause` by
     /// [`generate_state_frame_obligations`](crate::kani::generate::frame::generate_state_frame_obligations),
     /// never by the clause renderer.
@@ -698,6 +701,7 @@ pub struct KaniV2ClauseObligationHarness {
     generated_record: Artifact,
     provenance: ClauseProvenance,
     preservation_link: Option<InvariantPreservationLink>,
+    checked_program: Option<ProgramEvidence>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -741,7 +745,9 @@ impl KaniV2ClauseObligationHarness {
         self.identity.unwind = crate::kani::abi::KaniUnwind::Explicit(unwind);
         set_unwind(&mut self.identity.options);
         set_unwind(&mut self.identity.witness_options);
-        Self::generated(self.identity, self.obligation, self.rust, self.record)
+        let mut harness = Self::generated(self.identity, self.obligation, self.rust, self.record);
+        harness.checked_program = self.checked_program;
+        harness
     }
 
     #[cfg(feature = "test-support")]
@@ -790,11 +796,29 @@ impl KaniV2ClauseObligationHarness {
             generated_record: record.clone(),
             provenance,
             preservation_link: None,
+            checked_program: None,
             identity,
             obligation,
             rust,
             record,
         }
+    }
+
+    pub(crate) fn generated_from_program(
+        identity: V2ClauseObligationIdentity,
+        obligation: ObligationIdentity,
+        emitted: EmittedProgram,
+        record: Artifact,
+    ) -> Self {
+        let (rust, evidence) = emitted.into_parts();
+        let mut harness = Self::generated(identity, obligation, rust, record);
+        harness.checked_program = Some(evidence);
+        harness
+    }
+
+    /// The assertion and cover issued by the sealed checked-program renderer.
+    pub fn program_checks(&self) -> Option<ProgramChecks> {
+        self.checked_program.as_ref().map(|program| program.checks)
     }
 
     pub(crate) fn with_preservation_link(mut self, link: InvariantPreservationLink) -> Self {

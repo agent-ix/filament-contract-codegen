@@ -50,9 +50,9 @@ use crate::kani::{
             select_counterexample,
         },
         report::{
-            members_in_request_order, KaniCheckClass, KaniCheckLocation, KaniCheckResult,
-            KaniCheckStatus, KaniFailureCause, KaniHarnessReport, KaniHarnessStatus,
-            KaniReportRefusal,
+            members_in_request_order, require_unique_selections, KaniCheckClass, KaniCheckLocation,
+            KaniCheckResult, KaniCheckStatus, KaniFailureCause, KaniHarnessReport,
+            KaniHarnessStatus, KaniReportRefusal,
         },
     },
     run::{
@@ -905,6 +905,24 @@ fn require_in_crate(
     Ok(BoundCheckSites {
         totality: totality_line,
         postcondition,
+        program: request
+            .harness
+            .program_checks()
+            .map(|checks| {
+                let source = &harness.rust.contents;
+                let bind = |line| {
+                    bind_artifact_line(&library, source, line).ok_or_else(|| {
+                        KaniExecutionRefusal::HarnessProvenanceMismatch {
+                            harness_path: harness.rust.path.clone(),
+                        }
+                    })
+                };
+                Ok::<_, KaniExecutionRefusal>(PostconditionChecks {
+                    assertion: bind(checks.assertion_line())?,
+                    cover: bind(checks.cover_line())?,
+                })
+            })
+            .transpose()?,
         preservation_return: {
             use crate::kani::generate::clause::{
                 FALLIBLE_RESULT_ASSERTION_MARKER, PRESERVATION_RESULT_COVER,
@@ -992,6 +1010,7 @@ fn bind_artifact_line(library: &str, source: &str, artifact_line: u32) -> Option
 struct BoundCheckSites {
     totality: Option<u32>,
     postcondition: Option<PostconditionChecks>,
+    program: Option<PostconditionChecks>,
     preservation_return: Option<PreservationReturnChecks>,
 }
 
@@ -1463,6 +1482,40 @@ fn totality_check_succeeded(checks: &[KaniCheckResult], line: u32) -> bool {
     })
 }
 
+fn assertion_status(checks: &[KaniCheckResult], line: u32) -> Option<KaniCheckStatus> {
+    let mut matches = checks.iter().filter(|check| {
+        matches!(&check.class, KaniCheckClass::Other(class) if class.as_str() == "assertion")
+            && check.location.file == "src/lib.rs"
+            && check.location.line == Some(line)
+    });
+    let check = matches.next()?;
+    matches.next().is_none().then_some(check.status)
+}
+
+#[implements("FR-015-AC-193")]
+fn settle_program_checks(run: &mut ClassifiedRun, sites: PostconditionChecks) {
+    use KaniCheckStatus::{Failure, Satisfied, Success, Unreachable, Unsatisfiable};
+
+    let assertion = assertion_status(&run.checks, sites.assertion);
+    let cover = cover_status(&run.checks, sites.cover);
+    let reason = match run.outcome {
+        KaniRunOutcome::Verified if assertion != Some(Success) || cover != Some(Satisfied) => {
+            KaniInconclusiveReason::VacuousProof
+        }
+        KaniRunOutcome::CoverUnsatisfied { .. }
+            if assertion != Some(Success)
+                || !matches!(cover, Some(Unreachable | Unsatisfiable)) =>
+        {
+            KaniInconclusiveReason::VacuousProof
+        }
+        KaniRunOutcome::Falsified { .. } if assertion != Some(Failure) => {
+            KaniInconclusiveReason::FailedWithoutCounterexample
+        }
+        _ => return,
+    };
+    run.outcome = KaniRunOutcome::Inconclusive { reason };
+}
+
 impl PostconditionChecks {
     fn succeeded(self, checks: &[KaniCheckResult]) -> bool {
         totality_check_succeeded(checks, self.assertion)
@@ -1579,18 +1632,25 @@ fn failed_properties(checks: &[KaniCheckResult]) -> Vec<(&KaniCheckClass, &KaniC
 
 /// Whether the proof phase `proof` reported a failed non-unwinding check that only a witness
 /// phase may settle. An exhausted unwind bound classifies on its own and so is never held.
-fn wants_witness(proof: &KaniExecutionEvidence) -> bool {
-    needs_witness(&proof.outcome, &proof.checks)
+fn wants_witness(proof: &KaniExecutionEvidence, check_sites: &BoundCheckSites) -> bool {
+    needs_witness(&proof.outcome, &proof.checks, check_sites.program)
 }
 
-fn needs_witness(outcome: &KaniRunOutcome, checks: &[KaniCheckResult]) -> bool {
+fn needs_witness(
+    outcome: &KaniRunOutcome,
+    checks: &[KaniCheckResult],
+    program: Option<PostconditionChecks>,
+) -> bool {
     matches!(
         outcome,
         KaniRunOutcome::Falsified { .. }
             | KaniRunOutcome::Inconclusive {
                 reason: KaniInconclusiveReason::FailedWithoutCounterexample
             }
-    ) && !failed_properties(checks).is_empty()
+    ) && match program {
+        Some(sites) => assertion_status(checks, sites.assertion) == Some(KaniCheckStatus::Failure),
+        None => !failed_properties(checks).is_empty(),
+    }
 }
 
 /// The run's evidence once its witness phase has concluded (FR-017-AC-5, FR-017-AC-63): the
@@ -1674,7 +1734,7 @@ fn run_single(
     check_sites: BoundCheckSites,
 ) -> Result<KaniExecutionEvidence, KaniExecutionRefusal> {
     let proof = run_phase_single(request, Phase::Proof, library_only, &check_sites)?;
-    if !wants_witness(&proof) {
+    if !wants_witness(&proof, &check_sites) {
         return Ok(proof);
     }
     match run_phase_single(request, Phase::Witness, library_only, &check_sites) {
@@ -1742,15 +1802,20 @@ fn finish_single(
 ) -> Result<ReportedExecution, KaniExecutionRefusal> {
     let harness = request.harness.view();
     check_report_members(&harness, report.as_deref(), check_sites)?;
-    let (run, exit_code, streams) = launch_evidence_with_preservation(
+    let assertion = request
+        .harness
+        .program_checks()
+        .map(|checks| checks.assertion_message())
+        .or_else(|| request.harness.preservation_assertion());
+    let (mut run, exit_code, streams) = launch_evidence_with_preservation(
         outcome,
         report.as_deref(),
         harness.kind,
-        request
-            .harness
-            .preservation_assertion()
-            .map(|assertion| (harness.selection.as_str(), assertion)),
+        assertion.map(|assertion| (harness.selection.as_str(), assertion)),
     )?;
+    if let Some(sites) = check_sites.program {
+        settle_program_checks(&mut run, sites);
+    }
     finish_reported_single(
         request,
         arguments,
@@ -1783,7 +1848,9 @@ fn check_report_members(
     check_sites: &BoundCheckSites,
 ) -> Result<(), KaniExecutionRefusal> {
     if let Some(bytes) = report.filter(|_| {
-        check_sites.postcondition.is_some() || check_sites.preservation_return.is_some()
+        check_sites.postcondition.is_some()
+            || check_sites.preservation_return.is_some()
+            || check_sites.program.is_some()
     }) {
         members_in_request_order(
             std::slice::from_ref(&harness.selection),
@@ -1954,7 +2021,15 @@ pub fn execute_kani_obligations(
         .collect::<Result<Vec<_>, _>>()?;
     let mut runs = Vec::new();
     let mut held: Vec<(usize, &KaniExecutionRequest<'_>, KaniExecutionEvidence)> = Vec::new();
-    for group in plan_groups(requests.iter().enumerate(), Phase::Proof) {
+    let proof_groups = plan_groups(requests.iter().enumerate(), Phase::Proof);
+    for group in &proof_groups {
+        require_unique_selections(
+            group
+                .iter()
+                .map(|(_, request)| request.harness.view().selection),
+        )?;
+    }
+    for group in proof_groups {
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let evidence = match group.as_slice() {
             [(position, only)] => {
@@ -1968,7 +2043,7 @@ pub fn execute_kani_obligations(
                 let mut kept_members = Vec::new();
                 let mut classified = Vec::new();
                 for ((position, request), evidence) in group.into_iter().zip(evidence) {
-                    if wants_witness(&evidence) {
+                    if wants_witness(&evidence, &check_sites[position]) {
                         held.push((position, request, evidence));
                     } else {
                         kept_members.push(position);
@@ -1994,6 +2069,11 @@ pub fn execute_kani_obligations(
         Phase::Witness,
     );
     for group in witness_groups {
+        require_unique_selections(
+            group
+                .iter()
+                .map(|(_, request)| request.harness.view().selection),
+        )?;
         let members: Vec<usize> = group.iter().map(|(position, _)| *position).collect();
         let witnessed = match group.as_slice() {
             [(position, only)] => {
@@ -2438,13 +2518,24 @@ fn finish_group(
         members
             .iter()
             .zip(&views)
-            .map(|(member, view)| {
-                let run = classify_member(
+            .zip(group)
+            .map(|((member, view), (position, request))| {
+                let mut run = classify_member(
                     process_succeeded,
                     member,
-                    || counterexample_from_blocks(&blocks, Some(&view.selection)),
+                    || match request.harness.program_checks() {
+                        Some(checks) => preservation_counterexample(
+                            &blocks,
+                            &view.selection,
+                            checks.assertion_message(),
+                        ),
+                        None => counterexample_from_blocks(&blocks, Some(&view.selection)),
+                    },
                     view.kind,
                 );
+                if let Some(sites) = check_sites[*position].program {
+                    settle_program_checks(&mut run, sites);
+                }
                 (run, member.report.exit_status.as_deref())
             })
             .collect(),
@@ -2925,6 +3016,79 @@ mod tests {
         assert!(
             bound_postcondition_checks(&format!("{library}{source}"), source, "linked").is_none()
         );
+    }
+
+    #[test]
+    #[trace("FR-015-AC-193")]
+    fn checked_program_success_requires_one_selected_assertion_and_one_selected_cover() {
+        use KaniCheckStatus::{Satisfied, Success, Unsatisfiable};
+
+        let sites = PostconditionChecks {
+            assertion: 6,
+            cover: 7,
+        };
+        let check = |class, status, line| KaniCheckResult {
+            id: u64::from(line),
+            class,
+            location: KaniCheckLocation {
+                file: "src/lib.rs".to_owned(),
+                line: Some(line),
+            },
+            status,
+        };
+        let assertion = check(KaniCheckClass::from("assertion".to_owned()), Success, 6);
+        let cover = check(KaniCheckClass::Cover, Satisfied, 7);
+        let mut foreign = assertion.clone();
+        foreign.location.file = "src/sibling.rs".to_owned();
+        let mut unbound = cover.clone();
+        unbound.location.line = Some(8);
+        for checks in [
+            vec![cover.clone()],
+            vec![foreign, cover.clone()],
+            vec![assertion.clone(), unbound],
+            vec![assertion.clone(), assertion.clone(), cover.clone()],
+            vec![assertion.clone(), cover.clone(), cover.clone()],
+        ] {
+            let mut run = ClassifiedRun {
+                outcome: KaniRunOutcome::Verified,
+                success_checks: 1,
+                checks,
+            };
+            settle_program_checks(&mut run, sites);
+            assert_eq!(
+                run.outcome,
+                KaniRunOutcome::Inconclusive {
+                    reason: KaniInconclusiveReason::VacuousProof,
+                },
+            );
+        }
+        let mut run = ClassifiedRun {
+            outcome: KaniRunOutcome::Verified,
+            success_checks: 2,
+            checks: vec![assertion, cover],
+        };
+        settle_program_checks(&mut run, sites);
+        assert_eq!(run.outcome, KaniRunOutcome::Verified);
+
+        run.outcome = KaniRunOutcome::CoverUnsatisfied {
+            satisfied: 0,
+            total: 1,
+        };
+        run.checks[1].status = Unsatisfiable;
+        let uncovered = run.outcome.clone();
+        settle_program_checks(&mut run, sites);
+        assert_eq!(run.outcome, uncovered);
+
+        run.outcome = KaniRunOutcome::Inconclusive {
+            reason: KaniInconclusiveReason::FailedWithoutCounterexample,
+        };
+        let mut sibling = run.checks[0].clone();
+        sibling.location.line = Some(9);
+        sibling.status = KaniCheckStatus::Failure;
+        run.checks.push(sibling);
+        assert!(!needs_witness(&run.outcome, &run.checks, Some(sites)));
+        run.checks[0].status = KaniCheckStatus::Failure;
+        assert!(needs_witness(&run.outcome, &run.checks, Some(sites)));
     }
 
     #[test]
@@ -6492,6 +6656,19 @@ exec sleep 45
             other => panic!("expected HarnessNotInCrate, got {other:?}"),
         }
         assert!(stand_in.calls().is_empty(), "nothing was launched");
+    }
+
+    #[test]
+    #[trace("FR-015-AC-193", "FR-017-AC-23")]
+    fn duplicate_selection_refuses_the_ordered_batch_before_launch() {
+        let stand_in = StandIn::verifying("duplicate-member-selection");
+        let member = member("a", "check", 4);
+        assert!(matches!(
+            stand_in.batch(&[member.clone(), member], T),
+            Err(KaniExecutionRefusal::Report(KaniReportRefusal::HarnessDuplicated { harness }))
+                if harness == "a::check"
+        ));
+        assert!(stand_in.calls().is_empty());
     }
 
     /// A falsified member's playback is the console block headed for its own path, never an

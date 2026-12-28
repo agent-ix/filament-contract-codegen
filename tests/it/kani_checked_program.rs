@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Render authored checked obligations through the ordinary Kani writer.
 
+use std::{fs, num::NonZeroU64, time::Duration};
+
 use filament_codegen_core::core::{
     identity::HarnessPath,
     proof_material::{
@@ -11,10 +13,15 @@ use filament_codegen_core::core::{
 use filament_codegen_kani_gen::kani::{
     abi::{KaniSolver, KaniUnwind},
     generate::checked_program::KaniProgramEmitter,
+    identity::{ObligationKind, ProofCeilings, SymbolicBounds},
+};
+use filament_contract_codegen::{
+    execute_kani_obligation, KaniExecutionRequest, KaniInstallation, KaniRunOutcome,
 };
 use filament_contract_model::{
-    CheckedNodeKind, CheckedOccurrenceRole, FunctionForm, RequirementRecord,
+    CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, FunctionForm, RequirementRecord,
 };
+use fsl_package::{proof::ProofJob, AnalysisView as _, ObligationIdentity};
 use fsl_proof_ir::{
     goal::GoalKind,
     term::{Bounds, CoverRole, DiagnosticCode, Emit, Op, ProofRefusal},
@@ -41,6 +48,17 @@ fn assert_statement_order(contents: &str, first: &str, second: &str) {
 #[test]
 #[trace("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
 fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
+    checked_false_value_control(false);
+}
+
+#[test]
+#[trace("FR-015-AC-193", "TC-025")]
+#[ignore = "requires the installed Kani backend"]
+fn checked_definedness_passes_the_existing_selected_member_runner() {
+    checked_false_value_control(true);
+}
+
+fn checked_false_value_control(run_backend: bool) {
     with_imported_model(
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
@@ -112,6 +130,75 @@ fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
                 &format!("assert!(Some(cg_proof_{condition}).is_some()"),
             );
             assert_eq!(contents.matches("kani::any").count(), 1);
+
+            let function = bare.value_function("completed").unwrap();
+            let body = bare
+                .value_function_clause(&function, bounds, storage)
+                .unwrap()
+                .unwrap();
+            let claim = body
+                .occurrences
+                .iter()
+                .find(|claim| claim.origin().role().as_str() == "claim")
+                .unwrap();
+            let key =
+                fsl_package::wire_id::try_structural_id_bounded(claim.node(), bounds, storage)
+                    .unwrap();
+            let selected = Occurrence::from_checked(
+                package,
+                &key,
+                &CheckedOccurrence {
+                    role: CheckedOccurrenceRole::Claim,
+                    ordinal: claim.origin().ordinal(),
+                },
+            )
+            .unwrap();
+            let job = ProofJob::for_function(selected, &function, bounds, storage).unwrap();
+            let obligation = ObligationIdentity::from_claim_occurrence(claim).unwrap();
+            let executable = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(120),
+                    },
+                )
+                .unwrap();
+            assert_eq!(executable.identity.kind, ObligationKind::Definedness);
+            assert_eq!(executable.program_checks(), Some(checks));
+            assert!(executable.has_valid_provenance());
+            assert_eq!(executable.rust, *emitted.rust());
+            if run_backend {
+                let scratch = super::scratch_crate::TemporaryDirectory::new("checked-program");
+                let directory = &scratch.path;
+                fs::create_dir(directory.join("src")).unwrap();
+                fs::write(
+                    directory.join("Cargo.toml"),
+                    concat!(
+                        "[package]\nname = \"checked-proof-program\"\nversion = \"0.0.0\"\n",
+                        "edition = \"2021\"\n[workspace]\n",
+                    ),
+                )
+                .unwrap();
+                fs::write(directory.join("src/lib.rs"), &executable.rust.contents).unwrap();
+                let installation = KaniInstallation::discover().expect("installed Kani");
+                let evidence = execute_kani_obligation(&KaniExecutionRequest {
+                    cancel: bounds.cancel(),
+                    installation: &installation,
+                    harness: (&executable).into(),
+                    crate_directory: directory,
+                    target_directory: &directory.join("target"),
+                    home_directory: None,
+                })
+                .unwrap();
+                assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+                assert!(matches!(
+                    evidence.symbolic_arguments.as_slice(),
+                    [argument] if argument.bounds == SymbolicBounds::Boolean
+                ));
+            }
 
             let fresh = prepare(&member, bounds, storage).unwrap();
             let fresh_material = KaniMaterial::admit(&fresh).unwrap();

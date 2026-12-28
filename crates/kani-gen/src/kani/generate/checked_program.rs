@@ -1,6 +1,6 @@
 //! Print a sealed proof member with the current Kani harness renderer.
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, sync::Arc};
 
 use filament_codegen_core::core::{
     artifact::Artifact,
@@ -8,10 +8,16 @@ use filament_codegen_core::core::{
     physical_layout::Domain,
     proof_material::{draw_binding, KaniMaterial, MaterialError},
 };
+use filament_contract_model::ContractSourceV1;
 use filament_exact::{length_amount, Needed, PhysicalStop, Stop, StorageLease, Value};
+use fsl_package::{
+    proof::{ProofJob, ProofSource},
+    BarePackage, ObligationIdentity,
+};
 use fsl_proof_ir::{
     goal::{EvidenceIdentity, GoalKind},
     law::{Law, OperationId},
+    rule::RuleKind,
     shape::Shape,
     term::{
         Block, Child, CoverRole, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
@@ -21,18 +27,42 @@ use fsl_proof_ir::{
 use ix_trace_rs::implements;
 
 use super::{
+    record::record,
     render,
     spec::{Cover, ExprText, HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement},
 };
-use crate::kani::abi::{KaniSolver, KaniUnwind};
+use crate::kani::{
+    abi::{adapter_options, witness_options, KaniSolver, KaniUnwind},
+    census::{dependency_readiness, ProofExecutionState},
+    identity::{
+        KaniV2ClauseObligationHarness, ObligationKind, ProofCeilings, ScalarIntegerRepresentation,
+        ScalarObligationArgument, V2ClauseObligationIdentity,
+    },
+};
 
 /// The syntax artifact and the checked goal from which it was rendered.
 pub struct EmittedProgram {
     goal: EvidenceIdentity,
     rust: Artifact,
     checks: ProgramChecks,
-    _source: StorageLease,
+    source: StorageLease,
 }
+
+/// In-process evidence retained with the exact emitted source through staging.
+#[derive(Clone, Debug)]
+pub(crate) struct ProgramEvidence {
+    pub(crate) goal: EvidenceIdentity,
+    pub(crate) checks: ProgramChecks,
+    _source: Arc<StorageLease>,
+}
+
+impl PartialEq for ProgramEvidence {
+    fn eq(&self, other: &Self) -> bool {
+        self.goal == other.goal && self.checks == other.checks
+    }
+}
+
+impl Eq for ProgramEvidence {}
 
 /// The assertion and cover selected in the emitted member.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +87,11 @@ impl ProgramChecks {
     pub const fn cover_role(self) -> CoverRole {
         self.cover_role
     }
+
+    /// The text of this assertion in Kani's concrete playback.
+    pub const fn assertion_message(self) -> &'static str {
+        ASSERTION
+    }
 }
 
 impl EmittedProgram {
@@ -73,6 +108,17 @@ impl EmittedProgram {
     /// The exact artifact-relative checks the existing launcher must bind.
     pub const fn checks(&self) -> ProgramChecks {
         self.checks
+    }
+
+    pub(crate) fn into_parts(self) -> (Artifact, ProgramEvidence) {
+        (
+            self.rust,
+            ProgramEvidence {
+                goal: self.goal,
+                checks: self.checks,
+                _source: Arc::new(self.source),
+            },
+        )
     }
 }
 
@@ -171,6 +217,147 @@ impl<'plan, 'source, Job, Snapshot, Abi> KaniProgramEmitter<'plan, 'source, Job,
             solver,
             plan: PhantomData,
         }
+    }
+}
+
+impl<'plan, 'source, Job, Snapshot, Abi> KaniProgramEmitter<'plan, 'source, Job, Snapshot, Abi>
+where
+    Job: MemberSource<'source, Snapshot, Abi>,
+{
+    /// Seal the emitted source for the existing ordered V2 clause runner.
+    #[implements("FR-015-AC-193")]
+    pub fn emit_harness<'a>(
+        &mut self,
+        material: &Material<'_, 'a, KaniMaterial<'plan, 'source, Job, Snapshot, Abi>>,
+        job: &ProofJob<'a>,
+        obligation: ObligationIdentity,
+        ceilings: ProofCeilings,
+    ) -> Result<KaniV2ClauseObligationHarness, ProofRefusal<'a>> {
+        let program = material.program();
+        let plan = material.plan();
+        let original = program.original();
+        let package = original.package();
+        let (bounds, storage) = plan.execution_scope();
+        let at = |code| Diagnostic::at(code, original);
+        bounds.poll()?;
+        let selected = job.original();
+        let same_member = match job.source() {
+            ProofSource::Requirement(requirement) => {
+                program
+                    .requirement()
+                    .is_some_and(|row| std::ptr::eq(row, requirement))
+                    && std::ptr::eq(original.original(), selected.original())
+                    && std::ptr::eq(original.site(), selected.site())
+            }
+            ProofSource::Function(declaration) => {
+                program.kind() == RuleKind::Function
+                    && std::ptr::eq(declaration, original.original())
+            }
+        };
+        if program.id() != self.goal.program()
+            || !std::ptr::eq(selected.package(), package)
+            || !same_member
+            || u64::from(obligation.ordinal()) != selected.site().ordinal
+            || obligation.model().is_some()
+            || obligation.occurrence_role().is_some()
+            || BarePackage::new(package)
+                .node_key(selected.node(), bounds, storage)?
+                .as_ref()
+                != Some(obligation.node())
+        {
+            return Err(at(DiagnosticCode::ForeignOwner).into());
+        }
+        let kind = match program.kind() {
+            RuleKind::Definedness | RuleKind::Function => ObligationKind::Definedness,
+            RuleKind::Precondition => ObligationKind::Precondition,
+            RuleKind::Value => ObligationKind::ValueClause,
+            _ => return Err(at(DiagnosticCode::MissingMember).into()),
+        };
+        if plan.invocation().is_some() || !program.dependencies().is_empty() {
+            return Err(at(DiagnosticCode::MissingMember).into());
+        }
+        let mut emitted = self.emit(material)?;
+        let count = plan.draw_count();
+        let name_bytes = draw_binding(count).len();
+        let draw_bytes = count
+            .checked_mul(
+                std::mem::size_of::<ScalarObligationArgument>()
+                    + std::mem::size_of::<String>()
+                    + 2 * name_bytes,
+            )
+            .ok_or_else(capacity)?;
+        let source_copy = emitted.rust.contents.len() + emitted.rust.path.len();
+        let retained = length_amount(draw_bytes.checked_add(source_copy).ok_or_else(capacity)?);
+        emitted.source.resize(
+            emitted
+                .source
+                .bytes()
+                .checked_add(retained)
+                .ok_or_else(capacity)?,
+        )?;
+        let mut arguments = Vec::new();
+        arguments
+            .try_reserve_exact(count)
+            .map_err(|_| allocation(draw_bytes))?;
+        let mut boolean_draws = Vec::new();
+        boolean_draws
+            .try_reserve_exact(count)
+            .map_err(|_| allocation(draw_bytes))?;
+        for (position, lane) in plan.draw_lanes() {
+            bounds.poll()?;
+            let identifier = draw_binding(position);
+            let (minimum, maximum) = match lane.domain {
+                Domain::Boolean => {
+                    boolean_draws.push(identifier.clone());
+                    (0, 1)
+                }
+                Domain::Signed { minimum, maximum } => (minimum, maximum),
+                _ => return Err(at(DiagnosticCode::MissingMember).into()),
+            };
+            arguments.push(ScalarObligationArgument {
+                identifier,
+                minimum,
+                maximum,
+            });
+        }
+        let path = self.path.to_string();
+        let identity = V2ClauseObligationIdentity {
+            dependencies: Vec::new(),
+            readiness: dependency_readiness(&[]),
+            proof_execution_state: ProofExecutionState::NotRun,
+            integer_representation: ScalarIntegerRepresentation::General,
+            native_integer_selection: None,
+            ceilings,
+            package: ContractSourceV1 {
+                name: package.name().into(),
+                lock: package.lock().clone(),
+            },
+            clause: original.node().clone(),
+            collection_precondition: None,
+            collection_operation: None,
+            preservation_operation: None,
+            preservation_constraint: None,
+            value_clause: None,
+            kind,
+            requires: Vec::new(),
+            oracle_symbol: String::new(),
+            subject_path: String::new(),
+            arguments,
+            argument_groups: Vec::new(),
+            boolean_draws,
+            state_fields: Vec::new(),
+            module_symbol: self.path.module.clone(),
+            harness_symbol: self.path.harness.clone(),
+            solver: self.solver,
+            unwind: self.unwind,
+            options: adapter_options(&path, self.unwind, self.solver, false),
+            witness_options: witness_options(&path, self.unwind, self.solver, false),
+        };
+        let record = record(identity.module_symbol.as_str(), &identity, emitted.rust())
+            .map_err(|_| at(DiagnosticCode::InvalidProgram))?;
+        Ok(KaniV2ClauseObligationHarness::generated_from_program(
+            identity, obligation, emitted, record,
+        ))
     }
 }
 
@@ -463,7 +650,7 @@ where
             goal: self.goal,
             rust,
             checks,
-            _source: source,
+            source,
         })
     }
 }
