@@ -81,12 +81,26 @@ pub struct SourceSelection<'a, Snapshot, Abi> {
 
 struct ProjectedRead<'a> {
     origin: ReadOrigin<'a>,
-    projection: ExactTypeProjection,
+    domain: ReadDomain,
 }
 
 enum ReadOrigin<'a> {
     Binding(ReadBinding<'a>),
     Condition(ReadCondition<'a>),
+}
+
+enum ReadDomain {
+    Exact(ExactTypeProjection),
+    NamedPopulation(ValueType),
+}
+
+impl ReadDomain {
+    fn value_type(&self) -> &ValueType {
+        match self {
+            Self::Exact(projection) => projection.value_type(),
+            Self::NamedPopulation(domain) => domain,
+        }
+    }
 }
 
 /// Owns type projections of the exact read census the FSL producer expects.
@@ -143,14 +157,18 @@ impl<'a, Decls: Declarations<'a>, Snapshot, Abi> SourceReadTypes<'a, Decls, Snap
         };
         for binding in census.bindings() {
             bounds.poll()?;
+            let domain = match binding.population_domain() {
+                Some(domain) => ReadDomain::NamedPopulation(domain),
+                None => ReadDomain::Exact(project(binding.original(), binding.target())?),
+            };
             types.push(ProjectedRead {
-                projection: project(binding.original(), binding.target())?,
                 origin: ReadOrigin::Binding(binding),
+                domain,
             });
         }
         let condition = census.condition();
         types.push(ProjectedRead {
-            projection: project(condition.original(), condition.type_subject())?,
+            domain: ReadDomain::Exact(project(condition.original(), condition.type_subject())?),
             origin: ReadOrigin::Condition(condition),
         });
         Ok(Self {
@@ -169,7 +187,7 @@ impl<'a, Decls: Declarations<'a>, Snapshot, Abi> SourceReadTypes<'a, Decls, Snap
         let (mut reads, lease) = funded_capacity(self.types.len(), self.storage)?;
         for read in &self.types {
             self.bounds.poll()?;
-            let domain = read.projection.value_type();
+            let domain = read.domain.value_type();
             reads.push(match &read.origin {
                 ReadOrigin::Binding(binding) => binding.project(domain)?,
                 ReadOrigin::Condition(condition) => ReadSite::project(
