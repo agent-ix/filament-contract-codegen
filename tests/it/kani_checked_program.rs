@@ -94,6 +94,12 @@ fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
             );
             let emitted = emitter.emit(&material).unwrap();
             assert_eq!(emitted.goal(), goal.evidence());
+            let checks = emitted.checks();
+            assert_eq!(
+                checks.cover_role(),
+                CoverRole::AssertionReached(goal.evidence().goal())
+            );
+            assert_eq!(checks.cover_line() + 1, checks.assertion_line());
             let contents = &emitted.rust().contents;
             syn::parse_file(contents).expect("the existing writer emits valid Rust");
             let condition = goal.condition().ordinal();
@@ -174,6 +180,9 @@ fn checked_false_precondition_keeps_its_vacuous_premise_cover() {
                 KaniSolver::Cadical,
             );
             let emitted = emitter.emit(&material).unwrap();
+            let checks = emitted.checks();
+            assert_eq!(checks.cover_role(), CoverRole::PremiseTruth);
+            assert_eq!(checks.assertion_line() + 1, checks.cover_line());
             let contents = &emitted.rust().contents;
             let condition = goal.condition().ordinal();
             assert!(contents.contains(&format!("let cg_proof_{condition}: bool = false;")));

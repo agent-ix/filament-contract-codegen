@@ -30,7 +30,33 @@ use crate::kani::abi::{KaniSolver, KaniUnwind};
 pub struct EmittedProgram {
     goal: EvidenceIdentity,
     rust: Artifact,
+    checks: ProgramChecks,
     _source: StorageLease,
+}
+
+/// The assertion and cover selected in the emitted member.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProgramChecks {
+    assertion_line: u32,
+    cover_line: u32,
+    cover_role: CoverRole,
+}
+
+impl ProgramChecks {
+    /// One-based position of the exact assertion, relative to the artifact.
+    pub const fn assertion_line(self) -> u32 {
+        self.assertion_line
+    }
+
+    /// One-based position of the exact cover, relative to the artifact.
+    pub const fn cover_line(self) -> u32 {
+        self.cover_line
+    }
+
+    /// The original checked role of the cover at that position.
+    pub const fn cover_role(self) -> CoverRole {
+        self.cover_role
+    }
 }
 
 impl EmittedProgram {
@@ -42,6 +68,11 @@ impl EmittedProgram {
     /// Borrow the Rust artifact while its original storage charge is live.
     pub const fn rust(&self) -> &Artifact {
         &self.rust
+    }
+
+    /// The exact artifact-relative checks the existing launcher must bind.
+    pub const fn checks(&self) -> ProgramChecks {
+        self.checks
     }
 }
 
@@ -367,10 +398,13 @@ where
                         }
                         CoverRole::AssertionReached(_) => return Err(missing().into()),
                     };
-                    cover = Some(Cover {
-                        condition: expression(condition)?,
-                        message: message.to_owned(),
-                    });
+                    cover = Some((
+                        Cover {
+                            condition: expression(condition)?,
+                            message: message.to_owned(),
+                        },
+                        *role,
+                    ));
                     Statement::CoverHere
                 }
                 Op::Assert(id) if *id == goal.evidence().goal() => {
@@ -398,7 +432,7 @@ where
         if !assertion {
             return Err(missing().into());
         }
-        let cover = cover.ok_or_else(missing)?;
+        let (cover, cover_role) = cover.ok_or_else(missing)?;
         let spec = HarnessSpec::new_without_oracle(
             LABEL.to_owned(),
             self.path.clone(),
@@ -422,10 +456,13 @@ where
                 })
             },
         )?;
+        let checks = program_checks(&rust.contents, cover_role, bounds)?
+            .ok_or_else(|| refusal(DiagnosticCode::InvalidProgram))?;
         bounds.poll()?;
         Ok(EmittedProgram {
             goal: self.goal,
             rust,
+            checks,
             _source: source,
         })
     }
@@ -435,6 +472,55 @@ const LABEL: &str = "checked proof program";
 const ASSERTION: &str = "the selected checked proof assertion holds";
 const FEASIBILITY: &str = "the original proof goal has a reachable input";
 const PREMISE: &str = "the original precondition is true for an admitted input";
+
+fn program_checks(
+    source: &str,
+    cover_role: CoverRole,
+    bounds: &filament_exact::Bounds,
+) -> Result<Option<ProgramChecks>, Stop> {
+    let cover_message = match cover_role {
+        CoverRole::PremiseTruth => PREMISE,
+        CoverRole::AssertionReached(_) => FEASIBILITY,
+    };
+    let mut assertion = None;
+    let mut cover = None;
+    for (position, line) in source.lines().enumerate() {
+        bounds.poll()?;
+        let Some((expression, message)) = line
+            .trim()
+            .strip_suffix("\");")
+            .and_then(|line| line.rsplit_once(", \""))
+        else {
+            continue;
+        };
+        let check = if expression.starts_with("assert!(") && message == ASSERTION {
+            &mut assertion
+        } else if expression.starts_with("kani::cover!(") && message == cover_message {
+            &mut cover
+        } else {
+            continue;
+        };
+        let line = u32::try_from(position)
+            .ok()
+            .and_then(|position| position.checked_add(1))
+            .ok_or_else(capacity)?;
+        if check.replace(line).is_some() {
+            return Ok(None);
+        }
+    }
+    let (Some(assertion_line), Some(cover_line)) = (assertion, cover) else {
+        return Ok(None);
+    };
+    let ordered = match cover_role {
+        CoverRole::PremiseTruth => assertion_line.checked_add(1) == Some(cover_line),
+        CoverRole::AssertionReached(_) => cover_line.checked_add(1) == Some(assertion_line),
+    };
+    Ok(ordered.then_some(ProgramChecks {
+        assertion_line,
+        cover_line,
+        cover_role,
+    }))
+}
 
 fn boolean_name(program: &Program<'_>, slot: Slot) -> Option<String> {
     let shape = program.slot_shape(slot)?;
