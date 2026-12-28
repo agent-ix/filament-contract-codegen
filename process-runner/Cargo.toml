@@ -15,7 +15,7 @@ unix-launch = []
 [dependencies]
 filament-exact.workspace = true
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
-rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "process", "time", "pipe", "fs"] }
+rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "process", "time", "pipe", "fs", "param"] }
 process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "process-group", "job-object"] }
 serde = { version = "1.0.228", features = ["derive"] }
 
