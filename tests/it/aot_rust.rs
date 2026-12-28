@@ -117,7 +117,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     let package = package(&bounds, &storage);
     let read = read_original_package(
         &package,
-        LibraryName::new("test:aot-rust").expect("fixture package identity"),
+        LibraryName::new("aot-rust").expect("fixture package identity"),
         &ModelPackageInput::new(),
         V2ReadLimits::fixture(),
         EmitLimits::fixture(),
@@ -165,7 +165,7 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
             b"[package]\nname = \"aot-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
         cargo_lock: b"version = 4\n",
         child_main: b"mod body;\nfn main() {}\n",
-        package: "test:aot-rust",
+        package: "aot-rust",
         package_bytes: read.admitted_read().canonical_bytes(),
         occurrences: &[&occurrence],
         identity_witness: b"[]",
