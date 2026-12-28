@@ -157,6 +157,73 @@ fn native_text_keeps_the_original_and_normalized_payloads() {
     );
 }
 
+#[trace("FR-025-AC-24", "FR-060-AC-3")]
+#[test]
+fn authored_text_playback_applies_the_original_profile_to_valid_physical_words() {
+    let bounds = Bounds::new(limits(16), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let decomposed = "e\u{301}";
+    for (parameter, profile) in [
+        ("text: Text[1, 1; nfc]", TextProfile::Nfc),
+        (
+            "text: Text[1, 1; unicode-scalars]",
+            TextProfile::UnicodeScalars,
+        ),
+    ] {
+        with_native_reads(parameter, &bounds, &storage, |program, plan| {
+            let [site] = program.read_site_ids() else {
+                panic!("expected one original Text draw");
+            };
+            let (_, layout) = plan
+                .manifest()
+                .find(|(representation, _)| representation.site() == *site)
+                .expect("the original Text read has a layout");
+            let Some(native::NativeLayout::Text {
+                raw, is_literal, ..
+            }) = &layout.physical.nodes()[0].native
+            else {
+                panic!("the authored Text read keeps its Text layout");
+            };
+            let range = layout.draw.clone().expect("the read has a draw span");
+            for bytes in ["é".as_bytes(), decomposed.as_bytes(), b"\xff"] {
+                let mut words = vec![Word::I64(0); plan.draw_count()];
+                words[range.start + *is_literal] = Word::Boolean(false);
+                assert_eq!(
+                    raw.pack(bytes, &mut words[range.clone()], &bounds).unwrap(),
+                    Some(())
+                );
+                let playback = plan.validate_playback(&words).unwrap();
+                let native = plan.reify_draw(program, *site, playback);
+                match (bytes, profile) {
+                    (b"\xff", _) => assert!(matches!(
+                        native,
+                        Err(MaterialError::NoncanonicalSite(refused)) if refused == *site
+                    )),
+                    (bytes, TextProfile::UnicodeScalars) if bytes == decomposed.as_bytes() => {
+                        assert!(matches!(
+                            native,
+                            Err(MaterialError::Proof(ProofRefusal::Stopped(Stop::Semantic(
+                                filament_exact::SemanticStop::Refused(
+                                    filament_exact::Refusal::TextLengthOutOfDomain { target }
+                                )
+                            )))) if target == TextType::new(1, 1, profile).unwrap()
+                        ));
+                    }
+                    (bytes, _) => {
+                        let Value::Text(text) =
+                            native.expect("valid Text under the original profile")
+                        else {
+                            panic!("replay must reify the authored Text family");
+                        };
+                        assert_eq!(text.payload().bytes(), bytes);
+                        assert_eq!(text.retained(), "é");
+                    }
+                }
+            }
+        });
+    }
+}
+
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
 fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
