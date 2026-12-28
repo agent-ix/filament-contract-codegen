@@ -856,7 +856,7 @@ fn checked_option_string_inequality_reads_only_the_guarded_original_payload() {
 }
 
 #[test]
-#[trace("FR-015-AC-191", "FR-060-AC-6")]
+#[trace("FR-015-AC-196", "FR-060-AC-6")]
 fn constructor_copies_boolean_payload_after_a_multiword_sibling() {
     with_imported_model(
         model(),
