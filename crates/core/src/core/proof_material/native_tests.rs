@@ -10,6 +10,31 @@ use super::*;
 
 include!("string_draw.rs");
 
+#[test]
+fn native_scalar_material_costs_follow_authored_plan_spans() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    for (name, parameters) in [
+        ("Boolean", "flag: Boolean"),
+        ("Integer", "count: Int[0, 255]"),
+        ("String", "name: String"),
+        ("Bytes", "blob: Bytes"),
+        ("JsonObject", "doc: JsonObject"),
+    ] {
+        with_native_reads(parameters, &bounds, &storage, |_, plan| {
+            let physical_words: usize = plan
+                .manifest()
+                .filter(|(_, layout)| layout.draw.is_some())
+                .map(|(_, layout)| layout.physical.slots().lanes().len())
+                .sum();
+            eprintln!(
+                "native-material-cost shape={name} draw_lanes={} physical_words={physical_words}",
+                plan.draw_lanes().count(),
+            );
+        });
+    }
+}
+
 pub(in crate::core::proof_material) fn with_native_reads(
     parameters: &str,
     bounds: &Bounds,
