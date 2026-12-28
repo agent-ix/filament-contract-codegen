@@ -13,6 +13,7 @@ use filament_exact::{
     ValueArc, ValueType,
 };
 use filament_semantic_value::declaration::TypeEnvironment;
+use filament_semantic_value::incomplete::OrderedMemberScan;
 use fsl_eval::context::{EvalContext, StorageSettings};
 use fsl_eval::value::collections::{
     self, Absorbed, Flow, Iteration, Shape, Spec, ValueCollectionHalt,
@@ -261,16 +262,12 @@ fn check_members<T: SmallElement, const N: usize>(
     }
     for &probe in T::DOMAIN {
         let exact_probe = probe.exact();
-        assert_eq!(
-            contains_value(native, probe),
-            bool::decode(
-                &with_context(|context| {
-                    collections::contains(&exact_probe, exact, context).unwrap()
-                }),
-                &bounds,
-                &storage,
-            )
-        );
+        let membership =
+            with_context(|context| collections::contains(&exact_probe, exact, context).unwrap());
+        let OrderedMemberScan::Complete(index) = membership else {
+            panic!("the test uses only available occurrences: {membership:?}");
+        };
+        assert_eq!(contains_value(native, probe), index.is_some());
         let RemovalOutcome::Kernel(expected) = with_context(|context| {
             remove_one(
                 exact,
