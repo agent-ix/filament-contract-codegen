@@ -31,7 +31,10 @@ fn only_a_native_validated_witness_launches_the_proof() {
         premise: &ordered_premise[..],
         budget: &budget,
     };
-    for (response, expected) in [
+    let cases: [(
+        Feasibility<_, _>,
+        Result<usize, FeasibilityFailure<'_, UnsatEvidence>>,
+    ); 7] = [
         (Sat(Witness(3)), Ok(1)),
         (Sat(Witness(0)), Err(Inconclusive(InvalidWitness))),
         (
@@ -58,7 +61,8 @@ fn only_a_native_validated_witness_launches_the_proof() {
             },
             Err(Inconclusive(InvalidWitness)),
         ),
-    ] {
+    ];
+    for (response, expected) in cases {
         let expected_launches = usize::from(expected.is_ok());
         let expected_witness_validations =
             usize::from(matches!(response, Sat(_) | Unknown { witness: Some(_) }));
