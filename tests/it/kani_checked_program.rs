@@ -88,6 +88,9 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
                 .find(|instruction| matches!(instruction.operation(), Op::Switch(_)))
                 .expect("the authored case retains its typed switch");
             assert_eq!(switch.children().len(), 3);
+            let Op::Switch(tags) = switch.operation() else {
+                unreachable!("the original checked switch selected above");
+            };
             let mut emitter = KaniProgramEmitter::new(
                 goal.evidence(),
                 harness_path(),
@@ -109,6 +112,16 @@ fn checked_union_case_prints_the_original_selected_payload_arms() {
             syn::parse_file(source).expect("the embedded arms are valid Rust");
             assert!(source.contains("} else {"));
             assert!(source.contains(" = !cg_proof_"));
+            let first_arm = source
+                .find(&format!(" == {}_i64", tags[0].position()))
+                .unwrap();
+            let second_arm = source
+                .find(&format!(" == {}_i64", tags[1].position()))
+                .unwrap();
+            assert!(
+                first_arm < second_arm,
+                "case arms follow their authored order"
+            );
             assert_eq!(
                 source.matches("kani::any").count(),
                 material.plan().draw_count(),
