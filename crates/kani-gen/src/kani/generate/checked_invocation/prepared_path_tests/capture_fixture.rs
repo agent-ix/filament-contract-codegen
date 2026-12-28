@@ -93,7 +93,8 @@ pub(super) fn package(module: &str, dependency: &str) -> UserSourceSnapshot {
 fn compiler_capture_refuses_changed_dependency_bytes() {
     let ordinary = package(MODULE, DEPENDENCY);
     let erased = package(MODULE, "pub fn amount() -> i64 { 9 }");
-    let comparison = CompilerReceipt::compare(&capture(&ordinary, &erased).unwrap(), &selection());
+    let compilation = capture(&ordinary, &erased).unwrap();
+    let comparison = CompilerReceipt::compare(&compilation, &selection());
     assert!(matches!(
         comparison,
         Err(CompilerReceiptError::Dependencies)
