@@ -126,7 +126,7 @@ impl ValueAdapter {
                         let literal = rust_literal(&field.rust_type, value, &member)?;
                         Ok(format!("{}: {literal}", field.rust))
                     })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .collect::<Result<Vec<_>, FunctionRunError>>()?;
                 Ok(format!("{} {{ {} }}", self.rust_path, parts.join(", ")))
             }
             (Members::Union(variants), InputValue::Union { tag, payload }) => {
