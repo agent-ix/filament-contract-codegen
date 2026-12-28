@@ -502,6 +502,10 @@ impl RationalWords {
 }
 
 impl ByteWords {
+    pub(super) fn word_range(&self) -> Range<usize> {
+        self.length..self.words.end
+    }
+
     pub(super) fn pack_input(
         &self,
         bytes: &[u8],

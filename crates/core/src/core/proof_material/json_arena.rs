@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Finite preorder rows and the original canonical Exact JSON byte image.
 
+use std::ops::Range;
+
 use filament_exact::{
     Bounds, CheckedInvariantCause, JsonEvent, JsonObject, Refusal, SemanticStop, Stop,
     StorageBudget,
@@ -19,14 +21,22 @@ const ROW_WORDS: usize = 3;
 
 #[derive(Clone, Copy)]
 #[repr(u64)]
-enum Tag {
+pub enum JsonTag {
+    /// JSON null.
     Null,
+    /// JSON Boolean false.
     False,
+    /// JSON Boolean true.
     True,
+    /// A JSON number in the canonical byte image.
     Number,
+    /// A JSON string value.
     String,
+    /// A JSON object property name.
     Key,
+    /// A JSON array whose immediate children are its elements.
     Array,
+    /// A JSON object whose immediate children alternate name and value.
     Object,
 }
 
@@ -34,7 +44,7 @@ enum Tag {
 /// For a container, the first child is the next row and each sibling starts
 /// at the preceding child's exclusive subtree end. Objects alternate key/value rows.
 #[derive(Debug)]
-pub(super) struct JsonArena {
+pub struct JsonArena {
     payload: Option<ByteWords>,
     count: usize,
     first: usize,
@@ -42,6 +52,26 @@ pub(super) struct JsonArena {
 }
 
 impl JsonArena {
+    /// The canonical JCS byte pool, starting with its byte count.
+    pub fn canonical_words(&self) -> Option<Range<usize>> {
+        self.payload.as_ref().map(ByteWords::word_range)
+    }
+
+    /// The active preorder node count, including object keys.
+    pub fn count_position(&self) -> usize {
+        self.count
+    }
+
+    /// The tag, exclusive subtree end and immediate arity lanes of each row.
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = Range<usize>> + '_ {
+        (0..self.capacity).map(|position| self.row(position))
+    }
+
+    fn row(&self, position: usize) -> Range<usize> {
+        let start = self.first + position * ROW_WORDS;
+        start..start + ROW_WORDS
+    }
+
     #[implements("FR-060-AC-2", "FR-060-AC-4", "FR-060-AC-5")]
     pub(super) fn plan<'a>(
         activity: Activity,
@@ -80,8 +110,8 @@ impl JsonArena {
             };
             let tag = output.word(
                 Domain::Unsigned {
-                    minimum: Tag::Null as u64,
-                    maximum: Tag::Object as u64,
+                    minimum: JsonTag::Null as u64,
+                    maximum: JsonTag::Object as u64,
                 },
                 live,
                 bounds,
@@ -101,8 +131,8 @@ impl JsonArena {
                 },
                 Activity::When {
                     controller: tag,
-                    minimum: Tag::Array as u64,
-                    maximum: Tag::Object as u64,
+                    minimum: JsonTag::Array as u64,
+                    maximum: JsonTag::Object as u64,
                 },
                 bounds,
             )?;
@@ -131,8 +161,8 @@ impl JsonArena {
         {
             return Ok(None);
         }
-        let count = self.walk(json, bounds, storage, |start, actual| {
-            words[start..start + ROW_WORDS].copy_from_slice(&actual);
+        let count = self.walk(json, bounds, storage, |row, actual| {
+            words[row].copy_from_slice(&actual);
             true
         })?;
         Ok(count.map(|count| words[self.count] = count))
@@ -159,9 +189,7 @@ impl JsonArena {
         if !canonical.is_eq() {
             return Err(invalid());
         }
-        let count = self.walk(&json, bounds, storage, |start, actual| {
-            words[start..start + ROW_WORDS] == actual
-        })?;
+        let count = self.walk(&json, bounds, storage, |row, actual| words[row] == actual)?;
         if count != Some(words[self.count]) {
             return Err(invalid());
         }
@@ -173,7 +201,7 @@ impl JsonArena {
         json: &JsonObject,
         bounds: &Bounds,
         storage: &StorageBudget,
-        mut visit: impl FnMut(usize, [Word; ROW_WORDS]) -> bool,
+        mut visit: impl FnMut(Range<usize>, [Word; ROW_WORDS]) -> bool,
     ) -> Result<Option<Word>, Stop> {
         let owner = StorageOwner::new(storage.clone(), BUILDER_BYTES_SETTING);
         let mut containers = LeasedVec::new(&owner)?;
@@ -183,7 +211,7 @@ impl JsonArena {
             let (row, tag, arity) = match event {
                 JsonEvent::ArrayEnd(count) | JsonEvent::ObjectEnd(count) => {
                     let (row, tag) = containers.pop().ok_or_else(cursor_refusal)?;
-                    let width = if matches!(tag, Tag::Object) { 2 } else { 1 };
+                    let width = if matches!(tag, JsonTag::Object) { 2 } else { 1 };
                     (
                         row,
                         tag,
@@ -193,14 +221,14 @@ impl JsonArena {
                 JsonEvent::Scalar(_) | JsonEvent::StringEnd(_) => return Ok(()),
                 start => {
                     let tag = match start {
-                        JsonEvent::Null => Tag::Null,
-                        JsonEvent::Boolean(false) => Tag::False,
-                        JsonEvent::Boolean(true) => Tag::True,
-                        JsonEvent::Number(_) => Tag::Number,
-                        JsonEvent::StringStart => Tag::String,
-                        JsonEvent::KeyStart => Tag::Key,
-                        JsonEvent::ArrayStart => Tag::Array,
-                        JsonEvent::ObjectStart => Tag::Object,
+                        JsonEvent::Null => JsonTag::Null,
+                        JsonEvent::Boolean(false) => JsonTag::False,
+                        JsonEvent::Boolean(true) => JsonTag::True,
+                        JsonEvent::Number(_) => JsonTag::Number,
+                        JsonEvent::StringStart => JsonTag::String,
+                        JsonEvent::KeyStart => JsonTag::Key,
+                        JsonEvent::ArrayStart => JsonTag::Array,
+                        JsonEvent::ObjectStart => JsonTag::Object,
                         _ => return Err(cursor_refusal()),
                     };
                     let row = next;
@@ -208,20 +236,19 @@ impl JsonArena {
                         return Err(capacity_stop());
                     }
                     next += 1;
-                    if matches!(tag, Tag::Array | Tag::Object) {
+                    if matches!(tag, JsonTag::Array | JsonTag::Object) {
                         containers.push((row, tag))?;
                         return Ok(());
                     }
                     (row, tag, 0)
                 }
             };
-            let start = self.first + row * ROW_WORDS;
             let words = [
                 Word::I64((tag as u64).cast_signed()),
                 word(next),
                 word(arity),
             ];
-            if visit(start, words) {
+            if visit(self.row(row), words) {
                 Ok(())
             } else {
                 disagreed = true;
@@ -253,10 +280,7 @@ mod tests {
 
     use super::*;
     use crate::core::physical_layout::LayoutError;
-    use crate::core::proof_material::{
-        native::NativeLayout,
-        tests::native_tests::{limits, with_native_reads},
-    };
+    use crate::core::proof_material::tests::native_tests::{limits, with_native_reads};
 
     #[test]
     #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
@@ -266,33 +290,30 @@ mod tests {
         with_native_reads("doc: JsonObject", &bounds, &storage, |program, plan| {
             let site = program.read_site_ids()[0];
             let (_, layout) = plan.manifest().next().unwrap();
-            let Some(NativeLayout::Json(arena)) = &layout.physical.nodes()[0].native else {
-                panic!("the original JsonObject selects its tagged arena");
-            };
+            let arena = layout.physical.nodes()[0]
+                .json_arena()
+                .expect("the original JsonObject selects its tagged arena");
+            assert_eq!(arena.canonical_words(), Some(0..arena.count_position()));
             let value = Value::JsonObject(
                 JsonObject::from_json_text(r#"{"b":{"n":2},"a":[true,null]}"#, &bounds, &storage)
                     .unwrap(),
             );
             let mut words = vec![Word::I64(0); plan.draw_count()];
             plan.observe(program, site, &value, &mut words).unwrap();
-            assert_eq!(words[arena.count], word(9));
+            assert_eq!(words[arena.count_position()], word(9));
             let rows = [
-                (Tag::Object, 9, 4),
-                (Tag::Key, 2, 0),
-                (Tag::Array, 5, 2),
-                (Tag::True, 4, 0),
-                (Tag::Null, 5, 0),
-                (Tag::Key, 6, 0),
-                (Tag::Object, 9, 2),
-                (Tag::Key, 8, 0),
-                (Tag::Number, 9, 0),
+                (JsonTag::Object, 9, 4),
+                (JsonTag::Key, 2, 0),
+                (JsonTag::Array, 5, 2),
+                (JsonTag::True, 4, 0),
+                (JsonTag::Null, 5, 0),
+                (JsonTag::Key, 6, 0),
+                (JsonTag::Object, 9, 2),
+                (JsonTag::Key, 8, 0),
+                (JsonTag::Number, 9, 0),
             ];
-            for (row, (tag, end, arity)) in rows.into_iter().enumerate() {
-                let start = arena.first + row * ROW_WORDS;
-                assert_eq!(
-                    words[start..start + ROW_WORDS],
-                    [word(tag as usize), word(end), word(arity)]
-                );
+            for (row, (tag, end, arity)) in arena.rows().zip(rows) {
+                assert_eq!(words[row], [word(tag as usize), word(end), word(arity)]);
             }
             let playback = plan.validate_playback(&words).unwrap();
             let Value::JsonObject(rebuilt) = plan.reify_draw(program, site, playback).unwrap()
@@ -302,10 +323,10 @@ mod tests {
             assert_eq!(rebuilt.canonical_text(), r#"{"a":[true,null],"b":{"n":2}}"#);
 
             for (position, changed) in [
-                (arena.first, word(Tag::Array as usize)),
+                (arena.first, word(JsonTag::Array as usize)),
                 (arena.first + 1, word(8)),
                 (arena.first + 2, word(5)),
-                (arena.first + 3 * ROW_WORDS, word(Tag::False as usize)),
+                (arena.first + 3 * ROW_WORDS, word(JsonTag::False as usize)),
             ] {
                 let original = std::mem::replace(&mut words[position], changed);
                 let playback = plan.validate_playback(&words).unwrap();

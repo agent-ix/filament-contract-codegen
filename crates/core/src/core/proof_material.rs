@@ -48,6 +48,7 @@ mod source_nominals;
 #[cfg(test)]
 mod tests;
 pub use finite::{FiniteLayout, NodeLayout};
+pub use json_arena::{JsonArena, JsonTag};
 pub use population_replay::{PopulationReplayError, PopulationSiteWords};
 pub use scalar_inputs::{function_scalar_inputs, ScalarInputFailure};
 pub use source_nominals::{SourceNominalBindings, SourceNominalViews, SourceNominals};

@@ -37,6 +37,16 @@ pub struct NodeLayout {
     pub subtree_end: usize,
 }
 
+impl NodeLayout {
+    /// Borrow the JSON row positions emitted and read back at this checked site.
+    pub fn json_arena(&self) -> Option<&super::JsonArena> {
+        match &self.native {
+            Some(NativeLayout::Json(arena)) => Some(arena),
+            _ => None,
+        }
+    }
+}
+
 /// Exact sized lane allocation for one original site.
 pub struct FiniteLayout {
     slots: PhysicalSlots,
