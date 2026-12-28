@@ -636,10 +636,11 @@ impl HarnessSpec {
         let mut called = false;
         let mut covered = false;
         let mut names = BTreeSet::new();
-        let mut regions: Vec<(bool, BTreeSet<String>)> = Vec::new();
+        let mut region_depth = 0;
+        let mut pending_else: usize = 0;
         let material_draws = matches!(body.first(), Some(Statement::MaterialDraws));
         for (position, statement) in body.iter().enumerate() {
-            if !regions.is_empty()
+            if region_depth != 0
                 && !matches!(
                     statement,
                     Statement::Let(_)
@@ -697,31 +698,33 @@ impl HarnessSpec {
                     }
                 }
                 Statement::Let(binding) => {
-                    let local = regions.last_mut().map_or(&mut names, |(_, scope)| scope);
-                    bind(local, &binding.name)?;
+                    if material_draws {
+                        identifier(&binding.name)?;
+                    } else {
+                        bind(&mut names, &binding.name)?;
+                    }
                 }
                 Statement::BeginValueRegion { name, condition } => {
                     if !material_draws {
                         return Err(HarnessSpecError::InvalidExpression);
                     }
-                    let local = regions.last_mut().map_or(&mut names, |(_, scope)| scope);
-                    bind(local, name)?;
-                    regions.push((condition.is_some(), BTreeSet::new()));
+                    identifier(name)?;
+                    region_depth += 1;
+                    pending_else += usize::from(condition.is_some());
                 }
                 Statement::Otherwise(_) => {
-                    let Some((needs_arm, scope)) = regions.last_mut() else {
-                        return Err(HarnessSpecError::InvalidExpression);
-                    };
-                    if !*needs_arm {
+                    if region_depth == 0 {
                         return Err(HarnessSpecError::InvalidExpression);
                     }
-                    *needs_arm = false;
-                    scope.clear();
+                    pending_else = pending_else
+                        .checked_sub(1)
+                        .ok_or(HarnessSpecError::InvalidExpression)?;
                 }
                 Statement::EndValueRegion(_) => {
-                    if !matches!(regions.pop(), Some((false, _))) {
+                    if region_depth == 0 {
                         return Err(HarnessSpecError::InvalidExpression);
                     }
+                    region_depth -= 1;
                 }
                 Statement::Call {
                     result,
@@ -798,7 +801,9 @@ impl HarnessSpec {
                 }
             }
         }
-        if !regions.is_empty() {
+        // The writer parses the completed Rust to validate the lexical
+        // placement of each else. The totals rule out missing alternate arms.
+        if region_depth != 0 || pending_else != 0 {
             return Err(HarnessSpecError::InvalidExpression);
         }
         let options = adapter_options(&path.to_string(), unwind, solver, false);

@@ -32,6 +32,12 @@ fn harness_path() -> HarnessPath {
     }
 }
 
+fn assert_statement_order(contents: &str, first: &str, second: &str) {
+    let mut lines = contents.lines().skip_while(|line| !line.starts_with(first));
+    assert!(lines.next().is_some(), "missing statement {first}");
+    assert!(lines.next().is_some_and(|line| line.starts_with(second)));
+}
+
 #[test]
 #[trace("FR-015-AC-191", "FR-015-AC-192", "FR-015-AC-193")]
 fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
@@ -94,10 +100,11 @@ fn checked_false_value_keeps_assertion_reachability_independent_of_truth() {
             assert!(contents.contains(&format!("let cg_proof_{condition}: bool = if cg_proof_")));
             assert!(contents.contains("} else {"));
             assert!(contents.contains(" = !cg_proof_"));
-            assert!(contents.contains(&format!("assert!(Some(cg_proof_{condition}).is_some()")));
-            assert!(contents.contains(&format!(
-                "kani::cover!(Some(cg_proof_{condition}).is_some()"
-            )));
+            assert_statement_order(
+                contents,
+                &format!("kani::cover!(Some(cg_proof_{condition}).is_some()"),
+                &format!("assert!(Some(cg_proof_{condition}).is_some()"),
+            );
             assert_eq!(contents.matches("kani::any").count(), 1);
 
             let fresh = prepare(&member, bounds, storage).unwrap();
@@ -170,8 +177,11 @@ fn checked_false_precondition_keeps_its_vacuous_premise_cover() {
             let contents = &emitted.rust().contents;
             let condition = goal.condition().ordinal();
             assert!(contents.contains(&format!("let cg_proof_{condition}: bool = false;")));
-            assert!(contents.contains(&format!("assert!(Some(cg_proof_{condition}).is_some()")));
-            assert!(contents.contains(&format!("kani::cover!(cg_proof_{condition},")));
+            assert_statement_order(
+                contents,
+                &format!("assert!(Some(cg_proof_{condition}).is_some()"),
+                &format!("kani::cover!(cg_proof_{condition},"),
+            );
         },
     );
 }
