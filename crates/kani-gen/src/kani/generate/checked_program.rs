@@ -5,8 +5,8 @@ use std::{marker::PhantomData, sync::Arc};
 use filament_codegen_core::core::{
     artifact::Artifact,
     identity::HarnessPath,
-    physical_layout::{Domain, Primitive},
-    proof_material::{draw_binding, KaniMaterial, MaterialError},
+    physical_layout::{Activity, Domain, Primitive},
+    proof_material::{draw_binding, FiniteLayout, KaniMaterial, MaterialError, SiteLayout},
 };
 use filament_contract_model::ContractSourceV1;
 use filament_exact::{length_amount, Needed, PhysicalStop, Stop, StorageLease, Value};
@@ -19,10 +19,10 @@ use fsl_proof_ir::{
     goal::{EvidenceIdentity, GoalKind},
     law::{Law, OperationId},
     rule::RuleKind,
-    shape::{Shape, Tag},
+    shape::{Presence, ScalarLaw, Shape, Tag},
     term::{
         Block, Child, CoverRole, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
-        MemberSource, Op, PhysicalPlan, Program, ProofRefusal, Slot,
+        MemberSource, Op, PhysicalPlan, Program, ProofRefusal, Representation, Slot,
     },
 };
 use ix_trace_rs::implements;
@@ -346,6 +346,17 @@ where
                 Domain::Signed { minimum, maximum } => (minimum, maximum),
                 Domain::Unsigned {
                     minimum: 0,
+                    maximum: u64::MAX,
+                }
+                | Domain::SignedHigh {
+                    minimum: i128::MIN,
+                    maximum: i128::MAX,
+                    ..
+                } if raw_identity_draw(program, position, plan.manifest(), bounds)? => {
+                    (i64::MIN, i64::MAX)
+                }
+                Domain::Unsigned {
+                    minimum: 0,
                     maximum,
                 } if sum::is_rank(program, position, plan.manifest(), bounds)? => (
                     0,
@@ -619,13 +630,32 @@ where
                     let [(output, _)] = outputs else {
                         return Err(missing().into());
                     };
-                    if program
+                    let packed_layout = if program
                         .slot_shape(*output)
                         .and_then(|shape| sum::packed_arms(program, shape))
                         .is_some()
                     {
-                        let site =
-                            sum::layout(program, *output, plan.manifest(), bounds, missing())?;
+                        Some(sum::layout(
+                            program,
+                            *output,
+                            plan.manifest(),
+                            bounds,
+                            missing(),
+                        )?)
+                    } else if raw_identity_kind(program, *output).is_some() {
+                        let mut selected = None;
+                        for (representation, site) in plan.manifest() {
+                            bounds.poll()?;
+                            if representation.site() == instruction.site() {
+                                selected = raw_identity_layout(program, representation, site);
+                                break;
+                            }
+                        }
+                        Some(selected.ok_or_else(missing)?)
+                    } else {
+                        None
+                    };
+                    if let Some(site) = packed_layout {
                         let range = site.draw.as_ref().ok_or_else(missing)?;
                         let physical = &site.physical;
                         let lanes = physical.slots().lanes();
@@ -802,6 +832,38 @@ where
                                 bool_name(*left)?,
                                 bool_name(*right)?
                             ))?
+                        }
+                        (
+                            operation @ (OperationId::UuidEq
+                            | OperationId::UuidNe
+                            | OperationId::TimestampEq
+                            | OperationId::TimestampNe),
+                            [left, right],
+                        ) => {
+                            let (kind, negate) = match operation {
+                                OperationId::UuidEq => (RawIdentityKind::Uuid, false),
+                                OperationId::UuidNe => (RawIdentityKind::Uuid, true),
+                                OperationId::TimestampEq => (RawIdentityKind::Timestamp, false),
+                                OperationId::TimestampNe => (RawIdentityKind::Timestamp, true),
+                                _ => return Err(missing().into()),
+                            };
+                            let left = raw_identity_operand(program, *left, kind, &packed, bounds)?
+                                .ok_or_else(missing)?;
+                            let right =
+                                raw_identity_operand(program, *right, kind, &packed, bounds)?
+                                    .ok_or_else(missing)?;
+                            let equality = format!(
+                                "{} == {} && {} == {}",
+                                left.name(0),
+                                right.name(0),
+                                left.name(1),
+                                right.name(1),
+                            );
+                            binding(if negate {
+                                format!("!({equality})")
+                            } else {
+                                equality
+                            })?
                         }
                         (OperationId::OptionPresent, [operand]) => {
                             let [(output, _)] = outputs else {
@@ -1065,4 +1127,100 @@ fn lane_type(domain: Domain) -> LetType {
         Primitive::Boolean => LetType::Boolean,
         Primitive::I64 => LetType::I64,
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawIdentityKind {
+    Uuid,
+    Timestamp,
+}
+
+fn raw_identity_kind(program: &Program<'_>, slot: Slot) -> Option<RawIdentityKind> {
+    match program.shape(program.slot_shape(slot)?)? {
+        Shape::Scalar(ScalarLaw::Uuid) => Some(RawIdentityKind::Uuid),
+        Shape::Scalar(ScalarLaw::Timestamp) => Some(RawIdentityKind::Timestamp),
+        _ => None,
+    }
+}
+
+fn raw_identity_words(layout: &FiniteLayout, kind: RawIdentityKind) -> bool {
+    let [root] = layout.nodes() else { return false };
+    let [first, last] = layout.slots().lanes() else {
+        return false;
+    };
+    let raw_word = Domain::Unsigned {
+        minimum: 0,
+        maximum: u64::MAX,
+    };
+    let last_domain = match kind {
+        RawIdentityKind::Uuid => raw_word,
+        RawIdentityKind::Timestamp => Domain::SignedHigh {
+            low: 0,
+            minimum: i128::MIN,
+            maximum: i128::MAX,
+        },
+    };
+    root.parent.is_none()
+        && root.edge.is_none()
+        && root.words == (0..2)
+        && root.subtree_end == 1
+        && root.presence_kind == Presence::Required
+        && root.presence.is_none()
+        && root.available.is_none()
+        && root.activity == Activity::Always
+        && first.activity == Activity::Always
+        && last.activity == Activity::Always
+        && first.domain == raw_word
+        && last.domain == last_domain
+}
+
+fn raw_identity_layout<'plan>(
+    program: &Program<'_>,
+    representation: &Representation,
+    site: &'plan SiteLayout,
+) -> Option<&'plan SiteLayout> {
+    let [slot] = representation.slots() else {
+        return None;
+    };
+    let kind = raw_identity_kind(program, *slot)?;
+    let root = site.physical.nodes().first()?;
+    (slot.site() == Some(representation.site())
+        && program.slot_shape(*slot) == Some(root.shape)
+        && site.draw.as_ref()?.len() == 2
+        && raw_identity_words(&site.physical, kind))
+    .then_some(site)
+}
+
+fn raw_identity_draw<'plan>(
+    program: &Program<'_>,
+    position: usize,
+    manifest: impl Iterator<Item = (&'plan Representation, &'plan SiteLayout)>,
+    bounds: &filament_exact::Bounds,
+) -> Result<bool, Stop> {
+    for (representation, site) in manifest {
+        bounds.poll()?;
+        if site
+            .draw
+            .as_ref()
+            .is_some_and(|draw| draw.contains(&position))
+        {
+            return Ok(raw_identity_layout(program, representation, site).is_some());
+        }
+    }
+    Ok(false)
+}
+
+fn raw_identity_operand<'plan>(
+    program: &Program<'_>,
+    slot: Slot,
+    kind: RawIdentityKind,
+    packed: &sum::Bindings<'plan>,
+    bounds: &filament_exact::Bounds,
+) -> Result<Option<sum::Packed<'plan>>, Stop> {
+    Ok(packed.get(slot, bounds)?.filter(|value| {
+        value.node == 0
+            && value.has_shape(program, slot)
+            && raw_identity_kind(program, slot) == Some(kind)
+            && raw_identity_words(value.layout, kind)
+    }))
 }

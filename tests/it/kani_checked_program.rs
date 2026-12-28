@@ -7,7 +7,7 @@ use filament_codegen_core::core::{
     identity::HarnessPath,
     physical_layout::Word,
     proof_material::{
-        prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind,
+        draw_binding, prepare, Invocation, KaniMaterial, MemberOrigin, Occurrence, RuleKind,
         SourceNominalBindings, SourceReadTypes, SourceSelection,
     },
 };
@@ -30,6 +30,7 @@ use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_package::{proof::ProofJob, AnalysisView as _, BarePackage, ObligationIdentity};
 use fsl_proof_ir::{
     goal::{GoalKind, GoalValue},
+    law::{Law, OperationId},
     shape::Shape,
     term::{Bounds, CoverRole, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
     visit::Edge,
@@ -366,6 +367,173 @@ fn checked_nested_union_case_uses_its_original_inner_tag_lane() {
                 source.matches("kani::any").count(),
                 material.plan().draw_count()
             );
+        },
+    );
+}
+
+#[test]
+#[trace("FR-015-AC-191", "FR-060-AC-4")]
+fn checked_uuid_and_timestamp_equality_uses_both_original_raw_words() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function uuid_equal using proof_value(left: UUID, right: UUID): Boolean pure { left = right }
+        function uuid_unequal using proof_value(left: UUID, right: UUID): Boolean pure { left != right }
+        function time_equal using proof_value(left: Timestamp, right: Timestamp): Boolean pure { left = right }
+        function time_unequal using proof_value(left: Timestamp, right: Timestamp): Boolean pure { left != right }"#,
+        1 << 26,
+        |bare, _, _, bounds, storage| {
+            for (name, operation, negate) in [
+                ("uuid_equal", OperationId::UuidEq, false),
+                ("uuid_unequal", OperationId::UuidNe, true),
+                ("time_equal", OperationId::TimestampEq, false),
+                ("time_unequal", OperationId::TimestampNe, true),
+            ] {
+                let (original, job, obligation) =
+                    checked_function_job(bare, name, RuleKind::Value, bounds, storage);
+                let declarations = OriginalTypes(bare.identities().unwrap());
+                let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+                let invocation = Invocation::<(), ()>::InputsOnly;
+                let types = SourceReadTypes::project(
+                    SourceSelection {
+                        origin: MemberOrigin::Function(original),
+                        original,
+                        rule: RuleKind::Value,
+                        scope: &scope,
+                        invocation: &invocation,
+                    },
+                    &declarations,
+                    bounds,
+                    storage,
+                )
+                .unwrap();
+                let member = types.member().unwrap();
+                let prepared = prepare(&member, bounds, storage).unwrap();
+                let material = KaniMaterial::admit(&prepared).unwrap();
+                let program = material.program();
+                let goal = program.goals().next().unwrap();
+                let entry = &program.blocks()[program.entry().ordinal() as usize];
+                let applied = entry.body().iter().find(|instruction| {
+                    matches!(instruction.operation(), Op::Apply(law)
+                        if matches!(program.law(*law), Some(Law::Catalog(law)) if law.operation() == operation))
+                }).unwrap();
+                let [left, right] = applied.inputs() else {
+                    panic!("binary checked operation")
+                };
+                let mut emitter = KaniProgramEmitter::new(
+                    goal.evidence(),
+                    harness_path(),
+                    KaniUnwind::Explicit(1),
+                    KaniSolver::Cadical,
+                );
+                let executable = emitter
+                    .emit_harness(
+                        &material,
+                        &job,
+                        obligation,
+                        ProofCeilings {
+                            memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                            wall_clock: Duration::from_secs(120),
+                        },
+                    )
+                    .unwrap();
+                assert!(executable.has_valid_provenance());
+                let source = &executable.rust.contents;
+                syn::parse_file(source).expect("word comparison is valid Rust");
+                assert_eq!(source.matches("kani::any").count(), 4);
+                let equality = format!(
+                    "cg_proof_{l}_0 == cg_proof_{r}_0 && cg_proof_{l}_1 == cg_proof_{r}_1",
+                    l = left.ordinal(),
+                    r = right.ordinal()
+                );
+                let expected = if negate {
+                    format!("!({equality})")
+                } else {
+                    equality
+                };
+                assert!(source.contains(&format!(" = {expected};")), "{source}");
+                for slot in [left, right] {
+                    let (_, site) = material
+                        .plan()
+                        .manifest()
+                        .find(|(representation, _)| representation.slots() == [*slot])
+                        .unwrap();
+                    for (word, draw) in site.draw.clone().unwrap().enumerate() {
+                        assert!(source.contains(&format!(
+                            "let cg_proof_{}_{word}: i64 = {};",
+                            slot.ordinal(),
+                            draw_binding(draw)
+                        )));
+                    }
+                }
+                assert_eq!(executable.identity.arguments.len(), 4);
+                for (position, argument) in executable.identity.arguments.iter().enumerate() {
+                    assert_eq!(argument.identifier, draw_binding(position));
+                    assert_eq!((argument.minimum, argument.maximum), (i64::MIN, i64::MAX));
+                }
+                let exec = Exec::route_root(
+                    bounds,
+                    StorageOwner::new(storage.clone(), "test.checked_raw_identity"),
+                );
+                let assertion = executable.program_checks().unwrap().assertion_message();
+                let check = format!(": \"\"{assertion}\"\"\n");
+                for (words, equal) in [
+                    ([i64::MIN, -1, i64::MIN, -1], true),
+                    ([i64::MIN, -1, i64::MAX, -1], false),
+                    ([i64::MIN, -1, i64::MIN, i64::MIN], false),
+                ] {
+                    if equal == negate {
+                        let playback = Playback {
+                            source_len: check.len() + 32,
+                            harness: "checked_program::check",
+                            check_text: "",
+                            check_clause: &check,
+                            entries: words
+                                .iter()
+                                .map(|&word| {
+                                    (
+                                        RenderedValue {
+                                            boolean: None,
+                                            integer: Some(word),
+                                        },
+                                        word.to_le_bytes().to_vec(),
+                                    )
+                                })
+                                .collect(),
+                        };
+                        let decoded = decode_v2_clause_falsification(
+                            &executable,
+                            &playback,
+                            WitnessDecodeLimits {
+                                bytes: 1024,
+                                values: 4,
+                            },
+                            &exec,
+                        )
+                        .unwrap();
+                        assert_eq!(decoded.len(), words.len());
+                        for ((name, value), (index, word)) in
+                            decoded.iter().zip(words.iter().enumerate())
+                        {
+                            assert_eq!(name, &draw_binding(index));
+                            assert_eq!(value, &WitnessValue::Integer(i128::from(*word)));
+                        }
+                    }
+                    let words = words.map(Word::I64);
+                    let playback = material.plan().validate_playback(&words).unwrap();
+                    let native = goal
+                        .evaluate(|site, _| {
+                            Eval::Val(
+                                material.plan().reify_draw(program, site, playback).unwrap(),
+                                (),
+                            )
+                        })
+                        .unwrap();
+                    assert!(
+                        matches!(native, Eval::Val(GoalValue::Truth(value), ()) if value == (equal != negate))
+                    );
+                }
+            }
         },
     );
 }
