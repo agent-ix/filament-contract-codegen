@@ -137,8 +137,10 @@ stand-in or loop over selected-harness requests.
 
 ## Status
 
-PLANNED (IR-1686). The initial Kani 0.68 probes are recorded on IR-1686; they
-show the wrong-contract caller can report success while its contract proof
-fails, and that a caller-only invocation omits the contract proof. These
-probes do not satisfy the future production-runner controls or performance
-measurement.
+PARTIAL (IR-1686). Focused Codegen runner tests now retain exact per-occurrence
+callee receipts, compare those receipts with the sealed affected-call-site
+inventory, bind each to its checked alias/frame identity, reject unwind-bound
+mismatches before launch, and keep a successful caller from passing when a
+callee proof fails. The installed Kani 0.68 complete-run qualification remains
+unresolved; the typed assumption-manifest integration and paired resource
+measurements are also open. Calls therefore remain inline or refused.

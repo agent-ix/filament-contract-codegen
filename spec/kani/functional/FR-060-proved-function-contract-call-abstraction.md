@@ -180,15 +180,12 @@ is ineligible and this requirement receives no substitution credit.
 
 ## Status
 
-PARTIAL (IR-1686). The bounded complete-run-set aggregator and its
-caller/call-site and exact generated-contract identity joins are implemented in
-the Codegen execution subsystem. Qualification through the installed Kani
-0.68 toolchain remains blocked: its no-selector invocation is refused because
-`--harness` is required, while selected-harness execution omits contract
-verification. Calls therefore remain inline or receive the existing typed
-unsupported/refusal result, and no contract stub is eligible for proof credit.
-The existing #1090 typed assumption-manifest producer integration and the
-paired representative resource comparison remain incomplete. FSpec FR-196
-and TC-074 define the required contract and runner controls; the initial Kani
-probes establish the caller-success/contract-failure and caller-only cases but
-do not qualify the complete-run Codegen path.
+PARTIAL (IR-1686). Focused Codegen runner tests retain one exact callee receipt
+for each affected call-site occurrence, compare the receipts with the sealed
+occurrence inventory, bind each receipt to its checked alias/frame identity,
+reject mixed unwind bounds before launch, and withhold caller credit when a
+callee proof fails. Qualification through the installed Kani 0.68 toolchain
+remains open; the existing #1090 typed assumption-manifest producer integration
+and paired representative resource comparison also remain incomplete. Calls
+therefore remain inline or receive the existing typed unsupported/refusal
+result, and no contract stub is eligible for proof credit.
