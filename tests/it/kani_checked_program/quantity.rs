@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{num::NonZeroU64, time::Duration};
-
 use filament_codegen_core::core::{
     physical_layout::{Domain, Word},
     proof_material::{
-        prepare, Invocation, KaniMaterial, MaterialError, MemberOrigin, RuleKind, SourceReadTypes,
-        SourceSelection,
+        prepare, Invocation, KaniMaterial, MaterialError, MemberOrigin, Occurrence, RuleKind,
+        SourceReadTypes, SourceSelection,
     },
 };
 use filament_codegen_kani_gen::kani::{
     abi::{KaniSolver, KaniUnwind},
     generate::checked_program::KaniProgramEmitter,
-    identity::ProofCeilings,
 };
 use filament_contract_model::{CheckedPackageV2, SelectedExactIdentities};
 use filament_exact::{Integer, NodeKey, PopulationId, QuantityCarrier, Rational, Value, ValueType};
+use fsl_package::AnalysisView as _;
 use fsl_proof_ir::{
     goal::GoalValue,
     law::{Law, OperationId},
     shape::{AdmittedUnitWorld, Declarations, DomainSite, Nominal, ReferenceDomain},
-    term::{Bounds, DiagnosticCode, Eval, Op, ProofRefusal},
+    term::{Bounds, DiagnosticCode, Emit, Eval, Op, ProofRefusal},
 };
 use ix_trace_rs::trace;
 
-use super::{checked_function_job, harness_path, model, with_imported_model};
+use super::{harness_path, model, with_imported_model};
 
 struct QuantityDeclarations<'a> {
     identities: &'a SelectedExactIdentities,
@@ -75,8 +73,10 @@ fn checked_quantity_conversion_replays_on_original_carriers_and_refuses_emission
         1 << 26,
         |bare, _, _, bounds, storage| {
             let rule = RuleKind::Function;
-            let (original, job, obligation) =
-                checked_function_job(bare, "convert_distance", rule, bounds, storage);
+            let function = bare.value_function("convert_distance").unwrap();
+            let original =
+                Occurrence::from_checked(bare.package(), &function.node, &function.declaration)
+                    .unwrap();
             let units = bare.admitted_unit_world(bounds, storage).unwrap();
             let declarations = QuantityDeclarations {
                 identities: bare.identities().unwrap(),
@@ -185,15 +185,7 @@ fn checked_quantity_conversion_replays_on_original_carriers_and_refuses_emission
                 KaniUnwind::Explicit(1),
                 KaniSolver::Cadical,
             );
-            let result = emitter.emit_harness(
-                &material,
-                &job,
-                obligation,
-                ProofCeilings {
-                    memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
-                    wall_clock: Duration::from_secs(300),
-                },
-            );
+            let result = emitter.emit(&material);
             assert!(matches!(result, Err(ProofRefusal::Admission(refusal))
                 if refusal.code() == DiagnosticCode::MissingMember
                     && refusal.original().is_some_and(|site| site.node() == original.node())));
