@@ -14,8 +14,8 @@ use fsl_proof_ir::{
     law::{Law, OperationId},
     shape::Shape,
     term::{
-        Diagnostic, DiagnosticCode, Emit, Encoding, Material, MemberSource, Op, PhysicalPlan,
-        Program, ProofRefusal, Slot,
+        Block, Child, Diagnostic, DiagnosticCode, Emit, Encoding, Instruction, Material,
+        MemberSource, Op, PhysicalPlan, Program, ProofRefusal, Slot,
     },
 };
 use ix_trace_rs::implements;
@@ -52,6 +52,73 @@ pub struct KaniProgramEmitter<'plan, 'source, Job, Snapshot, Abi> {
     unwind: KaniUnwind,
     solver: KaniSolver,
     plan: PhantomData<KaniMaterial<'plan, 'source, Job, Snapshot, Abi>>,
+}
+
+#[derive(Clone, Copy)]
+enum RegionEnd {
+    Otherwise,
+    Close,
+}
+
+enum Work<'program, 'source> {
+    Body(std::slice::Iter<'program, Instruction<'source>>),
+    Enter(&'program Child, RegionEnd),
+    Return(&'program Block<'source>, RegionEnd),
+}
+
+fn capacity() -> Stop {
+    Stop::Physical(PhysicalStop::Capacity {
+        requested: Needed::Unrepresentable,
+    })
+}
+
+fn allocation(requested_bytes: usize) -> Stop {
+    Stop::Physical(PhysicalStop::Allocation { requested_bytes })
+}
+
+struct Statements<'a> {
+    body: Vec<Statement>,
+    storage: &'a filament_exact::StorageBudget,
+    items: StorageLease,
+    text: StorageLease,
+}
+
+impl<'a> Statements<'a> {
+    fn new(storage: &'a filament_exact::StorageBudget) -> Result<Self, Stop> {
+        Ok(Self {
+            body: Vec::new(),
+            storage,
+            items: storage.reserve(0)?,
+            text: storage.reserve(length_amount(
+                std::mem::size_of::<Cover>() + ASSERTION.len() + FEASIBILITY.len() + LABEL.len(),
+            ))?,
+        })
+    }
+
+    fn reserve_item(&mut self) -> Result<(), Stop> {
+        let name_bytes = "cg_proof_".len() + u32::MAX.ilog10() as usize + 1;
+        // Account for a destination, one operand and the validator's copied name.
+        let text = length_amount(3 * name_bytes + "Some().is_some()".len());
+        self.text
+            .resize(self.text.bytes().checked_add(text).ok_or_else(capacity)?)?;
+        if self.body.len() == self.body.capacity() {
+            let count = self
+                .body
+                .capacity()
+                .checked_mul(2)
+                .ok_or_else(capacity)?
+                .max(4);
+            let bytes = count
+                .checked_mul(std::mem::size_of::<Statement>())
+                .ok_or_else(capacity)?;
+            let next = self.storage.reserve(length_amount(bytes))?;
+            self.body
+                .try_reserve_exact(count - self.body.len())
+                .map_err(|_| allocation(bytes))?;
+            self.items = next;
+        }
+        Ok(())
+    }
 }
 
 impl<'plan, 'source, Job, Snapshot, Abi> KaniProgramEmitter<'plan, 'source, Job, Snapshot, Abi> {
@@ -97,9 +164,6 @@ where
             .goal(self.goal.goal())
             .ok_or_else(|| refusal(DiagnosticCode::ForeignOwner))?;
         let missing = || refusal(DiagnosticCode::MissingMember);
-        if program.blocks().len() != 1 {
-            return Err(missing().into());
-        }
         let block = &program.blocks()[program.entry().ordinal() as usize];
         if !block.params().is_empty()
             || !matches!(block.exit().operation(), Op::Return)
@@ -107,53 +171,87 @@ where
         {
             return Err(refusal(DiagnosticCode::InvalidProgram).into());
         }
-        let capacity = || {
-            Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::Unrepresentable,
-            })
-        };
-        let count = block.body().len().checked_add(1).ok_or_else(capacity)?;
-        let slot_name_bytes = "cg_proof_".len() + u32::MAX.ilog10() as usize + 1;
-        // The straight-line statements hold at most a destination and one
-        // operand name. Assertion and cover text have one fixed message each.
-        let item = std::mem::size_of::<Statement>() + 2 * slot_name_bytes + '!'.len_utf8();
-        let scratch_bytes = count
-            .checked_mul(item)
-            .and_then(|body| {
-                body.checked_add(
-                    std::mem::size_of::<Cover>()
-                        + ASSERTION.len()
-                        + FEASIBILITY.len()
-                        + LABEL.len(),
-                )
-            })
+        let mut statements = Statements::new(storage)?;
+        statements.reserve_item()?;
+        statements.body.push(Statement::MaterialDraws);
+        // Each enclosing region can retain a continuation, an alternate arm
+        // and a return. A cyclic block graph cannot be printed as Rust scopes.
+        let stack_limit = program
+            .blocks()
+            .len()
+            .checked_mul(3)
+            .and_then(|count| count.checked_add(1))
             .ok_or_else(capacity)?;
-        let _syntax = storage.reserve(length_amount(scratch_bytes))?;
-        let mut body = Vec::new();
-        body.try_reserve_exact(count).map_err(|_| {
-            Stop::Physical(PhysicalStop::Allocation {
-                requested_bytes: count * std::mem::size_of::<Statement>(),
-            })
-        })?;
-        body.push(Statement::MaterialDraws);
+        let stack_bytes = stack_limit
+            .checked_mul(std::mem::size_of::<Work<'_, '_>>())
+            .ok_or_else(capacity)?;
+        let _stack = storage.reserve(length_amount(stack_bytes))?;
+        let mut work = Vec::new();
+        work.try_reserve_exact(stack_limit)
+            .map_err(|_| allocation(stack_bytes))?;
+        work.push(Work::Body(block.body().iter()));
         let mut assertion = false;
         let mut cover = None;
         let bool_name = |slot| boolean_name(program, slot).ok_or_else(missing);
         let expression =
             |text| ExprText::new(text).map_err(|_| refusal(DiagnosticCode::InvalidProgram));
-        for instruction in block.body() {
+        let bool_binding = |slot, value| {
+            Ok::<_, Diagnostic<'a>>(Statement::Let(LetBinding {
+                name: bool_name(slot)?,
+                ty: Some(LetType::Boolean),
+                mutable: false,
+                init: Init::Expression(expression(value)?),
+            }))
+        };
+        while let Some(current) = work.pop() {
             bounds.poll()?;
+            let instruction = match current {
+                Work::Body(mut instructions) => {
+                    let Some(instruction) = instructions.next() else {
+                        continue;
+                    };
+                    work.push(Work::Body(instructions));
+                    instruction
+                }
+                Work::Enter((id, arguments), end) => {
+                    let child = &program.blocks()[id.ordinal() as usize];
+                    if child.params().len() != arguments.len()
+                        || !matches!(child.exit().operation(), Op::Return)
+                        || work.len().saturating_add(2) > stack_limit
+                    {
+                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                    }
+                    for ((parameter, _), argument) in child.params().iter().zip(arguments.iter()) {
+                        bounds.poll()?;
+                        statements.reserve_item()?;
+                        statements
+                            .body
+                            .push(bool_binding(*parameter, bool_name(*argument)?)?);
+                    }
+                    work.push(Work::Return(child, end));
+                    work.push(Work::Body(child.body().iter()));
+                    continue;
+                }
+                Work::Return(child, end) => {
+                    let [value] = child.exit().inputs() else {
+                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                    };
+                    statements.reserve_item()?;
+                    let value = expression(bool_name(*value)?)?;
+                    statements.body.push(match end {
+                        RegionEnd::Otherwise => Statement::Otherwise(value),
+                        RegionEnd::Close => Statement::EndValueRegion(value),
+                    });
+                    continue;
+                }
+            };
+            statements.reserve_item()?;
             let outputs = instruction.outputs();
             let binding = |value| {
                 let [(output, _)] = outputs else {
                     return Err(missing());
                 };
-                Ok(Statement::Let(LetBinding {
-                    name: bool_name(*output)?,
-                    ty: Some(LetType::Boolean),
-                    mutable: false,
-                    init: Init::Expression(expression(value)?),
-                }))
+                bool_binding(*output, value)
             };
             let statement = match instruction.operation() {
                 Op::Read => {
@@ -193,15 +291,45 @@ where
                     else {
                         return Err(missing().into());
                     };
-                    if law.operation() != OperationId::BooleanNot
-                        || !matches!(
-                            plan.encodings().get(id.ordinal() as usize),
-                            Some(Encoding::Exact)
-                        )
-                    {
+                    if !matches!(
+                        plan.encodings().get(id.ordinal() as usize),
+                        Some(Encoding::Exact)
+                    ) {
                         return Err(missing().into());
                     }
-                    binding(format!("!{}", bool_name(*operand)?))?
+                    match law.operation() {
+                        OperationId::BooleanNot => binding(format!("!{}", bool_name(*operand)?))?,
+                        OperationId::ControlLet => {
+                            let ([(output, _)], [child]) = (outputs, instruction.children()) else {
+                                return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                            };
+                            if work.len() == stack_limit {
+                                return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                            }
+                            work.push(Work::Enter(child, RegionEnd::Close));
+                            Statement::BeginValueRegion {
+                                name: bool_name(*output)?,
+                                condition: None,
+                            }
+                        }
+                        _ => return Err(missing().into()),
+                    }
+                }
+                Op::Branch => {
+                    let ([condition], [(output, _)], [taken, alternate]) =
+                        (instruction.inputs(), outputs, instruction.children())
+                    else {
+                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                    };
+                    if work.len().saturating_add(2) > stack_limit {
+                        return Err(refusal(DiagnosticCode::InvalidProgram).into());
+                    }
+                    work.push(Work::Enter(alternate, RegionEnd::Close));
+                    work.push(Work::Enter(taken, RegionEnd::Otherwise));
+                    Statement::BeginValueRegion {
+                        name: bool_name(*output)?,
+                        condition: Some(expression(bool_name(*condition)?)?),
+                    }
                 }
                 Op::Require => {
                     let [condition] = instruction.inputs() else {
@@ -244,7 +372,7 @@ where
                 }
                 _ => return Err(missing().into()),
             };
-            body.push(statement);
+            statements.body.push(statement);
         }
         if !assertion {
             return Err(missing().into());
@@ -254,7 +382,7 @@ where
             LABEL.to_owned(),
             self.path.clone(),
             ProofKind::Proof,
-            body,
+            std::mem::take(&mut statements.body),
             vec![cover],
             self.unwind,
             self.solver,

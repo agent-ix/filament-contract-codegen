@@ -354,6 +354,12 @@ fn render_statements<'a>(
                 source, "kani::assume({});", condition.as_str()
             )?,
             Statement::Let(item) => binding(source, item)?,
+            Statement::BeginValueRegion { name, condition } => match condition {
+                Some(condition) => writeln!(source, "let {name}: bool = if {} {{", condition.as_str())?,
+                None => writeln!(source, "let {name}: bool = {{")?,
+            },
+            Statement::Otherwise(value) => writeln!(source, "{}\n}} else {{", value.as_str())?,
+            Statement::EndValueRegion(value) => writeln!(source, "{}\n}};", value.as_str())?,
             Statement::Call { result, callee, args } => {
                 write!(source, "let {result} = {callee}(")?;
                 if let Some((first, rest)) = args.split_first() {
@@ -593,6 +599,63 @@ pub(super) mod tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn checked_value_regions_render_each_arm_inside_its_scope() {
+        let build = |body| {
+            HarnessSpec::new_without_oracle(
+                "checked regions".into(),
+                HarnessPath {
+                    module: ModuleSymbol::try_from("checked_regions").unwrap(),
+                    harness: HarnessSymbol::try_from("check").unwrap(),
+                },
+                ProofKind::Proof,
+                body,
+                vec![Cover {
+                    condition: expression("answer"),
+                    message: "a checked result is reachable".into(),
+                }],
+                2,
+                KaniSolver::Cadical,
+            )
+        };
+        let binding = |value| {
+            Statement::Let(LetBinding {
+                name: "local".into(),
+                ty: Some(LetType::Boolean),
+                mutable: false,
+                init: Init::Expression(expression(value)),
+            })
+        };
+        let mut body = vec![
+            Statement::MaterialDraws,
+            Statement::BeginValueRegion {
+                name: "answer".into(),
+                condition: Some(expression("input")),
+            },
+            binding("false"),
+            Statement::Otherwise(expression("local")),
+            binding("true"),
+            Statement::EndValueRegion(expression("local")),
+        ];
+        let spec = build(body.clone()).unwrap();
+        let mut draws = |writer: &mut dyn Write| {
+            writer
+                .write_str("let input: bool = kani::any();\n")
+                .unwrap();
+            Ok(())
+        };
+        let Ok((artifact, _)) =
+            render_statement_artifact(&spec, Source::legacy(), Some(&mut draws))
+        else {
+            panic!("the normal statement writer must render a balanced branch");
+        };
+        assert!(artifact.contents.contains(
+            "let answer: bool = if input {\nlet local: bool = false;\nlocal\n} else {\nlet local: bool = true;\nlocal\n};"
+        ));
+        body.remove(3);
+        assert!(build(body).is_err());
     }
 
     #[test]

@@ -225,6 +225,15 @@ pub(super) enum Statement {
         condition: ExprText,
     },
     Let(LetBinding),
+    /// Start a checked Boolean SSA join, either a selected branch or a lexical scope.
+    BeginValueRegion {
+        name: String,
+        condition: Option<ExprText>,
+    },
+    /// End the taken arm with its checked return and open the alternate arm.
+    Otherwise(ExprText),
+    /// End the final arm or lexical scope with its checked return.
+    EndValueRegion(ExprText),
     Call {
         result: String,
         callee: String,
@@ -627,8 +636,20 @@ impl HarnessSpec {
         let mut called = false;
         let mut covered = false;
         let mut names = BTreeSet::new();
+        let mut regions: Vec<(bool, BTreeSet<String>)> = Vec::new();
         let material_draws = matches!(body.first(), Some(Statement::MaterialDraws));
         for (position, statement) in body.iter().enumerate() {
+            if !regions.is_empty()
+                && !matches!(
+                    statement,
+                    Statement::Let(_)
+                        | Statement::BeginValueRegion { .. }
+                        | Statement::Otherwise(_)
+                        | Statement::EndValueRegion(_)
+                )
+            {
+                return Err(HarnessSpecError::InvalidExpression);
+            }
             match statement {
                 Statement::MaterialDraws if position != 0 => {
                     return Err(HarnessSpecError::InputAfterCall);
@@ -676,7 +697,31 @@ impl HarnessSpec {
                     }
                 }
                 Statement::Let(binding) => {
-                    bind(&mut names, &binding.name)?;
+                    let local = regions.last_mut().map_or(&mut names, |(_, scope)| scope);
+                    bind(local, &binding.name)?;
+                }
+                Statement::BeginValueRegion { name, condition } => {
+                    if !material_draws {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
+                    let local = regions.last_mut().map_or(&mut names, |(_, scope)| scope);
+                    bind(local, name)?;
+                    regions.push((condition.is_some(), BTreeSet::new()));
+                }
+                Statement::Otherwise(_) => {
+                    let Some((needs_arm, scope)) = regions.last_mut() else {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    };
+                    if !*needs_arm {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
+                    *needs_arm = false;
+                    scope.clear();
+                }
+                Statement::EndValueRegion(_) => {
+                    if !matches!(regions.pop(), Some((false, _))) {
+                        return Err(HarnessSpecError::InvalidExpression);
+                    }
                 }
                 Statement::Call {
                     result,
@@ -752,6 +797,9 @@ impl HarnessSpec {
                     }
                 }
             }
+        }
+        if !regions.is_empty() {
+            return Err(HarnessSpecError::InvalidExpression);
         }
         let options = adapter_options(&path.to_string(), unwind, solver, false);
         let witness_options = witness_options(&path.to_string(), unwind, solver, false);
