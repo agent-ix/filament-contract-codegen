@@ -879,6 +879,8 @@ dependencies = [
  "fsl-foundation",
  "fsl-model-intake",
  "fsl-package",
+ "fsl-package-read",
+ "fsl-proof-ir",
  "fsl-replay",
  "fsl-semantics",
  "ix-trace-rs",
