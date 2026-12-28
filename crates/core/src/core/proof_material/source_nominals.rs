@@ -24,6 +24,8 @@ type NamedType<'a> = (&'a NodeKey, SelectedType<'a>);
 /// Storage for checked record fields, tuple positions and union payloads.
 pub struct SourceNominalBindings<'a> {
     identities: &'a SelectedExactIdentities,
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
     declarations: Vec<NamedType<'a>>,
     payloads: Vec<Fields<'a>>,
     _leases: [StorageLease; 2],
@@ -35,9 +37,10 @@ impl<'a> SourceNominalBindings<'a> {
     pub fn admit(
         original: Occurrence<'a>,
         identities: &'a SelectedExactIdentities,
-        bounds: &Bounds,
-        storage: &StorageBudget,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
     ) -> Result<Self, MaterialError<'a>> {
+        bounds.poll()?;
         let (count, arms) = census(identities, bounds)?;
         let (mut declarations, declaration_lease) = funded_capacity(count, storage)?;
         let (mut payloads, payload_lease) = funded_capacity(arms, storage)?;
@@ -122,6 +125,8 @@ impl<'a> SourceNominalBindings<'a> {
         }
         Ok(Self {
             identities,
+            bounds,
+            storage,
             declarations,
             payloads,
             _leases: [declaration_lease, payload_lease],
@@ -129,15 +134,11 @@ impl<'a> SourceNominalBindings<'a> {
     }
 
     /// Index the original payload slices in their checked arm order.
-    pub fn views(
-        &self,
-        bounds: &Bounds,
-        storage: &StorageBudget,
-    ) -> Result<SourceNominalViews<'_>, Stop> {
-        bounds.poll()?;
-        let (mut arms, lease) = funded_capacity(self.payloads.len(), storage)?;
+    pub fn views(&self) -> Result<SourceNominalViews<'_>, Stop> {
+        self.bounds.poll()?;
+        let (mut arms, lease) = funded_capacity(self.payloads.len(), self.storage)?;
         for (payload, _) in &self.payloads {
-            bounds.poll()?;
+            self.bounds.poll()?;
             arms.push(DeclaredArm { fields: payload });
         }
         Ok(SourceNominalViews {

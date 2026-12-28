@@ -57,7 +57,7 @@ pub(super) fn with_authored_depth(
     let scope = ProofBounds::admit(Box::new([]), Box::new([]), depth, None).unwrap();
     let invocation = Invocation::<(), ()>::InputsOnly;
     let bindings = SourceNominalBindings::admit(original, &identities, bounds, storage).unwrap();
-    let views = bindings.views(bounds, storage).unwrap();
+    let views = bindings.views().unwrap();
     let declarations = views.declarations();
     let types = SourceReadTypes::project(
         SourceSelection {
