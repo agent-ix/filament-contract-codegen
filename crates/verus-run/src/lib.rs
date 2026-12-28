@@ -1303,7 +1303,7 @@ abstraction A using v {
     }
 
     #[test]
-    #[trace("FR-059-AC-9", "TC-072")]
+    #[trace("FR-059-AC-9", "FSpec-FR-350-AC-11", "TC-072")]
     fn source_audit_refuses_each_assumption_form_and_closed_boundary_escape() {
         for (source, expected) in [
             ("fn f() { assume(true); }", "assume call"),

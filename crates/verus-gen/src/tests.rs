@@ -815,12 +815,17 @@ fn item_refusal(result: Result<VerusArtifact, VerusGenerationError>) -> VerusIte
     }
 }
 
-#[trace("FR-059-AC-1", "FR-059-AC-3", "FSpec-FR-350-AC-7")]
+#[trace(
+    "FR-059-AC-1",
+    "FR-059-AC-3",
+    "FSpec-FR-350-AC-7",
+    "FSpec-FR-350-AC-11"
+)]
 #[test]
-fn emits_only_the_selected_postcondition_on_the_original_body() {
+fn emits_only_the_selected_postcondition_and_preserves_loop_body_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("lib.rs");
-    let original = implementation("/* actual body */ false");
+    let original = implementation("let mut i = 0; while i < 1 { i += 1; } false");
     fs::write(&root, &original).unwrap();
 
     let artifact = generated(fixture(), &root);
@@ -872,6 +877,33 @@ fn emits_only_the_selected_postcondition_on_the_original_body() {
     assert!(rust.contains(&format!("requires (0int <= {entry} && {entry} <= 1000int)")));
     assert!(rust.contains(&format!("ensures (0int <= {exit} && {exit} <= 1000int)")));
     assert_eq!(rust.matches("ensures ").count(), 1);
+}
+
+#[trace("FSpec-FR-350-AC-11")]
+#[test]
+fn refuses_a_user_external_body_switch_on_the_bound_function() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("lib.rs");
+    let source = implementation("false").replace(
+        "pub fn attempt_update",
+        "#[verifier::external_body]\n        pub fn attempt_update",
+    );
+    fs::write(&root, source).unwrap();
+
+    let package = fixture();
+    let post = occurrence(package, "VersionAdvances");
+    let post_bindings = bindings(package, &post);
+    let refusal = item_refusal(generate_test(post_request(
+        package,
+        &post,
+        &post_bindings,
+        &root,
+    )));
+
+    assert!(matches!(
+        refusal,
+        VerusItemRefusal::InvalidRustBinding { .. }
+    ));
 }
 
 #[trace("FR-059-AC-7")]
