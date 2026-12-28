@@ -267,23 +267,40 @@ fn tc_050_installed_kani_proves_caller_text_and_falsifies_widened_admission() {
         generate_caller_text_kani_harness(text_type, CALLER_TEXT_PAYLOAD_CLASS).unwrap()
     };
 
+    let mut failures = Vec::new();
+    let mut check = |phase, harness: &CallerTextHarness, expected: fn(&KaniRunOutcome) -> bool| {
+        let evidence = run(harness);
+        let identity = &harness.identity().harness_path;
+        eprintln!(
+            "TC-050 {phase} {identity}: {:?}; memory {:?}; tools {:?}",
+            evidence.outcome, evidence.memory, evidence.tool_versions
+        );
+        if !expected(&evidence.outcome) {
+            failures.push(format!("{phase} {identity}: {:?}", evidence.outcome));
+        }
+    };
     for profile in TextProfile::ALL {
         for (minimum, maximum) in [(0, 8), (1, 1)] {
             let harness = generate(profile, minimum, maximum);
-            let evidence = run(&harness);
-            assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+            check("baseline", &harness, |outcome| {
+                *outcome == KaniRunOutcome::Verified
+            });
         }
     }
 
     let mutant = generate(TextProfile::Nfc, 1, 1).wrong_admission_for_test();
-    let evidence = run(&mutant);
-    assert!(
-        matches!(&evidence.outcome, KaniRunOutcome::Falsified { counterexample }
-            if counterexample.contains(CALLER_TEXT_ASSERTION)),
-        "{evidence:?}"
-    );
+    check("mutant", &mutant, |outcome| {
+        matches!(outcome, KaniRunOutcome::Falsified { counterexample }
+            if counterexample.contains(CALLER_TEXT_ASSERTION))
+    });
     let restored = generate(TextProfile::Nfc, 1, 1);
     assert_eq!(restored.identity(), mutant.identity());
-    let evidence = run(&restored);
-    assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{evidence:?}");
+    check("restored", &restored, |outcome| {
+        *outcome == KaniRunOutcome::Verified
+    });
+    assert!(
+        failures.is_empty(),
+        "TC-050 failures: {}",
+        failures.join("\n")
+    );
 }
