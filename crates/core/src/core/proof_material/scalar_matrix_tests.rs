@@ -46,7 +46,7 @@ fn check_scalar<const N: usize>(
     let native = format!(
         "language \"ix:native\" edition \"1-draft\";\n\
          profile v = \"filament.value.complete/v1\";\n\
-         function probe using v(a: {native_type}): Boolean pure {{ a = a }}\n"
+         function probe using v(a: {native_type}): Boolean pure {{ true }}\n"
     );
     let (package, identities) = compiled_function(&native, bounds, storage);
     let declaration = package

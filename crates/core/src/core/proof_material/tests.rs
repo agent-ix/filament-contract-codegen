@@ -232,3 +232,26 @@ fn checked_function_layout_emission_and_playback_share_the_original_read() {
     ));
     assert_eq!(unchanged, [Word::Boolean(true)]);
 }
+
+#[trace("FR-060-AC-5")]
+#[test]
+fn cancelled_material_refuses_to_emit_even_without_draws() {
+    let bounds = Bounds::new(native_tests::limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    native_tests::with_native_reads("", &bounds, &storage, |_, plan| {
+        assert_eq!(plan.draw_count(), 0);
+        assert!(plan.draws().next().is_none());
+        let mut artifact = String::from("retained");
+        plan.write_draws(&mut artifact).unwrap();
+        bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            plan.write_draws(&mut artifact),
+            Err(MaterialError::Proof(ProofRefusal::Stopped(
+                Stop::Cancelled {
+                    cause: CancelCause::Requested
+                }
+            )))
+        ));
+        assert_eq!(artifact, "retained");
+    });
+}

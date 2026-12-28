@@ -534,6 +534,7 @@ where
     /// Each name's numeric suffix is its concrete playback position.
     #[implements("FR-025-AC-24", "FR-060-AC-6")]
     pub fn write_draws(&self, writer: &mut impl std::fmt::Write) -> Result<(), MaterialError<'a>> {
+        self.bounds.poll()?;
         for (representation, site, draw) in self.draws() {
             self.bounds.poll()?;
             let start = draw.start;
