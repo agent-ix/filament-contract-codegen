@@ -67,6 +67,21 @@ fn w01_brake_controls_keep_bounded_and_contract_dispositions_distinct() {
 
 #[test]
 #[trace("FSpec-FR-840-AC-5")]
+fn w01_ring_maps_nonreserved_model_occupancy_to_rust_size() {
+    let model = fs::read_to_string(bundle().join("model.fsl")).unwrap();
+    let program = fs::read_to_string(bundle().join("queue.fsl")).unwrap();
+
+    assert!(model.contains("occupancy: Int[0,2];"));
+    assert!(model.contains("modifies self.occupancy, self.slots;"));
+    assert!(!model.contains("size: Int[0,2];"));
+    assert!(program.contains("occupancy to \"size\";"));
+    assert!(program.contains("effects (occupancy,slots);"));
+    assert!(program.contains("self.occupancy"));
+    assert!(!program.contains("self.size"));
+}
+
+#[test]
+#[trace("FSpec-FR-840-AC-5")]
 fn w01_matrix_covers_the_published_inventory() {
     let manifest = json_file(&bundle().join("manifest.json"));
     let matrix = fs::read_to_string(bundle().join("matrix.tsv")).unwrap();
