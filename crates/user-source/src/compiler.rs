@@ -191,8 +191,6 @@ pub fn capture_compilations<'a>(
     toolchain: &Path,
     limits: CaptureLimits<'_>,
 ) -> Result<CapturedCompilations<'a>, CaptureError> {
-    validate(ordinary)?;
-    validate(erased)?;
     let limits = CaptureLimits {
         deadline: limits
             .deadline
@@ -200,8 +198,11 @@ pub fn capture_compilations<'a>(
         memory: limits.memory.min(MEMORY_LIMIT),
         ..limits
     };
+    check_limits(limits, "source integrity")?;
+    validate(ordinary)?;
+    validate(erased)?;
     let install = Installation::read(toolchain).map_err(CaptureError::Installation)?;
-    let files_sha256 = install.fingerprint().map_err(CaptureError::Installation)?;
+    let files_sha256 = install.fingerprint(limits)?;
     let cargo = install.run(ordinary, limits, "Cargo version", CARGO, &["-vV"], false)?;
     let rustc = install.run(ordinary, limits, "rustc version", RUSTC, &["-vV"], false)?;
     if !rustc
@@ -214,15 +215,13 @@ pub fn capture_compilations<'a>(
     }
     let ordinary_capture = capture(ordinary, &install, limits)?;
     let erased_capture = capture(erased, &install, limits)?;
-    if Installation::read(toolchain)
-        .and_then(|installation| installation.fingerprint())
-        .map_err(CaptureError::Installation)?
-        != files_sha256
-    {
+    let after = Installation::read(toolchain).map_err(CaptureError::Installation)?;
+    if after.fingerprint(limits)? != files_sha256 {
         return Err(CaptureError::InstallationChanged);
     }
     validate(ordinary)?;
     validate(erased)?;
+    check_limits(limits, "source integrity")?;
     Ok(CapturedCompilations {
         ordinary_source: ordinary,
         erased_source: erased,
@@ -235,6 +234,19 @@ pub fn capture_compilations<'a>(
             files_sha256,
         },
     })
+}
+
+fn check_limits(limits: CaptureLimits<'_>, phase: &'static str) -> Result<(), CaptureError> {
+    if let Some(cause) = limits.cancel.cause() {
+        return Err(CaptureError::Cancelled(cause));
+    }
+    if Instant::now() >= limits.deadline {
+        return Err(CaptureError::Stopped {
+            phase,
+            outcome: ProcessOutcome::TimedOut,
+        });
+    }
+    Ok(())
 }
 
 fn validate(source: &UserSourceSnapshot) -> Result<(), CaptureError> {

@@ -5,13 +5,13 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 
-use super::{run_bwrap, CaptureError, CaptureLimits, SOURCE, TARGET};
+use super::{check_limits, run_bwrap, CaptureError, CaptureLimits, SOURCE, TARGET};
 use crate::UserSourceSnapshot;
 
 const SYSTEM_LIBS: &str = "/lib/x86_64-linux-gnu";
@@ -92,15 +92,26 @@ impl Installation {
         Ok(Self(mounts))
     }
 
-    pub(super) fn fingerprint(&self) -> io::Result<[u8; 32]> {
+    pub(super) fn fingerprint(&self, limits: CaptureLimits<'_>) -> Result<[u8; 32], CaptureError> {
         let mut digest = Sha256::new();
         digest.update(b"filament-compiler-installation-v1\0");
+        let mut buffer = vec![0; 64 * 1024];
         for (destination, source) in &self.0 {
             let path = destination.as_os_str().as_encoded_bytes();
             digest.update((path.len() as u64).to_be_bytes());
             digest.update(path);
+            let mut input = File::open(source).map_err(CaptureError::Installation)?;
             let mut file_hash = Sha256::new();
-            io::copy(&mut File::open(source)?, &mut file_hash)?;
+            loop {
+                check_limits(limits, "compiler installation integrity")?;
+                let bytes = input
+                    .read(&mut buffer)
+                    .map_err(CaptureError::Installation)?;
+                if bytes == 0 {
+                    break;
+                }
+                file_hash.update(&buffer[..bytes]);
+            }
             digest.update(file_hash.finalize());
         }
         Ok(digest.finalize().into())
