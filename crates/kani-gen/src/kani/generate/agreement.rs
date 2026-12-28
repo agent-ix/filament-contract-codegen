@@ -104,22 +104,23 @@ impl DecimalCoefficient {
 }
 
 #[implements("FR-038-AC-4")]
-pub(super) fn decimal_equality(
+pub(super) fn decimal_comparison(
+    operation: &str,
     left: DecimalCoefficient,
     right: DecimalCoefficient,
 ) -> Option<String> {
-    const OPERATION: &str = "decimal.eq";
+    let operation = operation.strip_prefix("filament.op.").unwrap_or(operation);
     if left.scale != right.scale
         || [left.interval, right.interval]
             .into_iter()
             .any(|(lower, upper)| lower > upper)
         || !PROOFS
             .iter()
-            .any(|&(key, domain, _)| key == OPERATION && domain == Domain::DecimalCoefficients)
+            .any(|&(key, domain, _)| key == operation && domain == Domain::DecimalCoefficients)
     {
         return None;
     }
-    renderer::expression(OPERATION, &left.expression, &right.expression)
+    renderer::expression(operation, &left.expression, &right.expression)
 }
 
 #[implements("FR-015-AC-182")]

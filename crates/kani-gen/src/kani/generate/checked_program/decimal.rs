@@ -147,7 +147,8 @@ fn operand<'p>(
 }
 
 #[implements("FR-038-AC-4", "FR-060-AC-6")]
-pub(super) fn equality(
+pub(super) fn comparison(
+    operation: &str,
     program: &Program<'_>,
     left: Slot,
     right: Slot,
@@ -169,5 +170,5 @@ pub(super) fn equality(
     Ok(left
         .coefficient(scale, bounds, storage)?
         .zip(right.coefficient(scale, bounds, storage)?)
-        .and_then(|(left, right)| agreement::decimal_equality(left, right)))
+        .and_then(|(left, right)| agreement::decimal_comparison(operation, left, right)))
 }

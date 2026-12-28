@@ -50,7 +50,7 @@ impl<'a> Comparison<'a> {
             .operand(left, scale)
             .and_then(|left| self.operand(right, scale).map(|right| (left, right)));
         match operands {
-            Ok((left, right)) => agreement::decimal_equality(left?, right?),
+            Ok((left, right)) => agreement::decimal_comparison("decimal.eq", left?, right?),
             Err(stop) => {
                 self.stopped = Some(stop);
                 None

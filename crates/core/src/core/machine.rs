@@ -14,7 +14,7 @@ pub fn expression(op: &str, a: &str, b: &str) -> Option<String> {
         "integer.gt" => ">",
         "integer.ge" => ">=",
         "integer.eq" | "boolean.eq" | "decimal.eq" => "==",
-        "integer.ne" | "boolean.ne" => "!=",
+        "integer.ne" | "boolean.ne" | "decimal.ne" => "!=",
         "boolean.and" => "&&",
         "boolean.or" => "||",
         "boolean.not" => return Some(format!("(!{a})")),

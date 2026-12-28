@@ -737,7 +737,7 @@ where
                 Op::Const(id) => {
                     match program.constant(*id) {
                         Some(Value::Boolean(value)) => binding(value.to_string())?,
-                        // Decimal equality reads this original constant through its output slot.
+                        // Decimal comparisons read the original constant through its output slot.
                         Some(Value::Decimal(_)) => continue,
                         _ => return Err(missing().into()),
                     }
@@ -841,9 +841,20 @@ where
                         return Err(missing().into());
                     }
                     match (law.operation(), instruction.inputs()) {
-                        (OperationId::DecimalEq, [left, right]) => binding(
-                            decimal::equality(program, *left, *right, &packed, bounds, storage)?
-                                .ok_or_else(missing)?,
+                        (
+                            operation @ (OperationId::DecimalEq | OperationId::DecimalNe),
+                            [left, right],
+                        ) => binding(
+                            decimal::comparison(
+                                operation.signature().identity,
+                                program,
+                                *left,
+                                *right,
+                                &packed,
+                                bounds,
+                                storage,
+                            )?
+                            .ok_or_else(missing)?,
                         )?,
                         (OperationId::BooleanNot, [operand]) => {
                             binding(format!("!{}", bool_name(*operand)?))?

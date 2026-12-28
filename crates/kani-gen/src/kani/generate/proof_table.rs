@@ -26,6 +26,7 @@ pub const PROOFS: &[(&str, Domain, &str)] = &[
     ("integer.eq", Domain::I128, "eq"),
     ("integer.ne", Domain::I128, "ne"),
     ("decimal.eq", Domain::DecimalCoefficients, "decimal_eq"),
+    ("decimal.ne", Domain::DecimalCoefficients, "decimal_ne"),
     ("numeric.convert", Domain::I128Unary, "convert"),
     ("numeric.narrow", Domain::Narrow, "narrow"),
     ("boolean.eq", Domain::Bool, "boolean_eq"),

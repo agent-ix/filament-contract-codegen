@@ -63,15 +63,16 @@ fn composite_equality_step_obligation(expression: &str) -> String {
 
 fn obligation(op: &str, domain: Domain, expr: &str) -> String {
     match (op, domain) {
-        ("decimal.eq", Domain::DecimalCoefficients) => format!(
+        ("decimal.eq" | "decimal.ne", Domain::DecimalCoefficients) => format!(
             r#"
             let a: i128 = kani::any();
             let b: i128 = kani::any();
             let scale: u32 = kani::any();
-            let exact = kani_decimal::same_scale_equality(a, b, scale);
+            let exact = kani_decimal::same_scale_equality(a, b, scale) ^ {invert};
             assert!(exact == {expr}, "machine agrees with Exact");
             kani::cover!(a == b);
-            kani::cover!(a != b);"#
+            kani::cover!(a != b);"#,
+            invert = op == "decimal.ne"
         ),
         ("integer.mul", Domain::I64Product) => format!(
             r#"

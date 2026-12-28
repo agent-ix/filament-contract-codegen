@@ -67,6 +67,7 @@ fn installed_multiplication_agreement() {
 #[trace("FR-038-AC-4")]
 fn installed_decimal_equality_agreement() {
     check_installed_agreement("decimal_eq", false, 300);
+    check_installed_agreement("decimal_ne", false, 300);
     check_installed_agreement("bad_decimal_eq", true, 300);
 }
 
