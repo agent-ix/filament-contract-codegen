@@ -29,6 +29,7 @@ use super::physical_layout::{Domain, Lane, LayoutError, Primitive, Signed128, Wo
 
 mod decode;
 mod finite;
+mod native;
 mod observe;
 #[cfg(test)]
 mod tests;
@@ -356,8 +357,6 @@ where
         let lease = storage.reserve(filament_exact::length_amount(bytes))?;
         let mut representations = with_capacity(site_count)?;
         let mut sites = with_capacity(site_count)?;
-        let is_draw =
-            |id, phase| phase == Phase::Entry && !program.goals().any(|goal| goal.site() == id);
         let mut draw_words = 0usize;
         let mut encodings = with_capacity(law_count)?;
         let slots = read_slots(program, bounds, storage)?;
@@ -372,7 +371,8 @@ where
                 RepresentationValidity::ExactDomain,
             )?;
             let physical = FiniteLayout::new(program, site, read.shape(), bounds, storage)?;
-            let draw = if is_draw(site, read.read().phase()) {
+            let source = read.read();
+            let draw = if source.phase() == Phase::Entry && source.binding().is_some() {
                 let end = draw_words
                     .checked_add(physical.slots().lanes().len())
                     .ok_or_else(capacity_stop)?;

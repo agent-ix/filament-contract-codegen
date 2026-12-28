@@ -10,6 +10,7 @@ use fsl_proof_ir::{
     visit::{self, Edge},
 };
 
+use super::native::NativeLayout;
 use super::{capacity_stop, funded_capacity, MaterialError};
 use crate::core::physical_layout::{Activity, Domain, Lane, PhysicalSlots};
 
@@ -25,6 +26,7 @@ pub struct NodeLayout {
     pub presence: Option<usize>,
     pub presence_kind: Presence,
     pub words: Range<usize>,
+    pub(super) native: Option<NativeLayout>,
     /// The end of this node's subtree in physical preorder.
     pub subtree_end: usize,
 }
@@ -293,14 +295,25 @@ fn enter<'a>(
     let shape = program
         .shape(child.shape)
         .ok_or(MaterialError::UnsupportedSite(site))?;
-    if depth.is_some() {
+    let native = if depth.is_some() {
+        NativeLayout::plan(
+            program.shape_domain(child.shape),
+            activity,
+            bounds,
+            |domain, activity| output.word(domain, activity, bounds),
+        )?
+    } else {
+        None
+    };
+    let descend = depth.filter(|_| native.is_none());
+    if descend.is_some() {
         match shape {
             Shape::Seq { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 1)?,
             Shape::Map { size, .. } => output.preflight_nodes(cardinality(*size, site)?.1, 2)?,
             _ => {}
         }
         own_words(shape, activity, bounds, site, output)?;
-    } else {
+    } else if depth.is_none() {
         output.word(Domain::Never, activity, bounds)?;
     }
     let node = output.node(NodeLayout {
@@ -312,9 +325,10 @@ fn enter<'a>(
         presence,
         presence_kind: child.presence,
         words: first_word..output.words,
+        native,
         subtree_end: output.nodes,
     })?;
-    if let Some(depth) = depth {
+    if let Some(depth) = descend {
         if stack.len() == stack.capacity() {
             return Err(capacity_stop().into());
         }

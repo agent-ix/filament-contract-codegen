@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use filament_exact::{admit_text, JsonObject, Outcome, TextPayload, TextProfile, TextType};
+
+use super::*;
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn native_text_provenance_and_json_keep_the_original_payload() {
+    let compile_bounds = Bounds::new(limits(1 << 20), Cancel::default());
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    let package = compiled_function(
+        "language \"ix:native\" edition \"1-draft\";\n\
+         profile v = \"filament.value.complete/v1\";\n\
+         function keep using v(text: Text[0, 8; nfc], doc: JsonObject): Boolean pure { true }\n",
+        &compile_bounds,
+        &storage,
+    );
+    let declaration = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| {
+            node.declaration
+                .as_ref()
+                .is_some_and(|decl| decl.qualified_name == [Box::<str>::from("keep")])
+        })
+        .expect("original declaration");
+    let occurrence = declaration
+        .occurrences
+        .iter()
+        .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Declaration)
+        .expect("original declaration occurrence");
+    let original = Occurrence::from_checked(&package, &declaration.node_id, occurrence).unwrap();
+    let scope = ProofBounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+    let invocation = Invocation::<(), ()>::InputsOnly;
+    let declarations = NativeDeclarations(SelectedExactIdentities::default());
+    let types = SourceReadTypes::project(
+        SourceSelection {
+            original,
+            origin: MemberOrigin::Function(original),
+            rule: RuleKind::Function,
+            scope: &scope,
+            invocation: &invocation,
+        },
+        &declarations,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    let source = types.member().unwrap();
+    let prepared = prepare(&source, &bounds, &storage).unwrap();
+    let material = KaniMaterial::admit(&prepared).unwrap();
+    let plan = material.plan();
+    let program = material.program();
+    let [text_site, json_site, _] = program.read_site_ids() else {
+        panic!("two bindings and one condition");
+    };
+    let text_type = TextType::new(0, 8, TextProfile::Nfc).unwrap();
+    let text =
+        TextPayload::construct("e\u{301}", Some(r#""e\u{301}""#), &bounds, &storage).unwrap();
+    let Outcome::Completed(text) = admit_text(&text, &text_type, &bounds, &storage) else {
+        panic!("the owner admits the original and retains its NFC form");
+    };
+    assert_eq!(text.retained(), "é");
+    let text = Value::Text(text);
+    let json = Value::JsonObject(
+        JsonObject::from_json_text(r#"{"b":2,"a":1}"#, &bounds, &storage).unwrap(),
+    );
+
+    let ranges = plan
+        .manifest()
+        .filter_map(|(_, site)| site.draw.clone())
+        .collect::<Vec<_>>();
+    let mut words = vec![Word::I64(0); ranges[1].end];
+    plan.observe(program, *text_site, &text, &mut words[ranges[0].clone()])
+        .unwrap();
+    plan.observe(program, *json_site, &json, &mut words[ranges[1].clone()])
+        .unwrap();
+    let playback = plan.validate_playback(&words).unwrap();
+    for (site, original) in [(*text_site, &text), (*json_site, &json)] {
+        let reified = plan.reify_draw(program, site, playback).unwrap();
+        let shape = program.site(site).unwrap().shape();
+        let original = transport::admit(program, shape, original, &bounds, &storage).unwrap();
+        let rebuilt = transport::admit(program, shape, &reified, &bounds, &storage).unwrap();
+        assert!(original
+            .same_observation(&rebuilt, &bounds, &storage)
+            .unwrap());
+    }
+
+    let noncanonical = br#"{"b":2,"a":1}"#;
+    let payload_start = ranges[1].start + 1;
+    for (position, chunk) in noncanonical.chunks(8).enumerate() {
+        let mut bytes = [0; 8];
+        bytes[..chunk.len()].copy_from_slice(chunk);
+        words[payload_start + position] = Word::I64(i64::from_le_bytes(bytes));
+    }
+    let typed = plan.validate_playback(&words).unwrap();
+    assert!(matches!(plan.reify_draw(program, *json_site, typed),
+        Err(MaterialError::NoncanonicalSite(site)) if site == *json_site));
+}
+
+fn limits(text_input_bytes: u64) -> ValueLimits {
+    ValueLimits {
+        integer_bits: 4096,
+        decimal_digits: 4096,
+        scale_expansion: 4096,
+        text_input_bytes,
+        text_scalars: text_input_bytes,
+        normalized_scalars: text_input_bytes,
+        unit_edges: 1 << 20,
+        value_occurrences: 1 << 20,
+    }
+}

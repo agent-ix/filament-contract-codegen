@@ -82,6 +82,11 @@ pub enum Domain {
         minimum: i128,
         maximum: i128,
     },
+    /// A little-endian byte word with a zero tail beyond its declared active length.
+    PackedBytes {
+        length: usize,
+        offset: u64,
+    },
 }
 
 impl Domain {
@@ -92,13 +97,14 @@ impl Domain {
             | Self::Unicode
             | Self::Signed { .. }
             | Self::Unsigned { .. }
-            | Self::SignedHigh { .. } => Primitive::I64,
+            | Self::SignedHigh { .. }
+            | Self::PackedBytes { .. } => Primitive::I64,
         }
     }
 
     fn is_valid(self) -> bool {
         match self {
-            Self::Boolean | Self::Never | Self::Unicode => true,
+            Self::Boolean | Self::Never | Self::Unicode | Self::PackedBytes { .. } => true,
             Self::Signed { minimum, maximum } => minimum <= maximum,
             Self::Unsigned { minimum, maximum } => minimum <= maximum,
             Self::SignedHigh {
@@ -132,6 +138,13 @@ impl Domain {
                 };
                 (minimum..=maximum).contains(&Signed128 { low, high }.join())
             }
+            (Self::PackedBytes { length, offset }, Word::I64(value)) => {
+                let Word::I64(length) = word_at(length) else {
+                    return false;
+                };
+                let active = length.cast_unsigned().saturating_sub(offset).min(8);
+                active == 8 || (value.cast_unsigned() >> (active * 8)) == 0
+            }
             _ => false,
         }
     }
@@ -153,7 +166,9 @@ impl Domain {
                 i64::try_from(value).is_ok_and(|value| (minimum..=maximum).contains(&value))
             }
             Self::Unsigned { minimum, maximum } => (minimum..=maximum).contains(&value),
-            Self::Never | Self::Unicode | Self::SignedHigh { .. } => false,
+            Self::Never | Self::Unicode | Self::SignedHigh { .. } | Self::PackedBytes { .. } => {
+                false
+            }
         }
     }
 }
@@ -269,6 +284,17 @@ impl PhysicalSlots {
                     activity,
                 }) if *activity == lane.activity && low + 1 == position)
             }
+            Domain::PackedBytes { length, offset } => {
+                let Some(end) = offset.checked_add(1) else {
+                    return Err(LayoutError::InvalidLane { position });
+                };
+                matches!(
+                    (self.lanes.get(length), lane.activity),
+                    (Some(Lane { domain: Domain::Unsigned { minimum: 0, maximum: capacity }, .. }),
+                     Activity::When { controller, minimum, maximum })
+                        if controller == length && minimum == end && maximum == *capacity
+                )
+            }
             _ => true,
         };
         if !lane.domain.is_valid() || !valid_activity || !valid_pair {
@@ -312,7 +338,10 @@ impl PhysicalSlots {
                     Domain::Boolean | Domain::Unsigned { .. } => {
                         format!("((({selector}) as u64) >= {minimum}_u64 && (({selector}) as u64) <= {maximum}_u64)")
                     }
-                    Domain::Never | Domain::Unicode | Domain::SignedHigh { .. } => return None,
+                    Domain::Never
+                    | Domain::Unicode
+                    | Domain::SignedHigh { .. }
+                    | Domain::PackedBytes { .. } => return None,
                 };
                 format!("({controller_active} && {range})")
             }
@@ -338,6 +367,11 @@ impl PhysicalSlots {
             } => {
                 let joined = Signed128::rust_join(&binding(low), &word);
                 format!("({joined} >= {minimum}_i128 && {joined} <= {maximum}_i128)")
+            }
+            Domain::PackedBytes { length, offset } => {
+                let bytes = binding(length);
+                let active = format!("(({bytes}) as u64).saturating_sub({offset}_u64).min(8)");
+                format!("({active} == 8 || (({word}) as u64) >> ({active} * 8) == 0)")
             }
         };
         let padding = match lane.domain.primitive() {

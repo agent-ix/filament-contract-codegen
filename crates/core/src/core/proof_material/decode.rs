@@ -66,6 +66,17 @@ impl<'program, 'a> Decode<'program, 'a> {
         node: &NodeLayout,
         values: &mut [Option<ReifiedValue<'program, 'a>>],
     ) -> Result<ReifiedValue<'program, 'a>, MaterialError<'a>> {
+        if let Some(native) = &node.native {
+            let value = native.reify(
+                self.program.shape_domain(node.shape),
+                self.words,
+                self.site,
+                self.bounds,
+                self.storage,
+            )?;
+            return ReifiedValue::leaf(self.program, node.shape, value, self.bounds, self.storage)
+                .map_err(MaterialError::Transport);
+        }
         let shape = self
             .program
             .shape(node.shape)

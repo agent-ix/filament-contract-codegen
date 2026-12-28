@@ -42,6 +42,7 @@ pub(super) fn observe<'a>(
         words: &mut staged,
         current: None,
         next: 0,
+        native_depth: 0,
     };
     let mut complete = true;
     admitted
@@ -72,6 +73,7 @@ struct Packing<'out, 'a> {
     words: &'out mut [Word],
     current: Option<usize>,
     next: usize,
+    native_depth: usize,
 }
 
 impl Packing<'_, '_> {
@@ -87,6 +89,13 @@ impl Packing<'_, '_> {
         else {
             return Ok(None);
         };
+        if let Some(native) = &node.native {
+            return if self.native_depth == 0 {
+                native.pack(value, self.words, bounds)
+            } else {
+                Ok(Some(()))
+            };
+        }
         let Some(shape) = self.program.shape(node.shape) else {
             return Ok(None);
         };
@@ -103,6 +112,23 @@ impl Packing<'_, '_> {
 
     fn event(&mut self, event: Occurrence<'_>) -> Option<()> {
         let nodes = self.layout.nodes();
+        if self
+            .current
+            .is_some_and(|current| nodes[current].native.is_some())
+        {
+            match event {
+                Occurrence::Enter(..) => {
+                    self.native_depth = self.native_depth.checked_add(1)?;
+                    return Some(());
+                }
+                Occurrence::Exit(_) if self.native_depth > 0 => {
+                    self.native_depth -= 1;
+                    return Some(());
+                }
+                Occurrence::Exit(_) => {}
+                _ => return Some(()),
+            }
+        }
         match event {
             Occurrence::Enter(shape, position) => {
                 let index = if let Some(position) = position {
