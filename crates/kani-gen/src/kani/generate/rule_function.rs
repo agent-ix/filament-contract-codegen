@@ -47,17 +47,6 @@ impl RuleFunctionLink<'_> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
-        self.check_clause(package, clause, bounds, storage)?;
-        self.resolve(facts, bounds, storage)
-    }
-
-    fn check_clause(
-        self,
-        package: &CheckedPackageV2,
-        clause: &CheckedNodeId,
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-    ) -> Result<(), ResolveError> {
         resolve_in_crate(self.bound, self.user_crate, facts, bounds, storage)
     }
 
@@ -69,6 +58,17 @@ impl RuleFunctionLink<'_> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_clause(package, clause, bounds, storage)?;
+        self.resolve(facts, bounds, storage)
+    }
+
+    fn check_clause(
+        self,
+        package: &CheckedPackageV2,
+        clause: &CheckedNodeId,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<(), ResolveError> {
         // Check structural membership in the selected IR package. The caller pairs
         // the full FSL occurrence, including its source role and ordinal.
         if checked_structural_key(
