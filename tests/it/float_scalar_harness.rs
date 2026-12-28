@@ -40,9 +40,14 @@ function bitid32 using v(a: Float32[nearest-even], b: Float32[nearest-even]): Bo
 function eq64 using v(a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { a = b }\n\
 function add64 using v(a: Float64[nearest-even], b: Float64[nearest-even]): Float64[nearest-even] pure { a + b }\n\
 function sub32 using v(a: Float32[nearest-even], b: Float32[nearest-even]): Float32[nearest-even] pure { a - b }\n\
+function sub64 using v(a: Float64[nearest-even], b: Float64[nearest-even]): Float64[nearest-even] pure { a - b }\n\
 function mul64 using v(a: Float64[nearest-even], b: Float64[nearest-even]): Float64[nearest-even] pure { a * b }\n\
 function div32 using v(a: Float32[nearest-even], b: Float32[nearest-even]): Float32[nearest-even] pure { a / b }\n\
 function div64 using v(a: Float64[nearest-even], b: Float64[nearest-even]): Float64[nearest-even] pure { a / b }\n\
+function sqrt32 using v(a: Float32[nearest-even]): Float32[nearest-even] pure { filament::value::ieee::sqrt(a) }\n\
+function sqrt64 using v(a: Float64[nearest-even]): Float64[nearest-even] pure { filament::value::ieee::sqrt(a) }\n\
+function fma32 using v(a: Float32[nearest-even], b: Float32[nearest-even], c: Float32[nearest-even]): Float32[nearest-even] pure { filament::value::ieee::fma(a, b, c) }\n\
+function fma64 using v(a: Float64[nearest-even], b: Float64[nearest-even], c: Float64[nearest-even]): Float64[nearest-even] pure { filament::value::ieee::fma(a, b, c) }\n\
 function same64 using v(a: Float64[nearest-even]): Boolean pure { filament::value::ieee::numericEqual(a, a) }\n\
 function guarded64 using v(flag: Boolean, a: Float64[nearest-even], b: Float64[nearest-even]): Boolean pure { if flag then filament::value::ieee::numericEqual(a, b) else false }\n\
 function lit64 using v(a: Float64[nearest-even]): Boolean pure { filament::value::ieee::numericEqual(a, float64(bits: 0x3ff0000000000000)) }\n\
@@ -403,6 +408,11 @@ fn arithmetic_is_refused_with_a_named_not_tractable_capability() {
             FloatCapability::SubNotTractable,
         ),
         (
+            "sub64",
+            "filament.op.ieee.float64.sub",
+            FloatCapability::SubNotTractable,
+        ),
+        (
             "mul64",
             "filament.op.ieee.float64.mul",
             FloatCapability::MulNotTractable,
@@ -416,6 +426,26 @@ fn arithmetic_is_refused_with_a_named_not_tractable_capability() {
             "div64",
             "filament.op.ieee.float64.div",
             FloatCapability::DivNotTractable,
+        ),
+        (
+            "sqrt32",
+            "filament.op.ieee.float32.sqrt",
+            FloatCapability::SqrtNotTractable,
+        ),
+        (
+            "sqrt64",
+            "filament.op.ieee.float64.sqrt",
+            FloatCapability::SqrtNotTractable,
+        ),
+        (
+            "fma32",
+            "filament.op.ieee.float32.fma",
+            FloatCapability::FmaNotTractable,
+        ),
+        (
+            "fma64",
+            "filament.op.ieee.float64.fma",
+            FloatCapability::FmaNotTractable,
         ),
     ] {
         let FloatScalarOutcome::Refused(FloatScalarRefusal::Unsupported {

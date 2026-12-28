@@ -12,30 +12,30 @@ relationships:
 
 ## Description
 
-Verify the caller Text admission oracle, its constructor boundary, runtime
-accounting agreement and finite real-Kani claim separately from checked-package
+Verify the caller Text admission oracle, its decoder and constructor,
+caller-owned resource agreement and finite real-Kani claim separately from checked-package
 text comparison and the six refused text-operand conversion nodes.
 
 ## Test Procedure
 
 1. For every `TextProfile`, generate the caller-ingress oracle with
-   `Text[0,8]` and `Text[1,1]`. Construct runtime-provenance payloads through
-   `TextPayload::from_utf8` for empty, `e`, U+0301, U+00E9, U+1F600, and
+   `Text[0,8]` and `Text[1,1]`. Validate the UTF-8 bytes and call
+   `TextPayload::construct(text, None, bounds, storage)` for empty, `e`, U+0301, U+00E9, U+1F600, and
    `e` followed by U+0301. Run the generated oracle and a separate direct
-   runtime `admit_text` call with fresh equal meters. Compare the result kind,
-   retained sequence, source payload and provenance on completion, admitted
-   charges and every consumed counter (FR-035-AC-1, AC-3).
-2. Present malformed UTF-8 to `TextPayload::from_utf8`; assert
-   `InvalidUtf8`, no payload, no oracle call and no meter change. Deny each
-   charge point reached by a valid payload in turn, including normalization
-   points under a normalizing profile, and compare generated and direct stops,
-   charges and counters. Check that bound refusal precedes
-   `text.result-retain` (FR-035-AC-2, AC-3).
+   runtime `admit_text` call with equivalent fresh bounds and storage owners.
+   Compare the typed outcome, retained sequence, source payload and provenance
+   on completion and live storage charged to the owner (FR-035-AC-1, AC-3).
+2. Present malformed UTF-8 to caller decoding and assert refusal before
+   payload construction or admission, with the original live storage.
+   Use live bounds and actual caller storage denials on valid payloads,
+   including a normalizing profile. Compare generated and direct typed
+   stops and storage observations. Check that a length refusal retains no
+   result (FR-035-AC-2, AC-3).
 3. Generate twelve real-Kani harnesses: every profile crossed with both
    `Text[0,8]` and `Text[1,1]`. Draw length `0..=2` and two alphabet indices
    `0..4` symbolically. Encode zero, one or two selected scalars from
-   `{e, U+0301, U+00E9, U+1F600}` as UTF-8, construct the public
-   `TextPayload`, and compare the generated oracle with a separate direct
+   `{e, U+0301, U+00E9, U+1F600}` as UTF-8, validate the bytes, construct
+   the runtime `TextPayload` through the public constructor, and compare the generated oracle with a separate direct
    runtime call. Check that each harness identity records its class, profile
    and bound, each has exactly one final cover, and run each through the
    FR-017 production executor against the installed Kani backend. Check
@@ -64,8 +64,8 @@ text comparison and the six refused text-operand conversion nodes.
 ## Expected Results
 
 The generated caller-ingress oracle and direct runtime call agree on each
-admitted payload, profile, bound and injected charge failure. Invalid UTF-8
-stops at payload construction before admission. The twelve real-Kani harnesses
+admitted payload, profile, value limit and caller storage denial. Invalid UTF-8
+stops at caller decoding before payload construction. The twelve real-Kani harnesses
 cover exactly the stated 21-sequence finite class and verify with satisfied
 covers; the changed admission call is falsified with concrete playback and the
 restored call verifies. The production evidence retains the caller identity;
@@ -77,9 +77,9 @@ test does not count refused checked-package conversions as admission proofs.
 
 A `MemoryExhausted` Kani result is inconclusive and gives no proof credit for
 FR-035-AC-4 or FR-035-AC-5. TC-050 remains open until all twelve harnesses
-verify over the full symbolic 21-sequence class through the public
-`TextPayload::from_utf8` constructor, with generated-versus-direct runtime
-agreement and a satisfied final cover, and the changed-call control is
+verify over the full symbolic 21-sequence class through caller decoding
+and the public `TextPayload::construct` constructor, with
+generated-versus-direct runtime agreement and a satisfied final cover, and the changed-call control is
 falsified with concrete playback before the restored call verifies over that
 same class. A fixed literal, a static enumeration, a branch-local control or
 a higher resource ceiling does not discharge these criteria. An inconclusive
@@ -150,11 +150,10 @@ published bound rather than meet it. None of these is accepted as discharge.
 FR-035-AC-4 and FR-035-AC-5 remain planned and unrun, and they have no proof
 credit.
 
-The next owners are tracked tickets. filament-exact owns the remaining integer
-cost of exact `Meter::charge` under IR-705, against filament-exact FR-359-AC-9,
-which covers the same encoding class, so a reduction there is a precondition
-for this proof. CG owns IR-837,
-which moves the TC-050 harness onto the filament-exact admission path and
-compares meters through public accessors instead of `Meter` equality. The
-twelve harnesses and the mutation control are rerun under this test's
-unchanged criteria once both have landed.
+IR-705 and IR-837 tracked the kernel and generator work for that Meter-based
+implementation. The pinned Exact runtime uses `Bounds`, `StorageBudget`
+and the public caller constructor in the procedure above. IR-1773 retains
+the twelve harnesses, the published 1 GiB memory ceiling, the independent
+mutation and the source population. The current aggregate wall ceiling is
+300 seconds per proof. Measure this recipe at the current pins to establish
+whether it fits.

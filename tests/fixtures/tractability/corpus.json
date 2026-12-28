@@ -978,5 +978,83 @@
     "ground_truth": "verified",
     "wall_seconds": 274.3,
     "measurement_source": "IR-1526 probe test ir1526_probe_native_route_under_installed_kani (PR #824), IR1526_NATIVE_OP=chain, IR1526_NATIVE_BITS=31, operand Int[0, 2^31 - 1]: a multiply then an add, native route, empty table, Kani 0.68.0, CBMC 6.11.0, Verified in 274.3 s under the 600 s ceiling and 24 GiB cap. Harness shape differs from the general-route cover-only precondition probe: a Boolean-result postcondition 'result = (amount * amount + 3 <= 100)' over one operand 'amount', checked against the subject fn check(amount) = amount * amount + 3 <= 100"
+  },
+  {
+    "id": "ir1773-relational-healthy",
+    "features": {
+      "route": "native",
+      "operations": [
+        {"operation_id": "filament.op.integer.ge", "bits": 7}
+      ],
+      "inputs": [
+        {"lower": 0, "upper": 100}
+      ],
+      "collection_bound": null,
+      "generator_version": "0.1.2",
+      "kernel_version": 7
+    },
+    "ground_truth": "verified",
+    "wall_seconds": 2.472,
+    "measurement_source": "Titan r44859, Relational healthy in docs/qualification/ir1773-clause-measurements.md"
+  },
+  {
+    "id": "ir1773-relational-mutant",
+    "features": {
+      "route": "native",
+      "operations": [
+        {"operation_id": "filament.op.integer.ge", "bits": 7}
+      ],
+      "inputs": [
+        {"lower": 0, "upper": 100}
+      ],
+      "collection_bound": null,
+      "generator_version": "0.1.2",
+      "kernel_version": 7
+    },
+    "ground_truth": "falsified",
+    "wall_seconds": 4.575,
+    "measurement_source": "Titan r44859, Relational mutant in docs/qualification/ir1773-clause-measurements.md"
+  },
+  {
+    "id": "ir1773-boolean-healthy",
+    "features": {
+      "route": "native",
+      "operations": [
+        {"operation_id": "filament.op.boolean.implies", "bits": null},
+        {"operation_id": "filament.op.boolean.not", "bits": null},
+        {"operation_id": "filament.op.boolean.or", "bits": null},
+        {"operation_id": "filament.op.boolean.and", "bits": null}
+      ],
+      "inputs": [
+        {"lower": 0, "upper": 1, "boolean": true}
+      ],
+      "collection_bound": null,
+      "generator_version": "0.1.2",
+      "kernel_version": 7
+    },
+    "ground_truth": "verified",
+    "wall_seconds": 3.093,
+    "measurement_source": "Titan r44859, Boolean healthy in docs/qualification/ir1773-clause-measurements.md"
+  },
+  {
+    "id": "ir1773-boolean-mutant",
+    "features": {
+      "route": "native",
+      "operations": [
+        {"operation_id": "filament.op.boolean.implies", "bits": null},
+        {"operation_id": "filament.op.boolean.not", "bits": null},
+        {"operation_id": "filament.op.boolean.and", "bits": null},
+        {"operation_id": "filament.op.boolean.and", "bits": null}
+      ],
+      "inputs": [
+        {"lower": 0, "upper": 1, "boolean": true}
+      ],
+      "collection_bound": null,
+      "generator_version": "0.1.2",
+      "kernel_version": 7
+    },
+    "ground_truth": "falsified",
+    "wall_seconds": 5.417,
+    "measurement_source": "Titan r44859, Boolean mutant in docs/qualification/ir1773-clause-measurements.md"
   }
 ]

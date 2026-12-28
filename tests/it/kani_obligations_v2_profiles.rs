@@ -16,7 +16,7 @@ use filament_contract_codegen::{
     KaniCheckClass, KaniCheckStatus, KaniExecutionEvidence, KaniExecutionRequest, KaniInstallation,
     KaniObligationOutcome, KaniObligationRequest, KaniRunOutcome, KaniV2ClauseObligationHarness,
     ObligationDisposition, ObligationItem, ObligationKind, ProofCeilings, StateClauseHarness,
-    StateClauseReplay, UnsupportedObligation,
+    StateClauseReplay, StateClauseReplayError, UnsupportedObligation, WitnessDecodeLimits,
 };
 use filament_contract_model::CheckedNodeId;
 use filament_semantic_value::catalog::Category;
@@ -39,11 +39,21 @@ const CEILINGS: ProofCeilings = ProofCeilings {
     memory_bytes: std::num::NonZeroU64::new(CAP_BYTES).unwrap(),
     wall_clock: std::time::Duration::from_secs(30 * 60),
 };
+const QUALIFICATION_CEILINGS: ProofCeilings = ProofCeilings {
+    memory_bytes: CEILINGS.memory_bytes,
+    wall_clock: std::time::Duration::from_secs(300),
+};
+const QUALIFICATION_WITNESS_LIMITS: WitnessDecodeLimits = WitnessDecodeLimits {
+    bytes: 1 << 20,
+    values: 64,
+};
 const PRECONDITION: &str = "amount <= self.balance";
 const POSTCONDITION: &str =
     "self.balance <= pre(self.balance) - amount and self.balance >= pre(self.balance) - amount";
 const EXACT_POSTCONDITION: &str = "self.balance = pre(self.balance) - amount";
 const INVARIANT: &str = "self.balance >= 0";
+const RELATIONAL_MUTANT: &str = "self.balance >= 1";
+const BOOLEAN_MUTANT: &str = "(self.audit implies self.audit) and (self.audit and not self.audit)";
 
 fn profile(balance: (i64, i64), precondition: &str, invariant: &str) -> Twin {
     Twin::with_withdraw_profile(balance, precondition, POSTCONDITION, invariant)
@@ -58,12 +68,20 @@ fn exact_debit_profile() -> Twin {
 }
 
 fn harness_of(twin: &Twin, clause: &str) -> KaniV2ClauseObligationHarness {
+    harness_with_ceilings(twin, clause, CEILINGS)
+}
+
+fn harness_with_ceilings(
+    twin: &Twin,
+    clause: &str,
+    ceilings: ProofCeilings,
+) -> KaniV2ClauseObligationHarness {
     let (package, node) = twin.emitted_package(clause);
     let claims = crate::common::v2_claim::claims_for(&package, std::slice::from_ref(&node));
     let outcome = negotiate_kani_native_obligations(
         crate::generation_context::generation_context!(),
         &KaniObligationRequest {
-            ceilings: CEILINGS,
+            ceilings,
             items: &[ObligationItem::V2Clause {
                 package: &package,
                 clause: &node,
@@ -706,6 +724,125 @@ fn ir1766_measures_the_linked_machine_withdrawal_pair() {
     assert_ceiling(&mutant);
 }
 
+#[test]
+#[ignore = "installed tractability measurement; set IR1773_EVIDENCE_DIR to a fresh directory"]
+#[trace("FR-056-AC-10", "TC-070")]
+fn ir1773_measures_relational_and_compound_boolean_clauses() {
+    let Some(root) = std::env::var_os("IR1773_EVIDENCE_DIR").map(PathBuf::from) else {
+        eprintln!("Set IR1773_EVIDENCE_DIR to record the qualification measurements.");
+        return;
+    };
+    fs::create_dir(&root).expect("start a fresh evidence directory");
+    let subject = subject_module("true");
+    let cases = [
+        ("relational-healthy", healthy(), "NonNegative", true),
+        (
+            "relational-mutant",
+            profile((0, 100), PRECONDITION, RELATIONAL_MUTANT),
+            "NonNegative",
+            false,
+        ),
+        (
+            "boolean-healthy",
+            Twin::with_boolean_audit_invariant(
+                "(self.audit implies self.audit) and (self.audit or not self.audit)",
+            ),
+            "AuditCondition",
+            true,
+        ),
+        (
+            "boolean-mutant",
+            Twin::with_boolean_audit_invariant(BOOLEAN_MUTANT),
+            "AuditCondition",
+            false,
+        ),
+    ];
+    for (label, twin, clause, valid) in cases {
+        let deadline = Instant::now() + QUALIFICATION_CEILINGS.wall_clock;
+        let harness = harness_with_ceilings(&twin, clause, QUALIFICATION_CEILINGS);
+        let evidence = run_linked_subject(label, &harness, &subject, Some((&root, deadline)));
+        assert_ceiling(&evidence);
+        if valid {
+            assert_eq!(evidence.outcome, KaniRunOutcome::Verified, "{label}");
+            assert!(named_cover_satisfied(&evidence, &harness, INVARIANT_COVER));
+        } else {
+            let KaniRunOutcome::Falsified { counterexample } = &evidence.outcome else {
+                panic!(
+                    "{label}: expected a falsified clause, got {:?}",
+                    evidence.outcome
+                );
+            };
+            assert!(counterexample.contains(harness.identity.harness_symbol.as_str()));
+            assert!(
+                evidence.proof_phase.is_some(),
+                "{label}: missing witness phase"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "set IR1773_EVIDENCE_DIR to the retained installed proof receipts"]
+#[trace("FR-024-AC-63", "FR-024-AC-64", "TC-035")]
+fn ir1773_replays_retained_clause_witnesses() {
+    let Some(root) = std::env::var_os("IR1773_EVIDENCE_DIR").map(PathBuf::from) else {
+        eprintln!("Set IR1773_EVIDENCE_DIR to replay the retained qualification witnesses.");
+        return;
+    };
+    for (label, twin, clause, field) in [
+        (
+            "relational-mutant",
+            profile((0, 100), PRECONDITION, RELATIONAL_MUTANT),
+            "NonNegative",
+            "balance",
+        ),
+        (
+            "boolean-mutant",
+            Twin::with_boolean_audit_invariant(BOOLEAN_MUTANT),
+            "AuditCondition",
+            "audit",
+        ),
+    ] {
+        let directory = root.join(label);
+        let harness = harness_with_ceilings(&twin, clause, QUALIFICATION_CEILINGS);
+        assert_eq!(
+            fs::read(directory.join("harness.rs")).expect("retained harness"),
+            harness.rust.contents.as_bytes(),
+            "{label}: captured source"
+        );
+        assert_eq!(
+            fs::read(directory.join("harness.record")).expect("retained record"),
+            harness.record.contents.as_bytes(),
+            "{label}: captured record"
+        );
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("evidence.json")).expect("receipt"))
+                .expect("captured execution record");
+        assert_eq!(
+            receipt["emitted_source_sha256"],
+            format!("{:x}", Sha256::digest(harness.rust.contents.as_bytes()))
+        );
+        assert_eq!(receipt["evidence"]["outcome"]["outcome"], "falsified");
+        let counterexample = receipt["evidence"]["outcome"]["counterexample"]
+            .as_str()
+            .expect("the retained counterexample");
+        let replay = invariant_replay(&twin, clause, field, &harness, counterexample)
+            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        let result = replay
+            .replay()
+            .expect("the retained counterexample replays");
+        let ReplayResult::Witness(arm) = result.result() else {
+            panic!("{label}: expected a witness settlement");
+        };
+        assert_eq!(
+            arm.settlement(),
+            WitnessSettlement::ReproducedWithEvaluatedWitness
+        );
+        assert_eq!(arm.category(), Category::Violation);
+        eprintln!("{label}: reproduced as an evaluated witness");
+    }
+}
+
 /// The one `kani::cover!` of the harness, which Kani attributes to the line of `message` in the
 /// compiled source, is `Satisfied`. `run_with_subject` prepends one crate-alias line before the
 /// harness source, so account for that line when checking Kani's location.
@@ -803,41 +940,8 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
         evidence.proof_phase.is_some(),
         "the verdict comes from the witness phase"
     );
-    let parsed = parse_assertion_playback(
-        counterexample,
-        harness.identity.harness_symbol.as_str(),
-        harness.identity.module_symbol.as_str(),
-        usize::MAX,
-        usize::MAX,
-    )
-    .expect("the real playback parses");
-    let (package, node) = twin.emitted_package("NonNegative");
-    let object = harness.identity.state_fields[0].declaring_node_id.clone();
-    let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
-        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
-        filament_exact::Cancel::new(),
-    ));
-    let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        1_000_000,
-    ));
-    let mut inputs = twin.invariant_inputs(
-        &bounds,
-        &storage,
-        &package,
-        &node,
-        &object,
-        "NonNegative",
-        &["balance"],
-    );
-    inputs
-        .decode_falsification(
-            StateClauseHarness::V2Clause(&harness),
-            &parsed,
-            crate::unbounded_decode_limits(),
-        )
-        .expect("the counterexample decodes in the package's domain");
-    let replay = StateClauseReplay::new_invariant(inputs).expect("the replay is built");
+    let replay = invariant_replay(twin, "NonNegative", "balance", &harness, counterexample)
+        .expect("the replay is built");
     let snapshot = replay
         .wire()
         .documents
@@ -867,6 +971,48 @@ fn falsified_and_replayed(label: &str, twin: &Twin, expected: i64) {
         WitnessSettlement::ReproducedWithEvaluatedWitness
     );
     assert_eq!(arm.category(), Category::Violation);
+}
+
+fn invariant_replay(
+    twin: &Twin,
+    clause: &str,
+    field: &str,
+    harness: &KaniV2ClauseObligationHarness,
+    counterexample: &str,
+) -> Result<StateClauseReplay, StateClauseReplayError> {
+    let parsed = parse_assertion_playback(
+        counterexample,
+        harness.identity.harness_symbol.as_str(),
+        harness.identity.module_symbol.as_str(),
+        QUALIFICATION_WITNESS_LIMITS.bytes,
+        QUALIFICATION_WITNESS_LIMITS.values,
+    )
+    .expect("the real playback parses");
+    let (package, node) = twin.emitted_package(clause);
+    let object = harness.identity.state_fields[0].declaring_node_id.clone();
+    let bounds = std::sync::Arc::new(filament_exact::Bounds::new(
+        filament_contract_codegen::kani::abi::SCALAR_HARNESS_LIMITS,
+        filament_exact::Cancel::new(),
+    ));
+    let storage = std::sync::Arc::new(filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        1_000_000,
+    ));
+    let mut inputs = twin.invariant_inputs(
+        &bounds,
+        &storage,
+        &package,
+        &node,
+        &object,
+        clause,
+        &[field],
+    );
+    inputs.decode_falsification(
+        StateClauseHarness::V2Clause(harness),
+        &parsed,
+        QUALIFICATION_WITNESS_LIMITS,
+    )?;
+    StateClauseReplay::new_invariant(inputs)
 }
 
 #[trace(

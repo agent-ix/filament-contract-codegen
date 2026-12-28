@@ -982,6 +982,16 @@ fn admit_emitted(
     ) {
         CheckedPackageV2ReadResult::Admitted(package) => *package,
         other => {
+            if let Some(root) = env::var_os("IR1773_ADMISSION_EVIDENCE_DIR") {
+                let directory = PathBuf::from(root).join("symbolic-domain");
+                fs::create_dir_all(&directory).expect("retain the symbolic domain admission case");
+                fs::write(directory.join("original.native"), &unit)
+                    .expect("retain original FSL source");
+                fs::write(directory.join("model.json"), &document_bytes)
+                    .expect("retain original domain document");
+                fs::write(directory.join("checked-package.json"), &package_bytes)
+                    .expect("retain original package bytes");
+            }
             return Err(format!(
                 "FSL's emitted symbolic fixture is not admitted: {other:?}"
             ));
