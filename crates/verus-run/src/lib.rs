@@ -59,6 +59,18 @@ struct ArtifactSource<'a> {
     generated_source: &'a str,
 }
 
+/// A tool completion whose transport owns the bounded capture until the
+/// version or verification parser finishes borrowing its streams.
+trait PhaseCompletion {
+    fn streams(&self) -> Result<(Option<i32>, &[u8], &[u8]), VerusRunOutcome>;
+}
+
+impl PhaseCompletion for (Option<i32>, Vec<u8>, Vec<u8>) {
+    fn streams(&self) -> Result<(Option<i32>, &[u8], &[u8]), VerusRunOutcome> {
+        Ok((self.0, &self.1, &self.2))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum VerifyModuleSelection {
     CrateRoot,
@@ -201,7 +213,7 @@ fn run_source_with(
 
 /// All installed phases share the deadline selected by their caller.
 #[implements("FR-059-AC-10")]
-fn run_source_until(
+fn run_source_until<Completion: PhaseCompletion>(
     executable: PathBuf,
     artifact: ArtifactSource<'_>,
     limits: RunLimits,
@@ -212,7 +224,7 @@ fn run_source_until(
         Vec<OsString>,
         RunLimits,
         Cancel,
-    ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome>,
+    ) -> Result<Completion, VerusRunOutcome>,
     mut now: impl FnMut() -> Instant,
 ) -> VerusRunResult {
     let function = artifact.function;
@@ -247,22 +259,23 @@ fn run_source_until(
         Sha256::digest(artifact.generated_source.as_bytes()).into();
     let supported = supported_verus_versions();
     let mut observation = || {
-        let (probe_code, probe_out, probe_err) = execute(
+        let completion = execute(
             &executable,
             vec![OsString::from("--version")],
             with_remaining_at(limits, deadline, now()),
             cancel.clone(),
         )?;
+        let (probe_code, probe_out, probe_err) = completion.streams()?;
         if probe_code != Some(0) {
             return Err(VerusRunOutcome::Refused {
                 reason: "Verus version probe did not exit successfully".into(),
             });
         }
-        parse_verus_versions(&probe_out).ok_or_else(|| VerusRunOutcome::Refused {
+        parse_verus_versions(probe_out).ok_or_else(|| VerusRunOutcome::Refused {
             reason: format!(
                 "unrecognized Verus version response: stdout={:?}, stderr={:?}",
-                String::from_utf8_lossy(&probe_out),
-                String::from_utf8_lossy(&probe_err)
+                String::from_utf8_lossy(probe_out),
+                String::from_utf8_lossy(probe_err)
             ),
         })
     };
@@ -405,15 +418,18 @@ fn run_source_until(
         cancel,
     );
     let outcome = match run {
-        Ok((exit_code, stdout, stderr)) => classify_verification_completion(
-            exit_code,
-            &stdout,
-            &stderr,
-            &verify_module,
-            &target,
-            &lib,
-            artifact.generated_source,
-        ),
+        Ok(completion) => match completion.streams() {
+            Ok((exit_code, stdout, stderr)) => classify_verification_completion(
+                exit_code,
+                stdout,
+                stderr,
+                &verify_module,
+                &target,
+                &lib,
+                artifact.generated_source,
+            ),
+            Err(outcome) => outcome,
+        },
         Err(outcome) => outcome,
     };
     VerusRunResult {
