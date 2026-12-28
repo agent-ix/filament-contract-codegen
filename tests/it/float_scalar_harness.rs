@@ -580,6 +580,13 @@ fn float64_witnesses_keep_their_exact_bit_patterns() {
             "{bits:#x}"
         );
         assert_eq!(witness.width, "float64");
+        let carrier = witness
+            .native_operand(0)
+            .expect("an Exact binary64 carrier");
+        let owner = carrier.to_ieee_value();
+        assert_eq!(carrier, filament_exact::NativeFloat::binary64(bits));
+        assert_eq!(filament_exact::NativeFloat::from(owner), carrier);
+        assert!(witness.native_operand(2).is_none());
     }
 }
 
@@ -593,11 +600,42 @@ fn float32_witnesses_are_range_checked_and_keep_their_bits() {
         let witness = decode(&generated, &transcript(&generated, &[i64::from(bits), 1]))
             .expect("an in-range pattern decodes");
         assert_eq!(witness.operands[0], ("a".to_owned(), u64::from(bits)));
+        let carrier = witness
+            .native_operand(0)
+            .expect("an Exact binary32 carrier");
+        let owner = carrier.to_ieee_value();
+        assert_eq!(carrier, filament_exact::NativeFloat::binary32(bits));
+        assert_eq!(filament_exact::NativeFloat::from(owner), carrier);
+        let mut malformed = witness;
+        malformed.operands[0].1 = 1_u64 << 32;
+        assert!(malformed.native_operand(0).is_none());
     }
     for bad in [1_i64 << 32, -1, i64::MIN, i64::MAX] {
         let error = decode(&generated, &transcript(&generated, &[bad, 0]))
             .expect_err("an out-of-range float32 value is refused");
         assert_eq!(error.code, "cg_scalar_witness_operand_out_of_domain");
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[trace("TC-067", "FR-053-AC-11")]
+#[test]
+fn ieee_playback_uses_the_checked_operand_names_for_owner_replay() {
+    use super::skeleton_spine::{inputs, output_owner};
+    use filament_contract_codegen::{replay_float_witness, ReplayPackage};
+
+    let corpus = corpus();
+    for (function, negative_zero) in [("total32", 1_i64 << 31), ("total64", i64::MIN)] {
+        let generated = corpus.harness(function, "filament.op.ieee.total_order");
+        let package = ReplayPackage::new(inputs(SOURCE, Vec::new()), function)
+            .expect("the original Float function is available for owner replay");
+        for (words, expected) in [([negative_zero, 0_i64], true), ([0, negative_zero], false)] {
+            let witness = decode(&generated, &transcript(&generated, &words)).unwrap();
+            assert_eq!(
+                replay_float_witness(&package, &witness, &mut output_owner()).unwrap(),
+                expected
+            );
+        }
     }
 }
 
