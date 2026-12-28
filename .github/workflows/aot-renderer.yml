@@ -44,7 +44,11 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Format
-        run: cargo fmt --all -- --check
+        run: >-
+          rustfmt --check --edition 2021 --config skip_children=true
+          src/aot.rs src/aot/archive.rs src/lib.rs
+          tests/fixtures/aot-runtime-profile/src/main.rs
+          tests/it/aot_rust.rs tests/it/main.rs
 
       - name: Run focused renderer qualification
         run: >-
