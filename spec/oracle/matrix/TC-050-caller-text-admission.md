@@ -33,7 +33,8 @@ text comparison and the six refused text-operand conversion nodes.
    under a normalizing profile, and compare the generated and direct typed
    stops. Check that a length refusal leaves no retained result
    (FR-035-AC-2, FR-035-AC-3).
-3. Generate twelve real-Kani harnesses: every profile crossed with both
+3. If Kani remains the proof of record, generate twelve real-Kani harnesses:
+   every profile crossed with both
    `Text[0,8]` and `Text[1,1]`. Draw length `0..=2` and two alphabet indices
    `0..4` symbolically. Encode zero, one or two selected scalars from
    `{e, U+0301, U+00E9, U+1F600}` as UTF-8, construct the public
@@ -45,7 +46,8 @@ text comparison and the six refused text-operand conversion nodes.
    `Verified` with the cover satisfied, evidence bound to the caller identity
    and selected harness path, and `None` for contract obligation kind
    (FR-035-AC-4, FR-017-AC-26).
-4. Mutate only the generated admission call or its declared type in a copy so
+4. If Kani remains the proof of record, mutate only the generated admission call
+   or its declared type in a copy so
    an out-of-bound member of the symbolic class is accepted. Rerun real Kani;
    require `Falsified` with a concrete playback for that harness's agreement
    assertion. Restore the generated call and verify with the same harness and

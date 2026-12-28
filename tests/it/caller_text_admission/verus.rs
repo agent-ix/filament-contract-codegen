@@ -8,7 +8,6 @@ use std::{
     fs,
     num::{NonZeroU64, NonZeroUsize},
     path::Path,
-    process::Command,
     time::Duration,
 };
 
@@ -66,17 +65,31 @@ fn observe(
         assert!(rows.insert(module.to_owned(), (0u64, 0u64)).is_none());
     }
     fs::write(crate_directory.join("src/lib.rs"), library).unwrap();
-    let result = Command::new(env!("CARGO"))
-        .args(["test", "--locked", "--offline", "-j", "4", "--lib"])
-        .args(["--", "--test-threads=4", "--nocapture"])
-        .env("CARGO_TARGET_DIR", target)
-        .current_dir(crate_directory)
-        .output()
-        .expect("execute the generated caller admission comparisons");
-    let stdout = std::str::from_utf8(&result.stdout).unwrap();
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(result.status.success(), "{stdout}\n{stderr}");
-    for line in stdout.lines() {
+    let manifest = crate_directory.join("Cargo.toml");
+    let (outcome, output) = run_bounded(
+        Path::new(env!("CARGO")),
+        &[
+            OsStr::new("test"),
+            OsStr::new("--locked"),
+            OsStr::new("--offline"),
+            OsStr::new("-j"),
+            OsStr::new("4"),
+            OsStr::new("--lib"),
+            OsStr::new("--manifest-path"),
+            manifest.as_os_str(),
+            OsStr::new("--target-dir"),
+            target.as_os_str(),
+            OsStr::new("--"),
+            OsStr::new("--test-threads=4"),
+            OsStr::new("--nocapture"),
+        ],
+        Some(PROOF_MEMORY),
+    );
+    assert!(
+        matches!(outcome, ProcessOutcome::Completed { success: true, .. }),
+        "caller Text execution: {outcome:?}\n{output}"
+    );
+    for line in output.lines() {
         let Some((_, row)) = line.split_once(ROW) else {
             continue;
         };
@@ -103,7 +116,7 @@ fn observe(
         .collect()
 }
 
-fn verus_process(path: &Path, args: &[&OsStr], memory: Option<u64>) -> (ProcessOutcome, String) {
+fn run_bounded(path: &Path, args: &[&OsStr], memory: Option<u64>) -> (ProcessOutcome, String) {
     let run = run_bounded_process_with_env_removed(
         ProcessRequest {
             executable: path.to_path_buf(),
@@ -120,9 +133,9 @@ fn verus_process(path: &Path, args: &[&OsStr], memory: Option<u64>) -> (ProcessO
             },
             cancel: filament_exact::Cancel::new(),
         },
-        &[OsStr::new("RUSTUP_TOOLCHAIN")],
+        &["RUSTUP_TOOLCHAIN", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"].map(OsStr::new),
     )
-    .expect("invoke the bounded Verus tool");
+    .expect("invoke the bounded qualification tool");
     let stdout = String::from_utf8(run.stdout.unwrap_or_default()).unwrap();
     let stderr = String::from_utf8(run.stderr.unwrap_or_default()).unwrap();
     (run.outcome, format!("{stdout}\n{stderr}"))
@@ -147,7 +160,7 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
     }
     proof.push_str("}\n");
     fs::write(source, proof).unwrap();
-    let (outcome, text) = verus_process(
+    let (outcome, text) = run_bounded(
         path,
         &[
             OsStr::new("--no-cheating"),
@@ -173,10 +186,11 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
             outcome,
             ProcessOutcome::Completed { success: true, .. }
         ));
-        assert!(
-            text.contains(&format!("{} verified, 0 errors", 2 * observations.len())),
-            "{text}"
+        let summary = format!(
+            "verification results:: {} verified, 0 errors",
+            2 * observations.len()
         );
+        assert!(text.lines().any(|line| line.trim() == summary), "{text}");
     }
 }
 
@@ -185,7 +199,7 @@ fn prove(path: &Path, source: &Path, observations: &BTreeMap<String, u64>, mutat
 #[trace("TC-050", "FR-035-AC-4", "FR-035-AC-5")]
 fn tc_050_verus_finite_admission_and_mutation() {
     let tool = PathBuf::from(env::var_os("VERUS_BIN").expect("set the supported Verus executable"));
-    let (outcome, version) = verus_process(&tool, &[OsStr::new("--version")], None);
+    let (outcome, version) = run_bounded(&tool, &[OsStr::new("--version")], None);
     assert!(matches!(
         outcome,
         ProcessOutcome::Completed { success: true, .. }
