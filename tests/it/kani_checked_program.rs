@@ -809,7 +809,7 @@ fn checked_program_runs_both_original_proof_roles_serially() {
 fn checked_bytes_runs_original_equality_and_mutant() {
     checked_packed_equality_runs_original_and_mutant(
         "Bytes",
-        3,
+        64,
         "left = right",
         ProofCeilings {
             memory_bytes: NonZeroU64::new(16_000_000_000).unwrap(),
