@@ -2,9 +2,14 @@
 
 The generator admits a machine expression only when its entire operand range
 fits a row in `crates/kani-gen/src/kani/generate/proof_table.rs`. Each row
-names an operation, its domain and a Kani harness. The workspace supplies the
-same Exact dependency to the generator and this crate. The build script uses
-the generator’s own `machine.rs` to render each expression.
+names an operation, its domain and its agreement proof. The workspace supplies
+the same Exact dependency to the generator and this crate. The build script
+uses the generator’s own `machine.rs` to render each Kani agreement harness.
+
+FR-038-AC-4 assigns the Decimal equality and inequality rows to the Verus
+obligation on Exact's public `planned_equality`. The separate installed Kani
+tests execute the authored healthy and mutant Decimal rules and replay the
+counterexample through the native evaluator.
 
 **Maintainer rule.** Run the installed suite during review of every change to
 `machine.rs`, admission in `agreement.rs`, the proof table, this crate or the
