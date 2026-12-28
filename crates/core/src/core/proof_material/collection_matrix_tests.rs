@@ -484,3 +484,43 @@ fn map_keys_reject_collisions_and_replay_original_physical_order() {
         },
     );
 }
+
+#[trace("FR-060-AC-2", "FR-060-AC-4")]
+#[test]
+fn a_bounded_integer_map_key_uses_its_original_interval() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_native_reads(
+        "entries: Map<Int[1, 3], Boolean>[0, 2]",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let mut words = [
+                Word::I64(2),
+                Word::I64(3),
+                Word::Boolean(false),
+                Word::I64(1),
+                Word::Boolean(true),
+            ];
+            let site = program.read_site_ids()[0];
+            let playback = plan.validate_playback(&words).unwrap();
+            let value = plan.reify_draw(program, site, playback).unwrap();
+            let Value::Map(map) = &value else {
+                panic!("the checked bounded Map")
+            };
+            let [(Value::Integer(first), _), (Value::Integer(second), _)] = map.entries() else {
+                panic!("both originally ordered map keys");
+            };
+            assert_eq!((first.to_u64(), second.to_u64()), (Some(3), Some(1)));
+            let mut packed = [Word::I64(0); 5];
+            plan.observe(program, site, &value, &mut packed).unwrap();
+            assert_eq!(packed, words);
+            words[1] = Word::I64(0);
+            assert!(
+                matches!(plan.validate_playback(&words), Err(MaterialError::SiteLayout {
+                site: refused, cause: LayoutError::Domain { position: 1 },
+            }) if refused == site)
+            );
+        },
+    );
+}

@@ -429,3 +429,42 @@ fn carried_quantities_keep_the_original_unit_and_each_exact_carrier() {
         },
     );
 }
+
+#[trace("FR-060-AC-2", "FR-060-AC-4")]
+#[test]
+fn a_closed_quantity_singleton_keeps_its_original_endpoint_and_unit() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_reads(
+        "dimension Length; unit m : Length = rational(1, 1);",
+        "fixed: Quantity<m>[1 m, 1 m]",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let shape = program.site(site).unwrap().shape();
+            let Some(Shape::Scalar(ScalarLaw::Quantity(QuantityDomain::Bounded(domain)))) =
+                program.shape(shape)
+            else {
+                panic!("the original bounded quantity owns both endpoints");
+            };
+            let words = [Word::I64(0)];
+            let playback = plan.validate_playback(&words).unwrap();
+            let value = plan.reify_draw(program, site, playback).unwrap();
+            let Value::Quantity(quantity) = &value else {
+                panic!("a singleton quantity")
+            };
+            assert_eq!(quantity.unit(), domain.unit());
+            assert_eq!(quantity.magnitude(), domain.min().unwrap().magnitude());
+            assert_eq!(quantity.magnitude().numerator().to_u64(), Some(1));
+            let mut packed = [Word::I64(1)];
+            plan.observe(program, site, &value, &mut packed).unwrap();
+            assert_eq!(packed, words);
+            assert!(
+                matches!(plan.validate_playback(&[Word::I64(1)]), Err(MaterialError::SiteLayout {
+                site: refused, cause: LayoutError::Domain { position: 0 },
+            }) if refused == site)
+            );
+        },
+    );
+}
