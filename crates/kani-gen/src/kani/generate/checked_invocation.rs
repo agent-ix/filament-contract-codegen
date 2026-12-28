@@ -672,7 +672,8 @@ mod prepared_path_tests {
         .unwrap();
         let refusal =
             PreparedResolverPlan::resolve(&prepared, link, &decoy, &facts, &execution, &storage)
-                .unwrap_err();
+        .err()
+        .expect("a receipt for the same-named method on the decoy must refuse");
         assert_eq!(
             refusal.code,
             filament_codegen_rule_function::ResolveCode::WrongSelection
