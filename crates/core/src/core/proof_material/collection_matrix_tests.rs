@@ -395,6 +395,55 @@ fn nested_options_keep_none_some_none_and_some_some_distinct() {
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
 #[test]
+fn tuple_positions_retain_an_absent_option_without_its_payload() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_authored_reads(
+        "tuple Pair(Option<Boolean>, Int[1, 3]);",
+        "pair: Pair",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let absent = [Word::I64(0), Word::Boolean(false), Word::I64(1)];
+            let present = [Word::I64(1), Word::Boolean(true), Word::I64(1)];
+            for (words, expected) in [(absent, None), (present, Some(true))] {
+                let playback = plan.validate_playback(&words).unwrap();
+                let value = plan.reify_draw(program, site, playback).unwrap();
+                let Value::Composite(tuple) = &value else {
+                    panic!("the original tuple");
+                };
+                let [FieldValue::Present(Value::Option(option)), FieldValue::Present(Value::Integer(integer))] =
+                    tuple.slots()
+                else {
+                    panic!("the option and integer stay in their declared positions");
+                };
+                assert_eq!(integer.to_u64(), Some(2));
+                match expected {
+                    None => assert!(option.payload().is_none()),
+                    Some(expected) => assert!(matches!(
+                        option.payload(),
+                        Some(Value::Boolean(actual)) if *actual == expected
+                    )),
+                }
+                let mut packed = [Word::I64(0); 3];
+                plan.observe(program, site, &value, &mut packed).unwrap();
+                assert_eq!(packed, words);
+            }
+            let inactive_payload = [Word::I64(0), Word::Boolean(true), Word::I64(1)];
+            assert!(matches!(
+                plan.validate_playback(&inactive_payload),
+                Err(MaterialError::SiteLayout {
+                    site: refused,
+                    cause: LayoutError::Padding { position: 1 },
+                }) if refused == site
+            ));
+        },
+    );
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
 fn grouped_collections_keep_their_own_order_and_duplicate_laws() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
@@ -525,6 +574,61 @@ fn a_bounded_integer_map_key_uses_its_original_interval() {
                 site: refused, cause: LayoutError::Domain { position: 1 },
             }) if refused == site)
             );
+        },
+    );
+}
+
+#[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
+#[test]
+fn a_nested_map_preserves_bag_multiplicity_and_validates_ordered_set_members() {
+    let bounds = Bounds::new(limits(64), Cancel::default());
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    with_native_reads(
+        "entries: Map<Int[1, 3], Bag<OrderedSet<Int[1, 3]>[0, 2]>[0, 2]>[0, 2]",
+        &bounds,
+        &storage,
+        |program, plan| {
+            let site = program.read_site_ids()[0];
+            let words = [
+                2, // Two map entries.
+                2, 2, 2, 2, 0, 2, 2, 0, // Key 3 and two copies of ordered set [3, 1].
+                0, 0, 0, 0, 0, 0, 0, 0, // Key 1 and its empty bag.
+            ]
+            .map(Word::I64);
+            let playback = plan.validate_playback(&words).unwrap();
+            let value = plan.reify_draw(program, site, playback).unwrap();
+            let Value::Map(map) = &value else {
+                panic!("the original nested Map");
+            };
+            let [(Value::Integer(first), Value::Collection(bag)), (Value::Integer(second), Value::Collection(empty))] =
+                map.entries()
+            else {
+                panic!("two integer keys and their bags");
+            };
+            assert_eq!((first.to_u64(), second.to_u64()), (Some(3), Some(1)));
+            assert!(empty.elements().is_empty());
+            let [Value::Collection(left), Value::Collection(right)] = bag.elements() else {
+                panic!("bag multiplicity must retain both copies");
+            };
+            for set in [left, right] {
+                assert!(
+                    matches!(set.elements(), [Value::Integer(a), Value::Integer(b)]
+                    if a.to_u64() == Some(3) && b.to_u64() == Some(1))
+                );
+            }
+            let mut packed = [Word::I64(0); 17];
+            plan.observe(program, site, &value, &mut packed).unwrap();
+            assert_eq!(packed, words);
+
+            for position in [5, 9] {
+                let mut mutated = words;
+                mutated[position] = Word::I64(2);
+                let playback = plan.validate_playback(&mutated).unwrap();
+                assert!(matches!(
+                    plan.reify_draw(program, site, playback),
+                    Err(MaterialError::Transport(TransportError::DuplicateMember(_)))
+                ));
+            }
         },
     );
 }

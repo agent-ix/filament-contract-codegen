@@ -130,8 +130,11 @@ fn native_text_keeps_the_original_and_normalized_payloads() {
 fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
     let bounds = Bounds::new(limits(64), Cancel::default());
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
+    // The outer object is already sorted. Only a key order inside the array differs.
+    let unsorted = br#"{"a":[{"c":2,"b":1}],"d":null}"#;
     let json = Value::JsonObject(
-        JsonObject::from_json_text(r#"{"b":2,"a":1}"#, &bounds, &storage).unwrap(),
+        JsonObject::from_json_text(std::str::from_utf8(unsorted).unwrap(), &bounds, &storage)
+            .unwrap(),
     );
     with_native_reads("doc: JsonObject", &bounds, &storage, |program, plan| {
         let site = program.read_site_ids()[0];
@@ -145,7 +148,7 @@ fn native_json_keeps_canonical_order_and_rejects_unsorted_keys() {
         assert!(original
             .same_observation(&rebuilt, &bounds, &storage)
             .unwrap());
-        for (position, chunk) in br#"{"b":2,"a":1}"#.chunks(8).enumerate() {
+        for (position, chunk) in unsorted.chunks(8).enumerate() {
             let mut bytes = [0; 8];
             bytes[..chunk.len()].copy_from_slice(chunk);
             words[position + 1] = Word::I64(i64::from_le_bytes(bytes));
@@ -267,6 +270,21 @@ fn raw_bytes_keep_all_octets() {
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 24);
     let value = Value::bytes(&[0x00, 0x80, 0xff], &bounds, &storage).unwrap();
     round_trip_native_value("blob: Bytes", &value, &bounds, &storage);
+
+    with_native_reads("blob: Bytes", &bounds, &storage, |program, plan| {
+        let site = program.read_site_ids()[0];
+        let shape = program.site(site).unwrap().shape();
+        let original = transport::admit(program, shape, &value, &bounds, &storage).unwrap();
+        let mut words = vec![Word::I64(0); plan.draw_count()];
+        plan.observe(program, site, &value, &mut words).unwrap();
+        words[1] = Word::I64(i64::from_le_bytes([0, 0x80, 0xfe, 0, 0, 0, 0, 0]));
+        let playback = plan.validate_playback(&words).unwrap();
+        let rebuilt = plan.reify_draw(program, site, playback).unwrap();
+        let mutant = transport::admit(program, shape, &rebuilt, &bounds, &storage).unwrap();
+        assert!(!original
+            .same_observation(&mutant, &bounds, &storage)
+            .unwrap());
+    });
 }
 
 #[trace("FR-060-AC-2", "FR-060-AC-3", "FR-060-AC-4")]
