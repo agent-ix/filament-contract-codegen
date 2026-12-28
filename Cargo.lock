@@ -1122,8 +1122,11 @@ dependencies = [
 name = "filament-codegen-user-source"
 version = "0.1.2"
 dependencies = [
+ "filament-exact",
+ "filament-process-runner",
  "ix-trace-rs",
  "rustix",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",

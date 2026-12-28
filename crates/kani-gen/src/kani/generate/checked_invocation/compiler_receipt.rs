@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Compiler item and erased Rust equivalence for the prepared resolver.
+
+use filament_codegen_user_source::{compiler::CapturedCompilations, UserSourceSnapshot};
+use ix_trace_rs::implements;
+use quote::ToTokens;
+
+/// Why compiler evidence did not identify an equivalent implementation.
+#[derive(Debug, thiserror::Error)]
+pub enum CompilerReceiptError {
+    /// Cargo's lock, graph, or captured dependency contents differ.
+    #[error("erased Cargo manifest, lock or dependency closure differs from production")]
+    Dependencies,
+    /// The named compiler item is absent, ambiguous, or has a different receiver.
+    #[error("cannot identify selected inherent Rust function {0} in the compiler output")]
+    Item(String),
+    /// The expansion printer did not return a Rust compilation unit.
+    #[error("cannot parse the {0} ordinary Rust expansion")]
+    Expansion(&'static str),
+    /// The erased expansion changed Rust tokens.
+    #[error("erased executable Rust tokens differ from production")]
+    Tokens,
+    /// The ordinary compiler resolved different executable Rust.
+    #[error("erased typed MIR differs from production")]
+    Mir,
+}
+
+/// Opaque evidence that both sealed packages compile to the same Rust for this selection.
+///
+/// Both the package owner and the compiler's local inherent item identity are retained.
+#[derive(Debug)]
+pub struct CompilerReceipt<'source> {
+    captures: CapturedCompilations<'source>,
+    function: Vec<String>,
+    item_identity: String,
+}
+
+impl<'source> CompilerReceipt<'source> {
+    /// Compare the two compiler-owned captures at the authored Rust path.
+    #[implements("FR-059-AC-12", "FR-059-AC-13")]
+    pub fn compare(
+        captures: CapturedCompilations<'source>,
+        function: &[String],
+    ) -> Result<Self, CompilerReceiptError> {
+        let ordinary = captures.ordinary();
+        let erased = captures.erased();
+        if !ordinary.same_dependencies(erased) {
+            return Err(CompilerReceiptError::Dependencies);
+        }
+        let missing_item = || CompilerReceiptError::Item(function.join("::"));
+        let item_identity = selected_identity(ordinary.hir(), function).ok_or_else(missing_item)?;
+        if selected_identity(erased.hir(), function) != Some(item_identity) {
+            return Err(missing_item());
+        }
+
+        let expanded_tokens = |name, expansion| {
+            syn::parse_file(expansion)
+                .map(|file| file.into_token_stream().to_string())
+                .map_err(|_| CompilerReceiptError::Expansion(name))
+        };
+        if expanded_tokens("production", ordinary.expanded())?
+            != expanded_tokens("erased", erased.expanded())?
+        {
+            return Err(CompilerReceiptError::Tokens);
+        }
+        if !ordinary.same_mir(erased) {
+            return Err(CompilerReceiptError::Mir);
+        }
+        let item_identity = item_identity.to_owned();
+        Ok(Self {
+            captures,
+            function: function.to_vec(),
+            item_identity,
+        })
+    }
+
+    /// Compiler item identity within the pinned compilation.
+    pub fn item_identity(&self) -> &str {
+        &self.item_identity
+    }
+
+    /// Compiler observations and sealed input owners used for comparison.
+    pub fn captures(&self) -> &CapturedCompilations<'source> {
+        &self.captures
+    }
+
+    pub(super) fn owns_source(&self, source: &UserSourceSnapshot) -> bool {
+        std::ptr::eq(self.captures.ordinary_source(), source)
+    }
+
+    pub(super) fn names(&self, function: &[String]) -> bool {
+        self.function == function
+    }
+}
+
+fn selected_identity<'a>(hir: &'a str, function: &[String]) -> Option<&'a str> {
+    let (method, receiver) = function.split_last()?;
+    let (_, modules) = receiver.split_last()?;
+    let receiver = receiver
+        .iter()
+        .map(|part| normalized_ident(part))
+        .collect::<Vec<_>>()
+        .join("::");
+    let modules = modules
+        .iter()
+        .map(|part| normalized_ident(part))
+        .collect::<Vec<_>>();
+    let owners = hir.split("\nDefId(").filter_map(|block| {
+        let block = block.strip_prefix("DefId(").unwrap_or(block);
+        block.split_once(") => OwnerNodes {\n")
+    });
+    let mut methods = owners.clone().filter_map(|(identity, body)| {
+        let mut path = local_path(identity)?.split("::");
+        if !modules.iter().all(|module| path.next() == Some(module)) {
+            return None;
+        }
+        let implementation = path.next()?;
+        let impl_number = implementation.strip_prefix("{impl#")?.strip_suffix('}')?;
+        if !impl_number.bytes().all(|byte| byte.is_ascii_digit()) || path.next().is_some()
+            || !body.contains("\n                kind: Impl(\n")
+        {
+            return None;
+        }
+        let (_, body) = body.split_once("\n                        of_trait: None,\n                        self_ty: Ty {\n")?;
+        let (self_type, items) = body.split_once("\n                        items: [\n")?;
+        let (_, self_id) = self_type.split_once("\n                                        res: Def(\n                                            Struct,\n                                            DefId(")?;
+        let (self_id, _) = self_id.split_once("),\n")?;
+        if local_path(self_id)? != receiver {
+            return None;
+        }
+        let (items, _) = items.split_once("\n                        ],")?;
+        let named = format!("{}::{}", identity.split_once(" ~ ")?.1, normalized_ident(method));
+        let expected = items.lines().filter_map(move |line| {
+            let line = line.trim().strip_prefix("owner_id: DefId(")?.strip_suffix("),")?;
+            (line.split_once(" ~ ")?.1 == named).then_some(line)
+        });
+        Some(expected)
+    })
+    .flatten();
+    let identity = methods.next()?;
+    if methods.next().is_some() {
+        return None;
+    }
+    let mut declarations = owners.filter(|(id, body)| {
+        *id == identity
+            && body.contains("\n        node: ImplItem(\n")
+            && body.contains("\n                kind: Fn(\n")
+    });
+    declarations.next()?;
+    declarations.next().is_none().then_some(identity)
+}
+
+fn normalized_ident(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
+fn local_path(identity: &str) -> Option<&str> {
+    let (index, identity) = identity.split_once(" ~ ")?;
+    let index = index.strip_prefix("0:")?;
+    if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    identity.split_once("]::").map(|(_, path)| path)
+}

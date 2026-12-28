@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use filament_codegen_rule_function::{
-    resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange, RangeFacts, ResolveCode,
-    ResolveError, ResolvedFunction, ResolvedPreservationFunction,
+    resolve_expanded, resolve_in_crate, resolve_in_crate_for_preservation, IntegerRange,
+    RangeFacts, ResolveCode, ResolveError, ResolvedFunction, ResolvedPreservationFunction,
 };
 use filament_contract_model::{CheckedModelOperation, CheckedNodeId, CheckedPackageV2};
 use fsl_package::BoundItem;
@@ -84,6 +84,14 @@ impl RuleFunctionLink<'_> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_occurrence(occurrence)?;
+        self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
+    }
+
+    pub(super) fn check_occurrence(
+        self,
+        occurrence: &RequirementOccurrence,
+    ) -> Result<(), ResolveError> {
         let origin = self.bound.item.origin();
         if origin.ordinal() != occurrence.ordinal
             || origin.role().as_str() != occurrence.role.as_wire()
@@ -93,7 +101,33 @@ impl RuleFunctionLink<'_> {
                 format!("{:?}", self.bound.item),
             ));
         }
-        self.resolve_for_clause(package, &occurrence.node_id, facts, bounds, storage)
+        Ok(())
+    }
+
+    pub(super) fn resolve_expansion_for_occurrence(
+        self,
+        package: &CheckedPackageV2,
+        occurrence: &RequirementOccurrence,
+        expanded: &str,
+        facts: &RangeFacts,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<ResolvedFunction, ResolveError> {
+        self.check_occurrence(occurrence)?;
+        if checked_structural_key(
+            package,
+            &occurrence.node_id,
+            bounds,
+            storage,
+            &format!("{:?}", self.bound.item),
+        )? != *self.bound.item.node()
+        {
+            return Err(link_error(
+                ResolveCode::WrongSelection,
+                format!("{:?}", self.bound.item),
+            ));
+        }
+        resolve_expanded(self.bound, expanded, facts, bounds, storage)
     }
 
     /// Resolve an operation link against its checked frame node and the invariant's context.

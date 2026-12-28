@@ -11,15 +11,16 @@ use fsl_proof_ir::term::{
 };
 use ix_trace_rs::implements;
 
-use super::rule_function::{RuleFunctionLink, link_error};
+use super::rule_function::{link_error, RuleFunctionLink};
 use crate::core::requirement::RequirementOccurrence;
+
+mod compiler_receipt;
+
+pub use compiler_receipt::{CompilerReceipt, CompilerReceiptError};
 
 /// Immutable resolver custody for one checked call in one proof program.
 ///
-/// The original FSL invocation projection is retained as data. It is not
-/// execution or proof authority. This type does not attest to compiler
-/// expansion or dependency closure; consumers must refuse execution until
-/// that evidence is available.
+/// The compiler receipt is associated with the exact selected source and Rust item.
 #[derive(Debug)]
 pub struct CheckedResolverLoan<'member, 'program, Job> {
     program: ProgramId,
@@ -28,6 +29,7 @@ pub struct CheckedResolverLoan<'member, 'program, Job> {
     selected: &'member BoundItem,
     obligation: ObligationIdentity,
     source: &'member UserSourceSnapshot,
+    compiler: &'member CompilerReceipt<'member>,
     original_invocation: &'member Invocation<'program, UserSourceSnapshot, ResolvedFunction>,
     resolved: ResolvedFunction,
     adapter: [u8; 32],
@@ -55,6 +57,10 @@ impl<'member, 'program, Job> CheckedResolverLoan<'member, 'program, Job> {
     /// Sealed source snapshot used by Codegen's resolver.
     pub const fn source(&self) -> &'member UserSourceSnapshot {
         self.source
+    }
+    /// Checked compiler and erasure evidence for the selected Rust implementation.
+    pub const fn compiler_receipt(&self) -> &'member CompilerReceipt<'member> {
+        self.compiler
     }
     /// Concrete Rust item and ABI resolved from the checked binding.
     pub const fn resolved(&self) -> &ResolvedFunction {
@@ -84,15 +90,16 @@ pub struct PreparedResolverPlan<'member, 'program, Job> {
 
 impl<'member, 'program: 'member, Job> PreparedResolverPlan<'member, 'program, Job> {
     /// Resolve the selected binding against a sealed source snapshot.
-    #[implements("FSpec-FR-451-AC-1")]
+    #[implements("FSpec-FR-451-AC-1", "FR-059-AC-14")]
     pub fn resolve(
         prepared: &'member PreparedMember<'program, Job, UserSourceSnapshot, ResolvedFunction>,
         link: RuleFunctionLink<'member>,
-        source: &'member UserSourceSnapshot,
+        compiler: &'member CompilerReceipt<'member>,
         facts: &RangeFacts,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, ResolveError> {
+        let source = compiler.captures().ordinary_source();
         let program = prepared.program();
         let operation = prepared.operation().ok_or_else(|| {
             link_error(
@@ -110,6 +117,20 @@ impl<'member, 'program: 'member, Job> PreparedResolverPlan<'member, 'program, Jo
             ));
         };
         ensure_snapshot_identity(*original_source, source, operation.operation())?;
+        if !compiler.owns_source(original_source) || !compiler.names(original_resolved.item()) {
+            return Err(link_error(
+                ResolveCode::WrongSelection,
+                operation.operation(),
+            ));
+        }
+        source
+            .verify()
+            .map_err(|error| link_error(ResolveCode::SourceRead, error.to_string()))?;
+        compiler
+            .captures()
+            .erased_source()
+            .verify()
+            .map_err(|error| link_error(ResolveCode::SourceRead, error.to_string()))?;
 
         let original = program.original();
         let occurrence = RequirementOccurrence {
@@ -121,9 +142,10 @@ impl<'member, 'program: 'member, Job> PreparedResolverPlan<'member, 'program, Jo
             bound: link.bound,
             user_crate: source.directory(),
         };
-        let resolved = selected_link.resolve_for_occurrence(
+        let resolved = selected_link.resolve_expansion_for_occurrence(
             original.package(),
             &occurrence,
+            compiler.captures().ordinary().expanded(),
             facts,
             bounds,
             storage,
@@ -172,6 +194,7 @@ impl<'member, 'program: 'member, Job> PreparedResolverPlan<'member, 'program, Jo
             selected: link.bound,
             obligation,
             source,
+            compiler,
             original_invocation: prepared.invocation(),
             resolved,
             adapter,
@@ -282,9 +305,10 @@ impl<'member, 'program, Job> ResolvedFunctionEmitter<'member, 'program, Job> {
 }
 
 impl<'member, 'program, Job> Emit for ResolvedFunctionEmitter<'member, 'program, Job> {
-    type Out = ResolverProjection;
+    type Out = ResolverProjection<'member>;
     type Plan = PreparedResolverPlan<'member, 'program, Job>;
 
+    #[implements("FR-059-AC-14")]
     fn emit<'a>(
         &mut self,
         material: &Material<'_, 'a, Self::Plan>,
@@ -303,6 +327,7 @@ impl<'member, 'program, Job> Emit for ResolvedFunctionEmitter<'member, 'program,
         }
         Ok(ResolverProjection {
             resolved: plan.loan.resolved.clone(),
+            compiler: plan.loan.compiler,
             adapter: plan.loan.adapter,
             closure: plan.loan.closure,
         })
@@ -318,15 +343,16 @@ fn material_matches_plan<Source, Id: PartialEq>(
     std::ptr::eq(material_source, plan_source) && material_program == plan_program
 }
 
-/// A source-resolver projection that is explicitly not compiler evidence.
+/// A resolved function with the compiler receipt for its sealed Rust implementation.
 #[derive(Clone, Debug)]
-pub struct ResolverProjection {
+pub struct ResolverProjection<'member> {
     resolved: ResolvedFunction,
+    compiler: &'member CompilerReceipt<'member>,
     adapter: [u8; 32],
     closure: [u8; 32],
 }
 
-impl ResolverProjection {
+impl<'member> ResolverProjection<'member> {
     /// Source-level Rust item and ABI projection.
     pub const fn resolved(&self) -> &ResolvedFunction {
         &self.resolved
@@ -342,9 +368,9 @@ impl ResolverProjection {
         self.closure
     }
 
-    /// Whether compiler-backed expansion and dependency closure evidence exists.
-    pub const fn compiler_capture_verified(&self) -> bool {
-        false
+    /// The compiler-backed expansion and dependency evidence for this function.
+    pub const fn compiler_receipt(&self) -> &'member CompilerReceipt<'member> {
+        self.compiler
     }
 }
 
@@ -431,19 +457,20 @@ mod prepared_path_tests {
     use crate::kani::generate::rule_function::RuleFunctionLink;
     use filament_codegen_rule_function::{RangeFacts, ResolvedFunction};
     use filament_codegen_user_source::UserSourceSnapshot;
+    mod capture_fixture;
+    use capture_fixture::{capture, package, selection, DEPENDENCY, MODULE};
     use filament_contract_model::SelectedExactIdentities;
     use filament_contract_model::{CheckedOccurrenceRole, RequirementRecord};
     use filament_exact::{
         Bounds as ExecutionBounds, Cancel, StorageBudget, StorageClass, ValueType,
     };
+    use fsl_proof_ir::rule::RuleKind;
     use fsl_proof_ir::shape::{Declarations, Nominal, ReferenceDomain};
     use fsl_proof_ir::term::{
         prepare_member, Bounds, Emit, Invocation, MemberOrigin, MemberSource, Occurrence, Phase,
         PhysicalPlan, ReadSite, Resolved,
     };
-    use fsl_proof_ir::rule::RuleKind;
     use ix_trace_rs::trace;
-    use std::path::Path;
 
     struct FixtureTypes {
         identities: SelectedExactIdentities,
@@ -517,32 +544,32 @@ mod prepared_path_tests {
         (bounds, storage)
     }
 
-    fn write_user_crate(root: &Path) {
-        std::fs::create_dir(root.join("src")).unwrap();
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[package]\nname = \"linked-bank\"\nversion = \"0.0.0\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("src/lib.rs"),
-            "pub struct Account { pub balance: i64, pub audit: i64 }\nimpl Account { pub fn deposit(&mut self) {} }",
-        ).unwrap();
-    }
-
     #[test]
-    #[trace("FSpec-FR-451-AC-1", "FSpec-FR-840-AC-6")]
+    #[trace(
+        "FSpec-FR-451-AC-1",
+        "FSpec-FR-840-AC-6",
+        "FR-059-AC-12",
+        "FR-059-AC-13",
+        "FR-059-AC-14"
+    )]
     fn prepared_call_resolves_materializes_and_emits_from_the_original_job() {
         let twin = native_twin::Twin::new();
-        let temp = tempfile::tempdir().unwrap();
-        write_user_crate(temp.path());
-        let source = UserSourceSnapshot::capture(&temp.path().join("Cargo.toml")).unwrap();
+        let source = package(MODULE, DEPENDENCY);
+        let erased = package(MODULE, DEPENDENCY);
+        let compilation = capture(&source, &erased).unwrap();
+        let compiler = super::CompilerReceipt::compare(compilation, &selection()).unwrap();
+        assert!(compiler.item_identity().ends_with("::deposit"));
+        assert!(compiler
+            .captures()
+            .ordinary()
+            .expanded()
+            .contains("::core::clone::Clone"));
         let relation = format!(
             "profile link = \"filament.model.complete/v1\";\n\
              abstraction Bindings using link {{\n\
-             type Bank::Account to \"Account\" {{ balance to \"balance\"{}; audit to \"audit\"{}; }};\n\
+             type Bank::Account to \"wallet::Account\" {{ balance to \"balance\"{}; audit to \"audit\"{}; }};\n\
              population Bank::accounts to \"accounts\";\n\
-             operation Bank::Account::deposit to \"Account::deposit\" receiver \"self\" ();\n\
+             operation Bank::Account::deposit to \"wallet::Account::deposit\" receiver \"self\" ();\n\
              }}\n",
             twin.integer_field_view("balance"),
             twin.integer_field_view("audit"),
@@ -585,13 +612,14 @@ mod prepared_path_tests {
         let facts = RangeFacts::default();
         let (execution, storage) = execution();
         let resolved = link
-            .resolve_for_occurrence(
+            .resolve_expansion_for_occurrence(
                 &package,
                 &crate::core::requirement::RequirementOccurrence {
                     node_id: occurrence.node().clone(),
                     role: occurrence.site().role.clone(),
                     ordinal: occurrence.site().ordinal,
                 },
+                compiler.captures().ordinary().expanded(),
                 &facts,
                 &execution,
                 &storage,
@@ -632,14 +660,20 @@ mod prepared_path_tests {
         };
         let prepared = prepare_member(&member, &execution, &storage).unwrap();
         let plan =
-            PreparedResolverPlan::resolve(&prepared, link, &source, &facts, &execution, &storage)
+            PreparedResolverPlan::resolve(&prepared, link, &compiler, &facts, &execution, &storage)
                 .unwrap();
         assert_eq!(plan.loan().operation().operation(), "deposit");
         let material = prepared.material(plan).unwrap();
         let mut emitter = super::ResolvedFunctionEmitter::new();
         let projection = emitter.emit(&material).unwrap();
         assert_eq!(projection.resolved().function, item);
-        assert!(!projection.compiler_capture_verified());
+        assert!(std::ptr::eq(projection.compiler_receipt(), &compiler));
+        assert!(!compiler.owns_source(&erased));
+        assert!(!compiler.names(&[
+            "wallet".to_owned(),
+            "Decoy".to_owned(),
+            "deposit".to_owned()
+        ]));
         assert_eq!(
             material.plan().invocation().unwrap().0.operation(),
             "deposit"

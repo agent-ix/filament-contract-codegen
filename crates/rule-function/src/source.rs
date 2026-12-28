@@ -89,18 +89,7 @@ impl LibrarySource {
             .to_owned();
         for (index, name) in modules.iter().enumerate() {
             let qualified = modules[..=index].join("::");
-            let mut declaration = None;
-            for module in selected.items.iter().filter_map(|item| match item {
-                Item::Mod(module) if module.ident == name => Some(module),
-                _ => None,
-            }) {
-                linked_attributes(&module.attrs, &qualified)?;
-                if declaration.replace(module).is_some() {
-                    return Err(error(ResolveCode::InvalidReceiver, &qualified));
-                }
-            }
-            let module =
-                declaration.ok_or_else(|| unresolved(&selected.items, name, &qualified))?;
+            let module = unique_module(&selected.items, name, &qualified)?;
             if !verus_profile {
                 require_public(&module.vis, &qualified)?;
             }
@@ -139,6 +128,46 @@ impl LibrarySource {
             items: parsed.items,
         })
     }
+}
+
+pub(super) fn select_expanded(
+    expanded: &str,
+    modules: &[String],
+) -> Result<SelectedModule, ResolveError> {
+    let parsed = syn::parse_file(expanded)
+        .map_err(|_| error(ResolveCode::SourceRead, "compiler expansion"))?;
+    let mut items = parsed.items;
+    for (index, name) in modules.iter().enumerate() {
+        let qualified = modules[..=index].join("::");
+        let module = unique_module(&items, name, &qualified)?;
+        require_public(&module.vis, &qualified)?;
+        let Some((_, children)) = &module.content else {
+            return Err(error(ResolveCode::MissingModuleFile, qualified));
+        };
+        items = children.clone();
+    }
+    Ok(SelectedModule {
+        source: expanded.to_owned(),
+        items,
+    })
+}
+
+fn unique_module<'a>(
+    items: &'a [Item],
+    name: &str,
+    qualified: &str,
+) -> Result<&'a syn::ItemMod, ResolveError> {
+    let mut declaration = None;
+    for module in items.iter().filter_map(|item| match item {
+        Item::Mod(module) if module.ident == name => Some(module),
+        _ => None,
+    }) {
+        linked_attributes(&module.attrs, qualified)?;
+        if declaration.replace(module).is_some() {
+            return Err(error(ResolveCode::InvalidReceiver, qualified));
+        }
+    }
+    declaration.ok_or_else(|| unresolved(items, name, qualified))
 }
 
 fn source_inside(root: &Path, path: &Path, element: &str) -> Result<PathBuf, ResolveError> {

@@ -228,9 +228,10 @@ pub fn resolve(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedFunction, ResolveError> {
+    let library = LibrarySource::from_verus(user_crate)?;
     resolve_source(
         bound,
-        LibrarySource::from_verus(user_crate)?,
+        |modules| library.select(modules, true),
         ranges,
         true,
         false,
@@ -248,9 +249,34 @@ pub fn resolve_in_crate(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedFunction, ResolveError> {
+    let library = LibrarySource::from_crate(user_crate)?;
     resolve_source(
         bound,
-        LibrarySource::from_crate(user_crate)?,
+        |modules| library.select(modules, false),
+        ranges,
+        false,
+        false,
+        bounds,
+        storage,
+    )
+    .map(|selection| selection.function)
+}
+
+/// Resolve the authored ABI from the compiler-expanded library text.
+///
+/// A caller establishing proof authority must pair the result with the compiler
+/// item identity and retained compilation evidence.
+#[implements("FR-059-AC-12", "FSpec-FR-451-AC-1")]
+pub fn resolve_expanded(
+    bound: &BoundItem,
+    expanded: &str,
+    ranges: &RangeFacts,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ResolvedFunction, ResolveError> {
+    resolve_source(
+        bound,
+        |modules| source::select_expanded(expanded, modules),
         ranges,
         false,
         false,
@@ -277,9 +303,10 @@ pub fn resolve_in_crate_for_preservation(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedPreservationFunction, ResolveError> {
+    let library = LibrarySource::from_crate(user_crate)?;
     resolve_source(
         bound,
-        LibrarySource::from_crate(user_crate)?,
+        |modules| library.select(modules, false),
         ranges,
         false,
         true,
@@ -291,7 +318,7 @@ pub fn resolve_in_crate_for_preservation(
 #[implements("FSpec-FR-451-AC-1")]
 fn resolve_source(
     bound: &BoundItem,
-    library: LibrarySource,
+    select: impl FnOnce(&[String]) -> Result<source::SelectedModule, ResolveError>,
     ranges: &RangeFacts,
     verus_profile: bool,
     allow_fallible: bool,
@@ -366,7 +393,7 @@ fn resolve_source(
     let (type_name, modules) = receiver_path
         .split_last()
         .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    let selected = library.select(modules, verus_profile)?;
+    let selected = select(modules)?;
     let items = selected.items.as_slice();
     let mut receiver_struct = None;
     for item in items.iter().filter_map(|item| match item {
