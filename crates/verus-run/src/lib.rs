@@ -185,7 +185,7 @@ fn run_source_with(
     artifact: ArtifactSource<'_>,
     limits: RunLimits,
     cancel: Cancel,
-    mut execute: impl FnMut(
+    execute: impl FnMut(
         &Path,
         Vec<OsString>,
         RunLimits,
@@ -196,6 +196,25 @@ fn run_source_with(
     let Some(deadline) = now().checked_add(limits.wall_clock) else {
         return refused("caller wall-clock duration cannot be represented as a deadline");
     };
+    run_source_until(executable, artifact, limits, cancel, deadline, execute, now)
+}
+
+/// All installed phases share the deadline selected by their caller.
+#[implements("FR-059-AC-10")]
+fn run_source_until(
+    executable: PathBuf,
+    artifact: ArtifactSource<'_>,
+    limits: RunLimits,
+    cancel: Cancel,
+    deadline: Instant,
+    mut execute: impl FnMut(
+        &Path,
+        Vec<OsString>,
+        RunLimits,
+        Cancel,
+    ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome>,
+    mut now: impl FnMut() -> Instant,
+) -> VerusRunResult {
     let function = artifact.function;
     let Some(verify_module) = VerifyModuleSelection::from_function(function) else {
         return refused("generator artifact has an invalid Rust target");
@@ -1327,9 +1346,9 @@ abstraction A using v {
         let generated =
             "pub mod store { pub struct Version; impl Version { fn attempt_update() {} } }";
         let start = Instant::now();
-        let elapsed = Cell::new(Duration::ZERO);
+        let elapsed = Cell::new(Duration::from_secs(10));
         let mut observed = Vec::new();
-        let result = run_source_with(
+        let result = run_source_until(
             executable(),
             ArtifactSource {
                 source_path: &path,
@@ -1339,6 +1358,7 @@ abstraction A using v {
             },
             limits(Duration::from_secs(60)),
             Cancel::new(),
+            start + Duration::from_secs(60),
             |_, args, limits, _| {
                 observed.push((args.clone(), limits.wall_clock));
                 if args == [OsString::from("--version")] {
@@ -1369,7 +1389,7 @@ abstraction A using v {
             || start + elapsed.get(),
         );
         assert_eq!(result.outcome, VerusRunOutcome::Proved);
-        assert_eq!(observed[0].1, Duration::from_secs(60));
+        assert_eq!(observed[0].1, Duration::from_secs(50));
         assert_eq!(observed[1].1, Duration::from_secs(30));
         assert_eq!(observed[2].1, Duration::from_secs(30));
         assert_eq!(observed.len(), 3, "two version probes precede proof launch");
@@ -2652,8 +2672,16 @@ fn execute(
             .map_err(|error| VerusRunOutcome::Refused {
                 reason: format!("bounded process failed: {error}"),
             })?;
-    match run.outcome {
-        ProcessOutcome::Completed { exit_code, .. } => match (run.stdout, run.stderr) {
+    classify_installed_phase(run.outcome, run.stdout, run.stderr)
+}
+
+fn classify_installed_phase(
+    outcome: ProcessOutcome,
+    stdout: Option<Vec<u8>>,
+    stderr: Option<Vec<u8>>,
+) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), VerusRunOutcome> {
+    match outcome {
+        ProcessOutcome::Completed { exit_code, .. } => match (stdout, stderr) {
             (Some(stdout), Some(stderr)) => Ok((exit_code, stdout, stderr)),
             _ => Err(VerusRunOutcome::Stopped {
                 cause: VerusStopCause::OutputUnread {

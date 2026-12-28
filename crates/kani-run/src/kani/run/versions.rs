@@ -159,9 +159,8 @@ pub(super) fn select_version_with_budget(
     memory_ceiling: NonZeroU64,
     probe_budget: Duration,
 ) -> Result<VersionSelection, KaniVersionCheckFailure> {
-    let supported = supported_versions();
     let observed = probe_version(installation, cancel, deadline, memory_ceiling, probe_budget);
-    select_supported_version(&supported, observed).map_err(|error| map_check_error(error, None))
+    select_observed_version(observed)
 }
 
 /// Confirm the selected pair with an independent pre-launch probe.
@@ -174,6 +173,20 @@ pub(super) fn confirm_version(
     memory_ceiling: NonZeroU64,
 ) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
     let observed = probe_version(installation, cancel, deadline, memory_ceiling, PROBE_BUDGET);
+    confirm_observed_version(selection, observed)
+}
+
+fn select_observed_version(
+    observed: Result<ToolVersionSet, KaniVersionProbeFailure>,
+) -> Result<VersionSelection, KaniVersionCheckFailure> {
+    select_supported_version(&supported_versions(), observed)
+        .map_err(|error| map_check_error(error, None))
+}
+
+fn confirm_observed_version(
+    selection: VersionSelection,
+    observed: Result<ToolVersionSet, KaniVersionProbeFailure>,
+) -> Result<KaniToolVersions, KaniVersionCheckFailure> {
     let selected = confirm_selected_version(selection, observed)
         .map_err(|error| map_check_error(error, Some(VersionProbePoint::Final)))?;
     Ok(KaniToolVersions::from_version_set(&selected))
@@ -215,17 +228,8 @@ fn probe_version(
     }
     let (budget, stop_deadline, caller_deadline_limited) =
         select_probe_deadline(sampled_now, deadline, probe_budget);
-    let mut command = Command::new(&installation.launcher);
-    command.arg("--version");
-    command.current_dir(
-        installation
-            .launcher
-            .parent()
-            .filter(|directory| !directory.as_os_str().is_empty())
-            .map_or_else(std::env::temp_dir, Path::to_path_buf),
-    );
     let launch = run_bounded_launcher_with_memory_limit(
-        command,
+        installed_version_command(installation),
         budget,
         NonZeroUsize::MIN,
         stop_deadline,
@@ -239,6 +243,19 @@ fn probe_version(
     classify_version_probe(launch, budget, caller_deadline_limited)
 }
 
+fn installed_version_command(installation: &KaniInstallation) -> Command {
+    let mut command = Command::new(&installation.launcher);
+    command.arg("--version");
+    command.current_dir(
+        installation
+            .launcher
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .map_or_else(std::env::temp_dir, Path::to_path_buf),
+    );
+    command
+}
+
 fn classify_version_probe(
     launch: BoundedLaunch,
     budget: Duration,
@@ -246,21 +263,11 @@ fn classify_version_probe(
 ) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
     match launch.outcome {
         LaunchOutcome::Completed {
-            exited_successfully: true,
+            exited_successfully,
+            exit_code,
             streams,
             ..
-        } => parse_version_set(&streams.merged_text()).ok_or_else(|| {
-            KaniVersionProbeFailure::Unavailable(format!(
-                "malformed version output: {}",
-                streams.merged_text()
-            ))
-        }),
-        LaunchOutcome::Completed {
-            exit_code, streams, ..
-        } => Err(KaniVersionProbeFailure::Unavailable(format!(
-            "version probe exited unsuccessfully ({exit_code:?}): {}",
-            streams.merged_text()
-        ))),
+        } => classify_version_completion(exited_successfully, exit_code, &streams.merged_text()),
         LaunchOutcome::Cancelled { .. } | LaunchOutcome::MemoryLimitExceeded => {
             Err(KaniVersionProbeFailure::Stopped(VersionProbeStop {
                 started: launch.started,
@@ -286,6 +293,21 @@ fn classify_version_probe(
             launch.outcome
         ))),
     }
+}
+
+fn classify_version_completion(
+    succeeded: bool,
+    exit_code: Option<i32>,
+    merged: &str,
+) -> Result<ToolVersionSet, KaniVersionProbeFailure> {
+    if !succeeded {
+        return Err(KaniVersionProbeFailure::Unavailable(format!(
+            "version probe exited unsuccessfully ({exit_code:?}): {merged}"
+        )));
+    }
+    parse_version_set(merged).ok_or_else(|| {
+        KaniVersionProbeFailure::Unavailable(format!("malformed version output: {merged}"))
+    })
 }
 
 #[implements("FR-017-AC-71", "FR-028-AC-23", "FR-331-AC-93")]
