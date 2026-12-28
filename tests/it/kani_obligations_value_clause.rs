@@ -9,7 +9,9 @@ use filament_contract_codegen::{
             CheckedRuleHarness, CheckedRuleInputs, CheckedRuleKind, SelectedCheckedRule,
         },
         identity::{SymbolicArgumentBounds, SymbolicBounds, V2_VALUE_CLAUSE_ASSERTION_MESSAGE},
-        output::playback::{Playback, RenderedValue, WitnessDecodeLimits},
+        output::playback::{
+            parse_assertion_playback, Playback, RenderedValue, WitnessDecodeLimits,
+        },
     },
     negotiate_kani_obligations,
     replay::{
@@ -30,7 +32,7 @@ use fsl_replay_base::witness::WitnessValue;
 use ix_trace_rs::trace;
 
 use super::kani_obligations_v2_clause_controls::{
-    append_inside_module, assert_two_phase_falsified, host_source, run_installed, ScratchCrate,
+    append_inside_module, assert_two_phase_structure, host_source, run_installed, ScratchCrate,
     HOST_KANI,
 };
 use filament_contract_codegen::kani::generate::outcome::V2ClauseControlReason;
@@ -181,7 +183,7 @@ impl Fixture {
     }
 }
 
-fn full_width_decimal_harness(input: &Fixture) -> KaniV2ClauseObligationHarness {
+fn harness_in_proof_envelope(input: &Fixture) -> KaniV2ClauseObligationHarness {
     let outcome = input.generate_with_ceilings(
         &input.declaration,
         ProofCeilings {
@@ -191,7 +193,7 @@ fn full_width_decimal_harness(input: &Fixture) -> KaniV2ClauseObligationHarness 
     );
     let Some(CheckedRuleHarness::ValueClause(harness)) = outcome.checked_rule_harness(0) else {
         panic!(
-            "checked Decimal let did not render: {:?}",
+            "checked value clause did not render: {:?}",
             outcome.records()
         );
     };
@@ -230,7 +232,7 @@ fn full_width_decimal_harness(input: &Fixture) -> KaniV2ClauseObligationHarness 
 #[test]
 fn full_width_decimal_let_uses_all_coefficient_words() {
     let input = fixture(FULL_WIDTH_DECIMAL);
-    let harness = full_width_decimal_harness(&input);
+    let harness = harness_in_proof_envelope(&input);
     let probe = r#"
     #[test]
     fn decimal_coefficient_controls() {
@@ -262,7 +264,7 @@ fn full_width_decimal_let_uses_all_coefficient_words() {
 #[ignore = "kani lane: full-width Decimal on installed Kani"]
 fn installed_kani_runs_the_checked_full_width_decimal_let() {
     let input = fixture(FULL_WIDTH_DECIMAL);
-    let harness = full_width_decimal_harness(&input);
+    let harness = harness_in_proof_envelope(&input);
     // Kani appends the mangled harness symbol to the Cargo output stem.
     let scratch = ScratchCrate::new("d128", &harness.rust.contents, None);
     let run = run_installed(&scratch, &harness);
@@ -554,11 +556,14 @@ fn authored_zero_divisor_branch_completes_with_the_rules_result() {
     assert!(passed && output.contains("1 passed"), "{output}");
 }
 
-#[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1")]
+#[trace("TC-030", "FR-019-AC-55", "FSpec-FR-484-AC-1", "FR-060-AC-6")]
 #[test]
 #[ignore = "kani lane: installed Kani control on titan"]
 fn installed_kani_proves_and_replays_value_clause_controls() {
-    let healthy = fixture(TRUE).harness();
+    let healthy = harness_in_proof_envelope(&fixture(
+        "function Growth using v(flag: Boolean, n: Int[0, 255]): Boolean pure {\n\
+         if flag then n + 1 > n else true }",
+    ));
     let scratch = ScratchCrate::new_native("ir1674-growth", &healthy.rust.contents);
     let run = run_installed(&scratch, &healthy);
     assert_eq!(run.evidence.outcome, KaniRunOutcome::Verified);
@@ -570,19 +575,53 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
         .iter()
         .any(|check| format!("{:?}", check.status) == "Satisfied"));
 
-    let broken = fixture(BROKEN).harness();
+    let input = fixture(
+        "function Growth using v(flag: Boolean, n: Int[0, 255]): Boolean pure {\n\
+         if flag then n + 1 < 256 else true }",
+    );
+    let broken = harness_in_proof_envelope(&input);
     let scratch = ScratchCrate::new_native("ir1674-broken-growth", &broken.rust.contents);
     let run = run_installed(&scratch, &broken);
+    let scope = broken.identity.value_clause.as_ref().unwrap();
+    assert_eq!(scope.declaration, input.declaration);
+    assert_eq!(scope.occurrence, input.occurrence);
+    let transcript = assert_two_phase_structure(&run, &broken, V2_VALUE_CLAUSE_ASSERTION_MESSAGE);
+    let limits = WitnessDecodeLimits {
+        bytes: 1 << 20,
+        values: 2,
+    };
+    let mut playback = parse_assertion_playback(
+        transcript,
+        &broken.identity.harness_symbol,
+        &broken.identity.module_symbol,
+        limits.bytes,
+        limits.values,
+    )
+    .expect("Kani returned the original typed witness");
+    let decode = |playback: &Playback<'_>| {
+        super::decode_v2_clause_falsification_with_test_owners(&broken, playback, limits)
+    };
+    let [flag, n] = broken.identity.arguments.as_slice() else {
+        panic!("the harness and replay use the original two input sites");
+    };
     assert_eq!(
-        assert_two_phase_falsified(&run, &broken, V2_VALUE_CLAUSE_ASSERTION_MESSAGE),
-        vec![255]
+        decode(&playback).unwrap(),
+        [
+            (flag.identifier.clone(), WitnessValue::Boolean(true)),
+            (n.identifier.clone(), WitnessValue::Integer(255)),
+        ]
+    );
+    playback.entries.swap(0, 1);
+    assert!(
+        decode(&playback).is_err(),
+        "reordered physical values must refuse"
     );
     let appended = format!(
         r#"
     #[test]
     #[should_panic(expected = {V2_VALUE_CLAUSE_ASSERTION_MESSAGE:?})]
-    fn replay_value_clause_255() {{
-        kani::concrete_playback_run(vec![255_i64.to_le_bytes().to_vec()], prove_value_clause);
+    fn replay_value_clause_true_255() {{
+        kani::concrete_playback_run(vec![vec![1], 255_i64.to_le_bytes().to_vec()], prove_value_clause);
     }}
 "#
     );
@@ -592,7 +631,10 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
     )
     .unwrap();
     let installation = KaniInstallation::discover().expect("installed cargo-kani");
-    let test_name = format!("{}::replay_value_clause_255", broken.identity.module_symbol);
+    let test_name = format!(
+        "{}::replay_value_clause_true_255",
+        broken.identity.module_symbol
+    );
     let replay = execute_kani_concrete_playback(
         &KaniExecutionRequest {
             cancel: &filament_exact::Cancel::new(),
@@ -618,5 +660,4 @@ fn installed_kani_proves_and_replays_value_clause_controls() {
         ),
         "{replay:?}"
     );
-    println!("IR1674 concrete playback reproduced the authored clause failure at n=255");
 }
