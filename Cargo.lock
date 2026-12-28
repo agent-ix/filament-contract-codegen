@@ -913,6 +913,7 @@ dependencies = [
  "filament-codegen-oracle",
  "filament-codegen-replay",
  "filament-codegen-rule-function",
+ "filament-codegen-user-source",
  "filament-contract-ir",
  "filament-contract-model",
  "filament-exact",
