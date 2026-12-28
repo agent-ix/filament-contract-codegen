@@ -24,7 +24,7 @@
     ],
     "items": [
       {
-        "claim": "M::Wallet::debit",
+        "claim": "Debit",
         "kind": "operation-contract",
         "backend": "verus",
         "options": {
