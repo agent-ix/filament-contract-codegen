@@ -215,6 +215,8 @@ impl std::fmt::Display for Argument {
 pub(super) enum Statement {
     /// The draws and validity bindings rendered by the admitted material.
     MaterialDraws,
+    /// A Kani-only draw that distinguishes a selected assertion from its cover.
+    AssertionSelector(String),
     Input {
         name: String,
         ty: KaniPrimitiveType,
@@ -656,6 +658,10 @@ impl HarnessSpec {
                     return Err(HarnessSpecError::InputAfterCall);
                 }
                 Statement::MaterialDraws => {}
+                Statement::AssertionSelector(name) if position == 1 && material_draws => {
+                    bind(&mut names, name)?;
+                }
+                Statement::AssertionSelector(_) => return Err(HarnessSpecError::InputAfterCall),
                 Statement::Input {
                     name,
                     ty,

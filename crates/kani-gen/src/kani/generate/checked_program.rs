@@ -43,7 +43,7 @@ use super::{
     spec::{Cover, ExprText, HarnessSpec, Init, LetBinding, LetType, ProofKind, Statement},
 };
 use crate::kani::{
-    abi::{adapter_options, witness_options, KaniPrimitiveType, KaniSolver, KaniUnwind},
+    abi::{adapter_options, witness_options, KaniSolver, KaniUnwind},
     census::{dependency_readiness, ProofExecutionState},
     identity::{
         KaniV2ClauseObligationHarness, ObligationKind, ProofCeilings, ScalarIntegerRepresentation,
@@ -607,12 +607,9 @@ where
         // Kani coalesces cover and assertion playback with identical draws.
         // Each original valuation still reaches both checks in separate executions.
         statements.reserve_item()?;
-        statements.body.push(Statement::Input {
-            name: ASSERTION_SELECTOR.to_owned(),
-            ty: KaniPrimitiveType::Boolean,
-            domain: (0, 1),
-            then: Vec::new(),
-        });
+        statements
+            .body
+            .push(Statement::AssertionSelector(ASSERTION_SELECTOR.to_owned()));
         // Each enclosing region can retain a continuation, an alternate arm
         // and a return. A cyclic block graph cannot be printed as Rust scopes.
         let stack_limit = program
@@ -978,7 +975,7 @@ where
                             ..original
                         };
                         let aggregate = if let Some(input) =
-                            input.filter(|_| sum::shape_arms(program, node.shape).is_some())
+                            input.filter(|_| sum::packed_arms(program, node.shape).is_some())
                         {
                             let source = packed.get(input, bounds)?.ok_or_else(missing)?;
                             let actual = program

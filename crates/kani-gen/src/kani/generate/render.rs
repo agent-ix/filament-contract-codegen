@@ -331,6 +331,10 @@ fn render_statements<'a>(
                 let write_draws = draws.take().ok_or(UnsupportedObligation::RenderFailed)?;
                 write_draws(source).map_err(StatementFailure::Draws)?;
             }
+            Statement::AssertionSelector(name) => {
+                write_draw(source, name, KaniPrimitiveType::Boolean)?;
+                source.write_char('\n')?;
+            }
             Statement::Input {
                 name,
                 ty,
@@ -536,7 +540,7 @@ fn render_collection(
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod tests {
-    use super::super::spec::{Argument, Cover, ExprText};
+    use super::super::spec::{Argument, Cover, ExprText, HarnessSpecError};
     use super::*;
     use crate::{
         core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol},
@@ -639,6 +643,14 @@ pub(super) mod tests {
             binding("true"),
             Statement::EndValueRegion(expression("local")),
         ];
+        let mut with_selector = body.clone();
+        with_selector.insert(1, Statement::AssertionSelector("selector".into()));
+        assert!(build(with_selector.clone()).is_ok());
+        with_selector.insert(2, Statement::AssertionSelector("second_selector".into()));
+        assert!(matches!(
+            build(with_selector),
+            Err(HarnessSpecError::InputAfterCall)
+        ));
         let spec = build(body.clone()).unwrap();
         let mut draws = |writer: &mut dyn Write| {
             writer
