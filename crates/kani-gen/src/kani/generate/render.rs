@@ -536,7 +536,7 @@ fn render_collection(
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod tests {
-    use super::super::spec::{Cover, ExprText};
+    use super::super::spec::{Argument, Cover, ExprText};
     use super::*;
     use crate::{
         core::identity::{HarnessPath, HarnessSymbol, ModuleSymbol},
