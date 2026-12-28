@@ -1,6 +1,9 @@
 //! Fixed payload slots shared by checked clause bindings and the nominal subject ABI.
 
-use filament_codegen_rule_function::{IntegerRange, ResolvedUnion};
+use std::collections::BTreeMap;
+
+use filament_codegen_rule_function::{union_layout, IntegerRange, ResolvedUnion};
+use fsl_semantics::check::ValueView;
 use ix_trace_rs::implements;
 
 use super::{
@@ -145,17 +148,23 @@ pub(super) struct NominalUnion {
     path: String,
     layout: V2ClauseArgumentGroup,
     rust: ResolvedUnion,
+    rust_names: BTreeMap<String, String>,
 }
 
 impl NominalUnion {
     #[implements("FR-025-AC-22", "FR-025-AC-23")]
-    pub(super) fn bind(layout: &V2ClauseArgumentGroup, rust: &ResolvedUnion) -> Option<Self> {
+    pub(super) fn bind(
+        layout: &V2ClauseArgumentGroup,
+        rust: &ResolvedUnion,
+        view: Option<&ValueView>,
+    ) -> Option<Self> {
         let (_, members) = slots(layout)?;
-        if members.len() != rust.variants.len() {
+        let projected = union_layout(rust, view).ok()?;
+        if members.len() != projected.len() {
             return None;
         }
         for member in members {
-            let types = rust.variants.get(&member.member)?;
+            let types = projected.get(member.member.as_str())?.payload;
             if member.components.len() != types.len() {
                 return None;
             }
@@ -178,6 +187,10 @@ impl NominalUnion {
             path: crate_path(&rust.path),
             layout: layout.clone(),
             rust: rust.clone(),
+            rust_names: projected
+                .into_iter()
+                .map(|(tag, variant)| (tag.to_owned(), variant.rust_name.to_owned()))
+                .collect(),
         })
     }
 
@@ -187,11 +200,12 @@ impl NominalUnion {
             .iter()
             .enumerate()
             .map(|(position, member)| {
-                let variant = format!("{}::{}", self.path, member.member);
+                let rust_name = &self.rust_names[&member.member];
+                let variant = format!("{}::{rust_name}", self.path);
                 let payload = member
                     .components
                     .iter()
-                    .zip(&self.rust.variants[&member.member])
+                    .zip(&self.rust.variants[rust_name])
                     .map(|(slot, ty)| {
                         if ty == "bool" {
                             slot.draw.clone()
@@ -226,7 +240,7 @@ impl NominalUnion {
         let patterns = members
             .iter()
             .map(|member| {
-                let variant = format!("{}::{}", self.path, member.member);
+                let variant = format!("{}::{}", self.path, self.rust_names[&member.member]);
                 if member.components.is_empty() {
                     variant
                 } else {
@@ -250,7 +264,7 @@ impl NominalUnion {
         for member in members {
             for slot in &member.components {
                 let (ty, lower, upper) = domain(&slot.domain).ok_or_else(refused)?;
-                let variant = format!("{}::{}", self.path, member.member);
+                let variant = format!("{}::{}", self.path, self.rust_names[&member.member]);
                 let pattern = (0..member.components.len())
                     .map(|position| {
                         if position == slot.component {
@@ -408,6 +422,67 @@ fn source_draws_match<'a>(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[trace("FSpec-FR-450-AC-14", "FR-025-AC-23")]
+    #[test]
+    fn binding_nominal_outcomes_use_rust_variants_for_construction_and_observation() {
+        let layout = V2ClauseArgumentGroup::Union {
+            parameter: "result".to_owned(),
+            draw: "tag".to_owned(),
+            declaration: filament_contract_model::CheckedNodeId {
+                package: "sample".into(),
+                path: vec![],
+                ordinal: 0,
+            },
+            members: vec!["short".to_owned(), "success".to_owned()],
+            parameter_node_id: None,
+            parameter_slot: None,
+            payloads: Some(vec![
+                V2ClauseUnionPayloadMember {
+                    member: "short".to_owned(),
+                    components: Vec::new(),
+                },
+                V2ClauseUnionPayloadMember {
+                    member: "success".to_owned(),
+                    components: vec![crate::kani::identity::V2ClauseUnionPayloadComponent {
+                        component: 0,
+                        draw: "delta".to_owned(),
+                        domain: SymbolicBounds::Integer {
+                            minimum: 0,
+                            maximum: 4,
+                        },
+                    }],
+                },
+            ]),
+        };
+        let mut rust = ResolvedUnion {
+            path: vec!["Outcome".to_owned()],
+            variants: BTreeMap::from([
+                ("Unchanged".to_owned(), Vec::new()),
+                ("Changed".to_owned(), vec!["i8".to_owned()]),
+            ]),
+            outcomes: Some(BTreeMap::from([
+                ("short".to_owned(), "Unchanged".to_owned()),
+                ("success".to_owned(), "Changed".to_owned()),
+            ])),
+        };
+        let linked = NominalUnion::bind(&layout, &rust, None).expect("a bijective outcome mapping");
+        assert!(linked
+            .argument()
+            .unwrap()
+            .contains("Outcome::Changed(delta as i8)"));
+        assert!(linked.argument().unwrap().contains("Outcome::Unchanged"));
+        let mut body = Vec::new();
+        linked.bind_result(&mut body).unwrap();
+        assert!(format!("{body:?}").contains("Outcome::Changed"));
+        assert!(format!("{body:?}").contains("Outcome::Unchanged"));
+
+        rust.outcomes
+            .as_mut()
+            .unwrap()
+            .insert("success".to_owned(), "Wrong".to_owned());
+        assert!(NominalUnion::bind(&layout, &rust, None).is_none());
+    }
 
     #[trace("FR-025-AC-22", "TC-036")]
     #[test]

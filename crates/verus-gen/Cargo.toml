@@ -28,7 +28,7 @@ thiserror = "2"
 [dev-dependencies]
 filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "44d194882223d52bf4875d07bac60c69a533532e" }
 filament-process-runner = { path = "../../process-runner" }
-filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "be182ea885637e6cea5152fb66f8a3693a717bc7" }
+filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "37c44c7ecfde50a2aa60270c40165411514230ad" }
 fsl-cst.workspace = true
 fsl-eval = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "7b25d59796b42e32fc43ce32ae41cae2e9f065d8" }
 fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "7b25d59796b42e32fc43ce32ae41cae2e9f065d8" }

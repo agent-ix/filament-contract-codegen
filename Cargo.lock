@@ -1122,8 +1122,11 @@ dependencies = [
 name = "filament-codegen-user-source"
 version = "0.1.2"
 dependencies = [
+ "filament-exact",
+ "filament-process-runner 0.1.0",
  "ix-trace-rs",
  "rustix",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
@@ -1142,7 +1145,7 @@ dependencies = [
  "filament-exact",
  "filament-process-runner 0.1.0",
  "filament-semantic-value",
- "filament-specification-qualification 0.2.2 (git+https://github.com/agent-ix/filament-specification?rev=be182ea885637e6cea5152fb66f8a3693a717bc7)",
+ "filament-specification-qualification 0.2.2 (git+https://github.com/agent-ix/filament-specification?rev=37c44c7ecfde50a2aa60270c40165411514230ad)",
  "fsl-cst",
  "fsl-eval",
  "fsl-forms",
@@ -1171,7 +1174,7 @@ dependencies = [
  "filament-process-runner 0.1.0",
  "filament-process-runner 0.1.0 (git+https://github.com/agent-ix/filament-contract-ir?rev=b7b0819be22d40dea39f4acda45ac9c6c159e48a)",
  "filament-semantic-value",
- "filament-specification-qualification 0.2.2 (git+https://github.com/agent-ix/filament-specification?rev=be182ea885637e6cea5152fb66f8a3693a717bc7)",
+ "filament-specification-qualification 0.2.2 (git+https://github.com/agent-ix/filament-specification?rev=37c44c7ecfde50a2aa60270c40165411514230ad)",
  "fsl-cst",
  "fsl-eval",
  "fsl-forms",
@@ -1210,7 +1213,7 @@ dependencies = [
  "filament-exact",
  "filament-process-runner 0.1.0",
  "filament-semantic-value",
- "filament-specification-qualification 0.2.2 (git+https://github.com/agent-ix/filament-specification?rev=be182ea885637e6cea5152fb66f8a3693a717bc7)",
+ "filament-specification-qualification 0.2.2 (git+https://github.com/agent-ix/filament-specification?rev=37c44c7ecfde50a2aa60270c40165411514230ad)",
  "filament-verification-contracts",
  "fsl-analyze",
  "fsl-command",

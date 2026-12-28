@@ -4,12 +4,17 @@
 //! Resolves an admitted FSL rule binding to its concrete Rust function.
 
 mod source;
+mod value_layout;
+
+pub use value_layout::{record_layout, union_layout, ValueLayoutError, VariantLayout};
 
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use filament_codegen_core::core::artifact::MAX_GENERATED_SOURCE_BYTES;
 use fsl_package::BoundItem;
-use fsl_semantics::check::{AbstractionKey, BindingValueViews, CheckedBinding, RustReceiver};
+use fsl_semantics::check::{
+    AbstractionKey, BindingValueViews, CheckedBinding, FrameBinding, ObjectBinding, RustReceiver,
+};
 use ix_trace_rs::implements;
 use syn::{spanned::Spanned, Field, Fields, ImplItem, Item, ItemImpl, ItemStruct, Type};
 
@@ -80,6 +85,8 @@ pub struct ResolvedUnion {
     pub path: Vec<String>,
     /// Complete variant names and their tuple component types.
     pub variants: BTreeMap<String, Vec<String>>,
+    /// Model tags with an explicit checked outcome selection.
+    pub outcomes: Option<BTreeMap<String, String>>,
 }
 
 /// How the operation receives a finite linked struct.
@@ -152,6 +159,72 @@ pub struct ResolvedFunction {
     pub receiver_field_count: usize,
 }
 
+/// The bound operation identity and Rust ABI independent of source locations.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ResolvedFunctionAbi<'a> {
+    model_operation: &'a str,
+    declaring_object: &'a filament_exact::NodeKey,
+    receiver_object: &'a filament_exact::NodeKey,
+    function: &'a [String],
+    receiver: &'a [String],
+    fields: &'a [ResolvedField],
+    parameters: &'a [ResolvedParameter],
+    value_views: &'a BindingValueViews,
+    return_type: Option<&'a str>,
+    return_aggregate: Option<&'a ResolvedAggregate>,
+    return_union: Option<&'a ResolvedUnion>,
+    assumed_ranges: &'a [IntegerRange],
+    mutable_receiver: bool,
+    single_field_receiver: bool,
+    receiver_field_count: usize,
+}
+
+impl ResolvedFunction {
+    /// Project the checked binding and Rust ABI for authored and expanded resolution.
+    #[implements("FR-059-AC-14")]
+    pub fn abi(&self) -> ResolvedFunctionAbi<'_> {
+        let Self {
+            model_operation,
+            declaring_object,
+            receiver_object,
+            function,
+            receiver,
+            fields,
+            parameters,
+            value_views,
+            return_type,
+            return_aggregate,
+            return_union,
+            assumed_ranges,
+            source: _,
+            receiver_span: _,
+            implementation_span: _,
+            body_span: _,
+            return_type_span: _,
+            mutable_receiver,
+            single_field_receiver,
+            receiver_field_count,
+        } = self;
+        ResolvedFunctionAbi {
+            model_operation,
+            declaring_object,
+            receiver_object,
+            function,
+            receiver,
+            fields,
+            parameters,
+            value_views,
+            return_type: return_type.as_deref(),
+            return_aggregate: return_aggregate.as_ref(),
+            return_union: return_union.as_ref(),
+            assumed_ranges,
+            mutable_receiver: *mutable_receiver,
+            single_field_receiver: *single_field_receiver,
+            receiver_field_count: *receiver_field_count,
+        }
+    }
+}
+
 /// Why a link from an FSL rule to Rust could not be resolved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -176,6 +249,8 @@ pub enum ResolveCode {
     UnsupportedResultAbi,
     /// The selected source call uses generic arguments not supported by this resolver.
     UnsupportedGenericInstantiation,
+    /// An adapter cannot preserve the selected model meaning on this proof path.
+    UnpreservedModelMeaning(BindingEvidence),
     /// A bound field did not resolve to a supported signed integer field.
     InvalidField,
     /// The link does not belong to the requested clause or operation.
@@ -204,6 +279,26 @@ pub enum ResolveCode {
     OutOfLineVerusModule,
 }
 
+/// The required preparation evidence or ABI projection that is unavailable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingEvidence {
+    /// Validation of the constructor's exact implementation and total construction.
+    Constructor,
+    /// A checked ghost correspondence for the selected getter.
+    GetterCorrespondence,
+    /// Authenticated forward and inverse conversion receipts.
+    ConversionRoundTrip,
+    /// The compiler-resolved receiver and method instantiation.
+    TypeInstantiation,
+    /// Preservation of the selected writes, including on error returns.
+    EffectObservation,
+    /// An authenticated controlled poll, wake and cancel observation.
+    ControlledExecutor,
+    /// An exhaustive constructor and payload match for the selected union return.
+    OutcomeLayout,
+}
+
 /// A failed FSL-to-Rust target resolution.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("cannot resolve FSL rule link ({code:?}): {element}")]
@@ -228,9 +323,10 @@ pub fn resolve(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedFunction, ResolveError> {
+    let library = LibrarySource::from_verus(user_crate)?;
     resolve_source(
         bound,
-        LibrarySource::from_verus(user_crate)?,
+        |modules| library.select(modules, true),
         ranges,
         true,
         false,
@@ -248,9 +344,34 @@ pub fn resolve_in_crate(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedFunction, ResolveError> {
+    let library = LibrarySource::from_crate(user_crate)?;
     resolve_source(
         bound,
-        LibrarySource::from_crate(user_crate)?,
+        |modules| library.select(modules, false),
+        ranges,
+        false,
+        false,
+        bounds,
+        storage,
+    )
+    .map(|selection| selection.function)
+}
+
+/// Resolve the authored ABI from the compiler-expanded library text.
+///
+/// A caller establishing proof authority must pair the result with the compiler
+/// item identity and retained compilation evidence.
+#[implements("FR-059-AC-12", "FSpec-FR-451-AC-1")]
+pub fn resolve_expanded(
+    bound: &BoundItem,
+    expanded: &str,
+    ranges: &RangeFacts,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<ResolvedFunction, ResolveError> {
+    resolve_source(
+        bound,
+        |modules| source::select_expanded(expanded, modules),
         ranges,
         false,
         false,
@@ -277,9 +398,10 @@ pub fn resolve_in_crate_for_preservation(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<ResolvedPreservationFunction, ResolveError> {
+    let library = LibrarySource::from_crate(user_crate)?;
     resolve_source(
         bound,
-        LibrarySource::from_crate(user_crate)?,
+        |modules| library.select(modules, false),
         ranges,
         false,
         true,
@@ -291,7 +413,7 @@ pub fn resolve_in_crate_for_preservation(
 #[implements("FSpec-FR-451-AC-1")]
 fn resolve_source(
     bound: &BoundItem,
-    library: LibrarySource,
+    select: impl FnOnce(&[String]) -> Result<source::SelectedModule, ResolveError>,
     ranges: &RangeFacts,
     verus_profile: bool,
     allow_fallible: bool,
@@ -329,6 +451,7 @@ fn resolve_source(
             &format!("object type for {:?}", bound.item),
         ));
     };
+    require_binding_evidence(object, frame)?;
     let object_views = binding_value_views(
         bound,
         &AbstractionKey::Object((*object_key).clone()),
@@ -366,7 +489,7 @@ fn resolve_source(
     let (type_name, modules) = receiver_path
         .split_last()
         .ok_or_else(|| fail(ResolveCode::InvalidReceiver, object.rust_type.as_str()))?;
-    let selected = library.select(modules, verus_profile)?;
+    let selected = select(modules)?;
     let items = selected.items.as_slice();
     let mut receiver_struct = None;
     for item in items.iter().filter_map(|item| match item {
@@ -402,6 +525,12 @@ fn resolve_source(
         require_public(&method.vis, frame.function.as_str())?;
     }
     let signature = &method.sig;
+    if signature.asyncness.is_some() {
+        return Err(fail(
+            ResolveCode::UnpreservedModelMeaning(BindingEvidence::ControlledExecutor),
+            frame.function.as_str(),
+        ));
+    }
     let Some(receiver_arg) = signature.receiver() else {
         return Err(fail(ResolveCode::InvalidFunction, frame.function.as_str()));
     };
@@ -415,7 +544,6 @@ fn resolve_source(
         || implementation.generics.where_clause.is_some()
         || !method.attrs.is_empty()
         || signature.constness.is_some()
-        || signature.asyncness.is_some()
         || signature.unsafety.is_some()
         || signature.abi.is_some()
         || signature.variadic.is_some()
@@ -457,7 +585,12 @@ fn resolve_source(
             } else {
                 let (spelling, _, aggregate) =
                     method_abi(ty, false, items, modules).ok_or_else(|| {
-                        fail(ResolveCode::UnsupportedResultAbi, frame.function.as_str())
+                        let code = if frame.adapters.outcomes.is_some() {
+                            ResolveCode::UnpreservedModelMeaning(BindingEvidence::OutcomeLayout)
+                        } else {
+                            ResolveCode::UnsupportedResultAbi
+                        };
+                        fail(code, frame.function.as_str())
                     })?;
                 if aggregate
                     .as_ref()
@@ -473,6 +606,45 @@ fn resolve_source(
             }
         }
     };
+    if let Some(outcomes) = &frame.adapters.outcomes {
+        let refusal = || {
+            fail(
+                ResolveCode::UnpreservedModelMeaning(BindingEvidence::OutcomeLayout),
+                "result",
+            )
+        };
+        let union = return_union
+            .as_mut()
+            .filter(|_| error_type.is_none())
+            .ok_or_else(refusal)?;
+        let view = frame_views
+            .result
+            .as_ref()
+            .filter(|view| !view.members.is_empty())
+            .ok_or_else(refusal)?;
+        let mut selected = BTreeMap::new();
+        for (path, tag) in outcomes {
+            let (variant, parent) = path.split_last().ok_or_else(refusal)?;
+            if (!parent.is_empty() && parent != union.path)
+                || !union.variants.contains_key(variant)
+                || selected
+                    .insert(tag.as_str().to_owned(), variant.clone())
+                    .is_some()
+            {
+                return Err(fail(
+                    ResolveCode::UnpreservedModelMeaning(BindingEvidence::OutcomeLayout),
+                    tag.as_str(),
+                ));
+            }
+        }
+        union.outcomes = Some(selected);
+        union_layout(union, Some(view)).map_err(|failure| {
+            fail(
+                ResolveCode::UnpreservedModelMeaning(BindingEvidence::OutcomeLayout),
+                &failure.member,
+            )
+        })?;
+    }
     let mut fields = Vec::new();
     for (model_name, rust_field) in &object.fields {
         let rust_name = rust_field.as_str();
@@ -588,6 +760,154 @@ fn resolve_source(
         function,
         error_type,
     })
+}
+
+#[implements("FSpec-FR-450-AC-13", "FSpec-FR-450-AC-14")]
+fn require_binding_evidence(
+    object: &ObjectBinding,
+    frame: &FrameBinding,
+) -> Result<(), ResolveError> {
+    let refuse = |kind, element: &str| {
+        Err(source::error(
+            ResolveCode::UnpreservedModelMeaning(kind),
+            element,
+        ))
+    };
+    if let Some((field, _)) = object.adapters.getters.first_key_value() {
+        return refuse(BindingEvidence::GetterCorrespondence, field.as_str());
+    }
+    if let Some((field, _)) = object.adapters.conversions.first_key_value() {
+        return refuse(BindingEvidence::ConversionRoundTrip, field.as_str());
+    }
+    if let Some((constructor, _)) = &object.adapters.constructor {
+        return refuse(BindingEvidence::Constructor, constructor.as_str());
+    }
+    if frame.adapters.type_arguments.is_some() {
+        return refuse(BindingEvidence::TypeInstantiation, frame.function.as_str());
+    }
+    if let Some(effects) = &frame.adapters.effects {
+        let element = effects
+            .first()
+            .map_or(frame.function.as_str(), |effect| effect.as_str());
+        return refuse(BindingEvidence::EffectObservation, element);
+    }
+    if let Some(executor) = &frame.adapters.executor {
+        return refuse(BindingEvidence::ControlledExecutor, executor.as_str());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod binding_evidence_tests {
+    use super::*;
+    use fsl_semantics::check::RustPath;
+    use ix_trace_rs::trace;
+
+    fn binding() -> (ObjectBinding, FrameBinding, filament_exact::Identifier) {
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 1024,
+                text_scalars: 1024,
+                normalized_scalars: 1024,
+                unit_edges: 16,
+                value_occurrences: 1024,
+            },
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let field =
+            filament_exact::Identifier::construct("balance".to_owned(), &bounds, &storage).unwrap();
+        let object = ObjectBinding {
+            rust_type: RustPath::new("Wallet"),
+            identity: None,
+            fields: BTreeMap::new(),
+            adapters: Default::default(),
+        };
+        let frame = FrameBinding {
+            function: RustPath::new("Wallet::debit"),
+            receiver: RustReceiver::SelfValue,
+            parameters: BTreeMap::new(),
+            adapters: Default::default(),
+        };
+        (object, frame, field)
+    }
+
+    fn check_refusal(
+        object: &ObjectBinding,
+        frame: &FrameBinding,
+        kind: BindingEvidence,
+        locus: &str,
+    ) {
+        let error = require_binding_evidence(object, frame).unwrap_err();
+        assert_eq!(error.code, ResolveCode::UnpreservedModelMeaning(kind));
+        assert_eq!(error.element, locus);
+    }
+
+    #[trace("FSpec-FR-450-AC-14")]
+    #[test]
+    fn binding_getter_requires_ghost_correspondence() {
+        let (mut object, frame, field) = binding();
+        require_binding_evidence(&object, &frame).unwrap();
+        object
+            .adapters
+            .getters
+            .insert(field, RustPath::new("Wallet::balance"));
+        check_refusal(
+            &object,
+            &frame,
+            BindingEvidence::GetterCorrespondence,
+            "balance",
+        );
+    }
+
+    #[trace("FSpec-FR-450-AC-14")]
+    #[test]
+    fn binding_conversion_requires_both_authenticated_receipts() {
+        let (mut object, frame, field) = binding();
+        require_binding_evidence(&object, &frame).unwrap();
+        object.adapters.conversions.insert(
+            field,
+            [RustPath::new("to_model"), RustPath::new("from_model")],
+        );
+        check_refusal(
+            &object,
+            &frame,
+            BindingEvidence::ConversionRoundTrip,
+            "balance",
+        );
+    }
+
+    #[trace("FSpec-FR-450-AC-13")]
+    #[test]
+    fn binding_effects_require_observation_on_each_outcome() {
+        let (object, mut frame, field) = binding();
+        require_binding_evidence(&object, &frame).unwrap();
+        frame.adapters.effects = Some([field].into_iter().collect());
+        check_refusal(
+            &object,
+            &frame,
+            BindingEvidence::EffectObservation,
+            "balance",
+        );
+    }
+
+    #[trace("FSpec-FR-450-AC-13")]
+    #[test]
+    fn binding_executor_requires_controlled_poll_and_cancel() {
+        let (object, mut frame, _) = binding();
+        require_binding_evidence(&object, &frame).unwrap();
+        frame.adapters.executor = Some(RustPath::new("Executor::run"));
+        check_refusal(
+            &object,
+            &frame,
+            BindingEvidence::ControlledExecutor,
+            "Executor::run",
+        );
+    }
 }
 
 fn binding_value_views<'a>(
@@ -806,7 +1126,11 @@ fn enum_abi(ty: &Type, items: &[Item], modules: &[String]) -> Option<ResolvedUni
     }
     let mut path = modules.to_vec();
     path.push(name.to_string());
-    Some(ResolvedUnion { path, variants })
+    Some(ResolvedUnion {
+        path,
+        variants,
+        outcomes: None,
+    })
 }
 
 fn method_abi(
