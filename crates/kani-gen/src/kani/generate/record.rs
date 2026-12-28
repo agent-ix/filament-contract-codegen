@@ -153,13 +153,23 @@ pub(super) fn scoped_record<T: Serialize>(
 mod tests {
     use super::*;
     use filament_exact::{Cancel, StorageClass};
+    use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-015-AC-192")]
     fn scoped_record_funds_both_copies_and_preserves_legacy_bytes() {
         let bounds = Bounds::new(crate::kani::abi::SCALAR_HARNESS_LIMITS, Cancel::new());
         let rust = Artifact::new("src/quoted\".rs", "");
         let identity = ["line\n", "café"];
         let legacy = record("example", &identity, &rust).unwrap();
+        assert_eq!(legacy.path, "kani-obligations/example.json");
+        assert_eq!(
+            legacy.contents,
+            concat!(
+                r#"{"identity":["line\n","café"],"rustPath":"src/quoted\".rs"}"#,
+                "\n"
+            ),
+        );
         let needed = 2 * length_amount(legacy.path.len() + legacy.contents.len());
 
         let limited = StorageBudget::new(StorageClass::Workspace, needed - 1);
