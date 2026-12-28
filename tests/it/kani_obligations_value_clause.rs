@@ -419,6 +419,17 @@ fn installed_kani_proves_and_replays_fixed_scale_decimal_controls() {
     let mutant_crate = ScratchCrate::new("d1", &mutant.rust.contents, None);
     let verified = run_installed(&healthy_crate, &healthy);
     let falsified = run_installed(&mutant_crate, &mutant);
+    let receipts = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ir1509-evidence");
+    for (case, evidence) in [
+        ("healthy", &verified.evidence),
+        ("mutant", &falsified.evidence),
+    ] {
+        fs::write(
+            receipts.join(format!("fixed_scale_decimal_{case}.evidence.json")),
+            serde_json::to_vec_pretty(evidence).unwrap(),
+        )
+        .unwrap();
+    }
     assert_eq!(
         verified.evidence.outcome,
         KaniRunOutcome::Verified,
