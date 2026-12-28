@@ -156,7 +156,7 @@ fn checked_quantity_conversion_replays_on_original_carriers_and_refuses_emission
                 plan.validate_playback(&excess),
                 Err(MaterialError::SiteLayout { site, .. }) if site == *input_site
             ));
-            for (input, output) in [(1, 1000), (2, 2000)] {
+            for (input, output) in [(1, 1000_i64), (2, 2000_i64)] {
                 let words = [Word::I64(input)];
                 let playback = plan.validate_playback(&words).unwrap();
                 let result = goal
