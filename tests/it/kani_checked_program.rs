@@ -310,18 +310,14 @@ fn checked_function_job<'a>(
         .value_function_clause(&function, bounds, storage)
         .unwrap()
         .unwrap();
-    let claim = body
-        .occurrences
-        .iter()
-        .find(|claim| claim.origin().role().as_str() == "claim")
-        .unwrap();
+    let claim = body.named_value_occurrence(bounds).unwrap().unwrap();
     let key =
         fsl_package::wire_id::try_structural_id_bounded(claim.node(), bounds, storage).unwrap();
     let selected = Occurrence::from_checked(
         package,
         &key,
         &CheckedOccurrence {
-            role: CheckedOccurrenceRole::Claim,
+            role: CheckedOccurrenceRole::from_wire(claim.origin().role().as_str()).unwrap(),
             ordinal: claim.origin().ordinal(),
         },
     )
@@ -364,10 +360,10 @@ fn checked_false_value_control(rule: RuleKind, run_backend: bool) {
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
         r#"function completed using proof_value(input: Boolean): Boolean pure {
-            if input then (let inverse = not input in inverse) else input
+            if input then (let inverse = not input in inverse) else not input
         }
         function sibling using proof_value(input: Boolean): Boolean pure {
-            if input then (let inverse = not input in inverse) else input
+            if input then (let inverse = not input in inverse) else not input
         }"#,
         1 << 26,
         |bare, _, _, bounds, storage| {
