@@ -53,9 +53,10 @@ recipe, and proof dependencies. Keep the checked artifact and its separately
 attributed receipts with that row. Do not put arena-local `ProgramId`,
 authored occurrence or order, or a staged-source digest in the reusable row
 key. The concrete `PhysicalPlan` and launch record bind each admission and
-use to the current prepared program, positional law and sites, and actual
-staged source digest. Measurements remain separate evidence and may key by
-the reusable row and recipe.
+use to the original `ProgramId`, current prepared program, positional law,
+and ordered authored occurrences and sites, plus the actual staged source
+digest. Measurements remain separate evidence and may key by the reusable
+row and recipe.
 
 At Codegen `47652cb2` the pinned Verification Contracts catalog
 `e0ce4ffc` contains 198 operation identities, including 44 with explicit
