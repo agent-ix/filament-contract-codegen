@@ -369,10 +369,14 @@ fn with_proof_observation(
         &exec,
     )
     .expect("the authored clause and model compile");
+    let mut evidence = emitted.evidence().clone();
+    evidence
+        .insert_domain_package_document(DOMAIN, document.as_slice())
+        .expect("the strict reader receives the exact selected model bytes");
     let admitted = match CheckedPackageV2::read(
         emitted.package().bytes(),
         CheckedPackageReadLimits::bounded(),
-        emitted.evidence(),
+        &evidence,
     ) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("the checked V2 package admits: {other:?}"),
