@@ -336,7 +336,7 @@ impl TemporalRequestFixture {
                  profile ep = \"filament.temporal.event-position.false-extension/v1\";\n\
                  model M = \"test/temporal-smt\";\n\
                  post Widen using v on M::Gadget::widen { self.hit = (n = 70000) }\n\
-                 operation M::Gadget::widen to \"Gadget::widen\" receiver \"self\" (n to \"n\" means Int[0,70000]);\n\
+                 abstraction A using v { operation M::Gadget::widen to \"Gadget::widen\" receiver \"self\" (n to \"n\" means Int[0,70000]); }\n\
                  temporal Bounded using ep over (g: M::Gadget) clock \"model-steps\" on origin {\n\
                    always[0,1] holds(not g.hit)\n\
                  }\n"
