@@ -828,7 +828,11 @@ temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
     let [record] = outcome.records.as_slice() else {
         panic!("the analysis returns one temporal item");
     };
-    assert!(matches!(record.value(), fsl_replay::TerminalValue::Refuted));
+    assert!(
+        matches!(record.value(), fsl_replay::TerminalValue::Refuted),
+        "the FSL checker must accept the wide model before witness replay: {:?}",
+        record.value()
+    );
     assert!(record.replay_result().is_some());
     let witness = outcome
         .counterexamples
@@ -851,14 +855,27 @@ temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
             .map(|instance| instance.key.as_str()),
         Some("g")
     );
-    assert_eq!(counterexample.prefix.len(), 1);
+    let [step] = counterexample.prefix.as_slice() else {
+        panic!("the one-step transition witness contains exactly one transition");
+    };
+    let operation: serde_json::Value = serde_json::from_str(step.transition.operation())
+        .expect("the operation identity is canonical JSON");
     assert_eq!(
-        counterexample.prefix[0]
-            .transition
-            .arguments()
-            .first()
-            .map(String::as_str),
-        Some("70000")
+        operation["node"]
+            .as_str()
+            .and_then(|node| node.rsplit('/').next()),
+        Some("widen")
+    );
+    let receiver: serde_json::Value = serde_json::from_str(
+        step.transition
+            .receiver()
+            .expect("the operation is applied to the bound receiver"),
+    )
+    .expect("the receiver identity is canonical JSON");
+    assert_eq!(receiver["identity"], "g");
+    assert_eq!(
+        step.transition.arguments(),
+        &[r#"{"type":"integer","value":"70000"}"#.to_owned()]
     );
 }
 
