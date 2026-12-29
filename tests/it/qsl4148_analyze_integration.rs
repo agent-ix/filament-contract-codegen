@@ -733,10 +733,13 @@ fn codegen_smt_returns_a_real_large_parameter_transition_witness() {
 
     let source = r#"language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
+profile m = "filament.model.complete/v1";
 profile ep = "filament.temporal.event-position.false-extension/v1";
 model M = "ir1709/wide-transition";
 post Widen using v on M::Gadget::widen { self.hit = (n = 70000) }
-operation M::Gadget::widen to "Gadget::widen" receiver "self" (n to "n" means Int[0,70000]);
+abstraction A using m {
+    operation M::Gadget::widen to "Gadget::widen" receiver "self" (n to "n" means Int[0,70000]);
+}
 temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
     always[0,1] holds(not g.hit)
 }
@@ -826,9 +829,36 @@ temporal Fault using ep over (g: M::Gadget) clock "model-steps" on origin {
         panic!("the analysis returns one temporal item");
     };
     assert!(matches!(record.value(), fsl_replay::TerminalValue::Refuted));
-    assert!(
-        record.replay_result().is_some(),
-        "the refuted record retains its exact replay evidence"
+    assert!(record.replay_result().is_some());
+    let witness = outcome
+        .counterexamples
+        .iter()
+        .find(|witness| witness.request_index == RequestIndex::new(0));
+    let Some(witness) = witness else {
+        panic!("FSL reproduces the refuted temporal item as a counterexample");
+    };
+    let fsl_analyze::analyze::Counterexample::Temporal { counterexample, .. } =
+        &witness.counterexample
+    else {
+        panic!("the counterexample is a typed temporal model witness");
+    };
+    assert_eq!(counterexample.kind, fsl_replay::CounterexampleKind::Formula);
+    assert_eq!(counterexample.initial_state, 0);
+    assert_eq!(
+        counterexample
+            .over_binding
+            .as_ref()
+            .map(|instance| instance.key.as_str()),
+        Some("g")
+    );
+    assert_eq!(counterexample.prefix.len(), 1);
+    assert_eq!(
+        counterexample.prefix[0]
+            .transition
+            .arguments()
+            .first()
+            .map(String::as_str),
+        Some("70000")
     );
 }
 

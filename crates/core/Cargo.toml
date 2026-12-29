@@ -31,6 +31,5 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [dev-dependencies]
-filament-exact-runtime = { package = "filament-exact", version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "bf26df21553b4d750f670a63c461935fb949162e" }
 filament-contract-runtime = { version = "0.1.2", git = "https://github.com/agent-ix/filament-contract-runtime", rev = "bf17979fa2078a405809a47ec722347ccca08ace", features = ["exact"] }
 fsl-model-intake.workspace = true

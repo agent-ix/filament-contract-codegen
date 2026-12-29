@@ -1285,7 +1285,7 @@ fn public_temporal_route_checks_wide_query_before_rejecting_certificate() {
         &request,
         SmtProofBasis::BoundedComplete { depth: 1 },
         PathBuf::from("/bin/sh").as_path(),
-        &fake_solver_script("unsat\\n"),
+        &fake_solver_script("unsat\\n((step t0 (cl (= x x)) :rule poly_simp))\\n"),
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
@@ -1305,11 +1305,15 @@ fn public_temporal_route_checks_wide_query_before_rejecting_certificate() {
         "the routed query is byte-identical to the independently encoded wide query"
     );
     assert!(settlement.queries[0].proof_bytes().is_some());
-    assert!(matches!(
-        settlement.terminal(),
-        &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {
-            rule: CertificateRule::NotRefutation,
-            ..
-        })
-    ), "unexpected FSL rejection after byte-parity check: {:?}", settlement.terminal());
+    assert!(
+        matches!(
+            settlement.terminal(),
+            &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {
+                rule: CertificateRule::QueryMismatch,
+                ..
+            })
+        ),
+        "unexpected FSL rejection after byte-parity check: {:?}",
+        settlement.terminal()
+    );
 }

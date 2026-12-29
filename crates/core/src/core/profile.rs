@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn runtime_boolean_outcome_uses_runtime_kernel_identity() {
         // Runtime and the native oracle use the same Exact provider revision in this cohort.
-        use filament_exact_runtime::{Bounds, Cancel, Outcome, StorageBudget, StorageClass, ValueLimits};
+        use filament_exact::{Bounds, Cancel, Outcome, StorageBudget, StorageClass, ValueLimits};
 
         fn accepts_kernel_outcome(_: Outcome<bool>) {}
 
