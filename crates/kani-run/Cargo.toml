@@ -33,7 +33,7 @@ filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-oracle = { path = "../oracle" }
 filament-codegen-user-source = { path = "../user-source" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "f2501972f39624969eca076385c8642df8ddaeef" }
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "7500ff6bf6d895db9608175683771b10e0688a0f" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "211aa605a8c85654c7dbe3768e1f60e3aae09256" }
 thiserror = "2"
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
 filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "3ca15a83bfd4fdc931a181164d36e4545fff3d7b", features = ["unix-launch"] }

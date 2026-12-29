@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "7500ff6bf6d895db9608175683771b10e0688a0f" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "211aa605a8c85654c7dbe3768e1f60e3aae09256" }
 filament-codegen-core.workspace = true
 filament-codegen-rule-function.workspace = true
 filament-contract-model.workspace = true
@@ -26,7 +26,7 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 thiserror = "2"
 
 [dev-dependencies]
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "7500ff6bf6d895db9608175683771b10e0688a0f" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "211aa605a8c85654c7dbe3768e1f60e3aae09256" }
 filament-process-runner = { path = "../../process-runner" }
 filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "7afc14f66105b205f68f7736d3682c9453a21395" }
 fsl-cst.workspace = true

@@ -103,7 +103,7 @@ fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spe
 fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
 fsl-replay-certificate-check = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
 fsl-replay-engine = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "7500ff6bf6d895db9608175683771b10e0688a0f" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "211aa605a8c85654c7dbe3768e1f60e3aae09256" }
 # RFC 8785 encoding for CG artifact JSON, document content hashes, and fixed-shape records.
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 libc = "0.2"
@@ -129,7 +129,7 @@ filament-codegen-replay = { path = "crates/replay", features = ["test-support"] 
 fsl-replay-clause = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
 arch-lint = { git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
 # The temporal formula ids fsl-eval's traits take; the same bounded branch as filament-eval.
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "7500ff6bf6d895db9608175683771b10e0688a0f" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "211aa605a8c85654c7dbe3768e1f60e3aae09256" }
 fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
 fsl-analyze = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf", features = ["test-support"] }
 fsl-command = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4923752a4b1d3aeabe7c79bdd6a6b6fa66626daf" }
