@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "0f67bae0322862b051755d30542bff2b0bd7641f" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "bad0b947d60a5ec3ed17a599c7d6a648e68e0c4a" }
 filament-codegen-core.workspace = true
 filament-codegen-rule-function.workspace = true
 filament-contract-model.workspace = true
@@ -26,12 +26,12 @@ syn = { version = "2.0.119", features = ["full", "visit"] }
 thiserror = "2"
 
 [dev-dependencies]
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "0f67bae0322862b051755d30542bff2b0bd7641f" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "bad0b947d60a5ec3ed17a599c7d6a648e68e0c4a" }
 filament-process-runner = { path = "../../process-runner" }
 filament-specification = { package = "filament-specification-qualification", version = "0.2.1", git = "https://github.com/agent-ix/filament-specification", rev = "7afc14f66105b205f68f7736d3682c9453a21395" }
 fsl-cst.workspace = true
-fsl-eval = { version = "0.2.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "22ff57e9f76bc13ca0013228b9ae7090492dbd55" }
-fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "22ff57e9f76bc13ca0013228b9ae7090492dbd55" }
+fsl-eval = { version = "0.2.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "f15f8db6a750c9a9fe04b8ddf13d8619f706fa05" }
+fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "f15f8db6a750c9a9fe04b8ddf13d8619f706fa05" }
 fsl-model-intake.workspace = true
 serde_json = "1.0.151"
 tempfile = "3.27.0"
