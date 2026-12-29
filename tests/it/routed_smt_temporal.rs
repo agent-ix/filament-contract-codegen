@@ -112,6 +112,20 @@ fn query(kind: SmtQueryKind, response: &[u8]) -> TemporalProofQuery {
     )
 }
 
+#[test]
+#[trace("FR-058-AC-11")]
+fn ordinary_temporal_smt_requires_complete_ordered_unsat_without_a_certificate() {
+    let basis = SmtProofBasis::BoundedComplete { depth: 3 };
+    let kind = SmtQueryKind::Unrolling { depth: 3 };
+    let complete = map_proof_outcome(basis, &[query(kind, b"unsat\n")], false).unwrap();
+    assert_eq!(complete.basis, basis);
+    assert!(complete.certificate.is_none());
+    assert!(map_proof_outcome(basis, &[], false).is_none());
+    assert!(map_proof_outcome(basis, &[query(kind, b"sat\n")], false).is_none());
+    let other_horizon = query(SmtQueryKind::Unrolling { depth: 4 }, b"unsat\n");
+    assert!(map_proof_outcome(basis, &[other_horizon], false).is_none());
+}
+
 #[trace("TC-041", "FR-030-AC-19", "FR-045-AC-3", "FR-290-AC-21")]
 #[test]
 fn fsl_expansion_stop_is_preserved_in_the_temporal_result() {
@@ -165,7 +179,7 @@ fn bounded_complete_outcome_keeps_fsl_query_and_captured_proof() {
     let query_bytes = b"(query unrolling)";
     let proof_bytes = b"(step t0 (cl) :rule hole)";
     let run = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n");
-    let outcome = map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[run])
+    let outcome = map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[run], true)
         .expect("a completed Unsat proof maps to an FSL proof outcome");
     assert_eq!(
         outcome,
@@ -195,7 +209,7 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
         b"unsat\n((step step-proof (cl) :rule hole))\n",
     );
     let outcome =
-        map_proof_outcome(basis, &[base, step]).expect("the base and step proofs map together");
+        map_proof_outcome(basis, &[base, step], true).expect("the base and step proofs map together");
     let Some(SmtProofCertificate::Inductive { base, step, .. }) = outcome.certificate else {
         panic!("induction must retain both proof parts");
     };
@@ -209,7 +223,7 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
         b"unsat\n((step base-proof (cl) :rule hole))\n",
     );
     let step_sat = query(SmtQueryKind::InductionStep { depth: 1 }, b"sat\n");
-    assert!(map_proof_outcome(basis, &[base, step_sat]).is_none());
+    assert!(map_proof_outcome(basis, &[base, step_sat], true).is_none());
 }
 
 #[trace("TC-041", "FR-030-AC-19", "FSpec-FR-127-AC-14")]
@@ -217,13 +231,13 @@ fn induction_requires_both_unsat_query_roles_and_preserves_order() {
 fn proof_mode_without_certificate_maps_to_uncertified_outcome() {
     let kind = SmtQueryKind::Unrolling { depth: 3 };
     let run = query(kind, b"unsat\n");
-    let outcome = map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[run])
+    let outcome = map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[run], true)
         .expect("a completed Unsat response remains an FSL outcome");
     assert!(outcome.certificate.is_none());
 
     let malformed = query(kind, b"unsat\n((step t0 (cl) :rule hole))\n(extra)\n");
     assert_eq!(malformed.status(), SolverStatus::MalformedResponse);
-    assert!(map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[malformed]).is_none());
+    assert!(map_proof_outcome(SmtProofBasis::BoundedComplete { depth: 3 }, &[malformed], true).is_none());
 }
 
 struct TemporalRequestFixture {

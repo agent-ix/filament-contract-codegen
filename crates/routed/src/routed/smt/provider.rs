@@ -369,12 +369,13 @@ pub(super) fn settle_temporal_item(
                 }
             }
         }
-        let outcome = map_proof_outcome(basis, &queries).ok_or_else(|| {
-            first_unproved
-                .map(|query| query.status())
-                .or_else(|| group_error.map(SolverRunError::query_status))
-                .unwrap_or(SolverStatus::MalformedResponse)
-        });
+        let outcome = map_proof_outcome(basis, &queries, request.evidence_mode().is_checked())
+            .ok_or_else(|| {
+                first_unproved
+                    .map(|query| query.status())
+                    .or_else(|| group_error.map(SolverRunError::query_status))
+                    .unwrap_or(SolverStatus::MalformedResponse)
+            });
         (shared_stop.map_or(outcome, Err), vec![z3.run], version)
     };
     if let Some(cause) = solver.cancel.cause() {
@@ -473,7 +474,7 @@ fn settle_exact_temporal_item(
                 .ok_or(SolverStatus::MalformedResponse)
                 .and_then(capture_exact_temporal_proof)
             {
-                Ok(captured) => proof = captured,
+                Ok(captured) => proof = captured.filter(|_| request.evidence_mode().is_checked()),
                 Err(status) => completion = status,
             }
         }
@@ -682,7 +683,7 @@ pub(super) fn settle_refinement_item(
         .iter()
         .map(|run| run as &dyn RefinementSmtInvocationEvidence)
         .collect::<Vec<_>>();
-    let certificate = if first_unproved.is_some() {
+    let certificate = if first_unproved.is_some() || !request.evidence_mode().is_checked() {
         None
     } else {
         match executed.handoff() {
