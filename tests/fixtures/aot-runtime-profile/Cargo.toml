@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "d2fc30b6bcf91a3f7a0fdae9e6e39ad3ceb16cf0" }
-filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "263b765866a6be49cc60a44400cfb2a8471049ef" }
+filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "080647cedd09446a49981c8d00c12142b4b59829" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "2aace0f77a47efbdd6d21edb3d28a515b01f6036" }
 fsl-eval = { version = "0.2.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
 fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
