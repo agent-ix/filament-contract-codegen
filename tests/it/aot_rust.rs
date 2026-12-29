@@ -3,6 +3,8 @@
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use filament_contract_codegen::aot::{
     assemble_crate, generate_value_function, render_rust, ArchiveRegion, CrateInputs, RenderError,
@@ -35,6 +37,10 @@ const SOURCE: &str = concat!(
     "function add_words using v(a: Int[0, 9], b: Int[0, 9]): Integer pure { a + b }\n",
     "function choose using v(p: Boolean, n: Int[0, 9]): Int[0, 10] pure { if p then add_one(n) else 0 }\n",
     "function countdown using v(n: Int[0, 9]): Boolean pure decreases(n) { if n = 0 then true else countdown(n - 1) }\n",
+    "function seven using v(a: Int[0, 9], b: Int[0, 9], c: Int[0, 9], d: Int[0, 9], e: Int[0, 9], f: Int[0, 9], g: Int[0, 9]): Int[0, 9] pure { a }\n",
+    "function call_seven using v(a: Int[0, 9], b: Int[0, 9], c: Int[0, 9], d: Int[0, 9], e: Int[0, 9], f: Int[0, 9], g: Int[0, 9]): Int[0, 9] pure { seven(a, b, c, d, e, f, g) }\n",
+    "function zero using v(): Int[0, 0] pure { 0 }\n",
+    "function call_zero using v(): Int[0, 0] pure { zero() }\n",
 );
 
 fn package(bounds: &Bounds, storage: &StorageBudget) -> CheckedPackage {
@@ -129,6 +135,11 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     let (projection, occurrence) = lower_entry(&read, "choose", &wire, &mut meter);
     let rust = render_rust(&projection, &mut meter).expect("render selected checked entry");
     syn::parse_file(&rust.source).expect("generated body parses as Rust");
+    assert!(rust.source.contains("let mut args = [0_i64; 1];"));
+    assert!(rust.source.contains("args[0] = slots["));
+    assert!(rust.source.contains("let mut incoming = [0_i64; 1];"));
+    assert!(rust.source.contains("incoming[0] = slots["));
+    assert_rustfmt(&rust.source);
     assert!(rust.source.contains("runtime.invoke_function("));
     assert!(rust.source.contains("if slots["));
     let addition = projection
@@ -157,6 +168,19 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     let deterministic = render_rust(&projection, &mut PrepareSteps::new(&limits, &cancel))
         .expect("repeat rendering");
     assert_eq!(rust.source, deterministic.source);
+
+    let (wide_projection, _) = lower_entry(&read, "call_seven", &wire, &mut meter);
+    let wide_rust = render_rust(&wide_projection, &mut meter).expect("render wide nested call");
+    syn::parse_file(&wide_rust.source).expect("wide generated body parses as Rust");
+    assert!(wide_rust.source.contains("let mut args = [0_i64; 7];"));
+    assert!(wide_rust.source.contains("args[6] = slots["));
+    assert_rustfmt(&wide_rust.source);
+
+    let (zero_projection, _) = lower_entry(&read, "call_zero", &wire, &mut meter);
+    let zero_rust = render_rust(&zero_projection, &mut meter).expect("render zero-argument call");
+    syn::parse_file(&zero_rust.source).expect("zero-argument generated body parses as Rust");
+    assert!(zero_rust.source.contains("let args: [i64; 0] = [];"));
+    assert_rustfmt(&zero_rust.source);
 
     // These linker inputs exercise archive identity and layout. Child execution
     // is qualified separately with the FSL-supplied entry and runtime lock.
@@ -249,6 +273,31 @@ fn renders_checked_blocks_and_refuses_unavailable_targets() {
     ));
 }
 
+fn assert_rustfmt(source: &str) {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "filament-codegen-aot-rustfmt-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&directory).expect("fresh generated-source check directory");
+    let path = directory.join("body.rs");
+    fs::write(&path, source).expect("generated Rust source");
+    let result = Command::new("rustfmt")
+        .args(["--check", "--edition", "2021"])
+        .arg(&path)
+        .output()
+        .expect("rustfmt installed for the renderer gate");
+    let _ = fs::remove_dir_all(&directory);
+    assert!(
+        result.status.success(),
+        "generated body must be rustfmt-clean:\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 fn crate_members(bytes: &[u8]) -> Vec<(&str, Range<usize>)> {
     let mut members = Vec::new();
     let mut offset = 0;
@@ -322,6 +371,12 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
     assert!(std::str::from_utf8(&main)
         .unwrap()
         .contains("body::compiled_body"));
+    assert!(!std::str::from_utf8(&main)
+        .unwrap()
+        .contains("include_bytes!(\"../request.bin\")"));
+    assert!(!std::str::from_utf8(&main)
+        .unwrap()
+        .contains("include_bytes!(\"../expected.json\")"));
     let package_bytes = read("package.qpkg");
     let identity_bytes = read("identities.json");
     let equality_bytes = read("equality.json");
@@ -425,7 +480,7 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
         fs::write(output.join(member), &archive.bytes[payload])
             .expect("extract validated fixed member");
     }
-    for name in ["request.bin", "expected.json", "rust-toolchain.toml"] {
+    for name in ["rust-toolchain.toml"] {
         fs::write(output.join(name), read(name)).expect("external verification input");
     }
     let body = fs::read_to_string(output.join("src/body.rs")).expect("rendered Rust body");

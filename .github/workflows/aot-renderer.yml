@@ -79,8 +79,17 @@ jobs:
           CG_AOT_RUNTIME_PROFILE: ${{ runner.temp }}/cg-aot-runtime-profile
           CG_AOT_RUNTIME_REVISION: 22ff57e9f76bc13ca0013228b9ae7090492dbd55
 
+      - name: Compile the archived crate without comparison fixtures
+        run: cargo check --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --locked --offline -j 4
+
+      - name: Stage interpreter comparison inputs outside the archive
+        run: |
+          cp "${{ runner.temp }}/fsl-aot-smoke/request.bin" "${{ runner.temp }}/cg-aot-smoke/request.bin"
+          cp "${{ runner.temp }}/fsl-aot-smoke/expected.json" "${{ runner.temp }}/cg-aot-smoke/expected.json"
+
       - name: Format the emitted crate
         run: cargo fmt --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --all -- --check
 
       - name: Build offline and compare the generated child with the interpreter
+        working-directory: ${{ runner.temp }}/cg-aot-smoke
         run: cargo run --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --locked --offline -j 4 -- --verify

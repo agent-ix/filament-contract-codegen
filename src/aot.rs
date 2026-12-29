@@ -257,6 +257,28 @@ fn word(slot: Option<SlotId>) -> String {
     slot.map_or_else(|| "0_i64".to_owned(), |slot| format!("slots[{}]", slot.0))
 }
 
+fn render_slot_array(
+    writer: &mut Writer<'_, '_>,
+    indent: &str,
+    name: &str,
+    slots: &[SlotId],
+) -> Result<(), RenderError> {
+    if slots.is_empty() {
+        return writer.write(format_args!("{indent}let {name}: [i64; 0] = [];\n"));
+    }
+    writer.write(format_args!(
+        "{indent}let mut {name} = [0_i64; {}];\n",
+        slots.len()
+    ))?;
+    for (index, slot) in slots.iter().enumerate() {
+        writer.write(format_args!(
+            "{indent}{name}[{index}] = slots[{}];\n",
+            slot.0
+        ))?;
+    }
+    Ok(())
+}
+
 fn render_terminator(
     writer: &mut Writer<'_, '_>,
     function: &Function,
@@ -292,13 +314,9 @@ fn render_terminator(
             let [result] = function.blocks[resume.0].params.as_slice() else {
                 return Err(RenderError::Invariant("call-result-slot"));
             };
-            writer.write(format_args!("                let args = [\n"))?;
-            for argument in args {
-                writer.write(format_args!("                    slots[{}],\n", argument.0))?;
-            }
+            render_slot_array(writer, "                ", "args", args)?;
             writer.write(format_args!(
-                "                ];\n\
-                 {indent}slots[{result}] = runtime.invoke_function(\n\
+                "{indent}slots[{result}] = runtime.invoke_function(\n\
                  {indent}    state,\n\
                  {indent}    FunctionId({index}),\n\
                  {indent}    BlockId({block}),\n\
@@ -327,11 +345,7 @@ fn render_edge(
 ) -> Result<(), RenderError> {
     // Read all arguments before writing any parameters, including cyclic moves.
     if !edge.args.is_empty() {
-        writer.write(format_args!("{indent}let incoming = [\n"))?;
-        for argument in &edge.args {
-            writer.write(format_args!("{indent}    slots[{}],\n", argument.0))?;
-        }
-        writer.write(format_args!("{indent}];\n"))?;
+        render_slot_array(writer, indent, "incoming", &edge.args)?;
         for (index, target) in function.blocks[edge.to.0].params.iter().enumerate() {
             writer.write(format_args!(
                 "{indent}slots[{}] = incoming[{index}];\n",
