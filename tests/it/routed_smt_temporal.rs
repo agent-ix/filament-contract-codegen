@@ -1285,7 +1285,7 @@ fn public_temporal_route_checks_wide_query_before_rejecting_certificate() {
         &request,
         SmtProofBasis::BoundedComplete { depth: 1 },
         PathBuf::from("/bin/sh").as_path(),
-        &fake_solver_script("unsat\\n((step t0 (cl (= x x)) :rule poly_simp))\\n"),
+        &fake_solver_script("unsat\\n"),
         None,
         process_limits(),
         &CertificateCheckLimits::default(),
