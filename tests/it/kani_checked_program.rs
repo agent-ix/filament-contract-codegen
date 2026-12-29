@@ -754,7 +754,7 @@ fn checked_nested_bytes_equality_uses_absolute_original_subtree_words() {
         1 << 26,
         |bare, _, _, original_bounds, storage| {
             let mut limits = *original_bounds.limits();
-            limits.text_input_bytes = 16;
+            limits.text_input_bytes = 64;
             let bounds = ExecutionBounds::new(limits, original_bounds.cancel().clone());
             let (original, job, obligation) =
                 checked_function_job(bare, "equal", RuleKind::Value, &bounds, storage);
