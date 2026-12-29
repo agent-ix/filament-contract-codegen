@@ -170,9 +170,11 @@ to FSL's scalar decoder and native replay. Only FSL's reproduced violation may
 settle refuted; a replay mismatch retains replay-parity inconclusive. CG SHALL
 submit `unsat` and optional emitted proof bytes as proof evidence, without
 declaring certified. This initial scalar slice has no core certificate basis
-and its successful unsat evidence remains uncertified. Existing temporal/refinement certificate wrappers SHALL NOT be
-used as scalar certificates. FSL's certificate and RequireCertified policies
-own the eventual proof label/result.
+and its successful unsat evidence remains uncertified. The ordinary route
+accepts an unsat proof candidate only from the version-qualified cvc5 primary
+invocation associated with that exact query. Existing temporal/refinement
+certificate wrappers SHALL NOT be used as scalar certificates. FSL's
+certificate and RequireCertified policies own the eventual proof label/result.
 
 When the caller requests independent checking, configured Z3 SHALL receive
 the exact same FSL bytes and scalar association with
