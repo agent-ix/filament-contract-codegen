@@ -5,6 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "3bc8e56e09dc431e409bfdb9d4c5c74f4822e66b" }
+filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "bf26df21553b4d750f670a63c461935fb949162e" }
 
 [workspace]

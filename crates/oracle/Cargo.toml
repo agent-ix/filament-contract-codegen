@@ -14,19 +14,19 @@ test-support = []
 
 [dependencies]
 fsl-replay.workspace = true
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4f2e1aabe851f2bb1b58bcc6e67d2ed1e9fd7aae" }
-fsl-replay-engine = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "4f2e1aabe851f2bb1b58bcc6e67d2ed1e9fd7aae" }
-fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4f2e1aabe851f2bb1b58bcc6e67d2ed1e9fd7aae" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "55b67dd11ee3bc0b76ed9930c8c24aa78430be5b" }
+fsl-replay-engine = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "55b67dd11ee3bc0b76ed9930c8c24aa78430be5b" }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "55b67dd11ee3bc0b76ed9930c8c24aa78430be5b" }
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-exact.workspace = true
-filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "6abc16d0ed43d4f7c13b1df2a05ba7d272658281" }
-filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "b7b0819be22d40dea39f4acda45ac9c6c159e48a" }
+filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "f2501972f39624969eca076385c8642df8ddaeef" }
+filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "3ca15a83bfd4fdc931a181164d36e4545fff3d7b" }
 fsl-model-intake.workspace = true
 fsl-foundation.workspace = true
 fsl-semantics.workspace = true
 fsl-semantics-model.workspace = true
 fsl-package.workspace = true
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "44d194882223d52bf4875d07bac60c69a533532e" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "7500ff6bf6d895db9608175683771b10e0688a0f" }
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 num-bigint = "0.4.8"
 quote = "1.0"
