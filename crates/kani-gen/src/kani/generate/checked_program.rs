@@ -904,10 +904,10 @@ where
                                 } else {
                                     format!(
                                         "{} == {} && {} == {}",
-                                        left.name(0),
-                                        right.name(0),
-                                        left.name(1),
-                                        right.name(1),
+                                        left.name(left.root().words.start),
+                                        right.name(right.root().words.start),
+                                        left.name(left.root().words.start + 1),
+                                        right.name(right.root().words.start + 1),
                                     )
                                 };
                             binding(if negate {

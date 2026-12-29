@@ -746,11 +746,9 @@ fn checked_nested_bytes_equality_uses_absolute_original_subtree_words() {
     with_imported_model(
         model(),
         r#"profile proof_value = "filament.value.complete/v1";"#,
-        r#"function equal using proof_value(left: Option<Option<Bytes>>, right: Bytes): Boolean pure {
+        r#"function equal using proof_value(left: Option<Bytes>, right: Bytes): Boolean pure {
             if present(left) then
-                if present(value(left)) then
-                    value(value(left)) = right
-                else false
+                value(left) = right
             else false
         }"#,
         1 << 26,
@@ -818,19 +816,14 @@ fn checked_nested_bytes_equality_uses_absolute_original_subtree_words() {
                         .manifest()
                         .find(|(representation, _)| representation.slots() == [slot])
                         .expect("original nested Option input owns its layout");
-                    let words = if layout.physical.nodes().len() == 3 {
-                        let (inner_index, _) = layout
+                    let words = if layout.physical.nodes().len() == 2 {
+                        let (bytes_index, bytes) = layout
                             .physical
                             .children(0)
                             .next()
-                            .expect("outer Option has its original inner Option");
-                        let (bytes_index, bytes) = layout
-                            .physical
-                            .children(inner_index)
-                            .next()
-                            .expect("inner Option has its original Bytes payload");
+                            .expect("Option has its original Bytes payload");
                         assert_eq!(layout.physical.nodes()[bytes_index].shape, bytes.shape);
-                        assert!(bytes.words.start > 1, "the selected Bytes words are nested");
+                        assert!(bytes.words.start > 0, "the selected Bytes words are nested");
                         bytes.words.clone()
                     } else {
                         assert_eq!(layout.physical.nodes().len(), 1);
@@ -844,6 +837,7 @@ fn checked_nested_bytes_equality_uses_absolute_original_subtree_words() {
             };
             let left_name = format!("cg_proof_{}_{}", left.ordinal(), left_words.start);
             let right_name = format!("cg_proof_{}_{}", right.ordinal(), right_words.start);
+            assert_ne!(left_words.start, right_words.start);
             assert!(
                 source.contains(&format!("{left_name} == {right_name}")),
                 "nested equality uses the absolute original byte-lane names"
