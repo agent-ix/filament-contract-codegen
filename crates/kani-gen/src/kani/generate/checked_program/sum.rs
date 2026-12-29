@@ -19,6 +19,7 @@ pub(super) struct Packed<'plan> {
     // The original Rust binding stays in scope across checked captures.
     pub(super) binding: Slot,
     pub(super) node: usize,
+    pub(super) logical_shape: Option<fsl_proof_ir::term::ShapeId>,
 }
 
 impl Packed<'_> {
@@ -27,11 +28,25 @@ impl Packed<'_> {
     }
 
     pub(super) fn has_shape(self, program: &Program<'_>, slot: Slot) -> bool {
-        program.slot_shape(slot) == Some(self.root().shape)
+        program.slot_shape(slot) == Some(self.logical_shape.unwrap_or(self.root().shape))
     }
 
     pub(super) fn root(&self) -> &NodeLayout {
         &self.layout.nodes()[self.node]
+    }
+
+    /// The physical words for this node and all descendants, in absolute layout coordinates.
+    pub(super) fn subtree_words(self) -> Option<std::ops::Range<usize>> {
+        let nodes = self.layout.nodes();
+        let root = nodes.get(self.node)?;
+        let end_node = root.subtree_end.checked_sub(1)?;
+        if end_node < self.node {
+            return None;
+        }
+        let last = nodes.get(end_node)?;
+        let words = root.words.start..last.words.end;
+        (!words.is_empty() && self.layout.slots().lanes().get(words.clone()).is_some())
+            .then_some(words)
     }
 
     fn same_position(self, other: Self) -> bool {
@@ -49,23 +64,30 @@ impl Packed<'_> {
         for (node, child) in self.layout.children(self.node) {
             bounds.poll()?;
             if child.edge == Some(Edge::Payload(tag, field.name())) {
-                return Ok(Some(Self { node, ..self }));
+                return Ok(Some(Self {
+                    node,
+                    logical_shape: None,
+                    ..self
+                }));
             }
         }
         Ok(None)
     }
 
     pub(super) fn shares_geometry(self, other: Self, bounds: &Bounds) -> Result<bool, Stop> {
-        let (left, right) = (self.root(), other.root());
-        let (left_start, right_start) = (left.words.start, right.words.start);
-        let left = &self.layout.slots().lanes()[left_start..left.subtree_end];
-        let right = &other.layout.slots().lanes()[right_start..right.subtree_end];
+        let (Some(left_words), Some(right_words)) = (self.subtree_words(), other.subtree_words())
+        else {
+            return Ok(false);
+        };
+        let (left_start, right_start) = (left_words.start, right_words.start);
+        let left = &self.layout.slots().lanes()[left_words];
+        let right = &other.layout.slots().lanes()[right_words];
         if left.len() != right.len() {
             return Ok(false);
         }
         for (index, (left, right)) in left.iter().zip(right).enumerate() {
             bounds.poll()?;
-            if left.domain != right.domain {
+            if !same_domain(left.domain, right.domain, left_start, right_start, index) {
                 return Ok(false);
             }
             if index != 0 {
@@ -84,7 +106,13 @@ impl Packed<'_> {
                 else {
                     return Ok(false);
                 };
-                if l.checked_sub(left_start) != r.checked_sub(right_start)
+                let relative = |controller: usize, start: usize, lane: usize| {
+                    controller
+                        .checked_sub(start)
+                        .filter(|controller| *controller < lane)
+                };
+                if relative(l, left_start, index) != relative(r, right_start, index)
+                    || relative(l, left_start, index).is_none()
                     || (lmin, lmax) != (rmin, rmax)
                 {
                     return Ok(false);
@@ -92,6 +120,36 @@ impl Packed<'_> {
             }
         }
         Ok(true)
+    }
+}
+
+fn same_domain(
+    left: Domain,
+    right: Domain,
+    left_start: usize,
+    right_start: usize,
+    offset: usize,
+) -> bool {
+    match (left, right) {
+        (
+            Domain::PackedBytes {
+                length: left_length,
+                offset: left_offset,
+            },
+            Domain::PackedBytes {
+                length: right_length,
+                offset: right_offset,
+            },
+        ) => {
+            left_length
+                .checked_sub(left_start)
+                .zip(right_length.checked_sub(right_start))
+                .is_some_and(|(left_relative, right_relative)| {
+                    left_relative == right_relative && left_relative < offset
+                })
+                && left_offset == right_offset
+        }
+        _ => left == right,
     }
 }
 
@@ -358,7 +416,9 @@ pub(super) fn is_rank<'plan>(
         let layout = &site.physical;
         let index = position - range.start;
         let nodes = layout.nodes();
-        let mut current = index;
+        let Ok(mut current) = nodes.binary_search_by_key(&index, |node| node.words.start) else {
+            return Ok(false);
+        };
         loop {
             bounds.poll()?;
             let Some(node) = nodes.get(current) else {
@@ -367,7 +427,7 @@ pub(super) fn is_rank<'plan>(
             let Some((arms, _)) = packed_arms(program, node.shape) else {
                 return Ok(false);
             };
-            if !required_word(current, node) || !rank(layout, node, arms) {
+            if !required_word(node.words.start, node) || !rank(layout, node, arms) {
                 return Ok(false);
             }
             let Some(parent) = node.parent else {
@@ -429,20 +489,36 @@ pub(super) fn layout<'plan, 'source>(
             || program.slot_shape(slot) != Some(root.shape)
             || root.parent.is_some()
             || root.activity != Activity::Always
-            || lanes.len() != physical.nodes().len()
-            || root.subtree_end != lanes.len()
+            || root.subtree_end != physical.nodes().len()
+            || site
+                .draw
+                .as_ref()
+                .is_some_and(|range| range.len() != lanes.len())
         {
             return Err(missing.into());
         }
         for (parent, node) in physical.nodes().iter().enumerate() {
             bounds.poll()?;
-            if !required_word(parent, node) {
+            if let Some(kind) = super::raw_identity_shape(program, node.shape) {
+                if site.draw.is_none()
+                    || node.subtree_end != parent + 1
+                    || node.presence_kind != Presence::Required
+                    || node.presence.is_some()
+                    || node.available.is_some()
+                    || super::raw_identity_code(physical, node, kind, bounds)?.is_none()
+                {
+                    return Err(missing.into());
+                }
+                continue;
+            }
+            if !required_word(node.words.start, node) {
                 return Err(missing.into());
             }
             if matches!(program.shape(node.shape), Some(Shape::Bool)) {
                 if node.subtree_end != parent + 1
-                    || lanes[parent].domain != Domain::Boolean
-                    || lanes[parent].activity != node.activity
+                    || !lanes.get(node.words.start).is_some_and(|lane| {
+                        lane.domain == Domain::Boolean && lane.activity == node.activity
+                    })
                 {
                     return Err(missing.into());
                 }

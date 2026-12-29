@@ -740,6 +740,118 @@ fn checked_string_equality_compares_the_original_length_and_each_packed_word() {
     );
 }
 
+#[test]
+#[trace("FR-015-AC-196", "FSpec-FR-149-AC-23")]
+fn checked_nested_bytes_equality_uses_absolute_original_subtree_words() {
+    with_imported_model(
+        model(),
+        r#"profile proof_value = "filament.value.complete/v1";"#,
+        r#"function equal using proof_value(left: Option<Option<Bytes>>, right: Bytes): Boolean pure {
+            if present(left) then
+                if present(value(left)) then
+                    value(value(left)) = right
+                else false
+            else false
+        }"#,
+        1 << 26,
+        |bare, _, _, original_bounds, storage| {
+            let mut limits = *original_bounds.limits();
+            limits.text_input_bytes = 16;
+            let bounds = ExecutionBounds::new(limits, original_bounds.cancel().clone());
+            let (original, job, obligation) =
+                checked_function_job(bare, "equal", RuleKind::Value, &bounds, storage);
+            let declarations = OriginalTypes(bare.identities().unwrap());
+            let scope = Bounds::admit(Box::new([]), Box::new([]), 0, None).unwrap();
+            let invocation = Invocation::<(), ()>::InputsOnly;
+            let types = SourceReadTypes::project(
+                SourceSelection {
+                    origin: MemberOrigin::Function(original),
+                    original,
+                    rule: RuleKind::Value,
+                    scope: &scope,
+                    invocation: &invocation,
+                },
+                &declarations,
+                &bounds,
+                storage,
+            )
+            .unwrap();
+            let member = types.member().unwrap();
+            let prepared = prepare(&member, &bounds, storage).unwrap();
+            let material = KaniMaterial::admit(&prepared).unwrap();
+            let program = material.program();
+            let goal = program.goals().next().unwrap();
+            let entry = &program.blocks()[program.entry().ordinal() as usize];
+            let input_slots: Vec<_> = entry
+                .body()
+                .iter()
+                .filter(|instruction| matches!(instruction.operation(), Op::Read))
+                .map(|instruction| instruction.outputs()[0].0)
+                .collect();
+            assert_eq!(input_slots.len(), 2);
+
+            let mut emitter = KaniProgramEmitter::new(
+                goal.evidence(),
+                harness_path(),
+                KaniUnwind::Explicit(1),
+                KaniSolver::Cadical,
+            );
+            let artifact = emitter
+                .emit_harness(
+                    &material,
+                    &job,
+                    obligation,
+                    ProofCeilings {
+                        memory_bytes: NonZeroU64::new(1_000_000_000).unwrap(),
+                        wall_clock: Duration::from_secs(120),
+                    },
+                )
+                .unwrap();
+            let source = &artifact.rust.contents;
+            syn::parse_file(source).expect("nested checked byte equality is valid Rust");
+
+            let nested_words = input_slots
+                .into_iter()
+                .map(|slot| {
+                    let (_, layout) = material
+                        .plan()
+                        .manifest()
+                        .find(|(representation, _)| representation.slots() == [slot])
+                        .expect("original nested Option input owns its layout");
+                    let words = if layout.physical.nodes().len() == 3 {
+                        let (inner_index, _) = layout
+                            .physical
+                            .children(0)
+                            .next()
+                            .expect("outer Option has its original inner Option");
+                        let (bytes_index, bytes) = layout
+                            .physical
+                            .children(inner_index)
+                            .next()
+                            .expect("inner Option has its original Bytes payload");
+                        assert_eq!(layout.physical.nodes()[bytes_index].shape, bytes.shape);
+                        assert!(bytes.words.start > 1, "the selected Bytes words are nested");
+                        bytes.words.clone()
+                    } else {
+                        assert_eq!(layout.physical.nodes().len(), 1);
+                        layout.physical.nodes()[0].words.clone()
+                    };
+                    (slot, words)
+                })
+                .collect::<Vec<_>>();
+            let [(left, left_words), (right, right_words)] = nested_words.as_slice() else {
+                panic!("the two original inputs retain their own byte subtrees");
+            };
+            let left_name = format!("cg_proof_{}_{}", left.ordinal(), left_words.start);
+            let right_name = format!("cg_proof_{}_{}", right.ordinal(), right_words.start);
+            assert!(
+                source.contains(&format!("{left_name} == {right_name}")),
+                "nested equality uses the absolute original byte-lane names"
+            );
+        },
+    );
+}
+
 fn checked_function_job<'a>(
     bare: &BarePackage<'a>,
     name: &str,
