@@ -1373,10 +1373,10 @@ fn raw_identity_code(
     Ok(Some(packed_byte_limit))
 }
 
-fn raw_identity_draw(
+fn raw_identity_draw<'plan>(
     program: &Program<'_>,
     position: usize,
-    manifest: impl Iterator<Item = (&Representation, &SiteLayout)>,
+    manifest: impl Iterator<Item = (&'plan Representation, &'plan SiteLayout)>,
     bounds: &filament_exact::Bounds,
 ) -> Result<Option<RawIdentityDraw>, Stop> {
     for (representation, site) in manifest {

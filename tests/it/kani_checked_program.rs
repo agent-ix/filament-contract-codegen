@@ -835,13 +835,23 @@ fn checked_nested_bytes_equality_uses_absolute_original_subtree_words() {
             let [(left, left_words), (right, right_words)] = nested_words.as_slice() else {
                 panic!("the two original inputs retain their own byte subtrees");
             };
-            let left_name = format!("cg_proof_{}_{}", left.ordinal(), left_words.start);
-            let right_name = format!("cg_proof_{}_{}", right.ordinal(), right_words.start);
             assert_ne!(left_words.start, right_words.start);
-            assert!(
-                source.contains(&format!("{left_name} == {right_name}")),
-                "nested equality uses the absolute original byte-lane names"
-            );
+            let branch = source.find(" = if cg_proof_").expect("active then arm");
+            let alternate = branch
+                + source[branch..]
+                    .find("} else {")
+                    .expect("active then arm ends before the alternate");
+            for (left_position, right_position) in left_words.clone().zip(right_words.clone()) {
+                let comparison = format!(
+                    "cg_proof_{}_{} == cg_proof_{}_{}",
+                    left.ordinal(),
+                    left_position,
+                    right.ordinal(),
+                    right_position
+                );
+                assert!(source[branch..alternate].contains(&comparison));
+                assert_eq!(source.matches(&comparison).count(), 1);
+            }
         },
     );
 }

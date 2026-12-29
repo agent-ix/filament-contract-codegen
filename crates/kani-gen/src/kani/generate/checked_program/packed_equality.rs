@@ -24,13 +24,13 @@ pub(super) fn compare<'a>(
         .slots()
         .lanes()
         .get(left_words.clone())
-        .ok_or_else(missing)?;
+        .ok_or_else(&missing)?;
     let right_lanes = right
         .layout
         .slots()
         .lanes()
         .get(right_words.clone())
-        .ok_or_else(missing)?;
+        .ok_or_else(&missing)?;
     if left_lanes.is_empty() || left_lanes.len() != right_lanes.len() {
         return Err(missing().into());
     }
