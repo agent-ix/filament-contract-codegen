@@ -44,6 +44,8 @@ pub(crate) fn synthetic_evidence(
         memory: MemoryObservation::default(),
         symbolic_arguments: Vec::new(),
         value_clause: None,
+        caller_text: None,
+        selected_harness_path: None,
         kind: None,
         harness_path: "synthetic::mapping".into(),
         launcher_path: "synthetic".into(),

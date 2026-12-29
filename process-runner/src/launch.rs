@@ -454,6 +454,9 @@ fn run_monitored_with(
             source,
         }));
     }
+    let memory_limit_bytes = memory_limit_bytes
+        .map(crate::memory::page_aligned_memory_limit)
+        .transpose()?;
     let (mut command, pending_scope) = match memory_limit_bytes {
         Some(limit) => {
             match owners
@@ -2301,6 +2304,7 @@ mod tests {
         cancel_on_confirm: AtomicBool,
         unconfirmed_cleanup_error: Mutex<Option<&'static str>>,
         applied_limit: std::sync::atomic::AtomicU64,
+        confirmed_limit: std::sync::atomic::AtomicU64,
         launch_arguments: Mutex<Vec<String>>,
     }
 
@@ -2337,11 +2341,12 @@ mod tests {
         fn confirm(
             &self,
             unit: &str,
-            _limit: u64,
+            limit: u64,
             _waiter: u32,
             cancel: &Cancel,
             _deadline: Option<Instant>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
+            self.confirmed_limit.store(limit, Ordering::Relaxed);
             if self.cancel_on_confirm.load(Ordering::Relaxed) {
                 cancel.cancel(CancelCause::Requested);
             }
@@ -2411,12 +2416,61 @@ mod tests {
             cancel_on_confirm: AtomicBool::new(false),
             unconfirmed_cleanup_error: Mutex::new(None),
             applied_limit: std::sync::atomic::AtomicU64::new(0),
+            confirmed_limit: std::sync::atomic::AtomicU64::new(0),
             launch_arguments: Mutex::new(Vec::new()),
         });
         let owners = real.with_memory_scope_control(
             Arc::clone(&control) as Arc<dyn crate::memory::MemoryScopeControl>
         );
         (owners, control)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
+    #[test]
+    fn non_page_aligned_memory_limit_is_rounded_before_request_and_confirmation() {
+        let page_size =
+            u64::try_from(rustix::param::page_size()).expect("kernel page size fits in u64");
+        let requested_limit = 1_500_000_000_u64;
+        assert_ne!(
+            requested_limit % page_size,
+            0,
+            "fixture must be non-aligned"
+        );
+        let expected_limit = requested_limit - requested_limit % page_size;
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let completed = run_bounded_launcher_with_memory_limit(
+            Command::new("/bin/true"),
+            Duration::from_secs(5),
+            NonZeroUsize::MIN,
+            None,
+            &Cancel::new(),
+            &owners,
+            NonZeroU64::new(requested_limit),
+        )
+        .expect("rounded memory ceiling should launch");
+
+        assert!(
+            matches!(
+                completed.outcome,
+                LaunchOutcome::Completed {
+                    exited_successfully: true,
+                    ..
+                }
+            ),
+            "launch failed: {:?}",
+            completed.outcome
+        );
+        assert_eq!(
+            control.applied_limit.load(Ordering::Relaxed),
+            expected_limit,
+            "systemd request must use the page-aligned ceiling"
+        );
+        assert_eq!(
+            control.confirmed_limit.load(Ordering::Relaxed),
+            expected_limit,
+            "scope confirmation must compare against the same page-aligned ceiling"
+        );
     }
 
     #[trace("FR-028-AC-3", "FR-028-AC-21", "TC-039")]

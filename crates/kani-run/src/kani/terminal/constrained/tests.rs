@@ -32,6 +32,8 @@ fn evidence(method: &ConstrainedMethodIdentity) -> ConstrainedBackendEvidence {
             memory: MemoryObservation::default(),
             symbolic_arguments: vec![],
             value_clause: None,
+            caller_text: None,
+            selected_harness_path: None,
             kind: None,
             harness_path: "constrained::search".into(),
             launcher_path: "unit-conversion".into(),
@@ -209,6 +211,7 @@ fn conversion_preserves_original_causes_and_rejects_malformed_or_cross_method_ev
     // value, since no FSL-compiled clause here can produce one.
     let undefined = filament_codegen_core::core::fsl_replay::ClauseEvaluation::Undefined {
         reason: "division-by-zero",
+        detail: None,
     };
     let refusal = support::owner_evaluation(&f, "Missing", 0, false, 0, request.evaluator_limits);
     assert!(matches!(

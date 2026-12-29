@@ -27,9 +27,9 @@ object Controller {
 
 object Ring {
   head: Int[0,1];
-  size: Int[0,2];
+  occupancy: Int[0,2];
   slots: Sequence<Option<Boolean>>[2,2];
-  operation enqueue(item: Boolean): Boolean modifies self.size, self.slots;
-  operation dequeue(): Option<Boolean> modifies self.head, self.size, self.slots;
+  operation enqueue(item: Boolean): Boolean modifies self.occupancy, self.slots;
+  operation dequeue(): Option<Boolean> modifies self.head, self.occupancy, self.slots;
 }
 population rings: Ring;

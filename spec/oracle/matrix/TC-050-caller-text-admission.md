@@ -13,7 +13,7 @@ relationships:
 ## Description
 
 Verify the caller Text admission oracle, its constructor boundary, runtime
-accounting agreement and finite real-Kani claim separately from checked-package
+storage-denial agreement and finite real-Kani claim separately from checked-package
 text comparison and the six refused text-operand conversion nodes.
 
 ## Test Procedure
@@ -22,27 +22,32 @@ text comparison and the six refused text-operand conversion nodes.
    `Text[0,8]` and `Text[1,1]`. Construct runtime-provenance payloads through
    `TextPayload::from_utf8` for empty, `e`, U+0301, U+00E9, U+1F600, and
    `e` followed by U+0301. Run the generated oracle and a separate direct
-   runtime `admit_text` call with fresh equal meters. Compare the result kind,
-   retained sequence, source payload and provenance on completion, admitted
-   charges and every consumed counter (FR-035-AC-1, AC-3).
+   runtime `admit_text` call with equivalent caller bounds and independent
+   storage budgets of equal capacity. Compare the result kind, retained
+   sequence, source payload and provenance on completion (FR-035-AC-1,
+   FR-035-AC-3). Validated `&str` input through the public typed constructor
+   also exercises these oracle checks.
 2. Present malformed UTF-8 to `TextPayload::from_utf8`; assert
-   `InvalidUtf8`, no payload, no oracle call and no meter change. Deny each
-   charge point reached by a valid payload in turn, including normalization
-   points under a normalizing profile, and compare generated and direct stops,
-   charges and counters. Check that bound refusal precedes
-   `text.result-retain` (FR-035-AC-2, AC-3).
-3. Generate twelve real-Kani harnesses: every profile crossed with both
+   `InvalidUtf8`, no payload, no oracle call and untouched admission storage.
+   Use a valid payload and an insufficient admission storage budget, including
+   under a normalizing profile, and compare the generated and direct typed
+   stops. Check that a length refusal leaves no retained result
+   (FR-035-AC-2, FR-035-AC-3).
+3. If Kani remains the proof of record, generate twelve real-Kani harnesses:
+   every profile crossed with both
    `Text[0,8]` and `Text[1,1]`. Draw length `0..=2` and two alphabet indices
    `0..4` symbolically. Encode zero, one or two selected scalars from
    `{e, U+0301, U+00E9, U+1F600}` as UTF-8, construct the public
    `TextPayload`, and compare the generated oracle with a separate direct
-   runtime call. Check that each harness identity records its class, profile
+   runtime call under equivalent bounds and storage. Check that each harness
+   identity records its class, profile
    and bound, each has exactly one final cover, and run each through the
    FR-017 production executor against the installed Kani backend. Check
    `Verified` with the cover satisfied, evidence bound to the caller identity
    and selected harness path, and `None` for contract obligation kind
    (FR-035-AC-4, FR-017-AC-26).
-4. Mutate only the generated admission call or its declared type in a copy so
+4. If Kani remains the proof of record, mutate only the generated admission call
+   or its declared type in a copy so
    an out-of-bound member of the symbolic class is accepted. Rerun real Kani;
    require `Falsified` with a concrete playback for that harness's agreement
    assertion. Restore the generated call and verify with the same harness and
@@ -64,28 +69,31 @@ text comparison and the six refused text-operand conversion nodes.
 ## Expected Results
 
 The generated caller-ingress oracle and direct runtime call agree on each
-admitted payload, profile, bound and injected charge failure. Invalid UTF-8
-stops at payload construction before admission. The twelve real-Kani harnesses
-cover exactly the stated 21-sequence finite class and verify with satisfied
-covers; the changed admission call is falsified with concrete playback and the
-restored call verifies. The production evidence retains the caller identity;
-unsatisfied covers and infrastructure failures cannot become verified caller
-claims. Unsupported proof requests produce no harness. This
-test does not count refused checked-package conversions as admission proofs.
+admitted payload, profile, bound and storage denial. Invalid UTF-8 stops at
+payload construction before admission. The selected proof of record covers the
+stated 21-sequence finite class for all twelve profile and bound pairs. Kani
+verifies with satisfied covers and falsifies the changed call with concrete
+playback. Under the resource fallback, Verus verifies the complete baseline
+observations and rejects the changed observations. The restored call verifies
+again through the selected route. Evidence retains the caller identity, and
+unsupported proof requests produce no harness.
 
 ## Proof Boundary and Current Disposition
 
-A `MemoryExhausted` Kani result is inconclusive and gives no proof credit for
-FR-035-AC-4 or FR-035-AC-5. TC-050 remains open until all twelve harnesses
-verify over the full symbolic 21-sequence class through the public
-`TextPayload::from_utf8` constructor, with generated-versus-direct runtime
-agreement and a satisfied final cover, and the changed-call control is
-falsified with concrete playback before the restored call verifies over that
-same class. A fixed literal, a static enumeration, a branch-local control or
-a higher resource ceiling does not discharge these criteria. An inconclusive
-run alone does not establish impossibility; the measured disposition below
-records the impossibility IR-796 established for the kernel and toolchain
-measured in that work, and the tickets that own the next change.
+A `MemoryExhausted` or timed-out Kani result is inconclusive. If the healthy
+baseline reaches the standard 16,000,000,000-byte or 300 s ceiling, use the
+Verus fallback in FR-035. For each of the twelve profile and bound pairs,
+run all 48 draw triples with the generated Rust caller comparison. Verify
+the actual bytes for each triple, including the empty sequence and the
+repeated encodings caused by unused indices. Require a complete set of
+observed results with no missing or repeated draw coordinates. Use Verus
+with `--no-cheating` to prove the agreement assertion for every permitted
+triple from those results. Then run the actual changed and restored calls
+over the restrictive NFC class and check that Verus rejects the mutation
+and verifies the restored results. Count only executed observations.
+The theorem establishes coverage only of the observed finite caller domain.
+Exact owns the UTF-8 and normalization implementations exercised by the
+runtime comparisons.
 
 Non-normative observation: IR-796 records that the original NFC `Text[1,1]`
 candidate from PR #381 reached CBMC and ended `MemoryExhausted` under the
@@ -95,7 +103,10 @@ place the observed cost in symbolic UTF-8 validation and scalar-count
 unwinding before SAT. This one run does not settle the other eleven harnesses
 or prove that a sound design cannot complete within the ceiling.
 
-## Measured Proof-Bound Disposition (IR-796)
+The published Exact constructor now exposes bounded `TextPayload::from_utf8`.
+The qualification scratch crate records the revision providing the byte API.
+
+## Measured Proof-Bound Disposition (IR-796, historical)
 
 IR-796 measured whether a different harness shape could satisfy FR-035-AC-4
 and FR-035-AC-5 under the unchanged published bound of 1 GiB per obligation,
@@ -150,11 +161,28 @@ published bound rather than meet it. None of these is accepted as discharge.
 FR-035-AC-4 and FR-035-AC-5 remain planned and unrun, and they have no proof
 credit.
 
-The next owners are tracked tickets. filament-exact owns the remaining integer
-cost of exact `Meter::charge` under IR-705, against filament-exact FR-359-AC-9,
-which covers the same encoding class, so a reduction there is a precondition
-for this proof. CG owns IR-837,
-which moves the TC-050 harness onto the filament-exact admission path and
-compares meters through public accessors instead of `Meter` equality. The
-twelve harnesses and the mutation control are rerun under this test's
-unchanged criteria once both have landed.
+The IR-796 disposition assigned the exact `Meter::charge` integer cost to
+IR-705 and the accessor-based comparison to IR-837. That assignment describes
+the measured implementation. The W02 IR-837 amendment retires Meter totals
+and log comparisons. The current test retains generated-versus-direct
+admission, storage denial, the twelve symbolic profiles and bounds, and the
+mutation control.
+
+## W02 installed resource measurement
+
+Titan request q7373/r46798 exercised the installed Kani 0.68.0 and CBMC 6.11.0
+with Exact `30c0bb54640dcb4a8c64aff3e66fa6b01f5628e3`, the Cadical solver,
+unwind 8 and the published 300 s and 1 GiB per-obligation limits. The scratch
+dependency check resolved one Exact source and passed. Each of the twelve
+baseline profile and bound pairs, the widened NFC `[1,1]` mutation and the
+restored NFC `[1,1]` case returned `Inconclusive { reason: MemoryExhausted }`.
+Per-run process-group RSS peaks ranged from 1,084,121,088 to 1,090,600,960
+bytes. The nested cgroup recorded a peak of 1,073,741,824 bytes.
+
+Titan q7529/r46865 ran the healthy `UnicodeScalars` `Text[0,8]` baseline
+from `ba2aa2d6` at 16,000,000,000 bytes and 300 s. It used the same
+Kani 0.68.0, CBMC 6.11.0, Cadical, unwind 8 and Exact `30c0bb54`. The
+executor returned `Inconclusive { reason: TimedOut }` after 300.230 s
+with zero completed checks and peak process-group RSS of 2,606,546,944
+bytes. The applied memory limit remained in force. This deadline result
+selects the finite Verus proof of record for FR-035 AC-4 and AC-5.

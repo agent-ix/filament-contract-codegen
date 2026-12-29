@@ -9,6 +9,9 @@
 //! This is the sole reader of Kani's printed playback wording. It provides typed entries and a
 //! typed refusal to witness decoding; the report remains the sole verdict source (AD-004 L-6).
 
+use ix_trace_rs::implements;
+use syn::{punctuated::Punctuated, Expr, LitInt, Macro, Pat, PathArguments, Stmt, Token};
+
 const PLAYBACK_HEADER: &str = "Concrete playback unit test";
 const PLAYBACK_FENCE: &str = "```";
 const PLAYBACK_ENTRY_POINT: &str = "kani::concrete_playback_run";
@@ -97,8 +100,8 @@ pub fn counterexample_from_blocks(
         })
 }
 
-/// Select playback of the invariant assertion even if another check also failed.
-pub(crate) fn preservation_counterexample(
+/// Select playback of the named assertion even if another check also failed.
+pub(crate) fn named_assertion_counterexample(
     blocks: &[PlaybackBlock<'_>],
     harness: &str,
     assertion: &str,
@@ -248,6 +251,94 @@ impl Playback<'_> {
             .strip_prefix(&clause)
             .is_some_and(|rest| rest.starts_with('\n'))
     }
+
+    /// Check the actual playback call and its arguments against the decoded witness.
+    pub(crate) fn invokes_decoded_harness(&self, block: &str) -> bool {
+        let Some((_, harness_symbol)) = self.harness.rsplit_once("::") else {
+            return false;
+        };
+        let Ok(test) = syn::parse_str::<syn::ItemFn>(block) else {
+            return false;
+        };
+        // Kani inserts its test beside the proof function in the selected module. Its emitted
+        // body has only the concrete values and the call, so no local declaration can rebind
+        // the proof symbol or the playback entry point.
+        let [Stmt::Local(local), Stmt::Expr(Expr::Call(call), Some(_))] =
+            test.block.stmts.as_slice()
+        else {
+            return false;
+        };
+        let (Expr::Path(entry), Some(Expr::Path(values)), Some(Expr::Path(target))) =
+            (call.func.as_ref(), call.args.first(), call.args.last())
+        else {
+            return false;
+        };
+        test.sig.inputs.is_empty()
+            && test.sig.generics.params.is_empty()
+            && test
+                .attrs
+                .iter()
+                .filter(|attribute| attribute.path().is_ident("test"))
+                .count()
+                == 1
+            && test.attrs.iter().all(|attribute| {
+                attribute.path().is_ident("doc") || attribute.path().is_ident("test")
+            })
+            && local.attrs.is_empty()
+            && call.attrs.is_empty()
+            && call.args.len() == 2
+            && entry.qself.is_none()
+            && entry.path.leading_colon.is_none()
+            && entry.path.segments.len() == 2
+            && entry.path.segments[0].ident == "kani"
+            && entry.path.segments[1].ident == "concrete_playback_run"
+            && entry
+                .path
+                .segments
+                .iter()
+                .all(|segment| matches!(segment.arguments, PathArguments::None))
+            && values.qself.is_none()
+            && values.path.is_ident("concrete_vals")
+            && target.qself.is_none()
+            && target.path.is_ident(harness_symbol)
+            && values_match(local, &self.entries)
+    }
+}
+
+fn values_match(local: &syn::Local, entries: &[(RenderedValue, Vec<u8>)]) -> bool {
+    let Pat::Type(binding) = &local.pat else {
+        return false;
+    };
+    let Some(init) = &local.init else {
+        return false;
+    };
+    let Expr::Macro(values) = init.expr.as_ref() else {
+        return false;
+    };
+    if !matches!(binding.pat.as_ref(), Pat::Ident(binding) if binding.ident == "concrete_vals" && binding.subpat.is_none())
+        || !values.mac.path.is_ident("vec")
+        || init.diverge.is_some()
+    {
+        return false;
+    }
+    let Ok(vectors) = values
+        .mac
+        .parse_body_with(Punctuated::<Macro, Token![,]>::parse_terminated)
+    else {
+        return false;
+    };
+    vectors.len() == entries.len()
+        && vectors.iter().zip(entries).all(|(vector, (_, bytes))| {
+            vector.path.is_ident("vec")
+                && vector
+                    .parse_body_with(Punctuated::<LitInt, Token![,]>::parse_terminated)
+                    .is_ok_and(|literals| {
+                        literals.len() == bytes.len()
+                            && literals.iter().zip(bytes).all(|(literal, byte)| {
+                                literal.base10_parse::<u8>().ok() == Some(*byte)
+                            })
+                    })
+        })
 }
 
 /// A value rendered in Kani's decoded-value comment. The numeric spellings `0` and `1`
@@ -388,7 +479,7 @@ pub fn read_block<'a>(
     // Kani always prints `: "` directly after the check kind; anything else is not a check text.
     let after_quote = after_kind.strip_prefix(": \"").ok_or_else(no_text)?;
     let check_text = &after_quote[..unescaped_quote(after_quote).ok_or_else(no_text)?];
-    let entries = concrete_entries(block, source_id, context, max_values)?;
+    let entries = concrete_entries(block, harness, source_id, context, max_values)?;
     Ok(Playback {
         source_len: block.len(),
         harness,
@@ -457,8 +548,10 @@ fn bracketed(text: &str) -> Option<(&str, &str)> {
 /// comment, untyped bytes)` pairs in declaration order. Each entry is found by its `vec![`, not
 /// by its comment, so a value with no comment refuses instead of being skipped. A harness with
 /// no `kani::any()` legitimately has no entries.
+#[implements("FR-016-AC-1")]
 fn concrete_entries(
     block: &str,
+    harness: &str,
     source_id: &str,
     context: &str,
     max_values: usize,
@@ -472,8 +565,18 @@ fn concrete_entries(
     let outer = after_marker
         .find(VEC)
         .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMissing))?;
-    let (mut body, _) = bracketed(&after_marker[outer + VEC.len() - 1..])
+    let (mut body, suffix) = bracketed(&after_marker[outer + VEC.len() - 1..])
         .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMalformed))?;
+    let suffix = suffix
+        .strip_prefix(';')
+        .ok_or_else(|| failure(PlaybackRefusalCode::ConcreteValuesMalformed))?;
+    let suffix = suffix.trim();
+    let function = harness.rsplit("::").next().unwrap_or(harness);
+    let call = format!("kani::concrete_playback_run(concrete_vals, {function});\n}}");
+    let fenced_call = format!("{call}\n```");
+    if !suffix.is_empty() && suffix != call && suffix != fenced_call {
+        return Err(failure(PlaybackRefusalCode::ConcreteValuesMalformed));
+    }
     let mut entries = Vec::new();
     while let Some(entry) = body.find(VEC) {
         if entries.len() >= max_values {
@@ -532,6 +635,86 @@ mod tests {
                 .code,
             PlaybackRefusalCode::CheckTextMissing
         );
+    }
+
+    #[trace("FR-016-AC-1", "TC-026")]
+    #[test]
+    fn assertion_reader_consumes_one_complete_bounded_transcript() {
+        let transcript = "/// Test generated for harness `m::h`\n/// Check for `assertion`: \"x\"\nlet concrete_vals: Vec<Vec<u8>> = vec![\n// true\nvec![1],\n];";
+        let bounded = format!("{transcript}  \n");
+        let playback = parse_assertion_playback(&bounded, "h", "m", 4096, 1)
+            .expect("one complete bounded transcript parses");
+        assert_eq!(playback.source_len, bounded.len());
+        assert_eq!(playback.entries.len(), 1);
+
+        for suffix in [" trailing", " vec![vec![2]];"] {
+            let ambiguous = format!("{transcript}{suffix}");
+            assert_eq!(
+                parse_assertion_playback(&ambiguous, "h", "m", 4096, 1)
+                    .expect_err("non-whitespace data after the outer vector refuses")
+                    .code,
+                PlaybackRefusalCode::ConcreteValuesMalformed
+            );
+        }
+    }
+
+    #[trace("FR-016-AC-1", "TC-026")]
+    #[test]
+    fn assertion_reader_accepts_only_the_complete_kani_playback_wrapper() {
+        let wrapper = concat!(
+            "Concrete playback unit test for `two::check`:\n```\n",
+            "/// Test generated for harness `two::check`\n",
+            "///\n",
+            "/// Check for `assertion`: \"\"first\"\"\n\n",
+            "#[test]\n",
+            "fn kani_concrete_playback_check_1550118722174123344() {\n",
+            "    let concrete_vals: Vec<Vec<u8>> = vec![\n",
+            "        // 8\n",
+            "        vec![8],\n",
+            "        // 1\n",
+            "        vec![1],\n",
+            "    ];\n",
+            "    kani::concrete_playback_run(concrete_vals, check);\n",
+            "}\n```\n",
+        );
+        let playback = parse_assertion_playback(wrapper, "check", "two", 4096, 2)
+            .expect("Kani's complete playback wrapper parses");
+        assert_eq!(playback.source_len, wrapper.len());
+        assert_eq!(playback.entries.len(), 2);
+        let retained = wrapper
+            .split_once("```\n")
+            .and_then(|(_, body)| body.strip_suffix("\n```\n"))
+            .expect("Kani's retained falsified outcome contains the inner harness");
+        let playback = parse_assertion_playback(retained, "check", "two", 4096, 2)
+            .expect("the retained falsified outcome parses");
+        assert_eq!(playback.source_len, retained.len());
+        assert_eq!(playback.entries.len(), 2);
+
+        let second_vector = wrapper.replace(
+            "    kani::concrete_playback_run(concrete_vals, check);",
+            "    let extra: Vec<Vec<u8>> = vec![vec![2]];\n    kani::concrete_playback_run(concrete_vals, check);",
+        );
+        assert_eq!(
+            parse_assertion_playback(&second_vector, "check", "two", 4096, 2)
+                .expect_err("a second vector in the harness refuses")
+                .code,
+            PlaybackRefusalCode::ConcreteValuesMalformed
+        );
+
+        for suffix in [
+            "\n arbitrary trailing text",
+            "\n vec![vec![2]];",
+            "\n kani::concrete_playback_run(concrete_vals, other);",
+            "\n kani::concrete_playback_run(concrete_vals, check);\n    kani::concrete_playback_run(concrete_vals, check);",
+        ] {
+            let ambiguous = wrapper.replace("\n}\n```", &format!("\n}}{suffix}\n```\n"));
+            assert_eq!(
+                parse_assertion_playback(&ambiguous, "check", "two", 4096, 2)
+                    .expect_err("noncanonical or ambiguous wrapper data refuses")
+                    .code,
+                PlaybackRefusalCode::ConcreteValuesMalformed
+            );
+        }
     }
 
     #[trace("FR-024-AC-13", "TC-035")]

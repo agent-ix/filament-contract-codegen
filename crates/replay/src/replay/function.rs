@@ -16,18 +16,19 @@ use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
+use fsl_foundation::QualifiedName;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_eval::context::{EvalContext, StorageSettings};
 #[cfg(any(test, feature = "test-support"))]
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::exec::{Exec, StorageOwner};
-use fsl_foundation::QualifiedName;
+use fsl_foundation::node_wire::NodeWireError;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 #[cfg(any(test, feature = "test-support"))]
-use fsl_replay::replay;
-#[cfg(any(test, feature = "test-support"))]
 use fsl_replay::WitnessArmResult;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::replay;
 use fsl_replay::{
     decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StageLimits,
     StateEnvironment, Witness,
@@ -65,8 +66,8 @@ use crate::{
     kani::terminal::ReplaySettlement,
     replay::{
         e9::FunctionReplayRequest,
-        obligation::{contract_arguments, function_contract_identity, ObligationIdentityError},
-        witness::{decode_falsification, first_out_of_domain, DecodeFailure},
+        obligation::{ObligationIdentityError, contract_arguments, function_contract_identity},
+        witness::{DecodeFailure, decode_falsification, first_out_of_domain},
     },
 };
 
@@ -2318,24 +2319,23 @@ pub fn replay_float_witness(
         .parameters()
         .into_iter()
         .map(|parameter| {
-            let (_, bits) = witness
+            let position = witness
                 .operands
                 .iter()
-                .find(|(name, _)| name == parameter.argument)
+                .position(|(name, _)| name == parameter.argument)
                 .ok_or_else(|| SpineReplayError::UnboundArgument {
                     argument: parameter.argument.to_owned(),
                 })?;
-            match witness.width.as_str() {
-                "float32" => u32::try_from(*bits)
-                    .map(WitnessValue::Float32)
-                    .map_err(|_| SpineReplayError::UnsupportedWitnessValue {
-                        argument: parameter.argument.to_owned(),
-                    }),
-                "float64" => Ok(WitnessValue::Float64(*bits)),
-                _ => Err(SpineReplayError::UnsupportedWitnessValue {
+            let value = witness.native_operand(position).ok_or_else(|| {
+                SpineReplayError::UnsupportedWitnessValue {
                     argument: parameter.argument.to_owned(),
-                }),
-            }
+                }
+            })?;
+            let bits = value.bits();
+            Ok(match value.width() {
+                filament_exact::IeeeWidth::Binary32 => WitnessValue::Float32(bits as u32),
+                filament_exact::IeeeWidth::Binary64 => WitnessValue::Float64(bits),
+            })
         })
         .collect::<Result<Vec<_>, SpineReplayError>>()?;
     package.evaluate_boolean_over(arguments, output_owner)
@@ -2401,9 +2401,11 @@ mod tests {
                 "FSL result matches the expected semantic polarity"
             );
         }
-        assert!(cases[0]
-            .fsl_identity_rejects_case(&cases[1])
-            .expect("both FSL packages compile"));
+        assert!(
+            cases[0]
+                .fsl_identity_rejects_case(&cases[1])
+                .expect("both FSL packages compile")
+        );
     }
 
     pub(super) use super::test_invocation::test_invocation_ref;
@@ -2503,9 +2505,10 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(case
-            .replay_rejects_other_case_package(&parsed, &cases[1])
-            .unwrap());
+        assert!(
+            case.replay_rejects_other_case_package(&parsed, &cases[1])
+                .unwrap()
+        );
         assert!(case.replay_rejects_wrong_harness(&parsed).unwrap());
     }
 
@@ -2955,7 +2958,7 @@ mod tests {
     #[test]
     fn tc_035_value_parity_request_binds_the_original_checked_claim() {
         use filament_exact::{Integer, Value};
-        use fsl_replay::{replay_value_parity, ScalarOutcome, ValueClaim, ValueParityResult};
+        use fsl_replay::{ScalarOutcome, ValueClaim, ValueParityResult, replay_value_parity};
 
         let mut package = package_from_source(VALUE_UNIT, "f");
         package.inputs.declared_domains = vec![proving_run_domain(&package)];
