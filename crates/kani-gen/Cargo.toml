@@ -13,17 +13,17 @@ workspace = true
 test-support = []
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4db6e9f8d89f2717dc4ac38a71fe3d782dbcacb5" }
-fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4db6e9f8d89f2717dc4ac38a71fe3d782dbcacb5" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "b9affce97cd10a3a7fb2e85107e9258e1787e83a" }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "b9affce97cd10a3a7fb2e85107e9258e1787e83a" }
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-exact.workspace = true
 filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "3575b7fd49c831d7a8a24082f19476bc1f4c74bc" }
 filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "3575b7fd49c831d7a8a24082f19476bc1f4c74bc" }
 fsl-model-intake.workspace = true
-fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "4db6e9f8d89f2717dc4ac38a71fe3d782dbcacb5" }
+fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "b9affce97cd10a3a7fb2e85107e9258e1787e83a" }
 fsl-proof-ir.workspace = true
 filament-codegen-user-source = { path = "../user-source" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "4db6e9f8d89f2717dc4ac38a71fe3d782dbcacb5" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "b9affce97cd10a3a7fb2e85107e9258e1787e83a" }
 fsl-semantics.workspace = true
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 quote = "1.0"
