@@ -26,7 +26,7 @@ fsl-foundation.workspace = true
 fsl-semantics.workspace = true
 fsl-semantics-model.workspace = true
 fsl-package.workspace = true
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "211aa605a8c85654c7dbe3768e1f60e3aae09256" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "0f67bae0322862b051755d30542bff2b0bd7641f" }
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 num-bigint = "0.4.8"
 quote = "1.0"
