@@ -1927,6 +1927,7 @@ mod tests {
             Err(DerivationRefusal::Undefined {
                 expression: location,
                 cause: "division-by-zero",
+                detail: None,
             }),
             Err(DerivationRefusal::Exhausted),
         ] {
