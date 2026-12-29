@@ -10,22 +10,22 @@ publish = false
 workspace = true
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-replay-certificate-check = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-replay-certificate-check = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-replay-spine = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-exact.workspace = true
-filament-checked = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "d2fc30b6bcf91a3f7a0fdae9e6e39ad3ceb16cf0" }
-filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "2aace0f77a47efbdd6d21edb3d28a515b01f6036" }
-filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cda265bd6fe87d8b9276daa49baa45a65777fbb2" }
-fsl-analyze = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-eval = { version = "0.2.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "d2fc30b6bcf91a3f7a0fdae9e6e39ad3ceb16cf0" }
-fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
+filament-checked = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "795681f35a97d385012d614dab7ed0676000f90e" }
+filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "8f6d537f653056e4fa24fc1119e02a1e8fb1765a" }
+filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5" }
+fsl-analyze = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-route = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-model-intake = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-eval = { version = "0.2.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "795681f35a97d385012d614dab7ed0676000f90e" }
+fsl-foundation = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-semantics = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
 filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 rustix = { version = "1.1.5", default-features = false, features = ["std", "event", "process", "time", "pipe", "fs"] }
 serde = { version = "1.0.228", features = ["derive"] }
@@ -41,7 +41,7 @@ filament-codegen-kani-run = { path = "../kani-run" }
 filament-codegen-replay = { path = "../replay" }
 filament-codegen-verus-gen = { path = "../verus-gen" }
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
-filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cda265bd6fe87d8b9276daa49baa45a65777fbb2", features = ["unix-launch"] }
+filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5", features = ["unix-launch"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -49,13 +49,13 @@ filament-codegen-core = { path = "../core", features = ["test-support"] }
 filament-codegen-oracle = { path = "../oracle", features = ["test-support"] }
 filament-codegen-kani-gen = { path = "../kani-gen", features = ["test-support"] }
 filament-codegen-kani-run = { path = "../kani-run", features = ["test-support"] }
-filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cda265bd6fe87d8b9276daa49baa45a65777fbb2" }
-filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "cda265bd6fe87d8b9276daa49baa45a65777fbb2", features = ["test-support"] }
+filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5" }
+filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5", features = ["test-support"] }
 filament-verification-contracts = { version = "0.3.2", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "501e2ff22ff693ae3d539d09051052c261508681" }
-fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
-fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492", features = ["test-support"] }
-fsl-replay = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "bc6c6fa6fadab81d0668643ce189b43352016492" }
+fsl-cst = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-forms = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
+fsl-package = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543", features = ["test-support"] }
+fsl-replay = { version = "0.4.3", git = "https://github.com/agent-ix/filament-spec-language", rev = "5fd2721a4f16915cd0b3f7fb7b0dfd047685b543" }
 
 [features]
 test-support = []
