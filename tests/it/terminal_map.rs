@@ -1190,6 +1190,9 @@ fn tc_041_a_limit_or_a_cancellation_is_incomplete_with_its_cause() {
                 assert_eq!(crate::cancel_source(actual), crate::cancel_source(&cause));
                 assert!(crate::cancel_source(actual).is_some());
             }
+            IncompleteCause::StoppedAtProducer { .. } => {
+                panic!("unexpected producer-specific stop cause")
+            }
             IncompleteCause::KernelStopped(_) => panic!("unexpected kernel stop cause"),
             IncompleteCause::FamilySemanticIncomplete(_) => {
                 panic!("unexpected family semantic incomplete cause")
