@@ -126,17 +126,19 @@ pub(super) struct SolverGroup<'a> {
 }
 
 impl SolverGroup<'_> {
-    fn proof_arguments(&self) -> Vec<OsString> {
+    fn arguments(&self, evidence_mode: fsl_foundation::evidence::EvidenceMode) -> Vec<OsString> {
         let mut arguments = self.primary.arguments.clone();
-        arguments.extend(
-            [
-                "--produce-proofs",
-                "--dump-proofs",
-                "--proof-format-mode=alethe",
-                "--proof-granularity=dsl-rewrite-strict",
-            ]
-            .map(OsString::from),
-        );
+        if evidence_mode.is_checked() {
+            arguments.extend(
+                [
+                    "--produce-proofs",
+                    "--dump-proofs",
+                    "--proof-format-mode=alethe",
+                    "--proof-granularity=dsl-rewrite-strict",
+                ]
+                .map(OsString::from),
+            );
+        }
         arguments
     }
 }
@@ -278,7 +280,7 @@ pub(super) fn settle_temporal_item(
             }
         })
     };
-    let arguments = solver.proof_arguments();
+    let arguments = solver.arguments(request.evidence_mode());
     let TemporalQueryGroup {
         queries,
         cross_check: z3,
@@ -559,7 +561,7 @@ pub(super) fn settle_refinement_item(
         }
     };
     let mut primary = CheckedSolver::new(SolverTool::Cvc5, &solver.primary.executable);
-    let arguments = solver.proof_arguments();
+    let arguments = solver.arguments(request.evidence_mode());
     let cross_queries = solver
         .z3
         .map(|_| prepared.queries().to_vec())
