@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: agent-ix/filament-spec-language
-          ref: f15f8db6a750c9a9fe04b8ddf13d8619f706fa05
+          ref: bc6c6fa6fadab81d0668643ce189b43352016492
           path: filament-spec-language
 
       - name: Install Rust toolchain
@@ -77,7 +77,7 @@ jobs:
           CG_AOT_FSL_FIXTURE: ${{ runner.temp }}/fsl-aot-smoke
           CG_AOT_SMOKE_CRATE: ${{ runner.temp }}/cg-aot-smoke
           CG_AOT_RUNTIME_PROFILE: ${{ runner.temp }}/cg-aot-runtime-profile
-          CG_AOT_RUNTIME_REVISION: f15f8db6a750c9a9fe04b8ddf13d8619f706fa05
+          CG_AOT_RUNTIME_REVISION: bc6c6fa6fadab81d0668643ce189b43352016492
 
       - name: Compile the archived crate without comparison fixtures
         run: cargo check --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --locked --offline -j 4

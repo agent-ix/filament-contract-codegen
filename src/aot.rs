@@ -296,6 +296,7 @@ fn render_terminator(
             on,
             then,
             otherwise,
+            ..
         } => {
             writer.write(format_args!("                if slots[{}] != 0 {{\n", on.0))?;
             render_edge(writer, function, then, "                    ")?;
