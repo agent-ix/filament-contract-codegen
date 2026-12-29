@@ -1311,5 +1311,5 @@ fn public_temporal_route_checks_wide_query_before_rejecting_certificate() {
             rule: CertificateRule::NotRefutation,
             ..
         })
-    ));
+    ), "unexpected FSL rejection after byte-parity check: {:?}", settlement.terminal());
 }
