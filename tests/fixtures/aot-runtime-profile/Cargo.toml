@@ -11,6 +11,7 @@ path = "src/main.rs"
 [workspace]
 
 [dependencies]
+filament-canonical = { version = "0.3.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3", features = ["serde_json"] }
 filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "795681f35a97d385012d614dab7ed0676000f90e" }
 filament-exact = { version = "0.3.1", git = "https://github.com/agent-ix/filament-exact", rev = "080647cedd09446a49981c8d00c12142b4b59829" }
 filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "8f6d537f653056e4fa24fc1119e02a1e8fb1765a" }

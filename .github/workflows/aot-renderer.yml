@@ -84,8 +84,9 @@ jobs:
 
       - name: Stage interpreter comparison inputs outside the archive
         run: |
-          cp "${{ runner.temp }}/fsl-aot-smoke/request.bin" "${{ runner.temp }}/cg-aot-smoke/request.bin"
-          cp "${{ runner.temp }}/fsl-aot-smoke/expected.json" "${{ runner.temp }}/cg-aot-smoke/expected.json"
+          cp "${{ runner.temp }}/fsl-aot-smoke/case-count" "${{ runner.temp }}/cg-aot-smoke/case-count"
+          cp "${{ runner.temp }}/fsl-aot-smoke"/request-*.bin "${{ runner.temp }}/cg-aot-smoke/"
+          cp "${{ runner.temp }}/fsl-aot-smoke"/expected-*.json "${{ runner.temp }}/cg-aot-smoke/"
 
       - name: Format the emitted crate
         run: cargo fmt --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --all -- --check

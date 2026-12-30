@@ -568,8 +568,8 @@ pub use routed::generate::{
     KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
     RoutedItemConstructionError, RoutedItemOutput, RoutedProofRefusal,
-    MAX_PERSISTED_ROUTED_GENERATION_BYTES,
-    MAX_PERSISTED_ROUTED_GENERATION_DEPTH, MAX_PERSISTED_ROUTED_GENERATION_ITEMS,
+    MAX_PERSISTED_ROUTED_GENERATION_BYTES, MAX_PERSISTED_ROUTED_GENERATION_DEPTH,
+    MAX_PERSISTED_ROUTED_GENERATION_ITEMS,
 };
 pub use routed::vocabulary::{
     BackendProfile, Candidate, CapabilityKind, Cause, Dynamics, EvidenceKind, ExtentClassification,
