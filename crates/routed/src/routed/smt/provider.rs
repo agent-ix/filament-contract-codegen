@@ -474,7 +474,7 @@ fn settle_exact_temporal_item(
                 .ok_or(SolverStatus::MalformedResponse)
                 .and_then(capture_exact_temporal_proof)
             {
-                Ok(captured) => proof = captured.filter(|_| request.evidence_mode().is_checked()),
+                Ok(captured) => proof = captured,
                 Err(status) => completion = status,
             }
         }
