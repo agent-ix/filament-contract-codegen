@@ -111,7 +111,7 @@ pub fn with_reader_bounds<R>(read: impl FnOnce(&Bounds, &StorageBudget) -> R) ->
 /// The same canonical arbitrary-precision integer accepted by the scalar bound reader.
 pub fn literal_integer(term: &CheckedTerm) -> Option<Integer> {
     let spelling = literal(term, LiteralKind::Integer)?;
-    with_reader_bounds(|bounds, storage| Integer::parse_canonical(spelling, bounds, storage).ok())
+    with_reader_bounds(|bounds, _| Integer::parse_canonical(spelling, bounds).ok())
 }
 
 /// The canonical spelling of an integer under the reader bounds.

@@ -1428,12 +1428,11 @@ fn lower_in(
             }
             let domain = match result_bound {
                 Some((lower, upper)) => {
-                    crate::core::ir::checked_term::with_reader_bounds(|bounds, storage| {
+                    crate::core::ir::checked_term::with_reader_bounds(|bounds, _| {
                         filament_exact::IntegerInterval::construct(
                             (*lower).into(),
                             (*upper).into(),
                             bounds,
-                            storage,
                         )
                     })
                     .map(IntegerDomain::Bounded)
@@ -1831,7 +1830,7 @@ fn render_step(
                 // A spelling the kernel refuses is a defective constant; a resource stop from
                 // the bounded parse is a runtime stop.
                 source.push_str(&format!(
-                    "    rt::Integer::parse_canonical(\"{value}\", bounds, storage).map_err(|stop| match stop {{\n        rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,\n        stop => ClauseStop::Runtime(stop),\n    }})\n"
+                    "    rt::Integer::parse_canonical(\"{value}\", bounds).map_err(|stop| match stop {{\n        rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,\n        stop => ClauseStop::Runtime(stop),\n    }})\n"
                 ));
             }
         }
@@ -1866,7 +1865,7 @@ fn render_step(
                     )
                 };
                 source.push_str(&format!(
-                    "    let target = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), bounds, storage).map_err({stop_mapper})?;\n    let numeric = {numeric};\n    let ty = rt::ValueType::Int(target);\n    if !ty.admits(&rt::Value::Integer(numeric), bounds, storage).map_err({stop_mapper})? {{\n{refuse}    }}\n"
+                    "    let target = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), bounds).map_err({stop_mapper})?;\n    let numeric = {numeric};\n    let ty = rt::ValueType::Int(target);\n    if !ty.admits(&rt::Value::Integer(numeric), bounds, storage).map_err({stop_mapper})? {{\n{refuse}    }}\n"
                 ));
             }
             source.push_str("    Ok(value)\n");
@@ -2402,7 +2401,7 @@ mod tests {
         ] {
             let source = integer_leaf(spelling);
             for part in [
-                format!("rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"),
+                format!("rt::Integer::parse_canonical(\"{spelling}\", bounds)"),
                 "rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,"
                     .to_owned(),
                 "stop => ClauseStop::Runtime(stop),".to_owned(),

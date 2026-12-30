@@ -1,0 +1,96 @@
+name: AOT Renderer
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/aot-renderer.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/aot.rs"
+      - "src/aot/**"
+      - "tests/it/aot_rust.rs"
+      - "tests/it/main.rs"
+      - "tests/fixtures/**"
+      - "crates/**/Cargo.toml"
+
+permissions:
+  contents: read
+
+jobs:
+  renderer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out authoritative FSpec fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: agent-ix/filament-specification
+          ref: 7afc14f66105b205f68f7736d3682c9453a21395
+          path: filament-specification
+
+      - name: Check out the pinned FSL runtime and fixture producer
+        uses: actions/checkout@v4
+        with:
+          repository: agent-ix/filament-spec-language
+          ref: 1bce5c99c36858e0c4fa6234b829a977e2ce1eb4
+          path: filament-spec-language
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: >-
+          rustfmt --check --edition 2021 --config skip_children=true
+          src/aot.rs src/aot/archive.rs src/lib.rs
+          tests/fixtures/aot-runtime-profile/src/main.rs
+          tests/it/aot_rust.rs tests/it/main.rs
+
+      - name: Run focused renderer qualification
+        run: >-
+          cargo test --locked -j 4 --test it aot_rust:: -- --test-threads=4
+        env:
+          FSPEC_DIR: ${{ github.workspace }}/filament-specification
+
+      - name: Generate the independent FSL package and interpreter result
+        working-directory: filament-spec-language
+        run: cargo test --locked -j 4 -p fsl-jit --test it aot_projection::aot_reader_executes_a_bound_function_without_source_authority -- --test-threads=4
+        env:
+          FSL_AOT_SMOKE_CRATE: ${{ runner.temp }}/fsl-aot-smoke
+
+      - name: Resolve the pinned generated-runtime profile
+        run: |
+          mkdir -p "${{ runner.temp }}/cg-aot-runtime-profile/src"
+          cp tests/fixtures/aot-runtime-profile/Cargo.toml "${{ runner.temp }}/cg-aot-runtime-profile/Cargo.toml"
+          cp tests/fixtures/aot-runtime-profile/src/main.rs "${{ runner.temp }}/cg-aot-runtime-profile/src/main.rs"
+          cargo generate-lockfile --manifest-path "${{ runner.temp }}/cg-aot-runtime-profile/Cargo.toml"
+          cargo fetch --manifest-path "${{ runner.temp }}/cg-aot-runtime-profile/Cargo.toml" --locked
+
+      - name: Materialize the Codegen AOT crate from the FSL fixture
+        run: cargo test --locked -j 4 --test it aot_rust::materializes_renderer_archive_for_the_independent_child_check -- --ignored --test-threads=4
+        env:
+          CG_AOT_FSL_FIXTURE: ${{ runner.temp }}/fsl-aot-smoke
+          CG_AOT_SMOKE_CRATE: ${{ runner.temp }}/cg-aot-smoke
+          CG_AOT_RUNTIME_PROFILE: ${{ runner.temp }}/cg-aot-runtime-profile
+          CG_AOT_RUNTIME_REVISION: 1bce5c99c36858e0c4fa6234b829a977e2ce1eb4
+
+      - name: Compile the archived crate without comparison fixtures
+        run: cargo check --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --locked --offline -j 4
+
+      - name: Stage interpreter comparison inputs outside the archive
+        run: |
+          cp "${{ runner.temp }}/fsl-aot-smoke/case-count" "${{ runner.temp }}/cg-aot-smoke/case-count"
+          cp "${{ runner.temp }}/fsl-aot-smoke"/request-*.bin "${{ runner.temp }}/cg-aot-smoke/"
+          cp "${{ runner.temp }}/fsl-aot-smoke"/expected-*.json "${{ runner.temp }}/cg-aot-smoke/"
+
+      - name: Format the emitted crate
+        run: cargo fmt --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --all -- --check
+
+      - name: Build offline and compare the generated child with the interpreter
+        working-directory: ${{ runner.temp }}/cg-aot-smoke
+        run: cargo run --manifest-path "${{ runner.temp }}/cg-aot-smoke/Cargo.toml" --locked --offline -j 4 -- --verify

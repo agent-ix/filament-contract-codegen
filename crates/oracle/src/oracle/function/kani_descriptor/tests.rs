@@ -13,13 +13,12 @@ use std::process::Command;
 
 fn int(text: &str) -> Integer {
     let (bounds, storage) = owners();
-    Integer::parse_canonical(text, &bounds, &storage).expect("canonical fixture integer")
+    Integer::parse_canonical(text, &bounds).expect("canonical fixture integer")
 }
 
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
     let (bounds, storage) = owners();
-    IntegerInterval::construct(int(lower), int(upper), &bounds, &storage)
-        .expect("ordered bounded interval")
+    IntegerInterval::construct(int(lower), int(upper), &bounds).expect("ordered bounded interval")
 }
 
 fn key(ordinal: u64) -> NodeKey {
@@ -72,7 +71,7 @@ fn owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
 fn quantity(numerator: &str, denominator: &str, unit: UnitId) -> Quantity {
     let (bounds, storage) = owners();
     Quantity::new(
-        Rational::from_parts(&int(numerator), &int(denominator), &bounds, &storage)
+        Rational::from_parts(&int(numerator), &int(denominator), &bounds)
             .expect("bounded rational"),
         unit,
     )
@@ -114,13 +113,11 @@ fn every_variant() -> Vec<ValueType> {
         2,
         RoundingMode::NearestEven,
         &bounds,
-        &storage,
     )
     .expect("bounded decimal")
     .expect("well-typed decimal");
-    let rational =
-        RationalDomain::construct(interval("-3", "4"), interval("1", "9"), &bounds, &storage)
-            .expect("bounded rational domain");
+    let rational = RationalDomain::construct(interval("-3", "4"), interval("1", "9"), &bounds)
+        .expect("bounded rational domain");
     let original = OriginalDeclarationKey::construct("p".into(), "n".into(), &bounds, &storage)
         .expect("bounded original declaration");
     let reference = EffectiveId::construct(None, original, &bounds, &storage)

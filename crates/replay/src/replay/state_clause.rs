@@ -1614,18 +1614,14 @@ fn declared_domains(
             continue;
         };
         let path = u32::try_from(position).map_err(|_| unreadable(self_parameter))?;
-        let bound = FiniteBound::integer_range(
-            Integer::from(minimum),
-            Integer::from(maximum),
-            bounds,
-            storage,
-        )
-        .map_err(|error| match error {
-            fsl_foundation::bound::EmptyFiniteBound::Stopped(stop) => {
-                StateClauseReplayError::Stopped(stop)
-            }
-            _ => unreadable(&shape.scope.object),
-        })?;
+        let bound =
+            FiniteBound::integer_range(Integer::from(minimum), Integer::from(maximum), bounds)
+                .map_err(|error| match error {
+                    fsl_foundation::bound::EmptyFiniteBound::Stopped(stop) => {
+                        StateClauseReplayError::Stopped(stop)
+                    }
+                    _ => unreadable(&shape.scope.object),
+                })?;
         domains.push(DeclaredDomain::new(
             ProofBound::new(
                 DomainKey::Node {

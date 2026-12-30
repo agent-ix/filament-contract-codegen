@@ -3198,11 +3198,9 @@ fn big_integer(value: &filament_exact::Integer) -> Option<BigInt> {
 
 /// The interval `[low, high]` admitted under the generation-time reader bounds.
 fn integer_interval(low: &BigInt, high: &BigInt) -> Option<IntegerInterval> {
-    with_reader_bounds(|bounds, storage| {
-        let lower =
-            filament_exact::Integer::parse_canonical(&low.to_string(), bounds, storage).ok()?;
-        let upper =
-            filament_exact::Integer::parse_canonical(&high.to_string(), bounds, storage).ok()?;
-        IntegerInterval::construct(lower, upper, bounds, storage).ok()
+    with_reader_bounds(|bounds, _| {
+        let lower = filament_exact::Integer::parse_canonical(&low.to_string(), bounds).ok()?;
+        let upper = filament_exact::Integer::parse_canonical(&high.to_string(), bounds).ok()?;
+        IntegerInterval::construct(lower, upper, bounds).ok()
     })
 }

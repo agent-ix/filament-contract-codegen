@@ -227,8 +227,7 @@ fn side(
             filament_contract_model::LiteralKind::Integer,
         )
         .ok_or(Fault::Form)?;
-        let integer =
-            Integer::parse_canonical(spelling, bounds, storage).map_err(Fault::Stopped)?;
+        let integer = Integer::parse_canonical(spelling, bounds).map_err(Fault::Stopped)?;
         let value = integer
             .to_decimal_text(bounds, storage)
             .map_err(Fault::Stopped)?
@@ -285,10 +284,9 @@ fn side(
         ) else {
             return Err(Fault::Form);
         };
-        let lower = Integer::parse_canonical(lower, bounds, storage).map_err(Fault::Stopped)?;
-        let upper = Integer::parse_canonical(upper, bounds, storage).map_err(Fault::Stopped)?;
-        let range =
-            IntegerInterval::construct(lower, upper, bounds, storage).map_err(Fault::Stopped)?;
+        let lower = Integer::parse_canonical(lower, bounds).map_err(Fault::Stopped)?;
+        let upper = Integer::parse_canonical(upper, bounds).map_err(Fault::Stopped)?;
+        let range = IntegerInterval::construct(lower, upper, bounds).map_err(Fault::Stopped)?;
         let lower = range
             .lower()
             .to_decimal_text(bounds, storage)

@@ -13,9 +13,7 @@ use filament_exact::{
 
 fn literal_interval(lower: &CheckedTerm, upper: &CheckedTerm) -> Option<IntegerInterval> {
     let (lower, upper) = (literal_integer(lower)?, literal_integer(upper)?);
-    with_reader_bounds(|bounds, storage| {
-        IntegerInterval::construct(lower, upper, bounds, storage).ok()
-    })
+    with_reader_bounds(|bounds, _| IntegerInterval::construct(lower, upper, bounds).ok())
 }
 
 /// The `integer_range` member names (FSpec `positive-operation-identities.json`).
@@ -52,15 +50,13 @@ pub fn read_rational_range(members: &[CheckedTerm]) -> Option<RationalDomain> {
         bound_members(members, RATIONAL_RANGE_MEMBERS)?;
     let numerator = literal_interval(numerator_lower, numerator_upper)?;
     let denominator = literal_interval(denominator_lower, denominator_upper)?;
-    with_reader_bounds(|bounds, storage| {
-        RationalDomain::construct(numerator, denominator, bounds, storage).ok()
-    })
+    with_reader_bounds(|bounds, _| RationalDomain::construct(numerator, denominator, bounds).ok())
 }
 
 pub fn read_decimal_range(members: &[CheckedTerm]) -> Option<DecimalType> {
     let [lower, upper, min_scale, max_scale, rounding] =
         bound_members(members, DECIMAL_RANGE_MEMBERS)?;
-    with_reader_bounds(|bounds, storage| {
+    with_reader_bounds(|bounds, _| {
         DecimalType::from_bounds(
             literal_integer(lower)?,
             literal_integer(upper)?,
@@ -68,7 +64,6 @@ pub fn read_decimal_range(members: &[CheckedTerm]) -> Option<DecimalType> {
             literal_count(max_scale)?,
             RoundingMode::from_code(literal(rounding, LiteralKind::Text)?)?,
             bounds,
-            storage,
         )
         .ok()?
         .ok()

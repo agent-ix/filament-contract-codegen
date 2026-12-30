@@ -92,14 +92,14 @@ pub(super) fn node_key(key: &NodeKey) -> Rendered {
 
 fn integer(value: &Integer) -> String {
     format!(
-        "rebuilt(exact::Integer::parse_canonical({:?}, bounds, storage))",
+        "rebuilt(exact::Integer::parse_canonical({:?}, bounds))",
         Spelled(value).to_string()
     )
 }
 
 fn interval(value: &IntegerInterval) -> String {
     format!(
-        "rebuilt(exact::IntegerInterval::construct({}, {}, bounds, storage))",
+        "rebuilt(exact::IntegerInterval::construct({}, {}, bounds))",
         integer(value.lower()),
         integer(value.upper())
     )
@@ -107,7 +107,7 @@ fn interval(value: &IntegerInterval) -> String {
 
 fn rational_domain(value: &RationalDomain) -> String {
     format!(
-        "rebuilt(exact::RationalDomain::construct({}, {}, bounds, storage))",
+        "rebuilt(exact::RationalDomain::construct({}, {}, bounds))",
         interval(value.numerator()),
         interval(value.denominator())
     )
@@ -142,7 +142,7 @@ fn unit(value: &UnitId) -> Rendered {
 
 fn quantity(value: &Quantity) -> Rendered {
     Ok(format!(
-        "exact::Quantity::new(rebuilt(exact::Rational::from_parts(&{}, &{}, bounds, storage)), {})",
+        "exact::Quantity::new(rebuilt(exact::Rational::from_parts(&{}, &{}, bounds)), {})",
         integer(value.magnitude().numerator()),
         integer(value.magnitude().denominator()),
         unit(value.unit())?
@@ -254,7 +254,7 @@ fn carrier(value: &QuantityCarrier) -> Rendered {
 
 fn decimal_type(value: &DecimalType) -> Rendered {
     Ok(format!(
-        "rebuilt(rebuilt(exact::DecimalType::from_bounds({}, {}, {}, {}, {}, bounds, storage)))",
+        "rebuilt(rebuilt(exact::DecimalType::from_bounds({}, {}, {}, {}, {}, bounds)))",
         integer(value.lower()),
         integer(value.upper()),
         value.min_scale(),

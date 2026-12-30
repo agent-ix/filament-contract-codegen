@@ -64,7 +64,7 @@ impl Layout {
             ),
             Self::Integer(None) => "filament_exact::ValueType::Integer".into(),
             Self::Integer(Some((minimum, maximum))) => format!(
-                "filament_exact::ValueType::Int(filament_exact::IntegerInterval::construct(filament_exact::Integer::from({}), filament_exact::Integer::from({}), &execution.bounds, &execution.storage)?)",
+                "filament_exact::ValueType::Int(filament_exact::IntegerInterval::construct(filament_exact::Integer::from({}), filament_exact::Integer::from({}), &execution.bounds)?)",
                 i64_literal(*minimum),
                 i64_literal(*maximum),
             ),

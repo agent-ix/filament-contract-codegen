@@ -405,6 +405,7 @@ mod admitted_enum_equality;
 #[path = "../admitted_enum_support/fixture.rs"]
 mod admitted_enum_fixture;
 mod admitted_quantity_units;
+mod aot_rust;
 mod bound_census;
 mod bound_populations;
 mod bounded_kani_corpus;
@@ -435,6 +436,7 @@ mod fspec_checkout;
 mod generated_headers;
 mod ieee_sqrt_fma;
 mod inline_integer_equality;
+mod installed_proof_fixtures;
 mod integer_division_bounds;
 mod integer_division_harness;
 #[cfg(target_os = "linux")]
@@ -467,7 +469,6 @@ mod model_enum_scalar;
 mod native_v2_helper_playback;
 mod no_generation_panics;
 mod proof_coverage_inventory;
-mod installed_proof_fixtures;
 mod qsl4148_analyze_integration;
 mod replay_clocks;
 mod replay_clocks_paths;

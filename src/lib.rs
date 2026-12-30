@@ -5,6 +5,8 @@
 
 use ix_trace_rs::implements;
 
+pub mod aot;
+
 // Integration fixture modules name this crate as an external dependency.
 #[cfg(any(test, feature = "test-support"))]
 extern crate self as filament_contract_codegen;
@@ -566,8 +568,8 @@ pub use routed::generate::{
     KaniGenerationContext, KindOutput, RoutedGeneration, RoutedGenerationError,
     RoutedGenerationItem, RoutedGenerationReadError, RoutedGenerationSourceError,
     RoutedItemConstructionError, RoutedItemOutput, RoutedProofRefusal,
-    MAX_PERSISTED_ROUTED_GENERATION_BYTES,
-    MAX_PERSISTED_ROUTED_GENERATION_DEPTH, MAX_PERSISTED_ROUTED_GENERATION_ITEMS,
+    MAX_PERSISTED_ROUTED_GENERATION_BYTES, MAX_PERSISTED_ROUTED_GENERATION_DEPTH,
+    MAX_PERSISTED_ROUTED_GENERATION_ITEMS,
 };
 pub use routed::vocabulary::{
     BackendProfile, Candidate, CapabilityKind, Cause, Dynamics, EvidenceKind, ExtentClassification,

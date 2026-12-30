@@ -272,7 +272,6 @@ pub fn shadow_harness_bounds(
                 Integer::from(leaf.drawn.0),
                 Integer::from(leaf.drawn.1),
                 request.value_bounds(),
-                request.storage_budget(),
             )
             .map_err(|cause| drawn(format!("{cause:?}")))?;
             bounds.push(

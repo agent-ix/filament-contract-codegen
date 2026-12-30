@@ -1947,7 +1947,7 @@ const RECONSTRUCTION_HELPERS: &[ReconstructionHelper] = &[
         source: "\n\
 /// A canonical decimal integer literal, re-parsed from generation-time output.
 fn rebuild_integer(spelling: &str, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<exact::Integer, exact::Stop> {
-    exact::Integer::parse_canonical(spelling, bounds, storage)
+    exact::Integer::parse_canonical(spelling, bounds)
 }
 ",
         calls: &[],
@@ -1957,7 +1957,7 @@ fn rebuild_integer(spelling: &str, bounds: &exact::Bounds, storage: &exact::Stor
         source: "\n\
 /// An integer interval over two canonical integer literals.
 fn rebuild_interval(lower: &str, upper: &str, bounds: &exact::Bounds, storage: &exact::StorageBudget) -> Result<exact::IntegerInterval, exact::Stop> {
-    exact::IntegerInterval::construct(rebuild_integer(lower, bounds, storage)?, rebuild_integer(upper, bounds, storage)?, bounds, storage)
+    exact::IntegerInterval::construct(rebuild_integer(lower, bounds, storage)?, rebuild_integer(upper, bounds, storage)?, bounds)
 }
 ",
         calls: &["rebuild_integer"],
@@ -1971,7 +1971,7 @@ fn rebuild_rational(
     denominator: exact::IntegerInterval,
     bounds: &exact::Bounds, storage: &exact::StorageBudget,
 ) -> Result<exact::RationalDomain, exact::Stop> {
-    exact::RationalDomain::construct(numerator, denominator, bounds, storage)
+    exact::RationalDomain::construct(numerator, denominator, bounds)
 }
 ",
         calls: &[],
@@ -1988,7 +1988,7 @@ fn rebuild_decimal(
     rounding: exact::RoundingMode,
     bounds: &exact::Bounds, storage: &exact::StorageBudget,
 ) -> Result<exact::DecimalType, EnvironmentError> {
-    exact::DecimalType::from_bounds(rebuild_integer(lower, bounds, storage)?, rebuild_integer(upper, bounds, storage)?, min_scale, max_scale, rounding, bounds, storage)?
+    exact::DecimalType::from_bounds(rebuild_integer(lower, bounds, storage)?, rebuild_integer(upper, bounds, storage)?, min_scale, max_scale, rounding, bounds)?
         .map_err(|_| ReconstructionError::Decimal.into())
 }
 ",
