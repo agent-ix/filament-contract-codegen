@@ -83,13 +83,8 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
             .converts_to(km, &bounds, &storage)
             .expect("bounded conversion"));
         assert!(original.units().get(m.id()).is_none());
-        let one = Rational::from_parts(
-            &Integer::from(1_i64),
-            &Integer::from(1_i64),
-            &bounds,
-            &storage,
-        )
-        .expect("bounded rational");
+        let one = Rational::from_parts(&Integer::from(1_i64), &Integer::from(1_i64), &bounds)
+            .expect("bounded rational");
         let metre = Quantity::new(one, m.id());
         assert!(original.units().resolve(&metre).is_none());
 
@@ -119,13 +114,8 @@ function keep using v(a: Quantity<m>): Boolean pure { true }
             assert_eq!(looked_up.id(), unit.id());
             assert_eq!(prepared.units().get(unit.id()), Some(unit.quantity_unit()));
             let quantity = Quantity::new(
-                Rational::from_parts(
-                    &Integer::from(1_i64),
-                    &Integer::from(1_i64),
-                    &bounds,
-                    &storage,
-                )
-                .expect("bounded rational"),
+                Rational::from_parts(&Integer::from(1_i64), &Integer::from(1_i64), &bounds)
+                    .expect("bounded rational"),
                 unit.id(),
             );
             let resolved = prepared

@@ -81,7 +81,7 @@ fn range_value(
     high: &Integer,
     mut body: impl FnMut(Value) -> Result<Value, Stop>,
 ) -> Result<Value, Stop> {
-    let mut index = low.checked_copy(&execution.bounds, &execution.storage)?;
+    let mut index = low.checked_copy(&execution.bounds)?;
     let maximum = ty.bound().ok_or_else(invalid_value)?.maximum();
     let mut elements = ValueBuffer::new(
         execution,
@@ -93,7 +93,7 @@ fn range_value(
             break;
         }
         elements.values.push(body(as_integer_value(
-            index.checked_copy(&execution.bounds, &execution.storage)?,
+            index.checked_copy(&execution.bounds)?,
         ))?);
         index = completed(filament_exact::evaluate_integer_arithmetic(
             filament_exact::IntegerArithmetic::Add(&index, &Integer::one()),
@@ -211,13 +211,11 @@ fn sum_zero(execution: &Execution, ty: &ValueType) -> Result<Value, Stop> {
             &Integer::zero(),
             &Integer::one(),
             &execution.bounds,
-            &execution.storage,
         )?)),
         ValueType::Decimal(_) => Ok(Value::Decimal(filament_exact::Decimal::from_coefficient(
             Integer::zero(),
             0,
             &execution.bounds,
-            &execution.storage,
         )?)),
         ValueType::Float(ty) => Ok(Value::Float(match ty.width() {
             filament_exact::IeeeWidth::Binary32 => filament_exact::IeeeValue::binary32(0),
@@ -232,12 +230,7 @@ fn sum_zero(execution: &Execution, ty: &ValueType) -> Result<Value, Stop> {
 fn quantity_zero(execution: &Execution, unit: &filament_exact::UnitId) -> Result<Value, Stop> {
     execution.bounds.poll()?;
     Ok(Value::Quantity(filament_exact::Quantity::new(
-        filament_exact::Rational::from_parts(
-            &Integer::zero(),
-            &Integer::one(),
-            &execution.bounds,
-            &execution.storage,
-        )?,
+        filament_exact::Rational::from_parts(&Integer::zero(), &Integer::one(), &execution.bounds)?,
         unit.clone(),
     )))
 }
@@ -252,7 +245,6 @@ fn ieee_equal(execution: &Execution, left: &Value, right: &Value) -> Result<bool
             *left,
             *right,
             &execution.bounds,
-            &execution.storage,
         )
         .map_err(|_| invalid_value())?,
     )
@@ -279,11 +271,7 @@ fn integer_operation(
     operation: filament_exact::IntegerArithmetic<'_>,
 ) -> Result<Value, Stop> {
     Ok(as_integer_value(completed(
-        filament_exact::evaluate_integer_arithmetic(
-            operation,
-            None,
-            &execution.bounds,
-        ),
+        filament_exact::evaluate_integer_arithmetic(operation, None, &execution.bounds),
     )?))
 }
 
@@ -305,7 +293,6 @@ fn sum_pair(
                 filament_exact::RationalArithmetic::Add(&left, &right),
                 Some(domain),
                 &execution.bounds,
-                &execution.storage,
             ))?),
         ),
         (ValueType::Decimal(domain), Value::Decimal(left), Value::Decimal(right)) => {
@@ -313,7 +300,6 @@ fn sum_pair(
                 filament_exact::DecimalOperation::Add(&left, &right),
                 domain,
                 &execution.bounds,
-                &execution.storage,
             ))?;
             Ok(Value::Decimal(
                 result
@@ -327,7 +313,6 @@ fn sum_pair(
                     filament_exact::IeeeOperation::Add(left, right),
                     domain.rounding(),
                     &execution.bounds,
-                    &execution.storage,
                 )
                 .map_err(|_| invalid_value())?,
             )?;
@@ -341,7 +326,6 @@ fn sum_pair(
             filament_exact::evaluate_quantity_arithmetic(
                 filament_exact::QuantityArithmetic::Add(&left, &right),
                 &execution.bounds,
-                &execution.storage,
             )
             .map_err(|_| invalid_value())?,
         )?)),

@@ -2401,7 +2401,7 @@ mod tests {
         ] {
             let source = integer_leaf(spelling);
             for part in [
-                format!("rt::Integer::parse_canonical(\"{spelling}\", bounds, storage)"),
+                format!("rt::Integer::parse_canonical(\"{spelling}\", bounds)"),
                 "rt::Stop::Semantic(rt::SemanticStop::IntegerSpelling) => ClauseStop::InvalidConstant,"
                     .to_owned(),
                 "stop => ClauseStop::Runtime(stop),".to_owned(),

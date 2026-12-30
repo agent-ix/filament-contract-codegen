@@ -368,7 +368,7 @@ impl SourceBuilder {
                 };
                 let (left, right) = match operands {
                     EqualityOperandKind::Boolean => ("left".to_owned(), "right".to_owned()),
-                    EqualityOperandKind::Integer => ("bounded!(left.checked_copy(bounds, storage))".to_owned(), "bounded!(right.checked_copy(bounds, storage))".to_owned()),
+                    EqualityOperandKind::Integer => ("bounded!(left.checked_copy(bounds))".to_owned(), "bounded!(right.checked_copy(bounds))".to_owned()),
                 };
                 Body {
                     parameters: binary(ty),
@@ -481,8 +481,8 @@ impl SourceBuilder {
                     RationalOperator::IntegerDivide => (
                         binary("&rt::Integer"),
                         vec![
-                            "let left = bounded!(rt::Rational::from_parts(left, &rt::Integer::one(), bounds, storage));".to_owned(),
-                            "let right = bounded!(rt::Rational::from_parts(right, &rt::Integer::one(), bounds, storage));".to_owned(),
+                            "let left = bounded!(rt::Rational::from_parts(left, &rt::Integer::one(), bounds));".to_owned(),
+                            "let right = bounded!(rt::Rational::from_parts(right, &rt::Integer::one(), bounds));".to_owned(),
                         ],
                         "Divide(&left, &right)",
                     ),
@@ -494,7 +494,7 @@ impl SourceBuilder {
                     output: OracleOutput::Value("rt::Rational"),
                     prelude,
                     call: format!(
-                        "Ok(rt::evaluate_rational_arithmetic(rt::RationalArithmetic::{operation}, {domain_argument}, bounds, storage))"
+                        "Ok(rt::evaluate_rational_arithmetic(rt::RationalArithmetic::{operation}, {domain_argument}, bounds))"
                     ),
                 }
             }
@@ -534,7 +534,7 @@ impl SourceBuilder {
                     output: OracleOutput::Value("rt::DecimalResult"),
                     prelude: vec![format!("let target = {target};")],
                     call: format!(
-                        "Ok(rt::evaluate_decimal(rt::DecimalOperation::{operation}, &target, bounds, storage))"
+                        "Ok(rt::evaluate_decimal(rt::DecimalOperation::{operation}, &target, bounds))"
                     ),
                 }
             }
@@ -566,7 +566,7 @@ impl SourceBuilder {
                         .map(|name| format!("let {name} = expect_width({name}, {width})?;"))
                         .collect(),
                     call: format!(
-                        "rt::evaluate_ieee(rt::IeeeOperation::{operator}, {rounding}, bounds, storage).map_err(OracleStop::IllTyped)"
+                        "rt::evaluate_ieee(rt::IeeeOperation::{operator}, {rounding}, bounds).map_err(OracleStop::IllTyped)"
                     ),
                 }
             }
@@ -586,7 +586,7 @@ impl SourceBuilder {
                         format!("let right = expect_width(right, {width})?;"),
                     ],
                     call: format!(
-                        "rt::compare_ieee(rt::IeeeComparison::{comparison}, left, right, bounds, storage).map_err(OracleStop::IllTyped)"
+                        "rt::compare_ieee(rt::IeeeComparison::{comparison}, left, right, bounds).map_err(OracleStop::IllTyped)"
                     ),
                 }
             }
@@ -604,7 +604,7 @@ impl SourceBuilder {
                         width_path(*source)?
                     )],
                     call: format!(
-                        "Ok(rt::convert_ieee_width(operand, {}, {}, bounds, storage))",
+                        "Ok(rt::convert_ieee_width(operand, {}, {}, bounds))",
                         width_path(*target)?,
                         rounding_path(*rounding)?
                     ),
@@ -726,13 +726,9 @@ mod tests {
     fn general_division_preserves_extreme_inline_endpoints_and_the_exact_constructor() {
         let mut source = SourceBuilder::default();
         let (bounds, storage) = constant_owners();
-        let interval = IntegerInterval::construct(
-            Integer::from(i128::MIN),
-            Integer::from(i128::MAX),
-            &bounds,
-            &storage,
-        )
-        .unwrap();
+        let interval =
+            IntegerInterval::construct(Integer::from(i128::MIN), Integer::from(i128::MAX), &bounds)
+                .unwrap();
         let rendered = source
             .integer_domain(&IntegerDomain::Bounded(interval))
             .unwrap();

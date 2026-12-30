@@ -332,7 +332,7 @@ pub(super) fn rational(
     let numerator = parse_integer(numerator, bounds, storage)?;
     let denominator = parse_integer(denominator, bounds, storage)?;
     Ok(Some(format!(
-        "filament_exact::Rational::from_parts(&{}, &{}, &execution.bounds, &execution.storage)?",
+        "filament_exact::Rational::from_parts(&{}, &{}, &execution.bounds)?",
         integer(&numerator, bounds, storage)?,
         integer(&denominator, bounds, storage)?
     )))
@@ -358,7 +358,7 @@ pub(super) fn literal(
             };
             let coefficient = parse_integer(&format!("{whole}{fraction}"), bounds, storage)?;
             Some(format!(
-                "filament_exact::Value::Decimal(filament_exact::Decimal::from_coefficient({}, {scale}, &execution.bounds, &execution.storage)?)",
+                "filament_exact::Value::Decimal(filament_exact::Decimal::from_coefficient({}, {scale}, &execution.bounds)?)",
                 integer(&coefficient, bounds, storage)?
             ))
         }

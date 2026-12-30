@@ -142,7 +142,7 @@ fn unit(value: &UnitId) -> Rendered {
 
 fn quantity(value: &Quantity) -> Rendered {
     Ok(format!(
-        "exact::Quantity::new(rebuilt(exact::Rational::from_parts(&{}, &{}, bounds, storage)), {})",
+        "exact::Quantity::new(rebuilt(exact::Rational::from_parts(&{}, &{}, bounds)), {})",
         integer(value.magnitude().numerator()),
         integer(value.magnitude().denominator()),
         unit(value.unit())?

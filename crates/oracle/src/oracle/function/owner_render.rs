@@ -370,7 +370,7 @@ pub(super) fn scalar_item(
         cause: exact::CheckedInvariantCause::GeneratedArgumentShapeMismatch,
     }})));
 }};
-match exact::evaluate_integer_arithmetic(exact::IntegerArithmetic::{variant}(left, right), None, exec.bounds(), exec.builder()) {{
+match exact::evaluate_integer_arithmetic(exact::IntegerArithmetic::{variant}(left, right), None, exec.bounds()) {{
     Outcome::Completed(value) => Outcome::Completed(Value::Integer(value)),
     Outcome::Stopped(stop) => Outcome::Stopped(stop),
 }}"#

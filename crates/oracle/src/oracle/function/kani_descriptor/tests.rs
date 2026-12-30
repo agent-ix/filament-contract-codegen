@@ -71,7 +71,7 @@ fn owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
 fn quantity(numerator: &str, denominator: &str, unit: UnitId) -> Quantity {
     let (bounds, storage) = owners();
     Quantity::new(
-        Rational::from_parts(&int(numerator), &int(denominator), &bounds, &storage)
+        Rational::from_parts(&int(numerator), &int(denominator), &bounds)
             .expect("bounded rational"),
         unit,
     )
@@ -113,7 +113,6 @@ fn every_variant() -> Vec<ValueType> {
         2,
         RoundingMode::NearestEven,
         &bounds,
-        &storage,
     )
     .expect("bounded decimal")
     .expect("well-typed decimal");
