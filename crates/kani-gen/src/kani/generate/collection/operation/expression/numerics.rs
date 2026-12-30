@@ -12,7 +12,7 @@ use filament_exact::{
 
 fn integer(value: &Integer, bounds: &Bounds, storage: &StorageBudget) -> Result<String, Stop> {
     Ok(format!(
-        "filament_exact::Integer::parse_canonical({:?}, &execution.bounds, &execution.storage)?",
+        "filament_exact::Integer::parse_canonical({:?}, &execution.bounds)?",
         value.to_decimal_text(bounds, storage)?.as_str()
     ))
 }
@@ -20,9 +20,9 @@ fn integer(value: &Integer, bounds: &Bounds, storage: &StorageBudget) -> Result<
 fn parse_integer(
     spelling: &str,
     bounds: &Bounds,
-    storage: &StorageBudget,
+    _storage: &StorageBudget,
 ) -> Result<Integer, Stop> {
-    Integer::parse_canonical(spelling, bounds, storage)
+    Integer::parse_canonical(spelling, bounds)
 }
 
 fn interval(
@@ -31,7 +31,7 @@ fn interval(
     storage: &StorageBudget,
 ) -> Result<String, Stop> {
     Ok(format!(
-        "filament_exact::IntegerInterval::construct({}, {}, &execution.bounds, &execution.storage)?",
+        "filament_exact::IntegerInterval::construct({}, {}, &execution.bounds)?",
         integer(value.lower(), bounds, storage)?,
         integer(value.upper(), bounds, storage)?
     ))
@@ -43,7 +43,7 @@ fn rational_domain(
     storage: &StorageBudget,
 ) -> Result<String, Stop> {
     Ok(format!(
-        "filament_exact::RationalDomain::construct({}, {}, &execution.bounds, &execution.storage)?",
+        "filament_exact::RationalDomain::construct({}, {}, &execution.bounds)?",
         interval(domain.numerator(), bounds, storage)?,
         interval(domain.denominator(), bounds, storage)?
     ))
@@ -55,7 +55,7 @@ fn decimal_domain(
     storage: &StorageBudget,
 ) -> Result<String, Stop> {
     Ok(format!(
-        "filament_exact::DecimalType::from_bounds({}, {}, {}, {}, filament_exact::RoundingMode::{:?}, &execution.bounds, &execution.storage)?.map_err(|_| invalid_value())?",
+        "filament_exact::DecimalType::from_bounds({}, {}, {}, {}, filament_exact::RoundingMode::{:?}, &execution.bounds)?.map_err(|_| invalid_value())?",
         integer(domain.lower(), bounds, storage)?,
         integer(domain.upper(), bounds, storage)?,
         domain.min_scale(),
@@ -94,15 +94,15 @@ pub(super) fn value_type(
             else {
                 return Ok(None);
             };
-            let numerator = match IntegerInterval::construct(nlo, nhi, bounds, storage) {
+            let numerator = match IntegerInterval::construct(nlo, nhi, bounds) {
                 Ok(value) => value,
                 Err(stop) => return Err(stop),
             };
-            let denominator = match IntegerInterval::construct(dlo, dhi, bounds, storage) {
+            let denominator = match IntegerInterval::construct(dlo, dhi, bounds) {
                 Ok(value) => value,
                 Err(stop) => return Err(stop),
             };
-            let domain = RationalDomain::construct(numerator, denominator, bounds, storage)?;
+            let domain = RationalDomain::construct(numerator, denominator, bounds)?;
             Some(format!(
                 "filament_exact::ValueType::Rational({})",
                 rational_domain(&domain, bounds, storage)?
@@ -141,12 +141,11 @@ pub(super) fn value_type(
             let Some(rounding) = RoundingMode::from_code(rounding) else {
                 return Ok(None);
             };
-            let domain = match DecimalType::from_bounds(
-                lower, upper, minimum, maximum, rounding, bounds, storage,
-            )? {
-                Ok(domain) => domain,
-                Err(_) => return Ok(None),
-            };
+            let domain =
+                match DecimalType::from_bounds(lower, upper, minimum, maximum, rounding, bounds)? {
+                    Ok(domain) => domain,
+                    Err(_) => return Ok(None),
+                };
             Some(format!(
                 "filament_exact::ValueType::Decimal({})",
                 decimal_domain(&domain, bounds, storage)?
@@ -284,7 +283,7 @@ pub(super) fn quantity_carrier(
                 parse_integer(lower, bounds, storage)?,
                 parse_integer(upper, bounds, storage)?,
             );
-            let domain = IntegerInterval::construct(lower, upper, bounds, storage)?;
+            let domain = IntegerInterval::construct(lower, upper, bounds)?;
             let Some(rounding) =
                 term_literal(rounding, LiteralKind::Text).and_then(RoundingMode::from_code)
             else {

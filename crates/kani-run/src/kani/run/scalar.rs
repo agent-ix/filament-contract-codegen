@@ -983,20 +983,16 @@ fn decode_native_output(
     let result = single_record(text, "IR791_NATIVE_V2")?;
     let fields = result.split('\t').collect::<Vec<_>>();
     let parse_integer = |value: &str| {
-        Integer::parse_canonical(value, bounds, storage).map_err(|_| {
+        Integer::parse_canonical(value, bounds).map_err(|_| {
             KaniScalarNativeError::NativeResult("invalid or over-bound native integer".into())
         })
     };
     let parse_domain = |lower: &str, upper: &str| {
-        let interval = IntegerInterval::construct(
-            parse_integer(lower)?,
-            parse_integer(upper)?,
-            &bounds,
-            &storage,
-        )
-        .map_err(|_| {
-            KaniScalarNativeError::NativeResult("invalid native domain interval".into())
-        })?;
+        let interval =
+            IntegerInterval::construct(parse_integer(lower)?, parse_integer(upper)?, &bounds)
+                .map_err(|_| {
+                    KaniScalarNativeError::NativeResult("invalid native domain interval".into())
+                })?;
         StorageBox::admitted(interval, &bounds, &storage).map_err(|_| {
             KaniScalarNativeError::NativeResult("native domain interval storage".into())
         })

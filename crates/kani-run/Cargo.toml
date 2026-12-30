@@ -13,11 +13,11 @@ workspace = true
 test-support = ["filament-codegen-core/test-support", "filament-codegen-kani-gen/test-support"]
 
 [dependencies]
-fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "b751287c086431b73a423e7fe4ac4893448d2aef" }
+fsl-replay-base = { version = "0.1.0", git = "https://github.com/agent-ix/filament-spec-language", rev = "1bce5c99c36858e0c4fa6234b829a977e2ce1eb4" }
 ix-trace-rs = { version = "0.1.3", git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-exact.workspace = true
-filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5" }
-filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5" }
+filament-contract-ir = { version = "0.1.7", git = "https://github.com/agent-ix/filament-contract-ir", rev = "664a41e86ba85e0e723e27b4f1b953145eb62d2e" }
+filament-contract-model = { version = "0.1.3", git = "https://github.com/agent-ix/filament-contract-ir", rev = "664a41e86ba85e0e723e27b4f1b953145eb62d2e" }
 fsl-foundation.workspace = true
 fsl-package.workspace = true
 fsl-semantics-model.workspace = true
@@ -32,11 +32,11 @@ filament-codegen-core = { path = "../core" }
 filament-codegen-kani-gen = { path = "../kani-gen" }
 filament-codegen-oracle = { path = "../oracle" }
 filament-codegen-user-source = { path = "../user-source" }
-filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "8f6d537f653056e4fa24fc1119e02a1e8fb1765a" }
-filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "795681f35a97d385012d614dab7ed0676000f90e" }
+filament-semantic-value = { version = "0.1.6", git = "https://github.com/agent-ix/filament-semantic-value", rev = "38f5a45bd7732330dfc033e207e8a7e99955effc" }
+filament-eval = { version = "0.1.7", git = "https://github.com/agent-ix/filament-eval", rev = "5b9937e7feb013b9097ac1616e3f14339fb6ce08" }
 thiserror = "2"
 filament-process-runner = { path = "../../process-runner", features = ["unix-launch"] }
-filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "72f19e90f292d6f7a291ccaa4293a0a9c514dec5", features = ["unix-launch"] }
+filament-proof-budget = { package = "filament-process-runner", git = "https://github.com/agent-ix/filament-contract-ir", rev = "664a41e86ba85e0e723e27b4f1b953145eb62d2e", features = ["unix-launch"] }
 
 [dev-dependencies]
 filament-codegen-core = { workspace = true, features = ["test-support"] }

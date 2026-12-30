@@ -821,8 +821,8 @@ pub(super) fn derive_domain<Body>(
             ) else {
                 return Ok(not_symbolic(bound));
             };
-            let lower = Integer::parse_canonical(lower, bounds, storage)?;
-            let upper = Integer::parse_canonical(upper, bounds, storage)?;
+            let lower = Integer::parse_canonical(lower, bounds)?;
+            let upper = Integer::parse_canonical(upper, bounds)?;
             Ok(DerivedDomain::IntegerRange {
                 bound: bound.node_id.clone(),
                 lower: lower.to_decimal_text(bounds, storage)?.as_str().to_owned(),
@@ -862,8 +862,8 @@ pub(super) fn unsatisfiable<Body>(
                 return Ok(None);
             };
             let (lower, upper) = (
-                Integer::parse_canonical(lower, bounds, storage)?,
-                Integer::parse_canonical(upper, bounds, storage)?,
+                Integer::parse_canonical(lower, bounds)?,
+                Integer::parse_canonical(upper, bounds)?,
             );
             if lower > upper {
                 Ok(Some((

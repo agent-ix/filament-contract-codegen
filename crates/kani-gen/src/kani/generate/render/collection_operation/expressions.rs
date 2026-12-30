@@ -99,7 +99,6 @@ fn range_value(
             filament_exact::IntegerArithmetic::Add(&index, &Integer::one()),
             None,
             &execution.bounds,
-            &execution.storage,
         ))?;
     }
     if &index <= high {
@@ -284,7 +283,6 @@ fn integer_operation(
             operation,
             None,
             &execution.bounds,
-            &execution.storage,
         ),
     )?))
 }

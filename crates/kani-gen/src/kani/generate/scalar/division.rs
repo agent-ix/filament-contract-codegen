@@ -31,12 +31,10 @@ fn outcome_mapping(
                 "Remainder"
             };
             format!(
-                "rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &reference_bounds, &reference_storage)"
+                "rt::divide(rt::DivisionProfile::{profile:?}, rt::DivisionMember::{member}, &a, &b, &domain, &reference_bounds)"
             )
         }
-        ScalarOperation::Modulo => {
-            "rt::modulo(&a, &b, &domain, &reference_bounds, &reference_storage)".to_owned()
-        }
+        ScalarOperation::Modulo => "rt::modulo(&a, &b, &domain, &reference_bounds)".to_owned(),
         _ => return Err(UnsupportedObligation::RenderFailed),
     };
     let (carrier, equal) = if native {
@@ -57,7 +55,7 @@ fn outcome_agrees<E>(left: i64, right: i64, outcome: &Result<rt::Outcome<{carrie
     let b = rt::Integer::from(right);
     let reference_bounds = rt::Bounds::new(rt::ValueLimits {{ {limits} }}, rt::Cancel::new());
     let reference_storage = rt::StorageBudget::new(rt::StorageClass::Workspace, {storage_bytes});
-    let Ok(interval) = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), &reference_bounds, &reference_storage) else {{ return false }};
+    let Ok(interval) = rt::IntegerInterval::construct(rt::Integer::from({lower}), rt::Integer::from({upper}), &reference_bounds) else {{ return false }};
     let domain = rt::IntegerDomain::Bounded(interval);
     let reference = {call};
     // The proof observes this outcome through its final assertion. Destruction

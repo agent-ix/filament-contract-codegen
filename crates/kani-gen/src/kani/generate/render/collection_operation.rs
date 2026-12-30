@@ -27,7 +27,7 @@ fn primitive_type(domain: &CollectionElementIdentity) -> &'static str {
 fn bounds_type(bounds: &SymbolicBounds) -> Option<String> {
     match bounds {
         SymbolicBounds::Boolean => Some("filament_exact::ValueType::Boolean".into()),
-        SymbolicBounds::Integer { minimum, maximum } => Some(format!("filament_exact::ValueType::Int(filament_exact::IntegerInterval::construct(filament_exact::Integer::from({}), filament_exact::Integer::from({}), &execution.bounds, &execution.storage)?)", i64_literal(*minimum), i64_literal(*maximum))),
+        SymbolicBounds::Integer { minimum, maximum } => Some(format!("filament_exact::ValueType::Int(filament_exact::IntegerInterval::construct(filament_exact::Integer::from({}), filament_exact::Integer::from({}), &execution.bounds)?)", i64_literal(*minimum), i64_literal(*maximum))),
         SymbolicBounds::Sequence { .. } => None,
     }
 }

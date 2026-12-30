@@ -191,7 +191,6 @@ impl OriginalScalarContext {
                     Integer::from(operand.range.lower),
                     Integer::from(operand.range.upper),
                     &self.context.inputs.bounds,
-                    &self.context.inputs.storage,
                 )
                 .map_err(ScalarBuildError::Stopped)?;
                 let value = *value;
@@ -382,7 +381,6 @@ impl OriginalScalarContext {
                 Integer::from(body.result_range.lower),
                 Integer::from(body.result_range.upper),
                 &self.context.inputs.bounds,
-                &self.context.inputs.storage,
             )
             .map_err(ScalarBuildError::Stopped)?,
             value_limits,

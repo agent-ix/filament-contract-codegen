@@ -600,7 +600,7 @@ fn value_type_expression(model: &Model<'_>, ty: &Ty) -> String {
     match ty {
         Ty::Bool => "exact::ValueType::Boolean".to_owned(),
         Ty::Int(lower, upper) => format!(
-            "exact::ValueType::Int(exact::IntegerInterval::construct(exact::Integer::from({lower}_i64), exact::Integer::from({upper}_i64), &bounds, &storage).map_err(|error| format!(\"{{error:?}}\"))?)"
+            "exact::ValueType::Int(exact::IntegerInterval::construct(exact::Integer::from({lower}_i64), exact::Integer::from({upper}_i64), &bounds).map_err(|error| format!(\"{{error:?}}\"))?)"
         ),
         Ty::Option(payload) => format!(
             "exact::ValueType::option({}, &bounds, &storage).map_err(|error| format!(\"{{error:?}}\"))?",
