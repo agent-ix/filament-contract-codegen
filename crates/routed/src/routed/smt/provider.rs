@@ -856,6 +856,12 @@ mod tests {
 
     #[test]
     #[trace("FR-058-AC-11", "FSpec-FR-331-AC-104")]
+    fn linked_scalar_default_skips_configured_z3_and_validates_primary() {
+        check_linked_scalar_settlement(ScalarExecution::AlternateConfiguredOff);
+    }
+
+    #[test]
+    #[trace("FR-058-AC-11", "FSpec-FR-331-AC-104")]
     fn linked_scalar_attributes_only_started_alternate_queries() {
         for execution in [
             ScalarExecution::AlternateProbeRefused,
@@ -872,6 +878,7 @@ mod tests {
     enum ScalarExecution {
         PrimaryLost,
         PrimaryStepLimit,
+        AlternateConfiguredOff,
         AlternateProbeRefused,
         AlternateLost,
         AlternateStopped,
@@ -888,10 +895,10 @@ mod tests {
             provenance::OccurrenceKey,
         };
         use fsl_analyze::analyze::{
-            analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, NegotiatedItem,
-            SourceProvision, SubjectBinding,
+            analyze, analyze_with_evidence, AnalyzeLimits, AnalyzeRequest, ClaimItem,
+            DeadlineSupply, NegotiatedItem, SourceProvision, SubjectBinding,
         };
-        use fsl_foundation::SourceIdentity;
+        use fsl_foundation::{evidence::EvidenceMode, SourceIdentity};
         use fsl_package::CheckedPackage;
         use fsl_route::{request::ExtentClassification, routing::RouteDisposition};
 
@@ -1056,7 +1063,7 @@ mod tests {
             },
         ]);
         match execution {
-            PrimaryLost | PrimaryStepLimit => {}
+            PrimaryLost | PrimaryStepLimit | AlternateConfiguredOff => {}
             AlternateProbeRefused => {
                 invocations.extend([
                     (true, true, true, Some(UNLISTED_VERSION), complete()),
@@ -1120,13 +1127,19 @@ mod tests {
                 })
             }),
             || {
-                analyze(
-                    &package,
-                    &request,
-                    &engines,
-                    &AnalyzeLimits::published(DeadlineSupply::Unbounded),
-                    &cancel,
-                )
+                let limits = AnalyzeLimits::published(DeadlineSupply::Unbounded);
+                if execution == AlternateConfiguredOff {
+                    analyze(&package, &request, &engines, &limits, &cancel)
+                } else {
+                    analyze_with_evidence(
+                        &package,
+                        &request,
+                        &engines,
+                        &limits,
+                        EvidenceMode::Checked,
+                        &cancel,
+                    )
+                }
                 .unwrap()
                 .into_value()
             },
@@ -1155,6 +1168,15 @@ mod tests {
                 record.value(),
                 crate::replay::TerminalValue::Inconclusive(_)
             ));
+        } else if execution == AlternateConfiguredOff {
+            // The solver's UNSAT conflicts with the native check on the singleton {0}.
+            assert!(matches!(
+                record.value(),
+                crate::replay::TerminalValue::Inconclusive(
+                    fsl_replay_base::proof_result::InconclusiveCause::ReplayParity(_)
+                )
+            ));
+            assert_eq!(outcome.details[0].checking, "not-checked");
         }
         let accounting = outcome.details[0].accounting.as_ref().unwrap();
         if alternate_started {
@@ -1171,6 +1193,9 @@ mod tests {
         }
         if primary_lost {
             assert!(accounting.tool().is_none(), "{execution:?}");
+        } else if execution == AlternateConfiguredOff {
+            let tool = accounting.tool().expect("primary solver ran");
+            assert_eq!((tool.name(), tool.version()), ("cvc5", "1.4.2"));
         }
     }
 }
