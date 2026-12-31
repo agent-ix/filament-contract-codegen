@@ -83,12 +83,10 @@ pub fn enum_data(context: &AdmittedContext, name: &str) -> EnumData {
     let values = members
         .iter()
         .map(|member| {
-            Value::Enum(
-                EnumMember::construct(
-                    member.variant(),
-                    u32::try_from(member.position()).expect("finite fixture rank fits u32"),
-                ),
-            )
+            Value::Enum(EnumMember::construct(
+                member.variant(),
+                u32::try_from(member.position()).expect("finite fixture rank fits u32"),
+            ))
         })
         .collect();
     let names = members

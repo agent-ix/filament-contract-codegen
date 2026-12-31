@@ -581,14 +581,11 @@ pub mod rt_side {
                 .expect("member belongs to original declaration")
         }
         pub fn value(&self, case: &str) -> Value {
-            let (bounds, storage) = owners();
             let member = self.member(case);
-            Value::Enum(
-                EnumMember::construct(
-                    member.variant(),
-                    u32::try_from(member.position()).expect("original rank fits u32"),
-                ),
-            )
+            Value::Enum(EnumMember::construct(
+                member.variant(),
+                u32::try_from(member.position()).expect("original rank fits u32"),
+            ))
         }
     }
 }
