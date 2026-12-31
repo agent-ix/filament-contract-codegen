@@ -474,6 +474,7 @@ mod replay_clocks;
 mod replay_clocks_paths;
 mod requirement_records;
 mod routed_generation;
+mod routed_smt_temporal;
 mod scalar_literal_operands;
 mod scalar_playback;
 mod scalar_replay_acceptance;
