@@ -994,7 +994,7 @@ fn packet_from_envelope(
 ) -> Result<WitnessPacket<StateClauseCounterexample>, StateClauseReplayError> {
     let copy_value = |value: &filament_exact::Value| {
         value
-            .checked_copy(bounds, storage)
+            .checked_copy(bounds)
             .map_err(StateClauseReplayError::Stopped)
     };
     let copy_path = |path: &filament_semantic_value::value_path::RuntimeValuePath| {
@@ -1065,9 +1065,7 @@ fn packet_from_envelope(
             storage,
         )
         .map_err(StateClauseReplayError::Stopped)?;
-        let origin =
-            filament_exact::Origin::construct(role, occurrence.origin().ordinal(), bounds, storage)
-                .map_err(StateClauseReplayError::Stopped)?;
+        let origin = filament_exact::Origin::construct(role, occurrence.origin().ordinal());
         Ok::<_, StateClauseReplayError>(filament_semantic_value::provenance::OccurrenceKey::new(
             node, origin,
         ))

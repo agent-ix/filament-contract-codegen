@@ -113,7 +113,7 @@ fn fixture_with_invariant_table(
             clocks: &clocks,
         },
         &ClauseName(
-            Identifier::construct("CollectionReady".to_owned(), &bounds, &storage)
+            Identifier::construct("CollectionReady".to_owned(), &bounds, storage)
                 .expect("the clause identifier fits the test owner"),
         ),
         &exec,
@@ -274,10 +274,7 @@ abstraction Bindings using v {{
             )
             .expect("the fixture role fits the test owner"),
             claim.record.occurrence.ordinal,
-            &bounds,
-            &storage,
-        )
-        .expect("the fixture occurrence fits the test owner"),
+        ),
     );
     link
 }
@@ -627,11 +624,11 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     };
     let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
     assert!(matches!(
-        member_equal(&probe, &source.elements()[0], &bounds, &storage),
+        member_equal(&probe, &source.elements()[0], &bounds),
         Outcome::Completed(false)
     ));
     assert!(matches!(
-        planned_equality(&probe, &source.elements()[0], &bounds, &storage),
+        planned_equality(&probe, &source.elements()[0], &bounds),
         Outcome::Completed(true)
     ));
 }
@@ -1179,25 +1176,59 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
             .parent()
             .unwrap()
             .to_path_buf();
-        let library = |name: &str| {
+        let library = |name: &str, source_revision: &str| {
             let prefix = format!("lib{name}-");
             fs::read_dir(&deps)
                 .unwrap()
                 .filter_map(Result::ok)
                 .map(|entry| entry.path())
                 .find(|path| {
-                    path.file_name()
+                    let name_matches = path
+                        .file_name()
                         .unwrap()
                         .to_string_lossy()
                         .starts_with(&prefix)
                         && path
                             .extension()
-                            .is_some_and(|extension| extension == "rlib")
+                            .is_some_and(|extension| extension == "rlib");
+                    if !name_matches {
+                        return false;
+                    }
+                    let dependency_info = deps.join(format!(
+                        "{}.d",
+                        path.file_stem()
+                            .unwrap()
+                            .to_string_lossy()
+                            .trim_start_matches("lib")
+                    ));
+                    fs::read_to_string(dependency_info)
+                        .is_ok_and(|contents| contents.contains(source_revision))
                 })
-                .unwrap_or_else(|| panic!("current locked {name} library"))
+                .unwrap_or_else(|| panic!("current locked {name} library at {source_revision}"))
         };
-        let exact = library("filament_exact");
-        let semantic_value = library("filament_semantic_value");
+        fn source_revision(source: &str) -> &str {
+            source
+                .split_once("rev = \"")
+                .and_then(|(_, revision)| revision.strip_suffix('\"'))
+                .expect("dependency source declares a pinned revision")
+        }
+        fn source_revision_prefix(source: &str) -> &str {
+            source_revision(source)
+                .get(..7)
+                .expect("pinned dependency revision has a source prefix")
+        }
+        let exact = library(
+            "filament_exact",
+            source_revision_prefix(
+                filament_contract_codegen::core::profile::EXACT_DEPENDENCY_SOURCE,
+            ),
+        );
+        let semantic_value = library(
+            "filament_semantic_value",
+            source_revision_prefix(
+                filament_contract_codegen::core::profile::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+            ),
+        );
         let output = Command::new("timeout")
             .args(["120s", "rustc", "--edition=2021", "main.rs", "-L"])
             .arg(format!("dependency={}", deps.display()))

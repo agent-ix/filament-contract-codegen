@@ -249,13 +249,9 @@ fn division_replay_carries_the_observed_member_and_both_endpoints() {
     let refusal = |member, lower, upper| {
         let bounds = Bounds::new(plan.value_limits(), Cancel::new());
         let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-        let interval = IntegerInterval::construct(
-            Integer::from(lower),
-            Integer::from(upper),
-            &bounds,
-            &storage,
-        )
-        .unwrap();
+        let interval =
+            IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &bounds)
+                .unwrap();
         Outcome::Stopped(Stop::Semantic(SemanticStop::Refused(
             Refusal::DivisionOutOfDomain {
                 domain: StorageBox::admitted(interval, &bounds, &storage).unwrap(),
@@ -278,7 +274,10 @@ fn division_replay_carries_the_observed_member_and_both_endpoints() {
         ));
     }
     let observed = observe(&fixture, &plan, false);
-    assert_eq!(observed.outcome, NativeOutcome::Completed(Integer::from(-4_i64)));
+    assert_eq!(
+        observed.outcome,
+        NativeOutcome::Completed(Integer::from(-4_i64))
+    );
     let (wire, claim, limits, sent) = plan.complete(observed).unwrap().request();
     let report = fsl_replay::replay_operator_parity(
         wire,
@@ -287,7 +286,10 @@ fn division_replay_carries_the_observed_member_and_both_endpoints() {
         limits,
         &Cancel::new(),
     );
-    assert!(matches!(report.result(), OperatorParityResult::Agrees { .. }));
+    assert!(matches!(
+        report.result(),
+        OperatorParityResult::Agrees { .. }
+    ));
     assert!(matches!(
         CompletedScalarReplay::settlement(sent, Some(report)).unwrap(),
         fsl_replay::TerminalValue::Inconclusive(_)

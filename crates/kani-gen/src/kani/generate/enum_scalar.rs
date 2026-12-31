@@ -795,10 +795,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         let minted = renamed(&level.shape, &bounds, &storage)
             .into_iter()
             .zip(0..)
-            .map(|(variant, rank)| {
-                EnumMember::construct(variant, rank, &bounds, &storage)
-                    .expect("the test owner admits the minted member")
-            })
+            .map(|(variant, rank)| EnumMember::construct(variant, rank))
             .collect::<Vec<_>>();
         assert!(matches!(
             admit_carriers(&level.shape, &minted, &level.shape, 0, &bounds, &storage),
@@ -822,10 +819,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         let members = variants
             .into_iter()
             .zip(0..)
-            .map(|(variant, rank)| {
-                EnumMember::construct(variant, rank, &bounds, &storage)
-                    .expect("the test owner admits the minted member")
-            })
+            .map(|(variant, rank)| EnumMember::construct(variant, rank))
             .collect::<Vec<_>>();
         // The minted pair is self-consistent: `from_member` alone would accept it.
         assert!(admit_carriers(&shape, &members, &shape, 0, &bounds, &storage).is_ok());
@@ -845,10 +839,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
         let reordered = variants
             .into_iter()
             .zip(0..)
-            .map(|(variant, rank)| {
-                EnumMember::construct(variant, rank, &bounds, &storage)
-                    .expect("the test owner admits the reordered member")
-            })
+            .map(|(variant, rank)| EnumMember::construct(variant, rank))
             .collect::<Vec<_>>();
         assert!(matches!(
             admit_carriers(&level.shape, &reordered, &level.shape, 0, &bounds, &storage),
@@ -995,10 +986,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 .iter()
                 .cloned()
                 .zip(0..)
-                .map(|(variant, rank)| {
-                    EnumMember::construct(variant, rank, &bounds, &storage)
-                        .expect("the test owner admits the minted member")
-                })
+                .map(|(variant, rank)| EnumMember::construct(variant, rank))
                 .collect();
             (
                 EnumShape::construct(owner.shape.is_ordered(), variants, &bounds, &storage)
@@ -1014,10 +1002,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             let members = renamed(&owner.shape, &bounds, &storage)
                 .into_iter()
                 .zip(0..)
-                .map(|(variant, rank)| {
-                    EnumMember::construct(variant, rank, &bounds, &storage)
-                        .expect("the test owner admits the minted member")
-                })
+                .map(|(variant, rank)| EnumMember::construct(variant, rank))
                 .collect();
             (owner.shape.clone(), members)
         };

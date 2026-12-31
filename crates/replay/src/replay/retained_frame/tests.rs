@@ -173,13 +173,8 @@ fn ordered_domain_rows_backend_and_witness_bytes_are_not_normalized() {
                     path: vec![1],
                 },
                 Some(DomainKind::Integer),
-                FiniteBound::integer_range(
-                    Integer::from(0_i64),
-                    Integer::from(upper),
-                    &bounds,
-                    &storage,
-                )
-                .unwrap(),
+                FiniteBound::integer_range(Integer::from(0_i64), Integer::from(upper), &bounds)
+                    .unwrap(),
             )
             .unwrap(),
         )

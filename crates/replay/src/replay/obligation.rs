@@ -249,7 +249,7 @@ mod tests {
     ) -> OccurrenceKey {
         let role =
             Role::construct("declaration".to_owned(), bounds, storage).expect("declaration role");
-        let origin = Origin::construct(role, ordinal, bounds, storage).expect("origin");
+        let origin = Origin::construct(role, ordinal);
         OccurrenceKey::new(node, origin)
     }
 

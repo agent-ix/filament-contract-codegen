@@ -431,8 +431,7 @@ fn materializes_renderer_archive_for_the_independent_child_check() {
         &storage,
     )
     .expect("checked declaration role");
-    let origin = Origin::construct(role, function.declaration.ordinal, &bounds, &storage)
-        .expect("checked declaration origin");
+    let origin = Origin::construct(role, function.declaration.ordinal);
     let occurrence = OccurrenceKey::new(node, origin);
     let request = ReaderInput::new(admitted.binding(), &bare, &world, &function, &occurrence)
         .expect("strict E5 graph, package bytes and selected function share one admission");

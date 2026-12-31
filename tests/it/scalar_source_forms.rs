@@ -560,7 +560,7 @@ fn values_and_ledgers() {
     // Admission checks the carrier before the conversion API borrows the unit-resolved view.
     let source_type = rt::ValueType::carried_quantity(rt::CarriedQuantityType::new(
         cm.id(), rt::QuantityCarrier::Integer {
-            domain: rt::IntegerInterval::construct(integer(0), integer(1000), &bounds, &storage).unwrap(),
+            domain: rt::IntegerInterval::construct(integer(0), integer(1000), &bounds).unwrap(),
             rounding: rt::RoundingMode::Exact,
         },
     ), &bounds, &storage).unwrap();

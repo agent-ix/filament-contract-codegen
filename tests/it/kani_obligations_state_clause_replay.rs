@@ -529,13 +529,8 @@ fn ir492_tc_035_public_state_clause_request_settles_as_reproduced() {
         ));
         assert_eq!(
             domain.bound(),
-            &FiniteBound::integer_range(
-                Integer::from(lower),
-                Integer::from(upper),
-                &bounds,
-                &storage,
-            )
-            .expect("range")
+            &FiniteBound::integer_range(Integer::from(lower), Integer::from(upper), &bounds,)
+                .expect("range")
         );
     }
     let original_documents = replay.wire().documents.clone();
@@ -1360,13 +1355,8 @@ fn tc_035_the_envelope_declares_each_ranged_field_and_the_transcript_names_the_p
         );
         assert_eq!(
             domain.bound(),
-            &FiniteBound::integer_range(
-                Integer::from(minimum),
-                Integer::from(maximum),
-                &bounds,
-                &storage,
-            )
-            .expect("a range")
+            &FiniteBound::integer_range(Integer::from(minimum), Integer::from(maximum), &bounds,)
+                .expect("a range")
         );
     }
 

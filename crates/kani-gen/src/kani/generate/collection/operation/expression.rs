@@ -342,7 +342,7 @@ impl Planner<'_, '_> {
                 .filter(|scope| scope.name == name)
                 .ok_or_else(failure)?;
             return Ok(ValuePlan {
-                rust: format!("item_{level}.checked_copy(&execution.bounds, &execution.storage)?"),
+                rust: format!("item_{level}.checked_copy(&execution.bounds)?"),
                 layout: scope.layout.clone(),
             });
         }
@@ -461,10 +461,7 @@ impl Planner<'_, '_> {
                                     && candidate.declaring_node_id == *field.declaring_node_id()
                             })
                             .ok_or_else(failure)?;
-                        format!(
-                            "{state}.{}.checked_copy(&execution.bounds, &execution.storage)?",
-                            slot.slot
-                        )
+                        format!("{state}.{}.checked_copy(&execution.bounds)?", slot.slot)
                     }
                     ("filament.op.state.pre", [read]) => return self.term(id, read, "pre"),
                     (
@@ -705,7 +702,7 @@ impl Planner<'_, '_> {
                 let source = self.term(id, source, state)?;
                 let position = self.term(id, position, state)?.rust;
                 Ok(format!(
-                    "collection(&retained({})).elements().get(usize::try_from(integer(&retained({position})).to_u64().ok_or_else(invalid_value)?).map_err(|_| invalid_value())?).ok_or_else(invalid_value)?.checked_copy(&execution.bounds, &execution.storage)?",
+                    "collection(&retained({})).elements().get(usize::try_from(integer(&retained({position})).to_u64().ok_or_else(invalid_value)?).map_err(|_| invalid_value())?).ok_or_else(invalid_value)?.checked_copy(&execution.bounds)?",
                     source.rust
                 ))
             }

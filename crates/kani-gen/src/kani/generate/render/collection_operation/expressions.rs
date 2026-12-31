@@ -117,9 +117,9 @@ fn map_value(
     let mut output = ValueBuffer::new(execution, source.len())?;
     for value in source {
         execution.bounds.poll()?;
-        output.values.push(body(
-            value.checked_copy(&execution.bounds, &execution.storage)?,
-        )?);
+        output
+            .values
+            .push(body(value.checked_copy(&execution.bounds)?)?);
     }
     form_value(execution, ty, output.values)
 }
@@ -134,12 +134,8 @@ fn filter_value(
     let mut output = ValueBuffer::new(execution, source.len())?;
     for value in source {
         execution.bounds.poll()?;
-        if boolean(&predicate(
-            value.checked_copy(&execution.bounds, &execution.storage)?,
-        )?) {
-            output
-                .values
-                .push(value.checked_copy(&execution.bounds, &execution.storage)?);
+        if boolean(&predicate(value.checked_copy(&execution.bounds)?)?) {
+            output.values.push(value.checked_copy(&execution.bounds)?);
         }
     }
     form_value(execution, ty, output.values)
@@ -153,9 +149,7 @@ fn count_value(
     let mut count = 0u64;
     for value in collection(source).elements() {
         execution.bounds.poll()?;
-        if boolean(&predicate(
-            value.checked_copy(&execution.bounds, &execution.storage)?,
-        )?) {
+        if boolean(&predicate(value.checked_copy(&execution.bounds)?)?) {
             count += 1;
         }
     }
@@ -173,7 +167,7 @@ fn only_value(
             filament_exact::Undefined::NoElement,
         )));
     };
-    body(value.checked_copy(&execution.bounds, &execution.storage)?)
+    body(value.checked_copy(&execution.bounds)?)
 }
 
 fn sum_value(
@@ -185,7 +179,7 @@ fn sum_value(
     let mut total = None;
     for value in collection(source).elements() {
         execution.bounds.poll()?;
-        let next = body(value.checked_copy(&execution.bounds, &execution.storage)?)?;
+        let next = body(value.checked_copy(&execution.bounds)?)?;
         let next = match total {
             Some(previous) => sum_pair(execution, &ty, previous, next)?,
             None => next,
@@ -260,7 +254,6 @@ fn quantity_equal(execution: &Execution, left: &Value, right: &Value) -> Result<
             left,
             right,
             &execution.bounds,
-            &execution.storage,
         )
         .map_err(|_| invalid_value())?,
     )
@@ -341,10 +334,7 @@ fn quantify_value(
 ) -> Result<Value, Stop> {
     for value in collection(source).elements() {
         execution.bounds.poll()?;
-        if boolean(&predicate(
-            value.checked_copy(&execution.bounds, &execution.storage)?,
-        )?) != universal
-        {
+        if boolean(&predicate(value.checked_copy(&execution.bounds)?)?) != universal {
             return Ok(Value::Boolean(!universal));
         }
     }
@@ -375,9 +365,7 @@ fn remove_value(
         if !removed && membership_equal(execution, probe, value)? {
             removed = true;
         } else {
-            output
-                .values
-                .push(value.checked_copy(&execution.bounds, &execution.storage)?);
+            output.values.push(value.checked_copy(&execution.bounds)?);
         }
     }
     form_value(execution, ty, output.values)
@@ -393,9 +381,7 @@ fn copy_tail(
     let mut output = ValueBuffer::new(execution, source.len().saturating_sub(skip))?;
     for value in source.iter().skip(skip) {
         execution.bounds.poll()?;
-        output
-            .values
-            .push(value.checked_copy(&execution.bounds, &execution.storage)?);
+        output.values.push(value.checked_copy(&execution.bounds)?);
     }
     form_value(execution, ty, output.values)
 }
@@ -416,14 +402,11 @@ fn fold_value(
                     filament_exact::Undefined::EmptyReduction,
                 ))
             })?
-            .checked_copy(&execution.bounds, &execution.storage)?,
+            .checked_copy(&execution.bounds)?,
     };
     for value in values {
         execution.bounds.poll()?;
-        accumulator = step(
-            accumulator,
-            value.checked_copy(&execution.bounds, &execution.storage)?,
-        )?;
+        accumulator = step(accumulator, value.checked_copy(&execution.bounds)?)?;
     }
     Ok(accumulator)
 }

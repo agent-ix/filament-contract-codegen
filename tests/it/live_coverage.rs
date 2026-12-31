@@ -41,10 +41,7 @@ fn live_v2_campaign_matches_the_admitted_package_and_selected_claim() {
             Role::construct(role.to_owned(), &bounds, &storage)
                 .expect("test role fits its request owners"),
             ordinal,
-            &bounds,
-            &storage,
         )
-        .expect("test origin fits its request owners")
     };
 
     let make_wire = |package_id, claim| {

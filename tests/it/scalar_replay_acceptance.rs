@@ -673,7 +673,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
     );
     // The literal is its own single-value operand, so every plan of this fixture draws `3`.
     let literal_request = || completed_over(&fixture, &[2, 3]).request();
-    let (_wire, mut claim, _limits, _verified) = literal_request();
+    let (_wire, claim, _limits, _verified) = literal_request();
     let (mut control_wire, control_claim, limits, _verified) = literal_request();
     remint(&mut control_wire, &claim);
     assert!(
@@ -704,10 +704,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
                     Role::construct("expression".to_owned(), &bounds, &storage)
                         .expect("fixture role fits its owners"),
                     changed.occurrence.ordinal() + 1,
-                    &bounds,
-                    &storage,
-                )
-                .expect("fixture origin fits its owners");
+                );
             }
             1 => {
                 let ScalarOperation::Add { left, .. } = &mut changed.operation else {
@@ -720,27 +717,19 @@ fn invented_membership_is_refused_before_identity_comparison() {
                     panic!("addition")
                 };
                 right.value = 4;
-                let (bounds, storage) = test_owners();
-                right.range = IntegerInterval::construct(
-                    Integer::from(4_i64),
-                    Integer::from(4_i64),
-                    &bounds,
-                    &storage,
-                )
-                .expect("singleton range fits its owners");
+                let (bounds, _) = test_owners();
+                right.range =
+                    IntegerInterval::construct(Integer::from(4_i64), Integer::from(4_i64), &bounds)
+                        .expect("singleton range fits its owners");
             }
             3 => {
                 let ScalarOperation::Add { right, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
-                let (bounds, storage) = test_owners();
-                right.range = IntegerInterval::construct(
-                    Integer::from(3_i64),
-                    Integer::from(4_i64),
-                    &bounds,
-                    &storage,
-                )
-                .expect("range fits its owners");
+                let (bounds, _) = test_owners();
+                right.range =
+                    IntegerInterval::construct(Integer::from(3_i64), Integer::from(4_i64), &bounds)
+                        .expect("range fits its owners");
             }
             _ => unreachable!(),
         }

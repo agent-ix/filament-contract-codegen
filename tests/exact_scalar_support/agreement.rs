@@ -90,7 +90,7 @@ macro_rules! shared_helpers {
         }
 
         pub fn interval(lower: i128, upper: i128) -> IntegerInterval {
-            unlimited(|b, s| IntegerInterval::construct(int(lower), int(upper), b, s).unwrap())
+            unlimited(|b, _s| IntegerInterval::construct(int(lower), int(upper), b).unwrap())
         }
 
         pub fn bounded_domain(lower: i128, upper: i128) -> IntegerDomain {

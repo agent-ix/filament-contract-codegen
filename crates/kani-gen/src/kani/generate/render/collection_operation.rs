@@ -271,8 +271,8 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     for field in &operation.identity.fields {
         collection_schema(&mut source, field)?;
     }
-    source.push_str("fn structural_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::planned_equality(left, right, &execution.bounds, &execution.storage)) }\n");
-    source.push_str("fn membership_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::member_equal(left, right, &execution.bounds, &execution.storage)) }\n");
+    source.push_str("fn structural_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::planned_equality(left, right, &execution.bounds)) }\n");
+    source.push_str("fn membership_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::member_equal(left, right, &execution.bounds)) }\n");
     let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
         matches!(
             condition,
@@ -359,7 +359,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                 let value = match kind {
                     CollectionRustType::ExactValue if expression_route => match &field.bounds {
                         SymbolicBounds::Sequence { .. } => format!(
-                            "pre.{slot}.checked_copy(&execution.bounds, &execution.storage).expect(\"subject collection copy\")"
+                            "pre.{slot}.checked_copy(&execution.bounds).expect(\"subject collection copy\")"
                         ),
                         SymbolicBounds::Boolean => {
                             format!("filament_exact::Value::Boolean({slot}_input)")
@@ -368,7 +368,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
                             "filament_exact::Value::Integer(filament_exact::Integer::from({slot}_input))"
                         ),
                     },
-                    CollectionRustType::ExactValue => format!("pre.{slot}.checked_copy(&execution.bounds, &execution.storage).expect(\"subject state copy\")"),
+                    CollectionRustType::ExactValue => format!("pre.{slot}.checked_copy(&execution.bounds).expect(\"subject state copy\")"),
                     CollectionRustType::Boolean | CollectionRustType::Integer(64) => {
                         format!("{slot}_input")
                     }

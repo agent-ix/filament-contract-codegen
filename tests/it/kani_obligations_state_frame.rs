@@ -6122,10 +6122,8 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
             let target = target.as_mut().expect("target");
             let role = Role::construct("generated".to_owned(), &bounds, &storage)
                 .expect("role is bounded");
-            target.occurrence = OccurrenceKey::new(
-                target.occurrence.node().clone(),
-                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
-            );
+            target.occurrence =
+                OccurrenceKey::new(target.occurrence.node().clone(), Origin::construct(role, 1));
         },
         SelectedTargetMember::TargetOccurrence,
     );
@@ -6133,10 +6131,7 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
         &|_, occurrence, _| {
             let role = Role::construct("generated".to_owned(), &bounds, &storage)
                 .expect("role is bounded");
-            *occurrence = OccurrenceKey::new(
-                occurrence.node().clone(),
-                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
-            );
+            *occurrence = OccurrenceKey::new(occurrence.node().clone(), Origin::construct(role, 1));
         },
         SelectedTargetMember::ItemOccurrence,
     );
@@ -6369,8 +6364,7 @@ fn tc_035_a_changed_envelope_identity_refuses_before_frame_replay() {
     .expect("role is bounded");
     changed.packet.occurrence_key = Some(fsl_replay::OccurrenceKey::new(
         original.node().clone(),
-        filament_exact::Origin::construct(role, original.origin().ordinal() + 1, &bounds, &storage)
-            .expect("origin is bounded"),
+        filament_exact::Origin::construct(role, original.origin().ordinal() + 1),
     ));
     assert!(matches!(
         changed.replay(),
@@ -7679,7 +7673,6 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
                 Integer::from(expected_domain.minimum),
                 Integer::from(expected_domain.maximum),
                 &bounds,
-                &storage,
             )
             .expect("valid model range")
         );
@@ -8957,7 +8950,8 @@ fn typed(op: sv::EqualityOperator, l: bool, r: bool, bounds: &rt::Bounds, storag
 fn out_of_domain() -> rt::Stop {
     let bounds = rt::Bounds::new(limits(u64::MAX), rt::Cancel::new());
     let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
-    let interval = rt::IntegerInterval::construct(rt::Integer::from(0i64), rt::Integer::from(1000i64), &bounds, &storage).expect("interval");
+    let interval = rt::IntegerInterval::construct(rt::Integer::from(0i64), rt::Integer::from(1000i64), &bounds)
+        .expect("interval");
     let target = rt::StorageBox::admitted(interval, &bounds, &storage).expect("boxed interval");
     rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { target }))
 }

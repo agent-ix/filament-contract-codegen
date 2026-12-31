@@ -594,7 +594,7 @@ pub fn origin(
     storage: &StorageBudget,
 ) -> Result<Origin, filament_exact::Stop> {
     let role = Role::construct(occurrence.role.as_wire().to_owned(), bounds, storage)?;
-    Origin::construct(role, occurrence.ordinal, bounds, storage)
+    Ok(Origin::construct(role, occurrence.ordinal))
 }
 
 fn model_intake_error(error: ReadFailure<ModelRefusal>) -> CompositeBuildError {

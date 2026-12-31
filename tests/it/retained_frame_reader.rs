@@ -277,10 +277,7 @@ fn changed_occurrence(
                 original.origin().role().clone()
             },
             original.origin().ordinal() + u64::from(member == 2),
-            &bounds,
-            &storage,
-        )
-        .expect("fixture origin fits its owners"),
+        ),
     )
 }
 
@@ -388,7 +385,6 @@ fn metadata_pair() -> FrameReplay {
                         Integer::from(0_i64),
                         Integer::from(7_i64 + index as i64),
                         &bounds,
-                        &storage,
                     )
                     .unwrap(),
                 )
