@@ -250,10 +250,124 @@ struct TemporalRequestFixture {
 
 impl TemporalRequestFixture {
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    fn wide_parameter() -> Self {
+        Self::build(true)
+    }
+
+    fn build(wide_parameter: bool) -> Self {
         let package_name = "test/temporal-smt";
         let spec_identity = format!("ix://{package_name}/spec");
         let gadget_identity = format!("ix://{package_name}/Gadget");
+        let wide_identity = format!("ix://{package_name}/Wide");
         let population_identity = format!("ix://{package_name}/gadgets");
+        let origin = serde_json::json!({"source": {
+            "sourceIdentity": spec_identity,
+            "path": "temporal-smt.native",
+            "startLine": 1,
+            "startColumn": 1
+        }});
+        let mut types = vec![serde_json::json!({
+            "identity": gadget_identity,
+            "displayName": "Gadget",
+            "kind": {"module": package_name, "name": "entity"},
+            "roles": [],
+            "origin": {"generated": {
+                "generatorIdentity": spec_identity,
+                "generatorVersion": "1.0.0",
+                "inputIdentities": [gadget_identity]
+            }},
+            "constraints": [],
+            "extensions": [],
+            "unknownPolicy": "reject",
+            "supertypes": [],
+            "fields": [],
+            "operations": [],
+            "relationships": []
+        })];
+        let mut gadget_fields = Vec::new();
+        let mut gadget_operations = Vec::new();
+        let source = if wide_parameter {
+            let constraint = |keyword: &str, value: &str| serde_json::json!({
+                "identity": format!("{wide_identity}/{keyword}"),
+                "keyword": keyword,
+                "operands": {"value": value},
+                "appliesTo": "ix://filament/native/Integer",
+                "diagnosticCode": format!("wide.{keyword}"),
+                "origin": origin
+            });
+            types.insert(
+                0,
+                serde_json::json!({
+                    "identity": wide_identity,
+                    "displayName": "Wide",
+                    "kind": {"module": package_name, "name": "value_type"},
+                    "scalar": "integer",
+                    "roles": [],
+                    "origin": origin,
+                    "constraints": [constraint("min", "0"), constraint("max", "70000")],
+                    "extensions": [],
+                    "unknownPolicy": "reject"
+                }),
+            );
+            gadget_fields.push(serde_json::json!({
+                "identity": format!("{gadget_identity}/hit"),
+                "name": "hit",
+                "typeRef": "ix://filament/native/Boolean",
+                "presence": "required",
+                "nullable": false,
+                "defaultKind": "none",
+                "origin": origin,
+                "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
+            }));
+            gadget_operations.push(serde_json::json!({
+                "identity": format!("{gadget_identity}/widen"),
+                "name": "widen",
+                "params": [{
+                    "identity": format!("{gadget_identity}/widen/n"),
+                    "name": "n",
+                    "typeRef": wide_identity,
+                    "presence": "required",
+                    "nullable": false,
+                    "defaultKind": "none",
+                    "origin": origin,
+                    "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
+                }],
+                "pre": [],
+                "post": [],
+                "origin": origin,
+                "frame": {
+                    "modifies": [],
+                    "modifies_receiver": [format!("{gadget_identity}/hit")],
+                    "creates": [],
+                    "deletes": []
+                }
+            }));
+            "language \"ix:native\" edition \"1-draft\";\n\
+                 profile v = \"filament.value.complete/v1\";\n\
+                 profile ep = \"filament.temporal.event-position.false-extension/v1\";\n\
+                 profile m = \"filament.model.complete/v1\";\n\
+                 model M = \"test/temporal-smt\";\n\
+                 post Widen using v on M::Gadget::widen { self.hit = (n = 70000) }\n\
+                 abstraction A using m { operation M::Gadget::widen to \"Gadget::widen\" receiver \"self\" (n to \"n\" means Int[0,70000]); }\n\
+                 temporal Bounded using ep over (g: M::Gadget) clock \"model-steps\" on origin {\n\
+                   always[0,1] holds(not g.hit)\n\
+                 }\n"
+        } else {
+            "language \"ix:native\" edition \"1-draft\";\n\
+                 profile v = \"filament.value.complete/v1\";\n\
+                 profile ep = \"filament.temporal.event-position.false-extension/v1\";\n\
+                 model M = \"test/temporal-smt\";\n\
+                 temporal Bounded using ep over (g: M::Gadget) clock \"model-steps\" on origin {\n\
+                   always[0,3] holds(true)\n\
+                 }\n"
+        };
+        if wide_parameter {
+            types[1]["fields"] = serde_json::json!(gadget_fields);
+            types[1]["operations"] = serde_json::json!(gadget_operations);
+        }
         let model = serde_json::json!({
             "contractVersion": "2.0.0",
             "canonicalization": {"algorithm": "rfc8785-v1"},
@@ -290,26 +404,19 @@ impl TemporalRequestFixture {
                         "members": {},
                         "meaning": "filament.meaning.model.population/v1"
                     }
+                },
+                {
+                    "kind": {"module": package_name, "name": "value_type"},
+                    "moduleVersion": "1.0.0",
+                    "construct": {
+                        "identity": "none",
+                        "shape": "record",
+                        "members": {},
+                        "meaning": "filament.meaning.model.value-type/v1"
+                    }
                 }
             ],
-            "types": [{
-                "identity": gadget_identity,
-                "displayName": "Gadget",
-                "kind": {"module": package_name, "name": "entity"},
-                "roles": [],
-                "origin": {"generated": {
-                    "generatorIdentity": spec_identity,
-                    "generatorVersion": "1.0.0",
-                    "inputIdentities": [gadget_identity]
-                }},
-                "constraints": [],
-                "extensions": [],
-                "unknownPolicy": "reject",
-                "supertypes": [],
-                "fields": [],
-                "operations": [],
-                "relationships": []
-            }],
+            "types": types,
             "populations": [{
                 "identity": population_identity,
                 "displayName": "gadgets",
@@ -325,15 +432,6 @@ impl TemporalRequestFixture {
         })
         .to_string()
         .into_bytes();
-        let source = format!(
-            "language \"ix:native\" edition \"1-draft\";\n\
-                 profile v = \"filament.value.complete/v1\";\n\
-                 profile ep = \"filament.temporal.event-position.false-extension/v1\";\n\
-                 model M = \"{package_name}\";\n\
-                 temporal Bounded using ep over (g: M::Gadget) clock \"model-steps\" on origin {{\n\
-                   always[0,3] holds(true)\n\
-                 }}\n"
-        );
         let source_identity = SourceIdentity::new("test", "temporal-smt");
         let cancel = Cancel::new();
         let bounds = Bounds::new(
@@ -391,7 +489,11 @@ impl TemporalRequestFixture {
                 "objects": [{
                     "key": "g",
                     "type": gadget_identity,
-                    "fields": {}
+                    "fields": if wide_parameter {
+                        serde_json::json!({"hit": {"boolean": false}})
+                    } else {
+                        serde_json::json!({})
+                    }
                 }]
             }]
         })
@@ -1123,6 +1225,14 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         cancel.clone(),
     );
     let mut eval = evaluation_context(&bounds);
+    let expected_query = encode_smt_query(
+        &request.subject,
+        request.item,
+        SmtQueryKind::Unrolling { depth: 3 },
+        &request.smt_encoding,
+        &mut eval,
+    )
+    .expect("the FSL clause has a canonical temporal query");
     let result = run_and_settle_temporal_smt_proof_with(
         &request,
         SmtProofBasis::BoundedComplete { depth: 3 },
@@ -1141,6 +1251,7 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
         panic!("an Unsat run with a captured proof reaches FSL: {result:?}");
     };
     assert_eq!(settlement.queries.len(), 1);
+    assert_eq!(settlement.queries[0].query_bytes(), expected_query);
     assert!(settlement
         .queries
         .iter()
@@ -1155,5 +1266,68 @@ fn public_temporal_route_preserves_fsl_certificate_rejection() {
     assert_eq!(
         settlement.outcome.basis,
         SmtProofBasis::BoundedComplete { depth: 3 }
+    );
+}
+
+#[trace("TC-041", "FR-030-AC-20", "FSpec-FR-127-AC-14")]
+#[test]
+fn public_temporal_route_checks_wide_query_before_rejecting_certificate() {
+    let fixture = TemporalRequestFixture::wide_parameter();
+    let request = fixture.request();
+    let cancel = Cancel::new();
+    let bounds = Bounds::new(
+        fsl_foundation::setting::default_value_limits(),
+        cancel.clone(),
+    );
+    let mut eval = evaluation_context(&bounds);
+    let expected_query = encode_smt_query(
+        &request.subject,
+        request.item,
+        SmtQueryKind::Unrolling { depth: 1 },
+        &request.smt_encoding,
+        &mut eval,
+    )
+    .expect("the wide-parameter FSL clause has a canonical temporal query");
+    assert!(
+        expected_query
+            .windows(b"70000".len())
+            .any(|window| window == b"70000"),
+        "the standalone query contains the wide parameter bound"
+    );
+
+    let result = run_and_settle_temporal_smt_proof_with(
+        &request,
+        SmtProofBasis::BoundedComplete { depth: 1 },
+        PathBuf::from("/bin/sh").as_path(),
+        &fake_solver_script("unsat\\n((step t0 (cl (= x x)) :rule poly_simp))\\n"),
+        None,
+        process_limits(),
+        &CertificateCheckLimits::default(),
+        &mut output_owner(),
+        &mut eval,
+        &cancel,
+        run_bounded_process,
+    )
+    .expect("the wide-parameter route query reaches FSL certificate checking");
+    let TemporalSmtProofResult::Settled(settlement) = result else {
+        panic!("the wide-parameter route returns typed settlement: {result:?}");
+    };
+    assert_eq!(settlement.queries.len(), 1);
+    assert_eq!(
+        settlement.queries[0].query_bytes(),
+        expected_query,
+        "the routed query is byte-identical to the independently encoded wide query"
+    );
+    assert!(settlement.queries[0].proof_bytes().is_some());
+    assert!(
+        matches!(
+            settlement.terminal(),
+            &TerminalValue::Inconclusive(InconclusiveCause::CertificateRejected {
+                rule: CertificateRule::QueryMismatch,
+                ..
+            })
+        ),
+        "unexpected FSL rejection after byte-parity check: {:?}",
+        settlement.terminal()
     );
 }
