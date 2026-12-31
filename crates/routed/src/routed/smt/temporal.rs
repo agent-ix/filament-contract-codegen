@@ -434,7 +434,7 @@ fn settle_temporal_queries(
     output_owner: &mut OutputAdmission,
     eval: &mut EvalContext<'_>,
 ) -> Result<TemporalSmtProofResult, TemporalSmtProofError> {
-    let Some(outcome) = map_proof_outcome(basis, &queries) else {
+    let Some(outcome) = map_proof_outcome(basis, &queries, true) else {
         let status = queries
             .iter()
             .find(|query| query.status != SolverStatus::Unsat)
@@ -567,6 +567,7 @@ pub(super) fn encode_proof_queries(
 pub(super) fn map_proof_outcome(
     basis: SmtProofBasis,
     queries: &[TemporalProofQuery],
+    retain_certificate: bool,
 ) -> Option<SmtProofOutcome> {
     let expected = query_kinds(basis);
     if queries.len() != expected.len()
@@ -576,6 +577,12 @@ pub(super) fn map_proof_outcome(
             .any(|(query, expected)| query.kind != *expected || query.status != SolverStatus::Unsat)
     {
         return None;
+    }
+    if !retain_certificate {
+        return Some(SmtProofOutcome {
+            basis,
+            certificate: None,
+        });
     }
     let certificate =
         match (basis, queries) {

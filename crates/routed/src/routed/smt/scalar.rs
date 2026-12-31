@@ -205,6 +205,10 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
         let caller = request.exec();
         let mut exec =
             EvalContext::route_root_with_owner(caller.bounds(), caller.builder().clone());
+        let alternate = self
+            .z3
+            .as_ref()
+            .filter(|_| request.evidence_mode().is_checked());
         let mut answers = Vec::with_capacity(request.items().len());
         for item in request.items() {
             let index = item.index();
@@ -238,7 +242,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
             });
             let group = SolverGroup {
                 primary: &self.primary,
-                z3: self.z3.as_ref(),
+                z3: alternate,
                 budget: &mut budget,
                 cross_check_tool: &mut cross_check_tool,
                 cancel,
@@ -273,7 +277,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                         &selection,
                         SolverGroup {
                             primary: &self.primary,
-                            z3: self.z3.as_ref(),
+                            z3: alternate,
                             budget: &mut budget,
                             cross_check_tool: &mut cross_check_tool,
                             cancel: caller.bounds().cancel(),
@@ -372,7 +376,7 @@ impl fsl_analyze::provider::ExternalProvider for ScalarSmtProvider {
                     continue;
                 }
             };
-            let z3 = self.z3.as_ref().and_then(|solver| {
+            let z3 = alternate.and_then(|solver| {
                 run_scalar_query_with_limits(
                     selection,
                     fsl_analyze::provider::ScalarSmtInvocationRole::Z3,

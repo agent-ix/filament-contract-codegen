@@ -1731,8 +1731,8 @@ fn integer(value: i64) -> Integer {
 }
 
 pub fn interval(lower: i64, upper: i64) -> IntegerInterval {
-    let (bounds, storage) = scalar_owners();
-    IntegerInterval::construct(integer(lower), integer(upper), &bounds, &storage)
+    let bounds = scalar_bounds();
+    IntegerInterval::construct(integer(lower), integer(upper), &bounds)
         .expect("bounded interval construction")
 }
 
@@ -1741,12 +1741,12 @@ pub fn bounded(lower: i64, upper: i64) -> IntegerDomain {
 }
 
 pub fn rational_domain(nl: i64, nu: i64, dl: i64, du: i64) -> RationalDomain {
-    let (bounds, storage) = scalar_owners();
-    let numerator = IntegerInterval::construct(integer(nl), integer(nu), &bounds, &storage)
+    let bounds = scalar_bounds();
+    let numerator = IntegerInterval::construct(integer(nl), integer(nu), &bounds)
         .expect("bounded numerator interval");
-    let denominator = IntegerInterval::construct(integer(dl), integer(du), &bounds, &storage)
+    let denominator = IntegerInterval::construct(integer(dl), integer(du), &bounds)
         .expect("bounded denominator interval");
-    RationalDomain::construct(numerator, denominator, &bounds, &storage)
+    RationalDomain::construct(numerator, denominator, &bounds)
         .expect("bounded rational domain construction")
 }
 
@@ -1757,29 +1757,26 @@ pub fn decimal_type(
     max: u64,
     rounding: RoundingMode,
 ) -> DecimalType {
-    let (bounds, storage) = scalar_owners();
+    let bounds = scalar_bounds();
     filament_exact::NativeDecimalType::new(i128::from(lower), i128::from(upper), min, max, rounding)
         .expect("native decimal type")
-        .to_decimal_type(&bounds, &storage)
+        .to_decimal_type(&bounds)
         .expect("bounded decimal type construction")
 }
 
-fn scalar_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
-    (
-        filament_exact::Bounds::new(
-            filament_exact::ValueLimits {
-                integer_bits: 1 << 20,
-                decimal_digits: 1 << 20,
-                scale_expansion: 1 << 20,
-                text_input_bytes: 1 << 20,
-                text_scalars: 1 << 20,
-                normalized_scalars: 1 << 20,
-                unit_edges: 1 << 20,
-                value_occurrences: 1 << 20,
-            },
-            filament_exact::Cancel::new(),
-        ),
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24),
+fn scalar_bounds() -> filament_exact::Bounds {
+    filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: 1 << 20,
+            decimal_digits: 1 << 20,
+            scale_expansion: 1 << 20,
+            text_input_bytes: 1 << 20,
+            text_scalars: 1 << 20,
+            normalized_scalars: 1 << 20,
+            unit_edges: 1 << 20,
+            value_occurrences: 1 << 20,
+        },
+        filament_exact::Cancel::new(),
     )
 }
 

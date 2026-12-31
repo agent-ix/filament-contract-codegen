@@ -170,11 +170,14 @@ to FSL's scalar decoder and native replay. Only FSL's reproduced violation may
 settle refuted; a replay mismatch retains replay-parity inconclusive. CG SHALL
 submit `unsat` and optional emitted proof bytes as proof evidence, without
 declaring certified. This initial scalar slice has no core certificate basis
-and its successful unsat evidence remains uncertified. Existing temporal/refinement certificate wrappers SHALL NOT be
-used as scalar certificates. FSL's certificate and RequireCertified policies
-own the eventual proof label/result.
+and its successful unsat evidence remains uncertified. The ordinary route
+accepts an unsat proof candidate only from the version-qualified cvc5 primary
+invocation associated with that exact query. Existing temporal/refinement
+certificate wrappers SHALL NOT be used as scalar certificates. FSL's
+certificate and RequireCertified policies own the eventual proof label/result.
 
-Optional Z3 SHALL receive the exact same FSL bytes and scalar association with
+When the caller requests independent checking, configured Z3 SHALL receive
+the exact same FSL bytes and scalar association with
 its own process attempt, under the same configured process ceilings and the
 remaining overall deadline. It SHALL NOT be another candidate, reconstruct a
 formula, select a smaller domain, replace cvc5 or upgrade certification. The
@@ -188,6 +191,12 @@ turning the primary unsupported. A completed Z3 unknown remains an inconclusive
 cross-check verdict, distinct from probe absence. Non-success primary results
 are never rescued by Z3. CG SHALL retain raw run evidence while serializing
 only the result/accounting fields the existing provider contract permits.
+
+Ordinary execution SHALL skip optional alternate-solver runs. It SHALL
+request proof bytes only on routes whose primary result requires proof
+validation. The linked temporal and refinement routes that support a
+native unchecked result retain the primary solver outcome without
+requesting those optional bytes.
 
 ## Authored integer induction
 
@@ -218,7 +227,7 @@ without proof credit.
 | FR-058-AC-3 | Captured stdin equals FSL's retained bytes exactly. A changed package, dependency, request index, occurrence, profile, law, guard, parameter selection, attempt or query fails handoff association; swapping two valid same-byte records cannot pass. No model/proof supplied outside the recorded successful invocation passes authentication. | Test |
 | FR-058-AC-4 | Real solver captures with parameter entries reordered and magnitudes above 2^100 reach FSL unchanged; missing/malformed/nonintegral/duplicate model controls retain FSL's typed decoder failures. A model that replays holds produces replay-parity inconclusive. Saved replay succeeds with solver launch forbidden and tools absent. | Test |
 | FR-058-AC-5 | Missing cvc5, unknown, no status, contradictory statuses, nonzero exit, input/time/capture/memory stop and cancellation preserve their typed outcomes and never prove/refute. Input excess launches nothing; cancellation/stop leaves no owned child running. Encoding/model/replay exhaustion retains its FSL owner. When a request already consumed its last projected node, the next query propagates FSL ProjectedNodes with the exact limit/consumed/requested fields through AnalyzeRefusal without replenishing funding or launching the solver. Model allocation belongs to the FSL builder storage owner. The whole call never resets its deadline between phases. | Test |
-| FR-058-AC-6 | Z3 sees byte-identical query and original scalar binding with a distinct attempt. Every FSpec FR-349 cross-check table row is exercised, including missing/probe-failed Z3 warning, completed unknown/disagreement, certificate rejection, replay mismatch and a primary failure with successful Z3. No Z3 verdict rescues failure or certifies a proof. | Test |
+| FR-058-AC-6 | An opted-in Z3 comparison sees byte-identical query and original scalar binding with a distinct attempt. Every FSpec FR-349 cross-check table row is exercised, including missing/probe-failed Z3 warning, completed unknown/disagreement, certificate rejection, replay mismatch and a primary failure with successful Z3. No Z3 verdict rescues failure or certifies a proof. Ordinary execution does not launch the alternate. | Test |
 | FR-058-AC-7 | Unsat without scalar core-checker acceptance remains uncertified and RequireCertified makes it inconclusive. A rejected certificate retains certificate-rejected despite Z3 agreement. Temporal depth/product certificate fabrication is refused; neither runner nor adapter constructs a terminal proof status independently. | Test |
 | FR-058-AC-8 | Inspection finds one shared bounded launcher, FSL-owned scalar encoding/decoding/replay, one linked adapter seam and no CG Process execution arm or new provider wire member. Scalar evidence and source-backed parity are reported separately from the still-required unbounded-quantifier and broader parity obligations. | Inspection |
 | FR-058-AC-9 | The registered linked provider runs the two FSL-owned authored induction parts using strict Alethe. The correct fixture and a broken fixture travel through source and compiled-package public requests. The correct case settles proved only after FSL checks both exact certificates. The broken case settles refuted only after native replay of a Base or strictly descending Step witness. Unsupported selected induction forms launch nothing. Ordinary scalar dispatch retains its existing selection and behavior. | Test |

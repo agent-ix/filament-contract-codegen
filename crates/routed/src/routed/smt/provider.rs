@@ -126,17 +126,19 @@ pub(super) struct SolverGroup<'a> {
 }
 
 impl SolverGroup<'_> {
-    fn proof_arguments(&self) -> Vec<OsString> {
+    fn arguments(&self, evidence_mode: fsl_foundation::evidence::EvidenceMode) -> Vec<OsString> {
         let mut arguments = self.primary.arguments.clone();
-        arguments.extend(
-            [
-                "--produce-proofs",
-                "--dump-proofs",
-                "--proof-format-mode=alethe",
-                "--proof-granularity=dsl-rewrite-strict",
-            ]
-            .map(OsString::from),
-        );
+        if evidence_mode.is_checked() {
+            arguments.extend(
+                [
+                    "--produce-proofs",
+                    "--dump-proofs",
+                    "--proof-format-mode=alethe",
+                    "--proof-granularity=dsl-rewrite-strict",
+                ]
+                .map(OsString::from),
+            );
+        }
         arguments
     }
 }
@@ -278,7 +280,7 @@ pub(super) fn settle_temporal_item(
             }
         })
     };
-    let arguments = solver.proof_arguments();
+    let arguments = solver.arguments(request.evidence_mode());
     let TemporalQueryGroup {
         queries,
         cross_check: z3,
@@ -367,12 +369,13 @@ pub(super) fn settle_temporal_item(
                 }
             }
         }
-        let outcome = map_proof_outcome(basis, &queries).ok_or_else(|| {
-            first_unproved
-                .map(|query| query.status())
-                .or_else(|| group_error.map(SolverRunError::query_status))
-                .unwrap_or(SolverStatus::MalformedResponse)
-        });
+        let outcome = map_proof_outcome(basis, &queries, request.evidence_mode().is_checked())
+            .ok_or_else(|| {
+                first_unproved
+                    .map(|query| query.status())
+                    .or_else(|| group_error.map(SolverRunError::query_status))
+                    .unwrap_or(SolverStatus::MalformedResponse)
+            });
         (shared_stop.map_or(outcome, Err), vec![z3.run], version)
     };
     if let Some(cause) = solver.cancel.cause() {
@@ -559,7 +562,7 @@ pub(super) fn settle_refinement_item(
         }
     };
     let mut primary = CheckedSolver::new(SolverTool::Cvc5, &solver.primary.executable);
-    let arguments = solver.proof_arguments();
+    let arguments = solver.arguments(request.evidence_mode());
     let cross_queries = solver
         .z3
         .map(|_| prepared.queries().to_vec())
@@ -680,7 +683,7 @@ pub(super) fn settle_refinement_item(
         .iter()
         .map(|run| run as &dyn RefinementSmtInvocationEvidence)
         .collect::<Vec<_>>();
-    let certificate = if first_unproved.is_some() {
+    let certificate = if first_unproved.is_some() || !request.evidence_mode().is_checked() {
         None
     } else {
         match executed.handoff() {
@@ -853,6 +856,12 @@ mod tests {
 
     #[test]
     #[trace("FR-058-AC-11", "FSpec-FR-331-AC-104")]
+    fn linked_scalar_default_skips_configured_z3_and_validates_primary() {
+        check_linked_scalar_settlement(ScalarExecution::AlternateConfiguredOff);
+    }
+
+    #[test]
+    #[trace("FR-058-AC-11", "FSpec-FR-331-AC-104")]
     fn linked_scalar_attributes_only_started_alternate_queries() {
         for execution in [
             ScalarExecution::AlternateProbeRefused,
@@ -869,6 +878,7 @@ mod tests {
     enum ScalarExecution {
         PrimaryLost,
         PrimaryStepLimit,
+        AlternateConfiguredOff,
         AlternateProbeRefused,
         AlternateLost,
         AlternateStopped,
@@ -885,10 +895,10 @@ mod tests {
             provenance::OccurrenceKey,
         };
         use fsl_analyze::analyze::{
-            analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, NegotiatedItem,
-            SourceProvision, SubjectBinding,
+            analyze, analyze_with_evidence, AnalyzeLimits, AnalyzeRequest, ClaimItem,
+            DeadlineSupply, NegotiatedItem, SourceProvision, SubjectBinding,
         };
-        use fsl_foundation::SourceIdentity;
+        use fsl_foundation::{evidence::EvidenceMode, SourceIdentity};
         use fsl_package::CheckedPackage;
         use fsl_route::{request::ExtentClassification, routing::RouteDisposition};
 
@@ -1053,7 +1063,7 @@ mod tests {
             },
         ]);
         match execution {
-            PrimaryLost | PrimaryStepLimit => {}
+            PrimaryLost | PrimaryStepLimit | AlternateConfiguredOff => {}
             AlternateProbeRefused => {
                 invocations.extend([
                     (true, true, true, Some(UNLISTED_VERSION), complete()),
@@ -1117,13 +1127,19 @@ mod tests {
                 })
             }),
             || {
-                analyze(
-                    &package,
-                    &request,
-                    &engines,
-                    &AnalyzeLimits::published(DeadlineSupply::Unbounded),
-                    &cancel,
-                )
+                let limits = AnalyzeLimits::published(DeadlineSupply::Unbounded);
+                if execution == AlternateConfiguredOff {
+                    analyze(&package, &request, &engines, &limits, &cancel)
+                } else {
+                    analyze_with_evidence(
+                        &package,
+                        &request,
+                        &engines,
+                        &limits,
+                        EvidenceMode::Checked,
+                        &cancel,
+                    )
+                }
                 .unwrap()
                 .into_value()
             },
@@ -1152,6 +1168,15 @@ mod tests {
                 record.value(),
                 crate::replay::TerminalValue::Inconclusive(_)
             ));
+        } else if execution == AlternateConfiguredOff {
+            // The solver's UNSAT conflicts with the native check on the singleton {0}.
+            assert!(matches!(
+                record.value(),
+                crate::replay::TerminalValue::Inconclusive(
+                    fsl_replay_base::proof_result::InconclusiveCause::ReplayParity(_)
+                )
+            ));
+            assert_eq!(outcome.details[0].checking, "not-checked");
         }
         let accounting = outcome.details[0].accounting.as_ref().unwrap();
         if alternate_started {
@@ -1168,6 +1193,9 @@ mod tests {
         }
         if primary_lost {
             assert!(accounting.tool().is_none(), "{execution:?}");
+        } else if execution == AlternateConfiguredOff {
+            let tool = accounting.tool().expect("primary solver ran");
+            assert_eq!((tool.name(), tool.version()), ("cvc5", "1.4.2"));
         }
     }
 }
