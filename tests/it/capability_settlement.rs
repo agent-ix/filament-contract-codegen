@@ -137,7 +137,12 @@ fn lower_package(
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     package
-        .lower(requested, &routed_contract_lowering_profile(), &bounds, &storage)
+        .lower(
+            requested,
+            &routed_contract_lowering_profile(),
+            &bounds,
+            &storage,
+        )
         .expect("the fixture package lowers within its owners")
 }
 
@@ -796,8 +801,6 @@ fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
         fsl_foundation::setting::default_value_limits(),
         filament_exact::Cancel::new(),
     );
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let bound = match kind {
         DomainKind::Integer => {
             FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum), &bounds)

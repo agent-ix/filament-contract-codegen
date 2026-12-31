@@ -113,7 +113,7 @@ fn fixture_with_invariant_table(
             clocks: &clocks,
         },
         &ClauseName(
-            Identifier::construct("CollectionReady".to_owned(), &bounds, &storage)
+            Identifier::construct("CollectionReady".to_owned(), &bounds, storage)
                 .expect("the clause identifier fits the test owner"),
         ),
         &exec,
@@ -1176,25 +1176,38 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
             .parent()
             .unwrap()
             .to_path_buf();
-        let library = |name: &str| {
+        let library = |name: &str, source_revision: &str| {
             let prefix = format!("lib{name}-");
             fs::read_dir(&deps)
                 .unwrap()
                 .filter_map(Result::ok)
                 .map(|entry| entry.path())
                 .find(|path| {
-                    path.file_name()
+                    let name_matches = path
+                        .file_name()
                         .unwrap()
                         .to_string_lossy()
                         .starts_with(&prefix)
                         && path
                             .extension()
-                            .is_some_and(|extension| extension == "rlib")
+                            .is_some_and(|extension| extension == "rlib");
+                    if !name_matches {
+                        return false;
+                    }
+                    let dependency_info = deps.join(format!(
+                        "{}.d",
+                        path.file_stem()
+                            .unwrap()
+                            .to_string_lossy()
+                            .trim_start_matches("lib")
+                    ));
+                    fs::read_to_string(dependency_info)
+                        .is_ok_and(|contents| contents.contains(source_revision))
                 })
-                .unwrap_or_else(|| panic!("current locked {name} library"))
+                .unwrap_or_else(|| panic!("current locked {name} library at {source_revision}"))
         };
-        let exact = library("filament_exact");
-        let semantic_value = library("filament_semantic_value");
+        let exact = library("filament_exact", "26f9248");
+        let semantic_value = library("filament_semantic_value", "f096974");
         let output = Command::new("timeout")
             .args(["120s", "rustc", "--edition=2021", "main.rs", "-L"])
             .arg(format!("dependency={}", deps.display()))

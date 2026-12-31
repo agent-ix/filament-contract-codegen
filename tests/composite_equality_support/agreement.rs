@@ -115,12 +115,7 @@ macro_rules! shared_helpers {
 
         pub fn interval(lower: i64, upper: i64) -> IntegerInterval {
             let (bounds, _storage) = owners();
-            IntegerInterval::construct(
-                Integer::from(lower),
-                Integer::from(upper),
-                &bounds,
-            )
-            .unwrap()
+            IntegerInterval::construct(Integer::from(lower), Integer::from(upper), &bounds).unwrap()
         }
 
         pub fn integer_range(lower: i64, upper: i64) -> ValueType {
@@ -183,8 +178,7 @@ macro_rules! shared_helpers {
         pub fn decimal_value(coefficient: i64) -> Value {
             let (bounds, _storage) = owners();
             Value::Decimal(
-                Decimal::from_coefficient(Integer::from(coefficient), 0, &bounds)
-                    .unwrap(),
+                Decimal::from_coefficient(Integer::from(coefficient), 0, &bounds).unwrap(),
             )
         }
 

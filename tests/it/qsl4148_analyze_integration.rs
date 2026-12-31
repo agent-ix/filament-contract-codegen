@@ -679,8 +679,8 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
 fn linked_hyper_smt_checks_the_selected_product() {
     use filament_checked::model::capability::Capability;
     use fsl_analyze::analyze::{
-        analyze_with_evidence, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply,
-        ItemForm, NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+        analyze_with_evidence, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, ItemForm,
+        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
     };
     use fsl_foundation::evidence::EvidenceMode;
     use fsl_route::request::ExtentClassification;
@@ -1121,7 +1121,7 @@ fn codegen_selection_and_native_fsl_check_use_the_same_bounded_package_target() 
         cg::SettlementDisposition::Supported { .. }
     ));
 
-    let (cancel, bounds, storage) = test_owners();
+    let (_cancel, bounds, storage) = test_owners();
     let mut eval = eval_context(&bounds);
     let occurrence = request.occurrence().clone();
     let target = fsl_analyze::value_check::NativeValueTarget::new(
@@ -1179,7 +1179,6 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                         fsl_analyze::provider::ProviderVerdict::Proved
                     }
                     fsl_analyze::value_check::ValueOutcome::Refuted(found) => {
-                        let storage = eval.builder();
                         fsl_analyze::provider::ProviderVerdict::Refuted {
                             counterexample: found
                                 .assignment()

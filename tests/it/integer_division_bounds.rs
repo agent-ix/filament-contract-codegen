@@ -171,7 +171,7 @@ fn division_package(
 }
 
 fn interval(lower: &str, upper: &str) -> IntegerInterval {
-    let (bounds, storage) = test_owner_pair();
+    let (bounds, _) = test_owner_pair();
     IntegerInterval::construct(
         Integer::from(lower.parse::<i128>().unwrap()),
         Integer::from(upper.parse::<i128>().unwrap()),
@@ -776,12 +776,27 @@ fn remainder_derives_each_law_and_the_generated_oracle_equals_the_owner_over_the
     native.push_str(
         r#"
 fn domain(lower: &str, upper: &str) -> rt::IntegerDomain {
-    let (bounds, storage) = owners();
-    rt::IntegerDomain::Bounded(rt::IntegerInterval::construct(int(lower), int(upper), &bounds))
+    let (bounds, _) = owners();
+    rt::IntegerDomain::Bounded(
+        rt::IntegerInterval::construct(int(lower), int(upper), &bounds).unwrap(),
+    )
 }
 const GRID: [&str; 11] = ["0", "1", "-1", "2", "-2", "7", "-7", "-9223372036854775808", "-9223372036854775807", "9223372036854775807", "3"];
-fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDomain, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<rt::Integer> {
-    rt::divide(profile, rt::DivisionMember::Remainder, &int(a), &int(b), domain, bounds, storage)
+fn owner(
+    profile: rt::DivisionProfile,
+    a: &str,
+    b: &str,
+    domain: &rt::IntegerDomain,
+    bounds: &rt::Bounds,
+) -> rt::Outcome<rt::Integer> {
+    rt::divide(
+        profile,
+        rt::DivisionMember::Remainder,
+        &int(a),
+        &int(b),
+        domain,
+        bounds,
+    )
 }
 "#,
     );
@@ -795,17 +810,14 @@ fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDom
         let (source, symbol) = remainder_oracle(&parameters, profile, lower, upper);
         let rt_profile = format!("rt::DivisionProfile::{profile:?}");
         let healthy_call = format!(
-            "rt::divide({rt_profile}, rt::DivisionMember::Remainder, left, right, &domain, bounds, storage)"
+            "rt::divide({rt_profile}, rt::DivisionMember::Remainder, left, right, &domain, bounds)"
         );
         assert!(source.contains(&healthy_call), "{source}");
         let quotient = source.replace(
             "rt::DivisionMember::Remainder",
             "rt::DivisionMember::Quotient",
         );
-        let modulo = source.replace(
-            &healthy_call,
-            "rt::modulo(left, right, &domain, bounds, storage)",
-        );
+        let modulo = source.replace(&healthy_call, "rt::modulo(left, right, &domain, bounds)");
         assert_ne!(quotient, source);
         assert_ne!(modulo, source);
         let case = count;
@@ -845,7 +857,7 @@ fn rem_case_{case}() {{
     let (mut quotient_differs, mut modulo_differs) = (false, false);
     for a in GRID {{
         for b in GRID {{
-            let expected = owner(profile, a, b, &domain, &bounds, &storage);
+            let expected = owner(profile, a, b, &domain, &bounds);
             let (left, right) = (int(a), int(b));
             assert_eq!(healthy_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap(), expected, "{{a}} rem {{b}}");
             quotient_differs |= quotient_{case}::{symbol}(&left, &right, &bounds, &storage).unwrap() != expected;

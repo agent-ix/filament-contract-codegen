@@ -1306,7 +1306,6 @@ fn bounded_multiply_result_refuses_the_value_28() {
         filament_codegen_kani_gen::kani::abi::SCALAR_HARNESS_LIMITS,
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
     let domain = IntegerInterval::construct(Integer::from(-9_i64), Integer::from(9_i64), &bounds)
         .expect("valid bounded result interval");
     let left = Integer::from(4_u64);
