@@ -796,8 +796,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .into_iter()
             .zip(0..)
             .map(|(variant, rank)| {
-                EnumMember::construct(variant, rank, &bounds, &storage)
-                    .expect("the test owner admits the minted member")
+                EnumMember::construct(variant, rank)
             })
             .collect::<Vec<_>>();
         assert!(matches!(
@@ -823,8 +822,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .into_iter()
             .zip(0..)
             .map(|(variant, rank)| {
-                EnumMember::construct(variant, rank, &bounds, &storage)
-                    .expect("the test owner admits the minted member")
+                EnumMember::construct(variant, rank)
             })
             .collect::<Vec<_>>();
         // The minted pair is self-consistent: `from_member` alone would accept it.
@@ -846,8 +844,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
             .into_iter()
             .zip(0..)
             .map(|(variant, rank)| {
-                EnumMember::construct(variant, rank, &bounds, &storage)
-                    .expect("the test owner admits the reordered member")
+                EnumMember::construct(variant, rank)
             })
             .collect::<Vec<_>>();
         assert!(matches!(
@@ -996,8 +993,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 .cloned()
                 .zip(0..)
                 .map(|(variant, rank)| {
-                    EnumMember::construct(variant, rank, &bounds, &storage)
-                        .expect("the test owner admits the minted member")
+                    EnumMember::construct(variant, rank)
                 })
                 .collect();
             (
@@ -1015,8 +1011,7 @@ function same using v(a: Color, b: Color): Boolean pure { a = b }\n";
                 .into_iter()
                 .zip(0..)
                 .map(|(variant, rank)| {
-                    EnumMember::construct(variant, rank, &bounds, &storage)
-                        .expect("the test owner admits the minted member")
+                    EnumMember::construct(variant, rank)
                 })
                 .collect();
             (owner.shape.clone(), members)

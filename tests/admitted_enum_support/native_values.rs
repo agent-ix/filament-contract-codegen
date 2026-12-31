@@ -87,10 +87,7 @@ pub fn enum_data(context: &AdmittedContext, name: &str) -> EnumData {
                 EnumMember::construct(
                     member.variant(),
                     u32::try_from(member.position()).expect("finite fixture rank fits u32"),
-                    &bounds,
-                    &storage,
-                )
-                .expect("the finite fixture member is within bounds"),
+                ),
             )
         })
         .collect();

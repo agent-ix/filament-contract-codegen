@@ -587,10 +587,7 @@ pub mod rt_side {
                 EnumMember::construct(
                     member.variant(),
                     u32::try_from(member.position()).expect("original rank fits u32"),
-                    &bounds,
-                    &storage,
-                )
-                .unwrap(),
+                ),
             )
         }
     }
