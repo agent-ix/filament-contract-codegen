@@ -114,7 +114,7 @@ macro_rules! shared_helpers {
         }
 
         pub fn interval(lower: i64, upper: i64) -> IntegerInterval {
-            let (bounds, storage) = owners();
+            let (bounds, _storage) = owners();
             IntegerInterval::construct(
                 Integer::from(lower),
                 Integer::from(upper),
@@ -140,26 +140,24 @@ macro_rules! shared_helpers {
         /// `Rational[num_lo, num_hi; den_lo, den_hi]` -- codegen#83's
         /// `admits_equality_conversion` `Rational -> *` rows.
         pub fn rational_type(num_lo: i64, num_hi: i64, den_lo: i64, den_hi: i64) -> ValueType {
-            let (bounds, storage) = owners();
+            let (bounds, _storage) = owners();
             ValueType::Rational(
                 RationalDomain::construct(
                     interval(num_lo, num_hi),
                     interval(den_lo, den_hi),
                     &bounds,
-                    &storage,
                 )
                 .unwrap(),
             )
         }
 
         pub fn rational_value(numerator: i64, denominator: i64) -> Value {
-            let (bounds, storage) = owners();
+            let (bounds, _storage) = owners();
             Value::Rational(
                 Rational::from_parts(
                     &Integer::from(numerator),
                     &Integer::from(denominator),
                     &bounds,
-                    &storage,
                 )
                 .unwrap(),
             )
@@ -167,7 +165,7 @@ macro_rules! shared_helpers {
 
         /// `Decimal[lower, upper; min_scale, max_scale; nearest-even]`.
         pub fn decimal_type(lower: i64, upper: i64, min_scale: u64, max_scale: u64) -> ValueType {
-            let (bounds, storage) = owners();
+            let (bounds, _storage) = owners();
             ValueType::Decimal(
                 DecimalType::from_bounds(
                     Integer::from(lower),
@@ -176,7 +174,6 @@ macro_rules! shared_helpers {
                     max_scale,
                     RoundingMode::NearestEven,
                     &bounds,
-                    &storage,
                 )
                 .unwrap()
                 .unwrap(),
@@ -184,9 +181,9 @@ macro_rules! shared_helpers {
         }
 
         pub fn decimal_value(coefficient: i64) -> Value {
-            let (bounds, storage) = owners();
+            let (bounds, _storage) = owners();
             Value::Decimal(
-                Decimal::from_coefficient(Integer::from(coefficient), 0, &bounds, &storage)
+                Decimal::from_coefficient(Integer::from(coefficient), 0, &bounds)
                     .unwrap(),
             )
         }
