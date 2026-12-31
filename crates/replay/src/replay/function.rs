@@ -16,19 +16,19 @@ use filament_semantic_value::value_path::InvocationDocumentRef;
 use filament_semantic_value::{
     catalog::Category, supplied_stop::SuppliedLimits, value_path::ObservationIdentity,
 };
-use fsl_foundation::QualifiedName;
 #[cfg(any(test, feature = "test-support"))]
 use fsl_eval::context::{EvalContext, StorageSettings};
 #[cfg(any(test, feature = "test-support"))]
 use fsl_foundation::budget::OutputAdmission;
 use fsl_foundation::exec::{Exec, StorageOwner};
 use fsl_foundation::node_wire::NodeWireError;
+use fsl_foundation::QualifiedName;
 use fsl_foundation::{BackendId, SourceIdentity};
 use fsl_package::{ClockConfiguration, ObligationIdentity};
 #[cfg(any(test, feature = "test-support"))]
-use fsl_replay::WitnessArmResult;
-#[cfg(any(test, feature = "test-support"))]
 use fsl_replay::replay;
+#[cfg(any(test, feature = "test-support"))]
+use fsl_replay::WitnessArmResult;
 use fsl_replay::{
     decode_replay_request, witness_entry_name, ReplayRefusal, ReplayRequestWire, StageLimits,
     StateEnvironment, Witness,
@@ -66,8 +66,8 @@ use crate::{
     kani::terminal::ReplaySettlement,
     replay::{
         e9::FunctionReplayRequest,
-        obligation::{ObligationIdentityError, contract_arguments, function_contract_identity},
-        witness::{DecodeFailure, decode_falsification, first_out_of_domain},
+        obligation::{contract_arguments, function_contract_identity, ObligationIdentityError},
+        witness::{decode_falsification, first_out_of_domain, DecodeFailure},
     },
 };
 
@@ -2401,11 +2401,9 @@ mod tests {
                 "FSL result matches the expected semantic polarity"
             );
         }
-        assert!(
-            cases[0]
-                .fsl_identity_rejects_case(&cases[1])
-                .expect("both FSL packages compile")
-        );
+        assert!(cases[0]
+            .fsl_identity_rejects_case(&cases[1])
+            .expect("both FSL packages compile"));
     }
 
     pub(super) use super::test_invocation::test_invocation_ref;
@@ -2475,8 +2473,7 @@ mod tests {
     ) -> OccurrenceKey {
         let role = filament_exact::Role::construct(role.to_owned(), bounds, storage)
             .expect("fixture occurrence role");
-        let origin = filament_exact::Origin::construct(role, ordinal, bounds, storage)
-            .expect("fixture occurrence origin");
+        let origin = filament_exact::Origin::construct(role, ordinal);
         OccurrenceKey::new(node, origin)
     }
 
@@ -2505,10 +2502,9 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(
-            case.replay_rejects_other_case_package(&parsed, &cases[1])
-                .unwrap()
-        );
+        assert!(case
+            .replay_rejects_other_case_package(&parsed, &cases[1])
+            .unwrap());
         assert!(case.replay_rejects_wrong_harness(&parsed).unwrap());
     }
 
@@ -2958,7 +2954,7 @@ mod tests {
     #[test]
     fn tc_035_value_parity_request_binds_the_original_checked_claim() {
         use filament_exact::{Integer, Value};
-        use fsl_replay::{ScalarOutcome, ValueClaim, ValueParityResult, replay_value_parity};
+        use fsl_replay::{replay_value_parity, ScalarOutcome, ValueClaim, ValueParityResult};
 
         let mut package = package_from_source(VALUE_UNIT, "f");
         package.inputs.declared_domains = vec![proving_run_domain(&package)];

@@ -704,10 +704,7 @@ fn invented_membership_is_refused_before_identity_comparison() {
                     Role::construct("expression".to_owned(), &bounds, &storage)
                         .expect("fixture role fits its owners"),
                     changed.occurrence.ordinal() + 1,
-                    &bounds,
-                    &storage,
-                )
-                .expect("fixture origin fits its owners");
+                );
             }
             1 => {
                 let ScalarOperation::Add { left, .. } = &mut changed.operation else {

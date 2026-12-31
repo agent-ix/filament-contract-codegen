@@ -274,10 +274,7 @@ abstraction Bindings using v {{
             )
             .expect("the fixture role fits the test owner"),
             claim.record.occurrence.ordinal,
-            &bounds,
-            &storage,
-        )
-        .expect("the fixture occurrence fits the test owner"),
+        ),
     );
     link
 }

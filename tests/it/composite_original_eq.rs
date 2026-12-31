@@ -440,10 +440,7 @@ fn original_parameter_operands_build_positional_identity_and_public_verified_rep
         occurrence: Origin::construct(
             source_body.occurrence.role().clone(),
             source_body.occurrence.ordinal(),
-            &copy_bounds,
-            &copy_storage,
-        )
-        .unwrap(),
+        ),
         obligation_kind: "other_kind".to_owned(),
         arguments: source_body
             .arguments
@@ -1262,10 +1259,7 @@ fn tc_035_original_composite_request_requires_its_own_packet() {
         fsl_replay::Origin::construct(
             fsl_replay::Role::construct("expression".to_owned(), &bounds, &storage).unwrap(),
             u64::MAX,
-            &bounds,
-            &storage,
-        )
-        .unwrap(),
+        ),
     ));
     assert!(matches!(
         context.request_from_packet(
@@ -1670,8 +1664,12 @@ fn original_imported_context_requires_its_locked_dependency_before_projection() 
         .supply_admitted_dependencies(&mut foreign_evidence, &key_owners().0)
         .unwrap();
     let mut foreign_admission = package.clone();
-    foreign_admission.checked =
-        read_checked(&foreign, foreign.context().package_bytes(), &foreign_evidence).checked;
+    foreign_admission.checked = read_checked(
+        &foreign,
+        foreign.context().package_bytes(),
+        &foreign_evidence,
+    )
+    .checked;
     assert_eq!(foreign_admission.checked, package.checked);
     assert!(matches!(
         foreign_admission.into_context(retained(), "f", read_limits),

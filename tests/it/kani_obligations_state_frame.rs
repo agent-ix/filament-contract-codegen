@@ -6122,10 +6122,8 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
             let target = target.as_mut().expect("target");
             let role = Role::construct("generated".to_owned(), &bounds, &storage)
                 .expect("role is bounded");
-            target.occurrence = OccurrenceKey::new(
-                target.occurrence.node().clone(),
-                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
-            );
+            target.occurrence =
+                OccurrenceKey::new(target.occurrence.node().clone(), Origin::construct(role, 1));
         },
         SelectedTargetMember::TargetOccurrence,
     );
@@ -6133,10 +6131,7 @@ fn tc_035_selected_frame_target_refuses_missing_and_mismatched_members() {
         &|_, occurrence, _| {
             let role = Role::construct("generated".to_owned(), &bounds, &storage)
                 .expect("role is bounded");
-            *occurrence = OccurrenceKey::new(
-                occurrence.node().clone(),
-                Origin::construct(role, 1, &bounds, &storage).expect("origin is bounded"),
-            );
+            *occurrence = OccurrenceKey::new(occurrence.node().clone(), Origin::construct(role, 1));
         },
         SelectedTargetMember::ItemOccurrence,
     );
@@ -6369,8 +6364,7 @@ fn tc_035_a_changed_envelope_identity_refuses_before_frame_replay() {
     .expect("role is bounded");
     changed.packet.occurrence_key = Some(fsl_replay::OccurrenceKey::new(
         original.node().clone(),
-        filament_exact::Origin::construct(role, original.origin().ordinal() + 1, &bounds, &storage)
-            .expect("origin is bounded"),
+        filament_exact::Origin::construct(role, original.origin().ordinal() + 1),
     ));
     assert!(matches!(
         changed.replay(),

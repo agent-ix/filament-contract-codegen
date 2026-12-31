@@ -958,10 +958,7 @@ mod tests {
                 Origin::construct(
                     Role::construct(role.to_owned(), &bounds, &storage).unwrap(),
                     0,
-                    &bounds,
-                    &storage,
                 )
-                .unwrap()
             })
             .find(|origin| {
                 graph

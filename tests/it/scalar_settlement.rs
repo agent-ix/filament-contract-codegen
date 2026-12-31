@@ -205,8 +205,7 @@ fn step_10_refused_input_exact_incomplete_and_refusal_readings_come_from_genuine
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
     let role = fsl_replay::Role::construct("expression".to_owned(), &bounds, &storage).unwrap();
     occurrence.occurrence =
-        fsl_replay::Origin::construct(role, occurrence.occurrence.ordinal() + 1, &bounds, &storage)
-            .unwrap();
+        fsl_replay::Origin::construct(role, occurrence.occurrence.ordinal() + 1);
     let refused = fsl_replay::replay_operator_parity(
         occurrence_wire,
         &crate::empty_model_packages(),
