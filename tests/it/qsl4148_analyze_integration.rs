@@ -679,9 +679,10 @@ fn codegen_temporal_smt_proof_is_settled_by_fsl() {
 fn linked_hyper_smt_checks_the_selected_product() {
     use filament_checked::model::capability::Capability;
     use fsl_analyze::analyze::{
-        analyze, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply, ItemForm,
-        NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
+        analyze_with_evidence, AnalyzeLimits, AnalyzeRequest, ClaimItem, DeadlineSupply,
+        ItemForm, NegotiatedItem, SourceProvision, SubjectBinding, TemporalItem,
     };
+    use fsl_foundation::evidence::EvidenceMode;
     use fsl_route::request::ExtentClassification;
     use fsl_route::routing::RouteDisposition;
 
@@ -720,7 +721,7 @@ fn linked_hyper_smt_checks_the_selected_product() {
     item.backend = Some(descriptor.id().clone());
     item.candidates = vec![candidate.clone()];
     item.form = Some(ItemForm::Temporal(TemporalItem::default()));
-    let result = analyze(
+    let result = analyze_with_evidence(
         &package,
         &AnalyzeRequest {
             binding: SubjectBinding {
@@ -744,6 +745,7 @@ fn linked_hyper_smt_checks_the_selected_product() {
         },
         &engines,
         &AnalyzeLimits::published(DeadlineSupply::Unbounded),
+        EvidenceMode::Checked,
         &cancel,
     )
     .unwrap()
@@ -793,6 +795,7 @@ function Violated using v(s: Set<Integer>): Boolean pure { forall(x in s: x > 0)
         &path,
         json!({"format":"native-analyze/1", "request": {
             "program": {"source": {"file":"program.fsl", "authority":"qsl", "identity":"set-universal", "document":"SetUniversal", "formal_revision":1}},
+            "evidence": "checked",
             "items": [
                 {"claim":"Holding", "kind":"value-validity", "backend":"smt"},
                 {"claim":"Violated", "kind":"value-validity", "backend":"smt"}
@@ -1441,6 +1444,7 @@ induction FlatRankProof of FlatRank { base Base; step Step; order ConstantRank; 
         ),
     ] {
         let mut request = subject;
+        request["evidence"] = json!("checked");
         request["items"] = json!([
             {"claim":"Good","kind":"value-validity","backend":SMT_BACKEND},
             {"claim":"Nonlinear","kind":"value-validity","backend":SMT_BACKEND},
