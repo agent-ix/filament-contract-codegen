@@ -119,7 +119,6 @@ macro_rules! shared_helpers {
                 Integer::from(lower),
                 Integer::from(upper),
                 &bounds,
-                &storage,
             )
             .unwrap()
         }

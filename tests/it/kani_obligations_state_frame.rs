@@ -7673,7 +7673,6 @@ fn tc_025_the_generator_uses_model_fields_of_the_package_fsl_emits() {
                 Integer::from(expected_domain.minimum),
                 Integer::from(expected_domain.maximum),
                 &bounds,
-                &storage,
             )
             .expect("valid model range")
         );
@@ -8951,7 +8950,8 @@ fn typed(op: sv::EqualityOperator, l: bool, r: bool, bounds: &rt::Bounds, storag
 fn out_of_domain() -> rt::Stop {
     let bounds = rt::Bounds::new(limits(u64::MAX), rt::Cancel::new());
     let storage = rt::StorageBudget::new(rt::StorageClass::Workspace, u64::MAX);
-    let interval = rt::IntegerInterval::construct(rt::Integer::from(0i64), rt::Integer::from(1000i64), &bounds, &storage).expect("interval");
+    let interval = rt::IntegerInterval::construct(rt::Integer::from(0i64), rt::Integer::from(1000i64), &bounds)
+        .expect("interval");
     let target = rt::StorageBox::admitted(interval, &bounds, &storage).expect("boxed interval");
     rt::Stop::Semantic(rt::SemanticStop::Refused(rt::Refusal::IntegerOutOfDomain { target }))
 }

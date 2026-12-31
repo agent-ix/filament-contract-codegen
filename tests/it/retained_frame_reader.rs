@@ -388,7 +388,6 @@ fn metadata_pair() -> FrameReplay {
                         Integer::from(0_i64),
                         Integer::from(7_i64 + index as i64),
                         &bounds,
-                        &storage,
                     )
                     .unwrap(),
                 )

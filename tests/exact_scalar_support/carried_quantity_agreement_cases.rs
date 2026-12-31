@@ -23,7 +23,7 @@ fn carrier(vectors: &Value) -> QuantityCarrier {
     let node = &vectors["nodes"][target["carrier"].as_str().unwrap()];
     let integer = |name: &str| big(&node[name].to_string());
     let interval = |lo: &str, hi: &str| {
-        unlimited(|b, s| IntegerInterval::construct(integer(lo), integer(hi), b, s).unwrap())
+        unlimited(|b, _s| IntegerInterval::construct(integer(lo), integer(hi), b).unwrap())
     };
     let rounding = RoundingMode::from_code(target["rounding"].as_str().unwrap()).unwrap();
     match node["form"].as_str().unwrap() {

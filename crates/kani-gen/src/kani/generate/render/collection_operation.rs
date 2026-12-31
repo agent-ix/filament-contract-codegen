@@ -271,7 +271,7 @@ fn emit(spec: &HarnessSpec, operation: &CollectionOperationSpec) -> Option<Strin
     for field in &operation.identity.fields {
         collection_schema(&mut source, field)?;
     }
-    source.push_str("fn structural_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::planned_equality(left, right, &execution.bounds, &execution.storage)) }\n");
+    source.push_str("fn structural_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::planned_equality(left, right, &execution.bounds)) }\n");
     source.push_str("fn membership_equal(execution: &Execution, left: &filament_exact::Value, right: &filament_exact::Value) -> Result<bool, filament_exact::Stop> { completed(filament_exact::member_equal(left, right, &execution.bounds, &execution.storage)) }\n");
     let uses_expressions = |condition: &CollectionOperationConditionIdentity| {
         matches!(

@@ -131,7 +131,6 @@ fn generate_exact_function_oracles(
         item_positions,
         items,
         &bounds,
-        &storage,
     )
 }
 
@@ -1307,13 +1306,8 @@ fn bounded_multiply_result_refuses_the_value_28() {
         filament_exact::Cancel::new(),
     );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
-    let domain = IntegerInterval::construct(
-        Integer::from(-9_i64),
-        Integer::from(9_i64),
-        &bounds,
-        &storage,
-    )
-    .expect("valid bounded result interval");
+    let domain = IntegerInterval::construct(Integer::from(-9_i64), Integer::from(9_i64), &bounds)
+        .expect("valid bounded result interval");
     let left = Integer::from(4_u64);
     let right = Integer::from(7_u64);
     let outcome = filament_exact::evaluate_integer_arithmetic(

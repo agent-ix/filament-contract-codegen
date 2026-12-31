@@ -628,7 +628,7 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
         Outcome::Completed(false)
     ));
     assert!(matches!(
-        planned_equality(&probe, &source.elements()[0], &bounds, &storage),
+        planned_equality(&probe, &source.elements()[0], &bounds),
         Outcome::Completed(true)
     ));
 }

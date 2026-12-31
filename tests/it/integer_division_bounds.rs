@@ -176,7 +176,6 @@ fn interval(lower: &str, upper: &str) -> IntegerInterval {
         Integer::from(lower.parse::<i128>().unwrap()),
         Integer::from(upper.parse::<i128>().unwrap()),
         &bounds,
-        &storage,
     )
     .unwrap()
 }
@@ -778,7 +777,7 @@ fn remainder_derives_each_law_and_the_generated_oracle_equals_the_owner_over_the
         r#"
 fn domain(lower: &str, upper: &str) -> rt::IntegerDomain {
     let (bounds, storage) = owners();
-    rt::IntegerDomain::Bounded(rt::IntegerInterval::construct(int(lower), int(upper), &bounds, &storage).unwrap())
+    rt::IntegerDomain::Bounded(rt::IntegerInterval::construct(int(lower), int(upper), &bounds))
 }
 const GRID: [&str; 11] = ["0", "1", "-1", "2", "-2", "7", "-7", "-9223372036854775808", "-9223372036854775807", "9223372036854775807", "3"];
 fn owner(profile: rt::DivisionProfile, a: &str, b: &str, domain: &rt::IntegerDomain, bounds: &rt::Bounds, storage: &rt::StorageBudget) -> rt::Outcome<rt::Integer> {

@@ -385,7 +385,6 @@ fn check_small_collections<T: SmallElement, const N: usize>() {
                     &Value::Collection(exact.clone()),
                     &Value::Collection(other_exact.clone()),
                     &bounds,
-                    &storage,
                 ));
                 assert_eq!(structural_equal(native, other_native), expected);
             }

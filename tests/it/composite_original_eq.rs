@@ -53,13 +53,8 @@ fn key_owners() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
 
 fn integer_bound(lower: i64, upper: i64) -> FiniteBound {
     let (bounds, storage) = key_owners();
-    FiniteBound::integer_range(
-        Integer::from(lower),
-        Integer::from(upper),
-        &bounds,
-        &storage,
-    )
-    .expect("bounded integer interval")
+    FiniteBound::integer_range(Integer::from(lower), Integer::from(upper), &bounds)
+        .expect("bounded integer interval")
 }
 
 fn checked_operation_identity(body: &CheckedTerm) -> Option<&str> {

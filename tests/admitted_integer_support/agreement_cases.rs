@@ -78,8 +78,8 @@ fn compile_source() -> fsl_replay::EmittedUnit<fsl_replay::AdmittedContext> {
 }
 fn bounded_integer() -> ValueType {
     ValueType::Int(
-        with_owners(|bounds, storage| {
-            IntegerInterval::construct(Integer::from(0_i64), Integer::from(9_i64), bounds, storage)
+        with_owners(|bounds, _storage| {
+            IntegerInterval::construct(Integer::from(0_i64), Integer::from(9_i64), bounds)
         })
         .expect("valid source interval"),
     )

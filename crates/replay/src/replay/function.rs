@@ -2925,7 +2925,6 @@ mod tests {
             Integer::from(0_i64),
             Integer::from(9_i64),
             &package.inputs.bounds,
-            &package.inputs.storage,
         )
         .expect("a valid range");
         let key = DomainKey::Node {

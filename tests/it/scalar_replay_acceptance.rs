@@ -718,26 +718,18 @@ fn invented_membership_is_refused_before_identity_comparison() {
                 };
                 right.value = 4;
                 let (bounds, storage) = test_owners();
-                right.range = IntegerInterval::construct(
-                    Integer::from(4_i64),
-                    Integer::from(4_i64),
-                    &bounds,
-                    &storage,
-                )
-                .expect("singleton range fits its owners");
+                right.range =
+                    IntegerInterval::construct(Integer::from(4_i64), Integer::from(4_i64), &bounds)
+                        .expect("singleton range fits its owners");
             }
             3 => {
                 let ScalarOperation::Add { right, .. } = &mut changed.operation else {
                     panic!("addition")
                 };
                 let (bounds, storage) = test_owners();
-                right.range = IntegerInterval::construct(
-                    Integer::from(3_i64),
-                    Integer::from(4_i64),
-                    &bounds,
-                    &storage,
-                )
-                .expect("range fits its owners");
+                right.range =
+                    IntegerInterval::construct(Integer::from(3_i64), Integer::from(4_i64), &bounds)
+                        .expect("range fits its owners");
             }
             _ => unreachable!(),
         }

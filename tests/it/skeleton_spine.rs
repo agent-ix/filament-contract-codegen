@@ -581,13 +581,8 @@ fn tc_026_the_request_package_reference_carries_the_lock_dependencies() {
                 path: Vec::new(),
             },
             Some(DomainKind::Integer),
-            FiniteBound::integer_range(
-                Integer::from(0_i64),
-                Integer::from(9_i64),
-                &bounds,
-                &storage,
-            )
-            .expect("nonempty range"),
+            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(9_i64), &bounds)
+                .expect("nonempty range"),
         )
         .expect("integer range pairs with integer"),
     );

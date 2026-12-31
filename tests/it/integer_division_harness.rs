@@ -440,7 +440,7 @@ mod host {
                     other => panic!("a domain refusal {other:?}"),
                 };
                 let (bounds, storage) = owners();
-                assert_eq!(*carried, rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage).unwrap());
+                assert_eq!(*carried, rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds).unwrap());
                 return carried;
             }
         }
@@ -760,7 +760,6 @@ fn exact_division_in_domain(
                 Integer::from(minimum),
                 Integer::from(maximum),
                 &bounds_owner,
-                &storage_owner,
             )
             .expect("nonempty result bounds"),
         )
@@ -2052,7 +2051,7 @@ mod replay {
     fn domain() -> rt::IntegerDomain {
         let (bounds, storage) = owners();
         rt::IntegerDomain::Bounded(
-            rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds, &storage)
+            rt::IntegerInterval::construct(rt::Integer::from(@LOWER@_i64), rt::Integer::from(@UPPER@_i64), &bounds)
                 .expect("a valid result interval"),
         )
     }

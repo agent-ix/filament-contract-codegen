@@ -137,12 +137,7 @@ fn lower_package(
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     package
-        .lower(
-            requested,
-            &routed_contract_lowering_profile(),
-            &bounds,
-            &storage,
-        )
+        .lower(requested, &routed_contract_lowering_profile(), &bounds)
         .expect("the fixture package lowers within its owners")
 }
 
@@ -804,13 +799,10 @@ fn proof_bound(kind: DomainKind, maximum: i64) -> ProofBound {
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let bound = match kind {
-        DomainKind::Integer => FiniteBound::integer_range(
-            Integer::from(0_i64),
-            Integer::from(maximum),
-            &bounds,
-            &storage,
-        )
-        .unwrap(),
+        DomainKind::Integer => {
+            FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum), &bounds)
+                .unwrap()
+        }
         DomainKind::Collection | DomainKind::Population => {
             FiniteBound::cardinality(u64::try_from(maximum).unwrap())
         }
@@ -892,13 +884,8 @@ fn kani_supported_bounded_request_keeps_exact_proof_bound_input() {
             path: Vec::new(),
         },
         Some(DomainKind::Integer),
-        FiniteBound::integer_range(
-            Integer::from(-1000_i64),
-            Integer::from(1000_i64),
-            &bounds,
-            &storage,
-        )
-        .unwrap(),
+        FiniteBound::integer_range(Integer::from(-1000_i64), Integer::from(1000_i64), &bounds)
+            .unwrap(),
     )
     .unwrap();
     let mut request = item(
@@ -950,13 +937,10 @@ fn kani_bounded_settlements_correlate_each_request_bound_by_index() {
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let make_bound = |seed: u8, kind: DomainKind, path: Vec<u32>, maximum: i64| {
         let finite = match kind {
-            DomainKind::Integer => FiniteBound::integer_range(
-                Integer::from(0_i64),
-                Integer::from(maximum),
-                &bounds,
-                &storage,
-            )
-            .unwrap(),
+            DomainKind::Integer => {
+                FiniteBound::integer_range(Integer::from(0_i64), Integer::from(maximum), &bounds)
+                    .unwrap()
+            }
             DomainKind::Collection | DomainKind::Population => {
                 FiniteBound::cardinality(u64::try_from(maximum).unwrap())
             }
