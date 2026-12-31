@@ -624,7 +624,7 @@ fn linked_contains_refuses_without_operation_proof_and_exact_membership_preserve
     };
     let probe = Value::Float(IeeeValue::binary32(0x8000_0000));
     assert!(matches!(
-        member_equal(&probe, &source.elements()[0], &bounds, &storage),
+        member_equal(&probe, &source.elements()[0], &bounds),
         Outcome::Completed(false)
     ));
     assert!(matches!(

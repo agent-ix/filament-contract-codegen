@@ -277,10 +277,7 @@ fn changed_occurrence(
                 original.origin().role().clone()
             },
             original.origin().ordinal() + u64::from(member == 2),
-            &bounds,
-            &storage,
-        )
-        .expect("fixture origin fits its owners"),
+        ),
     )
 }
 

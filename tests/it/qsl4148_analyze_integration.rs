@@ -1186,7 +1186,7 @@ impl fsl_analyze::provider::ExternalProvider for NativeValueProvider {
                                 .iter()
                                 .map(|value| {
                                     value
-                                        .checked_copy(&bounds, storage)
+                                        .checked_copy(&bounds)
                                         .expect("bounded fixture assignment copies")
                                 })
                                 .collect(),

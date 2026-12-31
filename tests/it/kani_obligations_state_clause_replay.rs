@@ -767,6 +767,7 @@ fn tc_035_missing_packet_members_stop_before_replay() {
                 packet,
                 replay.replay_limits(),
                 &bounds,
+                &storage,
             );
             assert!(matches!(
                 result,

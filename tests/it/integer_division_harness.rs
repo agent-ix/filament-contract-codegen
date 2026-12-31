@@ -772,7 +772,6 @@ fn exact_division_in_domain(
             &b,
             &domain,
             &bounds_owner,
-            &storage_owner,
         ),
         "rem" => filament_exact::divide(
             profile,
@@ -781,9 +780,8 @@ fn exact_division_in_domain(
             &b,
             &domain,
             &bounds_owner,
-            &storage_owner,
         ),
-        "mod" => filament_exact::modulo(&a, &b, &domain, &bounds_owner, &storage_owner),
+        "mod" => filament_exact::modulo(&a, &b, &domain, &bounds_owner),
         _ => unreachable!(),
     };
     match result {

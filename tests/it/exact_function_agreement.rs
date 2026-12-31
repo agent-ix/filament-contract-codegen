@@ -131,6 +131,7 @@ fn generate_exact_function_oracles(
         item_positions,
         items,
         &bounds,
+        &storage,
     )
 }
 
@@ -1314,7 +1315,6 @@ fn bounded_multiply_result_refuses_the_value_28() {
         IntegerArithmetic::Multiply(&left, &right),
         Some(&domain),
         &bounds,
-        &storage,
     );
     assert!(
         matches!(outcome, filament_exact::Outcome::Stopped(_)),

@@ -137,7 +137,7 @@ fn lower_package(
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     package
-        .lower(requested, &routed_contract_lowering_profile(), &bounds)
+        .lower(requested, &routed_contract_lowering_profile(), &bounds, &storage)
         .expect("the fixture package lowers within its owners")
 }
 
