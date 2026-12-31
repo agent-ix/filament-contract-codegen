@@ -1206,8 +1206,29 @@ if std::env::args().nth(1).as_deref() == Some("signed-zero-remove-one") {{
                 })
                 .unwrap_or_else(|| panic!("current locked {name} library at {source_revision}"))
         };
-        let exact = library("filament_exact", "26f9248");
-        let semantic_value = library("filament_semantic_value", "f096974");
+        fn source_revision(source: &str) -> &str {
+            source
+                .split_once("rev = \"")
+                .and_then(|(_, revision)| revision.strip_suffix('\"'))
+                .expect("dependency source declares a pinned revision")
+        }
+        fn source_revision_prefix(source: &str) -> &str {
+            source_revision(source)
+                .get(..7)
+                .expect("pinned dependency revision has a source prefix")
+        }
+        let exact = library(
+            "filament_exact",
+            source_revision_prefix(
+                filament_contract_codegen::core::profile::EXACT_DEPENDENCY_SOURCE,
+            ),
+        );
+        let semantic_value = library(
+            "filament_semantic_value",
+            source_revision_prefix(
+                filament_contract_codegen::core::profile::SEMANTIC_VALUE_DEPENDENCY_SOURCE,
+            ),
+        );
         let output = Command::new("timeout")
             .args(["120s", "rustc", "--edition=2021", "main.rs", "-L"])
             .arg(format!("dependency={}", deps.display()))
